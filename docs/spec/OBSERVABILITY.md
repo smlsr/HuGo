@@ -60,7 +60,7 @@ Devices export through the tunnel to the cloud collector; a user switch turns de
 | `hugo.inference.selections` | counter | 1 | mode (cloud/profile/manual), provider_scope (cloud/local), decision_source (direct/router_fast/fallback_heuristic), outcome (ok/policy_denied/error) | inference dashboard |
 | `hugo.inference.selector.duration` | histogram | ms | mode, decision_source | inference dashboard |
 | `hugo.pipeline.stage.duration` | histogram | ms | stage (admit/route/precheck/hydrate/assemble/act/compact/settle/deliver/learn), outcome (ok/skipped/fallback/repaired/failed/circuit_open/budget_exhausted) | inference dashboard |
-| `hugo.pipeline.side_calls` | counter | 1 | caller (autoreview/router/engagement/precheck/compaction/learning/selector), outcome (ok/skipped/fallback/repaired/failed/circuit_open/budget_exhausted) | inference dashboard |
+| `hugo.pipeline.side_calls` | counter | 1 | caller (autoreview/router/engagement/precheck/compaction/learning/upkeep/autolearn/teach/selector), outcome (ok/skipped/fallback/repaired/failed/circuit_open/budget_exhausted) | inference dashboard |
 | `hugo.prompt.pack.bytes` | histogram | By | placement (system_stable/system_volatile/user_prefix/user_suffix/side_system/side_user) | inference dashboard |
 | `hugo.prompt.overrides.active` | gauge | 1 | scope_kind (platform/account/bot/channel/board/routine/task) | inference dashboard |
 | `hugo.run.sentinels` | counter | 1 | sentinel (none/silent/needs_input/failure), origin | overview |

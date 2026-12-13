@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -16,7 +17,12 @@ import (
 	promptreg "github.com/hugo-ai/hugo/internal/agent/prompts/registry"
 	authzenforcer "github.com/hugo-ai/hugo/internal/authz/enforcer"
 	authzload "github.com/hugo-ai/hugo/internal/authz/load"
+	botapp "github.com/hugo-ai/hugo/internal/bot/app"
+	promptpackapi "github.com/hugo-ai/hugo/internal/cloud/api/promptpack"
 	promptsapi "github.com/hugo-ai/hugo/internal/cloud/api/prompts"
+	"github.com/hugo-ai/hugo/internal/httpx"
+	policyaudit "github.com/hugo-ai/hugo/internal/policy/audit"
+	"github.com/hugo-ai/hugo/internal/store/approvals"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	promptstore "github.com/hugo-ai/hugo/internal/store/prompts"
 	"github.com/hugo-ai/hugo/pkg/ports"
@@ -35,12 +41,25 @@ const (
 	testBotAtlas   = "01J0SEED0000000000000B0T01"
 )
 
+type recordingAuditSink struct {
+	mu      sync.Mutex
+	entries []policyaudit.Entry
+}
+
+func (r *recordingAuditSink) Record(_ context.Context, entry policyaudit.Entry) (approvals.AuditEvent, error) {
+	r.mu.Lock()
+	r.entries = append(r.entries, entry)
+	r.mu.Unlock()
+	return approvals.AuditEvent{}, nil
+}
+
 type testEnv struct {
 	store    *promptstore.Store
 	resolver *promptreg.Resolver
 	handler  *promptsapi.Handler
 	router   http.Handler
 	bus      *fakes.MemoryBus
+	audit    *recordingAuditSink
 	clk      *fakes.FakeClock
 }
 
@@ -85,13 +104,20 @@ func newTestEnv(t *testing.T) *testEnv {
 	_, _ = enf.AddGroupingPolicy(ctx, authzenforcer.SubjectForUser(testOperator), "role:operator", authzenforcer.PlatformDomain)
 
 	bus := fakes.NewMemoryBus(clk)
+	auditSink := &recordingAuditSink{}
+	idemRepo := fakes.NewMemoryRepo(
+		httpx.IdempotencyRecordID,
+		fakes.WithClone(httpx.CloneIdempotencyRecord),
+	)
 	res := promptreg.New(store)
 	h, err := promptsapi.NewHandler(promptsapi.Config{
-		Store:    store,
-		Resolver: res,
-		Bus:      bus,
-		Enforcer: enf,
-		Clock:    clk,
+		Store:           store,
+		Resolver:        res,
+		Bus:             bus,
+		Audit:           auditSink,
+		IdempotencyRepo: idemRepo,
+		Enforcer:        enf,
+		Clock:           clk,
 	})
 	if err != nil {
 		t.Fatalf("NewHandler: %v", err)
@@ -106,11 +132,12 @@ func newTestEnv(t *testing.T) *testEnv {
 		handler:  h,
 		router:   r,
 		bus:      bus,
+		audit:    auditSink,
 		clk:      clk,
 	}
 }
 
-func (e *testEnv) doJSON(t *testing.T, method, path string, p authzenforcer.Principal, body any) *httptest.ResponseRecorder {
+func (e *testEnv) doJSONWithHeaders(t *testing.T, method, path string, p authzenforcer.Principal, body any, headers map[string]string) *httptest.ResponseRecorder {
 	t.Helper()
 	var rd *bytes.Reader
 	if body != nil {
@@ -124,10 +151,17 @@ func (e *testEnv) doJSON(t *testing.T, method, path string, p authzenforcer.Prin
 	}
 	req := httptest.NewRequest(method, path, rd)
 	req.Header.Set("Content-Type", "application/json")
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
 	req = req.WithContext(authzenforcer.WithPrincipal(req.Context(), p))
 	rec := httptest.NewRecorder()
 	e.router.ServeHTTP(rec, req)
 	return rec
+}
+
+func (e *testEnv) doJSON(t *testing.T, method, path string, p authzenforcer.Principal, body any) *httptest.ResponseRecorder {
+	return e.doJSONWithHeaders(t, method, path, p, body, nil)
 }
 
 func acmeOwner() authzenforcer.Principal {
@@ -444,5 +478,141 @@ func TestAC4_SecretScrubberRefuses422(t *testing.T) {
 	_ = json.Unmarshal(listRec.Body.Bytes(), &list)
 	if len(list.Items) != 0 {
 		t.Fatalf("expected 0 stored overrides after 422 refusal, got %d", len(list.Items))
+	}
+}
+
+func TestPlatformPutWithIdempotencyKey(t *testing.T) {
+	env := newTestEnv(t)
+	body := map[string]any{
+		"mode":     "append",
+		"template": "Platform operator guidance for idempotent PUT.",
+	}
+	headers := map[string]string{httpx.HeaderIdempotencyKey: "platform-put-idem-001"}
+
+	rec1 := env.doJSONWithHeaders(t, http.MethodPut, "/api/v1/platform/prompt-overrides/core.model_guidance", platformOp(), body, headers)
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("first PUT status = %d, want 200; body = %s", rec1.Code, rec1.Body.String())
+	}
+	var ov1 gen.PromptOverride
+	if err := json.Unmarshal(rec1.Body.Bytes(), &ov1); err != nil {
+		t.Fatalf("decode first response: %v", err)
+	}
+
+	// Replay with identical Idempotency-Key returns cached response without bumping version.
+	rec2 := env.doJSONWithHeaders(t, http.MethodPut, "/api/v1/platform/prompt-overrides/core.model_guidance", platformOp(), body, headers)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("replay PUT status = %d, want 200; body = %s", rec2.Code, rec2.Body.String())
+	}
+	var ov2 gen.PromptOverride
+	if err := json.Unmarshal(rec2.Body.Bytes(), &ov2); err != nil {
+		t.Fatalf("decode replay response: %v", err)
+	}
+	if ov1.Id != ov2.Id || ov1.Version != ov2.Version {
+		t.Fatalf("idempotent replay did not return same override: %+v vs %+v", ov1, ov2)
+	}
+
+	// Audit entry must carry a non-wildcard account ("platform", never "*").
+	env.audit.mu.Lock()
+	entries := append([]policyaudit.Entry(nil), env.audit.entries...)
+	env.audit.mu.Unlock()
+	if len(entries) != 1 {
+		t.Fatalf("expected exactly 1 audit entry across original+replay, got %d", len(entries))
+	}
+	if entries[0].AccountID == "" || entries[0].AccountID == "*" {
+		t.Fatalf("platform audit account must not be empty or wildcard; got %q", entries[0].AccountID)
+	}
+}
+
+func TestIdempotencyKey128CharsAccepted(t *testing.T) {
+	env := newTestEnv(t)
+	key128 := strings.Repeat("K", httpx.MaxIdempotencyKeyLength)
+	body := map[string]any{
+		"scope_kind": "bot",
+		"scope_id":   testBotAtlas,
+		"slot_id":    "turn.clock",
+		"mode":       "append",
+		"template":   "128-char idempotency key test",
+	}
+	headers := map[string]string{httpx.HeaderIdempotencyKey: key128}
+
+	rec1 := env.doJSONWithHeaders(t, http.MethodPost, "/api/v1/prompt-overrides", acmeOwner(), body, headers)
+	if rec1.Code != http.StatusCreated {
+		t.Fatalf("128-char Idempotency-Key status = %d, want 201; body = %s", rec1.Code, rec1.Body.String())
+	}
+	rec2 := env.doJSONWithHeaders(t, http.MethodPost, "/api/v1/prompt-overrides", acmeOwner(), body, headers)
+	if rec2.Code != http.StatusCreated {
+		t.Fatalf("128-char Idempotency-Key replay status = %d, want 201; body = %s", rec2.Code, rec2.Body.String())
+	}
+	if rec1.Body.String() != rec2.Body.String() {
+		t.Fatalf("replay body mismatch:\n1: %s\n2: %s", rec1.Body.String(), rec2.Body.String())
+	}
+}
+
+func TestIdempotencyKeyWhitespaceRejected(t *testing.T) {
+	env := newTestEnv(t)
+	body := map[string]any{
+		"scope_kind": "bot",
+		"scope_id":   testBotAtlas,
+		"slot_id":    "turn.clock",
+		"mode":       "append",
+		"template":   "Whitespace key rejection test",
+	}
+
+	for _, tc := range []struct {
+		name string
+		key  string
+	}{
+		{"whitespace_only", "   "},
+		{"embedded_space", "bad key value"},
+		{"too_long_129", strings.Repeat("x", httpx.MaxIdempotencyKeyLength+1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := env.doJSONWithHeaders(t, http.MethodPost, "/api/v1/prompt-overrides", acmeOwner(), body, map[string]string{
+				httpx.HeaderIdempotencyKey: tc.key,
+			})
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("key %q status = %d, want 400; body = %s", tc.key, rec.Code, rec.Body.String())
+			}
+		})
+	}
+}
+
+func TestWireHugodRegistersBundle(t *testing.T) {
+	ctx := context.Background()
+	clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 15, 0, 0, 0, time.UTC))
+	bus := fakes.NewMemoryBus(clk)
+
+	a, err := botapp.New(ctx, botapp.Config{
+		DataDir:          t.TempDir(),
+		DisableTelemetry: true,
+		InstallToken:     "test-hugod-token",
+		Clock:            clk,
+		Bus:              bus,
+		Registrars: []func(*botapp.App) error{
+			promptsapi.WireHugod,
+			promptpackapi.WireHugod,
+		},
+	})
+	if err != nil {
+		t.Fatalf("botapp.New with WireHugod: %v", err)
+	}
+
+	bundle := promptsapi.ForHugodApp(a)
+	if bundle == nil || bundle.Store == nil || bundle.Resolver == nil {
+		t.Fatalf("ForHugodApp(a) = %+v, want non-nil Store and Resolver", bundle)
+	}
+	renders := promptpackapi.RendersForHugodApp(a)
+	if renders == nil {
+		t.Fatalf("RendersForHugodApp(a) = nil, want non-nil *promptrenders.Store")
+	}
+
+	if err := a.Close(ctx); err != nil {
+		t.Fatalf("a.Close: %v", err)
+	}
+	if promptsapi.ForHugodApp(a) != nil {
+		t.Fatalf("ForHugodApp(a) was not cleaned up on Close")
+	}
+	if promptpackapi.RendersForHugodApp(a) != nil {
+		t.Fatalf("RendersForHugodApp(a) was not cleaned up on Close")
 	}
 }

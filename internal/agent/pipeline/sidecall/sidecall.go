@@ -25,12 +25,14 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"go.opentelemetry.io/otel/attribute"
 
 	"github.com/hugo-ai/hugo/internal/agent/prompts"
 	"github.com/hugo-ai/hugo/internal/agent/prompts/render"
 	"github.com/hugo-ai/hugo/internal/telemetry"
+	"github.com/hugo-ai/hugo/pkg/ports"
 	"github.com/hugo-ai/hugo/pkg/ports/collab"
 )
 
@@ -43,6 +45,9 @@ const (
 
 	// DefaultCircuitThreshold opens the circuit breaker after N consecutive failures.
 	DefaultCircuitThreshold = 5
+
+	// DefaultCircuitCooldown is the half-open recovery cooldown once the circuit opens.
+	DefaultCircuitCooldown = 30 * time.Second
 )
 
 // Caller identifies a side-call subsystem (metric attribute `caller`).
@@ -67,8 +72,8 @@ type Outcome string
 const (
 	OutcomeOK         Outcome = "ok"
 	OutcomeRepaired   Outcome = "repaired"
-	OutcomeFailClosed Outcome = "fail_closed"
-	OutcomeBudgetCap  Outcome = "budget_exceeded"
+	OutcomeFailClosed Outcome = "fallback"
+	OutcomeBudgetCap  Outcome = "budget_exhausted"
 	OutcomeCircuit    Outcome = "circuit_open"
 )
 
@@ -98,21 +103,27 @@ type Config struct {
 	Caller           ModelCaller
 	RunBudget        int
 	CircuitThreshold int
+	CircuitCooldown  time.Duration
+	Clock            ports.Clock
 	Telemetry        *telemetry.Providers
 }
 
 // Executor runs schema-validated JSON side calls with 1 repair.json retry,
-// per-run budgeting, circuit breaking, and OTel metrics.
+// per-run budgeting, half-open circuit breaking, and OTel metrics.
 type Executor struct {
 	resolver         collab.PromptResolver
 	model            ModelCaller
 	runBudget        int
 	circuitThreshold int
+	circuitCooldown  time.Duration
+	clock            ports.Clock
 	metric           telemetry.Int64Counter
 
 	mu             sync.Mutex
 	runCounts      map[string]int
 	consecFailures map[Caller]int
+	openedAt       map[Caller]time.Time
+	probing        map[Caller]bool
 }
 
 // New constructs a side-call Executor from cfg.
@@ -129,6 +140,14 @@ func New(cfg Config) *Executor {
 	if cb <= 0 {
 		cb = DefaultCircuitThreshold
 	}
+	cooldown := cfg.CircuitCooldown
+	if cooldown <= 0 {
+		cooldown = DefaultCircuitCooldown
+	}
+	clk := cfg.Clock
+	if clk == nil {
+		clk = ports.RealClock{}
+	}
 	var ctr telemetry.Int64Counter
 	if cfg.Telemetry != nil && cfg.Telemetry.MeterProvider != nil {
 		if c, err := telemetry.NewPipelineSideCalls(cfg.Telemetry.MeterProvider.Meter(telemetry.InstrumentationName)); err == nil {
@@ -140,9 +159,13 @@ func New(cfg Config) *Executor {
 		model:            cfg.Caller,
 		runBudget:        budget,
 		circuitThreshold: cb,
+		circuitCooldown:  cooldown,
+		clock:            clk,
 		metric:           ctr,
 		runCounts:        make(map[string]int),
 		consecFailures:   make(map[Caller]int),
+		openedAt:         make(map[Caller]time.Time),
+		probing:          make(map[Caller]bool),
 	}
 }
 
@@ -156,6 +179,7 @@ type Request struct {
 	UserSlot   string
 	UserVars   map[string]any
 	UserText   string // optional literal user prompt when UserSlot is empty
+	Secrets    []render.NamedSecret
 }
 
 // Result captures the validated JSON output or fail-closed fallback.
@@ -169,9 +193,14 @@ type Result[T any] struct {
 	FallbackErr error
 }
 
+func isCancelledErr(ctx context.Context, err error) bool {
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || (ctx != nil && ctx.Err() != nil)
+}
+
 // Execute invokes a JSON-schema side call, retrying AT MOST ONCE through the
 // locked `repair.json` slot when the model returns invalid JSON or fails
-// validate, and returning fallback on second failure / budget / circuit open.
+// validate, and returning fallback on transport error, second failure, budget
+// exhaustion, or open circuit breaker.
 func Execute[T any](
 	ctx context.Context,
 	exec *Executor,
@@ -188,7 +217,8 @@ func Execute[T any](
 		}
 	}
 
-	if exec.isCircuitOpen(req.Caller) {
+	allowed, probe := exec.acquire(req.Caller)
+	if !allowed {
 		exec.recordMetric(ctx, req.Caller, OutcomeCircuit)
 		return Result[T]{
 			Value:       fallback,
@@ -197,6 +227,12 @@ func Execute[T any](
 			FallbackErr: fmt.Errorf("sidecall: circuit breaker open for %s", req.Caller),
 		}
 	}
+	settled := false
+	defer func() {
+		if probe && !settled {
+			exec.releaseProbe(req.Caller)
+		}
+	}()
 
 	if !exec.consumeBudget(req.RunID) {
 		exec.recordMetric(ctx, req.Caller, OutcomeBudgetCap)
@@ -210,7 +246,10 @@ func Execute[T any](
 
 	sysRendered, err := exec.resolver.Render(ctx, req.Scope, req.SystemSlot, req.SystemVars)
 	if err != nil {
-		exec.recordFailure(req.Caller)
+		if !isCancelledErr(ctx, err) {
+			exec.recordFailure(req.Caller)
+			settled = true
+		}
 		exec.recordMetric(ctx, req.Caller, OutcomeFailClosed)
 		return Result[T]{Value: fallback, Outcome: OutcomeFailClosed, FailClosed: true, FallbackErr: err}
 	}
@@ -219,42 +258,66 @@ func Execute[T any](
 	if req.UserSlot != "" {
 		uRendered, uErr := exec.resolver.Render(ctx, req.Scope, req.UserSlot, req.UserVars)
 		if uErr != nil {
-			exec.recordFailure(req.Caller)
+			if !isCancelledErr(ctx, uErr) {
+				exec.recordFailure(req.Caller)
+				settled = true
+			}
 			exec.recordMetric(ctx, req.Caller, OutcomeFailClosed)
 			return Result[T]{Value: fallback, Outcome: OutcomeFailClosed, FailClosed: true, FallbackErr: uErr}
 		}
 		userText = uRendered.Text
 	}
 
+	sysText, _ := render.ScrubSecrets(sysRendered.Text, req.Secrets)
+	scrubbedUser, _ := render.ScrubSecrets(userText, req.Secrets)
+
 	// Attempt 1.
 	raw1, err := exec.model.Complete(ctx, ModelRequest{
 		Caller: req.Caller,
-		System: sysRendered.Text,
-		User:   userText,
+		System: sysText,
+		User:   scrubbedUser,
 	})
-	if err == nil {
-		if parsed, parseErr := decodeAndValidate[T](raw1, validate); parseErr == nil {
-			exec.resetFailures(req.Caller)
-			exec.recordMetric(ctx, req.Caller, OutcomeOK)
-			return Result[T]{
-				Value:     parsed,
-				Outcome:   OutcomeOK,
-				Attempts:  1,
-				RawOutput: raw1,
-			}
-		} else {
-			err = parseErr
+	if err != nil {
+		// Transport / cancellation errors skip repair.json (#3).
+		if !isCancelledErr(ctx, err) {
+			exec.recordFailure(req.Caller)
+			settled = true
+		}
+		exec.recordMetric(ctx, req.Caller, OutcomeFailClosed)
+		return Result[T]{
+			Value:       fallback,
+			Outcome:     OutcomeFailClosed,
+			FailClosed:  true,
+			Attempts:    1,
+			RawOutput:   raw1,
+			FallbackErr: err,
+		}
+	}
+
+	parsed1, parseErr1 := decodeAndValidate[T](raw1, validate)
+	if parseErr1 == nil {
+		exec.resetFailures(req.Caller)
+		settled = true
+		exec.recordMetric(ctx, req.Caller, OutcomeOK)
+		return Result[T]{
+			Value:     parsed1,
+			Outcome:   OutcomeOK,
+			Attempts:  1,
+			RawOutput: raw1,
 		}
 	}
 
 	// Attempt 2: exactly ONE repair retry via locked `repair.json` slot (D-078).
 	repairSlot, repairErr := exec.resolver.Render(ctx, req.Scope, "repair.json", map[string]any{
-		"ValidationError": err.Error(),
+		"ValidationError": parseErr1.Error(),
 		"PreviousOutput":  render.Untrusted{Source: "previous_output", Value: raw1},
-		"Original":        render.Untrusted{Source: "original_request", Value: userText},
+		"Original":        render.Untrusted{Source: "original_request", Value: scrubbedUser},
 	})
 	if repairErr != nil {
-		exec.recordFailure(req.Caller)
+		if !isCancelledErr(ctx, repairErr) {
+			exec.recordFailure(req.Caller)
+			settled = true
+		}
 		exec.recordMetric(ctx, req.Caller, OutcomeFailClosed)
 		return Result[T]{
 			Value:       fallback,
@@ -266,29 +329,46 @@ func Execute[T any](
 		}
 	}
 
+	repairText, _ := render.ScrubSecrets(repairSlot.Text, req.Secrets)
+
 	raw2, err2 := exec.model.Complete(ctx, ModelRequest{
 		Caller: req.Caller,
-		System: sysRendered.Text,
-		User:   repairSlot.Text,
+		System: sysText,
+		User:   repairText,
 	})
-	if err2 == nil {
-		if parsed, parseErr := decodeAndValidate[T](raw2, validate); parseErr == nil {
-			exec.resetFailures(req.Caller)
-			exec.recordMetric(ctx, req.Caller, OutcomeRepaired)
-			return Result[T]{
-				Value:     parsed,
-				Outcome:   OutcomeRepaired,
-				Repaired:  true,
-				Attempts:  2,
-				RawOutput: raw2,
-			}
-		} else {
-			err2 = parseErr
+	if err2 != nil {
+		if !isCancelledErr(ctx, err2) {
+			exec.recordFailure(req.Caller)
+			settled = true
+		}
+		exec.recordMetric(ctx, req.Caller, OutcomeFailClosed)
+		return Result[T]{
+			Value:       fallback,
+			Outcome:     OutcomeFailClosed,
+			FailClosed:  true,
+			Attempts:    2,
+			RawOutput:   raw2,
+			FallbackErr: err2,
+		}
+	}
+
+	parsed2, parseErr2 := decodeAndValidate[T](raw2, validate)
+	if parseErr2 == nil {
+		exec.resetFailures(req.Caller)
+		settled = true
+		exec.recordMetric(ctx, req.Caller, OutcomeRepaired)
+		return Result[T]{
+			Value:     parsed2,
+			Outcome:   OutcomeRepaired,
+			Repaired:  true,
+			Attempts:  2,
+			RawOutput: raw2,
 		}
 	}
 
 	// Second failure -> fail closed.
 	exec.recordFailure(req.Caller)
+	settled = true
 	exec.recordMetric(ctx, req.Caller, OutcomeFailClosed)
 	return Result[T]{
 		Value:       fallback,
@@ -296,7 +376,7 @@ func Execute[T any](
 		FailClosed:  true,
 		Attempts:    2,
 		RawOutput:   raw2,
-		FallbackErr: err2,
+		FallbackErr: parseErr2,
 	}
 }
 
@@ -371,21 +451,43 @@ func (e *Executor) consumeBudget(runID string) bool {
 	return true
 }
 
-func (e *Executor) isCircuitOpen(caller Caller) bool {
+func (e *Executor) acquire(caller Caller) (allowed bool, probe bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.consecFailures[caller] >= e.circuitThreshold
+	if e.consecFailures[caller] < e.circuitThreshold {
+		return true, false
+	}
+	if e.probing[caller] {
+		return false, false
+	}
+	if opened, ok := e.openedAt[caller]; ok && e.clock.Now().Sub(opened) < e.circuitCooldown {
+		return false, false
+	}
+	e.probing[caller] = true
+	return true, true
+}
+
+func (e *Executor) releaseProbe(caller Caller) {
+	e.mu.Lock()
+	delete(e.probing, caller)
+	e.mu.Unlock()
 }
 
 func (e *Executor) recordFailure(caller Caller) {
 	e.mu.Lock()
 	e.consecFailures[caller]++
+	if e.consecFailures[caller] >= e.circuitThreshold {
+		e.openedAt[caller] = e.clock.Now()
+		e.probing[caller] = false
+	}
 	e.mu.Unlock()
 }
 
 func (e *Executor) resetFailures(caller Caller) {
 	e.mu.Lock()
-	e.consecFailures[caller] = 0
+	delete(e.consecFailures, caller)
+	delete(e.openedAt, caller)
+	delete(e.probing, caller)
 	e.mu.Unlock()
 }
 

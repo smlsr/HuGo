@@ -19,7 +19,7 @@ Owner lane: `CAP-AGENT-PIPELINE` (`PIPELINE-01`..`PIPELINE-06`, implemented). Co
 | 6 | `compact` | In-loop compaction with `compaction.summarizer.system`; the locked `compaction.handoff` prefix; memory snapshot refresh | under threshold | existing `contextasm/compact.go` |
 | 7 | `settle` | Reply sentinels (`[SILENT]`, `NEEDS INPUT:`, `[RUN_FAILURE]`), `MEDIA:` lines, attachments out, routine output columns | — | `PIPELINE-05`, `XFER-01` |
 | 8 | `deliver` | Conversation, board topic, DM, routine output target, requester resume | `[SILENT]` | existing event log, roster |
-| 9 | `learn` | Async, cancellable `learning.post_run.*` side calls that file proposals; tainted runs never auto-apply | interval not reached | `PIPELINE-06` |
+| 9 | `learn` | Async, cancellable `learning.post_run.*` side calls that file proposals; tainted runs propagate `Actor.Tainted`, map policy `ask` (`ErrTaintedRequiresPolicy`) to `ErrProposalNeedsApproval` so tainted proposals stay queued/emitted for review, and never auto-apply (`D-091`) | interval not reached | `PIPELINE-06` |
 
 Every run producer (chat, channel, routine, check_back, webhook, board wake, DM wake, A2A assignment, transfer resume) goes through stages 3 and 4. Today the chat path (`internal/bot/api/messages.go`) and the channel runner set only soul, memory flag and history; `ApplyToRun` and `Index.Summaries()` have no production caller (G1, `GAP-REPORT.md`).
 
@@ -120,14 +120,14 @@ Who may edit (AUTH-TENANCY §10): bot, channel, board, routine and task scope ne
 
 ## 5. Templates
 
-- Go `text/template` with `Option("missingkey=error")` and the FuncMap allowlist `fence`, `truncate`, `join`, `date`, `bytes`, `default`, `upper`, `lower`, `list`.
-- Save-time validation parses the template, walks the parse tree, rejects unknown variables, rejects any untrusted variable not wrapped as `{{ fence .x "source" }}`, and renders the catalog example variables against `MaxBytes`. Validation errors return `422` problem+json naming the slot variable and the template line and column.
-- At render time untrusted values are typed `prompts.Untrusted` and print fenced even if a validator bug lets one through.
+- Go `text/template` with `Option("missingkey=error")` and the FuncMap allowlist `fence`, `truncate`, `join`, `date`, `bytes`, `default`, `upper`, `lower`, `list`. Transform helpers (`truncate`, `upper`, `lower`, `date`, `join`) preserve `Untrusted` wrappers without premature fencing so nested calls such as `{{fence (truncate .PreviousOutput 4000) "previous_output"}}` fence exactly once.
+- Save-time validation parses the template, walks the parse tree, rejects unknown variables, rejects any untrusted variable (including root `.`, bare `$`, local `$x`, `range`/`with` sub-dots, and chains) not wrapped as `{{ fence .x "source" }}`, rejects piped `fence` invocations (`... | fence`) and calls whose argument count is not 2 (value + source, where `source` may be a dynamic field sanitized to `[A-Za-z0-9_.:/-]{1,64}`), and renders the catalog example variables against `MaxBytes`. Validation errors return `422` problem+json naming the slot variable and the template line and column.
+- At render time untrusted values are deeply wrapped as `render.Untrusted` (recursing through normalized structs, maps, and lists) and print fenced even if a validator bug lets one through. `MaxBytes` truncation preserves the closing `</untrusted_content>` tag and avoids splitting HTML entities.
 - `fence` escapes `& < >`, strips control and bidi characters, and defuses forged closers and lines starting with `[From` (G9), so a peer cannot forge an envelope.
 
 ## 6. Side calls
 
-Side-call slots declare a strict JSON output schema. A response that fails validation is re-asked once through `repair.json`; a second failure fails closed (`D-078`):
+Side-call slots declare a strict JSON output schema. A response that fails JSON parse or schema validation is re-asked once through `repair.json`; transport or context cancellation errors skip `repair.json` and fail closed immediately (cancellations do not increment consecutive failure counts). A second failure fails closed (`D-078`):
 
 | Caller | Output | Fail-closed result |
 | --- | --- | --- |
@@ -138,7 +138,7 @@ Side-call slots declare a strict JSON output schema. A response that fails valid
 | `learning.post_run.*` | proposal list | drop |
 | `compaction.summarizer.system` | summary text with word cap | keep the uncompacted history and retry next turn |
 
-Each side caller has a per-run budget and a circuit breaker; outcomes are `ok`, `skipped`, `fallback`, `repaired`, `failed`, `circuit_open` or `budget_exhausted` (`PipelineOutcome` in OpenAPI).
+Each side caller has a per-run budget (`HUGO_PIPELINE_SIDE_CALL_BUDGET`, default `8`) and a per-caller consecutive-failure circuit breaker (default threshold `5`, half-open probe cooldown `30s` allowing one in-flight probe after cooldown to reset the breaker on success or re-open on failure); outcomes are `ok`, `skipped`, `fallback`, `repaired`, `failed`, `circuit_open` or `budget_exhausted` (`PipelineOutcome` in OpenAPI). Side-call prompts are scrubbed for named and heuristic secrets before every model call.
 
 ## 7. Unattended runs and reply sentinels
 

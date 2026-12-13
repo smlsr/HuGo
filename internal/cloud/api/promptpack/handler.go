@@ -554,7 +554,25 @@ func WireApp(a *app.App) {
 	a.Repos.Register("api.promptpack", handler)
 }
 
-// WireHugod initializes the local SQLite prompt_renders store on hugod.
+var (
+	hugodMu      sync.RWMutex
+	hugodRenders = map[*botapp.App]*promptrenders.Store{}
+)
+
+// RendersForHugodApp returns the *promptrenders.Store wired onto a, or nil if
+// WireHugod has not been called for a.
+func RendersForHugodApp(a *botapp.App) *promptrenders.Store {
+	if a == nil {
+		return nil
+	}
+	hugodMu.RLock()
+	defer hugodMu.RUnlock()
+	return hugodRenders[a]
+}
+
+// WireHugod initializes and retains the local SQLite prompt_renders store on
+// hugod without calling AutoMigrate (migrations own schema creation), and
+// cleans up on App close (#22).
 func WireHugod(a *botapp.App) error {
 	if a == nil || a.Store == nil || a.Store.DB() == nil {
 		return nil
@@ -565,6 +583,19 @@ func WireHugod(a *botapp.App) error {
 	if err != nil {
 		return err
 	}
-	_, err = promptrenders.NewFromGORM(gdb, promptrenders.DialectSQLite, promptrenders.WithClock(a.Clock))
-	return err
+	store, err := promptrenders.NewFromGORM(gdb, promptrenders.DialectSQLite, promptrenders.WithClock(a.Clock))
+	if err != nil {
+		return err
+	}
+	hugodMu.Lock()
+	hugodRenders[a] = store
+	hugodMu.Unlock()
+
+	a.AddCloseHook(func(_ context.Context) error {
+		hugodMu.Lock()
+		delete(hugodRenders, a)
+		hugodMu.Unlock()
+		return nil
+	})
+	return nil
 }

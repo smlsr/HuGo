@@ -22,6 +22,7 @@ import (
 
 	"github.com/hugo-ai/hugo/api/gen"
 	"github.com/hugo-ai/hugo/internal/agent/loop"
+	"github.com/hugo-ai/hugo/internal/agent/pipeline/hydrate"
 	"github.com/hugo-ai/hugo/internal/bot/app"
 	"github.com/hugo-ai/hugo/internal/bot/eventlog"
 	"github.com/hugo-ai/hugo/internal/engine/registry"
@@ -1308,4 +1309,90 @@ func TestHashChangeCheckAndModelOverridesAndFireDispatcher(t *testing.T) {
 	if _, err := exec.Execute(ctx, run.Request{FireID: "same-thread", Routine: baseRoutine(), Trigger: baseTrigger(""), CreatingChatID: creatingChat1, ThreadID: creatingChat1}); !errors.Is(err, ports.ErrInvalidInput) {
 		t.Fatalf("thread == creating chat: want ErrInvalidInput, got %v", err)
 	}
+}
+
+type failingMemoryApplier struct {
+	err error
+}
+
+func (f failingMemoryApplier) ApplyToRun(_ context.Context, _ *loop.ToolRegistry, _ *loop.Run) error {
+	return f.err
+}
+
+func TestHydrateFailureRoutesHandleFailure(t *testing.T) {
+	ctx := ports.WithAccount(context.Background(), acctAcme)
+	clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 15, 0, 0, 0, time.UTC))
+
+	// Case 1: Hydrate error routes through handleFailure (marks StatusFailed, increments ConsecutiveFailures, auto-pauses on 3rd failure, never invokes loop).
+	t.Run("hydrate_error_calls_handleFailure", func(t *testing.T) {
+		stubLoop := &stubLoopExecutor{}
+		hyd := hydrate.New(hydrate.Config{
+			Memory: failingMemoryApplier{err: errors.New("sqlite disk full")},
+			Clock:  clk,
+		})
+		exec, err := run.NewExecutor(run.Config{
+			Loop:     stubLoop,
+			Hydrator: hyd,
+			Clock:    clk,
+		})
+		if err != nil {
+			t.Fatalf("NewExecutor: %v", err)
+		}
+
+		for attempt := 1; attempt <= 3; attempt++ {
+			res, exErr := exec.Execute(ctx, run.Request{
+				FireID:        fmt.Sprintf("fire-hydrate-fail-%d", attempt),
+				Routine:       baseRoutine(),
+				Trigger:       baseTrigger(""),
+				BaseModels:    baseModels(),
+				BypassBackoff: true,
+			})
+			if exErr == nil || !strings.Contains(exErr.Error(), "sqlite disk full") {
+				t.Fatalf("attempt %d: expected hydrate error propagated from handleFailure, got err=%v", attempt, exErr)
+			}
+			if res.Status != fire.StatusFailed {
+				t.Fatalf("attempt %d: status = %q, want %q", attempt, res.Status, fire.StatusFailed)
+			}
+			if res.ConsecutiveFailures != attempt {
+				t.Fatalf("attempt %d: ConsecutiveFailures = %d, want %d (proving handleFailure ran)", attempt, res.ConsecutiveFailures, attempt)
+			}
+			if attempt == 3 && !res.Paused {
+				t.Fatalf("attempt 3: expected handleFailure 3-failure auto-pause (Paused=true), got false")
+			}
+		}
+		if stubLoop.CallCount() != 0 {
+			t.Fatalf("loop should not run when hydrate fails; got %d runs", stubLoop.CallCount())
+		}
+	})
+
+	// Case 2: Cancelled context during Hydrate returns StatusCancelled without counting a failure.
+	t.Run("hydrate_cancelled_returns_cancelled", func(t *testing.T) {
+		stubLoop := &stubLoopExecutor{}
+		cctx, cancel := context.WithCancel(ctx)
+		cancel()
+		hyd := hydrate.New(hydrate.Config{
+			Memory: failingMemoryApplier{err: context.Canceled},
+			Clock:  clk,
+		})
+		exec, err := run.NewExecutor(run.Config{
+			Loop:     stubLoop,
+			Hydrator: hyd,
+			Clock:    clk,
+		})
+		if err != nil {
+			t.Fatalf("NewExecutor: %v", err)
+		}
+		res, _ := exec.Execute(cctx, run.Request{
+			FireID:     "fire-hydrate-cancel",
+			Routine:    baseRoutine(),
+			Trigger:    baseTrigger(""),
+			BaseModels: baseModels(),
+		})
+		if res.Status != fire.StatusCancelled {
+			t.Fatalf("status = %q, want %q", res.Status, fire.StatusCancelled)
+		}
+		if res.ConsecutiveFailures != 0 {
+			t.Fatalf("cancelled hydrate must not increment ConsecutiveFailures; got %d", res.ConsecutiveFailures)
+		}
+	})
 }

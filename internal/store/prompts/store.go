@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"time"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -400,6 +401,55 @@ func (s *Store) UpdateDraft(ctx context.Context, id string, in UpdateDraftInput)
 }
 
 // Activate archives any currently active override for the same
+func (s *Store) archiveActiveSiblings(
+	txCtx context.Context,
+	tx *gorm.DB,
+	accountID string,
+	cur PromptOverride,
+	now time.Time,
+	actor string,
+) error {
+	var prevActive []PromptOverride
+	if err := tx.Where(
+		"account_id = ? AND scope_kind = ? AND scope_id = ? AND slot_id = ? AND status = ? AND id <> ?",
+		accountID, cur.ScopeKind, cur.ScopeID, cur.SlotID, StatusActive, cur.ID,
+	).Find(&prevActive).Error; err != nil {
+		return err
+	}
+	for _, prev := range prevActive {
+		nextPrevVer := prev.Version + 1
+		if err := tx.Model(&PromptOverride{}).
+			Where("id = ? AND account_id = ?", prev.ID, accountID).
+			Updates(map[string]any{
+				"status":     StatusArchived,
+				"version":    nextPrevVer,
+				"updated_at": now,
+			}).Error; err != nil {
+			return err
+		}
+		if s.hasRevisionsTable(txCtx) {
+			acct := accountID
+			if err := tx.Create(&PromptOverrideRevision{
+				ID:         NewULID(s.clock),
+				AccountID:  &acct,
+				OverrideID: prev.ID,
+				Version:    nextPrevVer,
+				Mode:       prev.Mode,
+				Status:     StatusArchived,
+				Template:   prev.Template,
+				Checksum:   prev.Checksum,
+				Actor:      strings.TrimSpace(actor),
+				CreatedAt:  now,
+			}).Error; err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// Activate transitions a draft (or archived) tenant override to active,
+// atomically archiving any prior active sibling on the same
 // (account_id, scope_kind, scope_id, slot_id), activates override id, bumps
 // its version, and writes an immutable revision row.
 func (s *Store) Activate(ctx context.Context, id string, expectedVersion *int64, actor string) (PromptOverride, error) {
@@ -424,41 +474,8 @@ func (s *Store) Activate(ctx context.Context, id string, expectedVersion *int64,
 		now := s.clock.Now().UTC()
 
 		// Archive any sibling active override targeting the same (account, scope, slot).
-		var prevActive []PromptOverride
-		if err := tx.Where(
-			"account_id = ? AND scope_kind = ? AND scope_id = ? AND slot_id = ? AND status = ? AND id <> ?",
-			accountID, cur.ScopeKind, cur.ScopeID, cur.SlotID, StatusActive, cur.ID,
-		).Find(&prevActive).Error; err != nil {
+		if err := s.archiveActiveSiblings(txCtx, tx, accountID, cur, now, actor); err != nil {
 			return err
-		}
-		for _, prev := range prevActive {
-			nextPrevVer := prev.Version + 1
-			if err := tx.Model(&PromptOverride{}).
-				Where("id = ? AND account_id = ?", prev.ID, accountID).
-				Updates(map[string]any{
-					"status":     StatusArchived,
-					"version":    nextPrevVer,
-					"updated_at": now,
-				}).Error; err != nil {
-				return err
-			}
-			if s.hasRevisionsTable(txCtx) {
-				acct := accountID
-				if err := tx.Create(&PromptOverrideRevision{
-					ID:         NewULID(s.clock),
-					AccountID:  &acct,
-					OverrideID: prev.ID,
-					Version:    nextPrevVer,
-					Mode:       prev.Mode,
-					Status:     StatusArchived,
-					Template:   prev.Template,
-					Checksum:   prev.Checksum,
-					Actor:      strings.TrimSpace(actor),
-					CreatedAt:  now,
-				}).Error; err != nil {
-					return err
-				}
-			}
 		}
 
 		nextVer := cur.Version + 1
@@ -645,14 +662,9 @@ func (s *Store) Revert(ctx context.Context, overrideID string, targetVersion int
 
 		now := s.clock.Now().UTC()
 
-		// Archive any other active override on the same (account, scope, slot).
-		if err := tx.Model(&PromptOverride{}).
-			Where("account_id = ? AND scope_kind = ? AND scope_id = ? AND slot_id = ? AND status = ? AND id <> ?",
-				accountID, cur.ScopeKind, cur.ScopeID, cur.SlotID, StatusActive, cur.ID).
-			Updates(map[string]any{
-				"status":     StatusArchived,
-				"updated_at": now,
-			}).Error; err != nil {
+		// Archive any other active override on the same (account, scope, slot),
+		// bumping sibling version and recording immutable revision rows (#16).
+		if err := s.archiveActiveSiblings(txCtx, tx, accountID, cur, now, actor); err != nil {
 			return err
 		}
 
@@ -912,15 +924,67 @@ func (s *Store) GetByIDs(ctx context.Context, ids []string) ([]PromptOverride, e
 	return rows, nil
 }
 
-// UpsertSynced upserts a synced prompt_overrides row into hugod's local SQLite mirror.
+// UpsertSynced upserts a synced prompt_overrides row into hugod's local SQLite
+// mirror, ignoring stale replays and resolving active sibling conflicts
+// deterministically by max (UpdatedAt, ID) without mutating updated_at (#9).
 func (s *Store) UpsertSynced(ctx context.Context, ov PromptOverride) error {
 	if strings.TrimSpace(ov.VarsDefault) == "" {
 		ov.VarsDefault = "{}"
 	}
-	return s.conn(ctx).Clauses(clause.OnConflict{
-		Columns:   []clause.Column{{Name: "id"}},
-		UpdateAll: true,
-	}).Create(&ov).Error
+	return s.InTx(ctx, func(txCtx context.Context) error {
+		tx := s.conn(txCtx)
+		var existing PromptOverride
+		findErr := tx.Where("id = ?", ov.ID).First(&existing).Error
+		if findErr == nil {
+			if existing.Version > ov.Version {
+				return nil
+			}
+		} else if !errors.Is(findErr, gorm.ErrRecordNotFound) {
+			return findErr
+		}
+
+		if ov.Status == StatusActive {
+			q := tx.Where(
+				"scope_kind = ? AND scope_id = ? AND slot_id = ? AND status = ? AND id <> ?",
+				ov.ScopeKind, ov.ScopeID, ov.SlotID, StatusActive, ov.ID,
+			)
+			if ov.AccountID == nil {
+				q = q.Where("account_id IS NULL")
+			} else {
+				q = q.Where("account_id = ?", *ov.AccountID)
+			}
+			var siblings []PromptOverride
+			if err := q.Find(&siblings).Error; err != nil {
+				return err
+			}
+			if len(siblings) > 0 {
+				winner := ov
+				for _, sib := range siblings {
+					if sib.UpdatedAt.After(winner.UpdatedAt) || (sib.UpdatedAt.Equal(winner.UpdatedAt) && sib.ID > winner.ID) {
+						winner = sib
+					}
+				}
+				for _, sib := range siblings {
+					if sib.ID == winner.ID {
+						continue
+					}
+					if err := tx.Model(&PromptOverride{}).
+						Where("id = ?", sib.ID).
+						UpdateColumn("status", StatusArchived).Error; err != nil {
+						return err
+					}
+				}
+				if winner.ID != ov.ID {
+					ov.Status = StatusArchived
+				}
+			}
+		}
+
+		return tx.Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "id"}},
+			UpdateAll: true,
+		}).Create(&ov).Error
+	})
 }
 
 // CountActiveByScopeKind returns active override counts grouped by scope_kind

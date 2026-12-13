@@ -165,12 +165,9 @@ func formatHumanGap(d time.Duration) string {
 	return fmt.Sprintf("%dd %dh", days, hours)
 }
 
-// NamedSecret pairs a logical secret name with its raw runtime value so the
-// assembler replaces any accidental occurrence with `[secret:<name>]`.
-type NamedSecret struct {
-	Name  string
-	Value string
-}
+// NamedSecret aliases render.NamedSecret so callers can pass duplicate or
+// unnamed secrets without map-key collision (#2).
+type NamedSecret = render.NamedSecret
 
 // Request carries all inputs to Stage 4 assembly or dry-run preview.
 type Request struct {
@@ -416,12 +413,12 @@ func (a *Assembler) Assemble(ctx context.Context, req Request) (PromptPack, erro
 		})
 	}
 
-	// Mark the final system_stable block with CacheControl="ephemeral" so
-	// Anthropic and OpenAI drivers place the cache breakpoint right before
-	// system_volatile and never let volatile slots bust the cached prefix.
+	// Mark the final non-empty system_stable block with CacheControl="ephemeral"
+	// so Anthropic and OpenAI drivers place the cache breakpoint right before
+	// system_volatile and never attach it to an empty slot (#6).
 	lastStable := -1
 	for i := range blocks {
-		if blocks[i].Placement == collab.PlacementSystemStable {
+		if blocks[i].Placement == collab.PlacementSystemStable && strings.TrimSpace(blocks[i].Text) != "" {
 			lastStable = i
 		}
 	}
@@ -602,18 +599,7 @@ func defaultZeroForVar(v catalog.SlotVar) any {
 }
 
 func scrubNamedSecrets(text string, secrets []NamedSecret) (string, int) {
-	named := make(map[string]string, len(secrets))
-	for _, s := range secrets {
-		if s.Value == "" {
-			continue
-		}
-		name := strings.TrimSpace(s.Name)
-		if name == "" {
-			name = "redacted"
-		}
-		named[name] = s.Value
-	}
-	return render.ScrubSecrets(text, named)
+	return render.ScrubSecrets(text, secrets)
 }
 
 func estimateTokens(byteLen int) int {

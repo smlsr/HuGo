@@ -367,3 +367,82 @@ func TestAC4_PipelineStageEventsAndOTelNoIDs(t *testing.T) {
 		t.Fatalf("metric %s not recorded", telemetry.MetricPipelineStageDuration)
 	}
 }
+
+type blockingMemoryApplier struct {
+	mu      sync.Mutex
+	calls   int
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (b *blockingMemoryApplier) ApplyToRun(_ context.Context, _ *loop.ToolRegistry, run *loop.Run) error {
+	b.mu.Lock()
+	b.calls++
+	n := b.calls
+	b.mu.Unlock()
+	if n == 1 {
+		close(b.entered)
+		<-b.release
+		run.Memory = "winner-snapshot-v1"
+	} else {
+		run.Memory = "loser-snapshot-v2"
+	}
+	return nil
+}
+
+func TestHydrateConcurrentDoesNotClobber(t *testing.T) {
+	applier := &blockingMemoryApplier{
+		entered: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	h := hydrate.New(hydrate.Config{Memory: applier})
+
+	const runID = "01J0RUN000000000000CONC001"
+	run1 := &loop.Run{ID: runID, AccountID: "acct-1", BotID: "bot-1"}
+	run2 := &loop.Run{ID: runID, AccountID: "acct-1", BotID: "bot-1"}
+
+	var wg sync.WaitGroup
+	var snap1, snap2 hydrate.FrozenSnapshot
+	var err1, err2 error
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		snap1, err1 = h.Hydrate(context.Background(), run1, hydrate.Options{})
+	}()
+
+	// Wait until goroutine 1 is inside loadFresh, then run goroutine 2 to completion first.
+	<-applier.entered
+	snap2, err2 = h.Hydrate(context.Background(), run2, hydrate.Options{})
+	if err2 != nil {
+		t.Fatalf("Hydrate #2: %v", err2)
+	}
+	// Release goroutine 1; it MUST adopt goroutine 2's frozen snapshot and never overwrite it.
+	close(applier.release)
+	wg.Wait()
+	if err1 != nil {
+		t.Fatalf("Hydrate #1: %v", err1)
+	}
+
+	if snap1.Memory != snap2.Memory || run1.Memory != run2.Memory {
+		t.Fatalf("concurrent hydrate diverged: snap1=%q run1=%q vs snap2=%q run2=%q",
+			snap1.Memory, run1.Memory, snap2.Memory, run2.Memory)
+	}
+	if snap1.Memory != "loser-snapshot-v2" {
+		t.Fatalf("first writer did not win: got %q, want loser-snapshot-v2", snap1.Memory)
+	}
+
+	// Verify monotonic generation on RefreshAfterCompaction.
+	ref1, err := h.RefreshAfterCompaction(context.Background(), run1, hydrate.Options{})
+	if err != nil {
+		t.Fatalf("RefreshAfterCompaction #1: %v", err)
+	}
+	ref2, err := h.RefreshAfterCompaction(context.Background(), run1, hydrate.Options{})
+	if err != nil {
+		t.Fatalf("RefreshAfterCompaction #2: %v", err)
+	}
+	if ref1.Generation != 2 || ref2.Generation != 3 {
+		t.Fatalf("generations = %d, %d; want strictly monotonic 2, 3", ref1.Generation, ref2.Generation)
+	}
+	h.Release(runID)
+}

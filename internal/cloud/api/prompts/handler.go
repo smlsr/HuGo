@@ -9,6 +9,8 @@ package prompts
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -621,7 +623,12 @@ func (h *Handler) PutPlatformPromptOverride(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
-	h.withIdempotency(w, r.WithContext(ctx), "platform", principal.Subject, func(w http.ResponseWriter, r *http.Request) {
+	acct := strings.TrimPrefix(strings.TrimSpace(principal.AccountID), authzenforcer.AccountDomainPrefix)
+	if acct == "" || acct == "*" {
+		acct = "platform"
+	}
+	ctx = ports.WithAccount(ctx, acct)
+	h.withIdempotency(w, r.WithContext(ctx), acct, principal.Subject, func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 		slot, exists := catalog.Lookup(strings.TrimSpace(slotId))
 		if !exists {
@@ -646,7 +653,7 @@ func (h *Handler) PutPlatformPromptOverride(w http.ResponseWriter, r *http.Reque
 			return
 		}
 
-		if !h.recordAudit(w, r, principal.AccountID, principal.Subject, "prompt.platform.put", slot.ID, "platform", "", "", 0, render.Checksum(req.Template)) {
+		if !h.recordAudit(w, r, acct, principal.Subject, "prompt.platform.put", slot.ID, "platform", "", "", 0, render.Checksum(req.Template)) {
 			return
 		}
 
@@ -888,14 +895,29 @@ func (h *Handler) recordActiveGauge(ctx context.Context) {
 }
 
 func (h *Handler) withIdempotency(w http.ResponseWriter, r *http.Request, accountID, subject string, fn http.HandlerFunc) {
-	rawKey := strings.TrimSpace(r.Header.Get(httpx.HeaderIdempotencyKey))
-	if rawKey == "" || h.idempotency == nil {
+	raw := r.Header.Get(httpx.HeaderIdempotencyKey)
+	if raw == "" || h.idempotency == nil {
 		fn(w, r)
 		return
 	}
+	trimmed := strings.TrimSpace(raw)
+	invalid := trimmed == "" || len(trimmed) > httpx.MaxIdempotencyKeyLength
+	if !invalid {
+		for i := 0; i < len(trimmed); i++ {
+			if trimmed[i] < 0x21 || trimmed[i] > 0x7e {
+				invalid = true
+				break
+			}
+		}
+	}
+	if invalid {
+		h.idempotency.Middleware(fn).ServeHTTP(w, r)
+		return
+	}
+	sum := sha256.Sum256([]byte(accountID + "\x00" + subject + "\x00" + trimmed))
 	cloned := r.Clone(r.Context())
 	cloned.Header = r.Header.Clone()
-	cloned.Header.Set(httpx.HeaderIdempotencyKey, accountID+":"+subject+":"+rawKey)
+	cloned.Header.Set(httpx.HeaderIdempotencyKey, hex.EncodeToString(sum[:]))
 	h.idempotency.Middleware(fn).ServeHTTP(w, cloned)
 }
 
@@ -1360,9 +1382,31 @@ func WireApp(a *app.App) {
 	a.Repos.Register("api.prompts", handler)
 }
 
+// HugodBundle retains the local prompt store and DB-backed resolver wired onto a hugod App.
+type HugodBundle struct {
+	Store    *promptstore.Store
+	Resolver *promptreg.Resolver
+}
+
+var (
+	hugodMu      sync.RWMutex
+	hugodBundles = map[*botapp.App]*HugodBundle{}
+)
+
+// ForHugodApp returns the HugodBundle wired onto a, or nil if WireHugod has not been called.
+func ForHugodApp(a *botapp.App) *HugodBundle {
+	if a == nil {
+		return nil
+	}
+	hugodMu.RLock()
+	defer hugodMu.RUnlock()
+	return hugodBundles[a]
+}
+
 // WireHugod initializes the local SQLite prompt override store and
-// collab.PromptResolver on hugod, invalidating its cache whenever
-// prompt.override.changed arrives on the local event bus.
+// collab.PromptResolver on hugod, registers the HugodBundle for runtime lookup,
+// and invalidates its cache whenever prompt.override.changed arrives on the
+// local event bus.
 func WireHugod(a *botapp.App) error {
 	if a == nil || a.Store == nil || a.Store.DB() == nil {
 		return nil
@@ -1379,10 +1423,23 @@ func WireHugod(a *botapp.App) error {
 	}
 	resolver := promptreg.New(store)
 
+	hugodMu.Lock()
+	hugodBundles[a] = &HugodBundle{
+		Store:    store,
+		Resolver: resolver,
+	}
+	hugodMu.Unlock()
+
+	var (
+		subCancel context.CancelFunc
+		subHandle ports.Subscription
+	)
 	if a.Bus != nil {
 		subCtx, cancel := context.WithCancel(context.Background())
 		sub, subErr := a.Bus.Subscribe(subCtx, TopicPromptOverrideChanged)
 		if subErr == nil && sub != nil {
+			subCancel = cancel
+			subHandle = sub
 			go func() {
 				for msg := range sub.Messages() {
 					var ev struct {
@@ -1396,13 +1453,22 @@ func WireHugod(a *botapp.App) error {
 					}
 				}
 			}()
-			a.AddCloseHook(func(_ context.Context) error {
-				cancel()
-				return sub.Unsubscribe()
-			})
 		} else {
 			cancel()
 		}
 	}
+
+	a.AddCloseHook(func(_ context.Context) error {
+		hugodMu.Lock()
+		delete(hugodBundles, a)
+		hugodMu.Unlock()
+		if subCancel != nil {
+			subCancel()
+		}
+		if subHandle != nil {
+			return subHandle.Unsubscribe()
+		}
+		return nil
+	})
 	return nil
 }

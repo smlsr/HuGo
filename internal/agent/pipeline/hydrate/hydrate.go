@@ -167,14 +167,18 @@ func (h *Hydrator) hydrate(ctx context.Context, run *loop.Run, opts Options, emi
 		}
 		if run.ID != "" {
 			h.mu.Lock()
-			h.frozen[run.ID] = snap
+			if existing, ok := h.frozen[run.ID]; ok {
+				snap = existing
+			} else {
+				h.frozen[run.ID] = snap
+			}
 			h.mu.Unlock()
 		}
 		applySnapshotToRun(run, snap)
 
 		outcome := pipeline.OutcomeOK
 		if len(snap.DegradedSources) > 0 {
-			outcome = pipeline.OutcomeDegraded
+			outcome = pipeline.OutcomeFallback
 		}
 		return pipeline.StageResult{Outcome: outcome, SlotCount: snapshotSlotCount(snap)}, nil
 	}
@@ -224,6 +228,9 @@ func (h *Hydrator) RefreshAfterCompaction(ctx context.Context, run *loop.Run, op
 	}
 	if run.ID != "" {
 		h.mu.Lock()
+		if prev, ok := h.frozen[run.ID]; ok && prev.Generation >= snap.Generation {
+			snap.Generation = prev.Generation + 1
+		}
 		h.frozen[run.ID] = snap
 		h.mu.Unlock()
 	}
@@ -265,7 +272,7 @@ func (h *Hydrator) StageFunc(opts Options) pipeline.StageFunc {
 		state.SetArtifact("hydrate.snapshot", snap)
 		outcome := pipeline.OutcomeOK
 		if len(snap.DegradedSources) > 0 {
-			outcome = pipeline.OutcomeDegraded
+			outcome = pipeline.OutcomeFallback
 		}
 		return pipeline.StageResult{Outcome: outcome, SlotCount: snapshotSlotCount(snap)}, nil
 	}

@@ -264,3 +264,101 @@ func TestAC3_ProviderCacheBreakpoints(t *testing.T) {
 		t.Fatalf("ToTurnBlocks userPrefix missing turn.clock")
 	}
 }
+
+func TestScrubDuplicateNamedSecrets(t *testing.T) {
+	asm := assemble.New(assemble.Config{})
+	now := time.Date(2026, 12, 12, 15, 0, 0, 0, time.UTC)
+
+	pack, err := asm.Assemble(context.Background(), assemble.Request{
+		Scenario: assemble.ScenarioChat,
+		Clock:    assemble.ClockInput{Now: now, BotTimezone: "UTC"},
+		Vars: map[string]any{
+			"Bot": map[string]any{
+				"Name":         "Atlas",
+				"Handle":       "atlas",
+				"Instructions": "A=DUP_SECRET_VALUE_123 B=UNNAMED_SECRET_999 C=DUP_SECRET_VALUE_123_LONGER",
+			},
+			"Account": map[string]any{"Name": "Acme"},
+		},
+		Secrets: []assemble.NamedSecret{
+			{Name: "", Value: "DUP_SECRET_VALUE_123"},
+			{Name: "primary_tok", Value: "DUP_SECRET_VALUE_123"},
+			{Name: "secondary_tok", Value: "DUP_SECRET_VALUE_123"},
+			{Name: "", Value: "UNNAMED_SECRET_999"},
+			{Name: "longer_tok", Value: "DUP_SECRET_VALUE_123_LONGER"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Assemble: %v", err)
+	}
+
+	var soulText string
+	for _, b := range pack.Blocks {
+		if strings.Contains(b.Text, "DUP_SECRET_VALUE_123") || strings.Contains(b.Text, "UNNAMED_SECRET_999") {
+			t.Fatalf("secret leaked in block %s: %q", b.SlotID, b.Text)
+		}
+		if b.SlotID == "core.soul" {
+			soulText = b.Text
+		}
+	}
+	if !strings.Contains(soulText, "A=[secret:primary_tok]") {
+		t.Fatalf("expected duplicate value to use first non-empty name primary_tok, got:\n%s", soulText)
+	}
+	if !strings.Contains(soulText, "B=[secret:redacted]") {
+		t.Fatalf("expected unnamed secret to use [secret:redacted], got:\n%s", soulText)
+	}
+	if !strings.Contains(soulText, "C=[secret:longer_tok]") {
+		t.Fatalf("expected longer secret matched before prefix substring, got:\n%s", soulText)
+	}
+}
+
+func TestAssembleCacheBreakpointSkipsEmptyStable(t *testing.T) {
+	asm := assemble.New(assemble.Config{})
+	// IncludeEmptySlots causes empty system_stable slots (e.g. learning.lasting_rules)
+	// to appear in pack.Blocks after populated system_stable slots.
+	pack, err := asm.Assemble(context.Background(), assemble.Request{
+		Scenario:          assemble.ScenarioChat,
+		IncludeEmptySlots: true,
+		Clock:             assemble.ClockInput{Now: time.Date(2026, 12, 12, 15, 0, 0, 0, time.UTC)},
+		Vars: map[string]any{
+			"Bot":  map[string]any{"Name": "Atlas", "Handle": "atlas"},
+			"Soul": "Steady identity.",
+		},
+	})
+	if err != nil {
+		t.Fatalf("Assemble: %v", err)
+	}
+
+	// Confirm there is at least one trailing empty system_stable block in pack.Blocks.
+	sawTrailingEmpty := false
+	ephemeralIdx := -1
+	for i, b := range pack.Blocks {
+		if b.CacheControl == "ephemeral" {
+			if ephemeralIdx != -1 {
+				t.Fatalf("multiple ephemeral cache breakpoints at %d and %d", ephemeralIdx, i)
+			}
+			ephemeralIdx = i
+			if strings.TrimSpace(b.Text) == "" {
+				t.Fatalf("cache breakpoint placed on empty block %s", b.SlotID)
+			}
+		} else if ephemeralIdx != -1 && b.Placement == collab.PlacementSystemStable && strings.TrimSpace(b.Text) == "" {
+			sawTrailingEmpty = true
+		}
+	}
+	if ephemeralIdx == -1 {
+		t.Fatalf("expected 1 ephemeral cache breakpoint on a non-empty system_stable block")
+	}
+	if !sawTrailingEmpty {
+		t.Fatalf("test setup expected a trailing empty system_stable block after breakpoint")
+	}
+	sys, _, _ := pack.ToTurnBlocks()
+	hasSysBP := false
+	for _, cb := range sys {
+		if cb.CacheControl == "ephemeral" {
+			hasSysBP = true
+		}
+	}
+	if !hasSysBP {
+		t.Fatalf("ToTurnBlocks dropped ephemeral breakpoint because it landed on an empty block")
+	}
+}

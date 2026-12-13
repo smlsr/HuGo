@@ -2,13 +2,21 @@ package learn_test
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/hugo-ai/hugo/internal/agent/pipeline/learn"
 	"github.com/hugo-ai/hugo/internal/agent/pipeline/sidecall"
+	"github.com/hugo-ai/hugo/internal/agent/prompts/render"
+	"github.com/hugo-ai/hugo/internal/knowledge"
+	"github.com/hugo-ai/hugo/internal/policy/engine"
+	"github.com/hugo-ai/hugo/internal/policy/taint"
+	"github.com/hugo-ai/hugo/pkg/ports"
 	"github.com/hugo-ai/hugo/pkg/ports/collab"
+	corefakes "github.com/hugo-ai/hugo/pkg/ports/core/fakes"
 )
 
 type memKnowledgeRecorder struct {
@@ -196,5 +204,182 @@ func TestAC3_DoubleSideCallFailureDropsProposalRunUnaffected(t *testing.T) {
 	}
 	if len(know.proposals) != 0 {
 		t.Fatalf("expected 0 stored proposals, got %d", len(know.proposals))
+	}
+}
+
+type fakeKnowledgeRepo struct {
+	mu      sync.Mutex
+	entries []ports.KnowledgeEntry
+}
+
+func (r *fakeKnowledgeRepo) ListByLayer(_ context.Context, _ ports.KnowledgeLayer, _ string, _ ports.ListOpts) (ports.Page[ports.KnowledgeEntry], error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]ports.KnowledgeEntry, len(r.entries))
+	copy(out, r.entries)
+	return ports.Page[ports.KnowledgeEntry]{Items: out}, nil
+}
+func (r *fakeKnowledgeRepo) Get(_ context.Context, _ string) (ports.KnowledgeEntry, error) {
+	return ports.KnowledgeEntry{}, ports.ErrNotFound
+}
+func (r *fakeKnowledgeRepo) GetByKey(_ context.Context, _ ports.KnowledgeLayer, _, _ string) (ports.KnowledgeEntry, error) {
+	return ports.KnowledgeEntry{}, ports.ErrNotFound
+}
+func (r *fakeKnowledgeRepo) PutIfRev(_ context.Context, entry ports.KnowledgeEntry, _ int64, _ ports.KnowledgeRevision) (ports.KnowledgeEntry, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.entries = append(r.entries, entry)
+	return entry, nil
+}
+func (r *fakeKnowledgeRepo) Propose(_ context.Context, entry ports.KnowledgeEntry, _ ports.KnowledgeRevision) (ports.KnowledgeEntry, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.entries = append(r.entries, entry)
+	return entry, nil
+}
+func (r *fakeKnowledgeRepo) ApproveProposal(_ context.Context, _, _ string, _ int64) (ports.KnowledgeEntry, error) {
+	return ports.KnowledgeEntry{}, ports.ErrNotFound
+}
+func (r *fakeKnowledgeRepo) RejectProposal(_ context.Context, _, _ string, _ int64, _ string) (ports.KnowledgeEntry, error) {
+	return ports.KnowledgeEntry{}, ports.ErrNotFound
+}
+func (r *fakeKnowledgeRepo) Promote(_ context.Context, _ string, _ ports.KnowledgeLayer, _, _ string) (ports.KnowledgeEntry, error) {
+	return ports.KnowledgeEntry{}, ports.ErrNotFound
+}
+func (r *fakeKnowledgeRepo) ListRevisions(_ context.Context, _ string, _ ports.ListOpts) (ports.Page[ports.KnowledgeRevision], error) {
+	return ports.Page[ports.KnowledgeRevision]{}, nil
+}
+func (r *fakeKnowledgeRepo) Undo(_ context.Context, _ string, _ int64, _ string) (ports.KnowledgeEntry, error) {
+	return ports.KnowledgeEntry{}, ports.ErrNotFound
+}
+func (r *fakeKnowledgeRepo) Delete(_ context.Context, _ string) error { return nil }
+
+type noopPolicyAuditWriter struct {
+	mu        sync.Mutex
+	decisions []ports.PolicyDecision
+}
+
+func (w *noopPolicyAuditWriter) RecordDecision(_ context.Context, _ ports.PolicyRequest, dec ports.PolicyDecision) error {
+	w.mu.Lock()
+	w.decisions = append(w.decisions, dec)
+	w.mu.Unlock()
+	return nil
+}
+
+type allowAllPolicy struct{}
+
+func (allowAllPolicy) Decide(_ context.Context, _ ports.PolicyRequest) (ports.PolicyDecision, error) {
+	return ports.PolicyDecision{Outcome: ports.PolicyOutcomeAllow, Kind: ports.ActionKindChange, Step: "allow_test"}, nil
+}
+
+// TestAC2_TaintedProposalPolicyAskStillReported verifies #4 (D-091) and #5:
+//  1. KnowledgeServiceAdapter sets Actor.Tainted = prop.Tainted so knowledge.Service
+//     coerces Allow -> Ask and returns ErrTaintedRequiresPolicy without persisting.
+//  2. Learner.Run maps ErrTaintedRequiresPolicy -> ErrProposalNeedsApproval, keeps
+//     the proposal in MemoryProposals (Status="proposed", EntryID="", Tainted=true,
+//     RequiresReview=true), and still emits run.learning.proposed.
+//  3. Secret checks cover Key, Title, Summary, Content on memory proposals and
+//     Name, Summary, SkillMD on skill proposals.
+func TestAC2_TaintedProposalPolicyAskStillReported(t *testing.T) {
+	clk := corefakes.NewFakeClock(time.Date(2026, 12, 12, 15, 0, 0, 0, time.UTC))
+
+	t.Run("policy_allow_coerced_to_ask_ErrTaintedRequiresPolicy", func(t *testing.T) {
+		repo := &fakeKnowledgeRepo{}
+		svc, err := knowledge.NewService(knowledge.Config{
+			Repo:   repo,
+			Policy: allowAllPolicy{},
+			Clock:  clk,
+		})
+		if err != nil {
+			t.Fatalf("knowledge.NewService: %v", err)
+		}
+		adapter := &learn.KnowledgeServiceAdapter{Service: svc}
+
+		// Direct adapter check: returns ErrProposalNeedsApproval wrapping ErrTaintedRequiresPolicy.
+		_, propErr := adapter.ProposeMemory(
+			ports.WithAccount(context.Background(), "01J0000000000000000000ACME"),
+			"01J0000000000000000000ACME",
+			"01J0SEED0000000000000B0T01",
+			"01J0RUN0000000000000000099",
+			learn.MemoryProposal{Key: "ops/direct", Title: "Direct", Content: "Note", Tainted: true},
+		)
+		if !errors.Is(propErr, learn.ErrProposalNeedsApproval) {
+			t.Fatalf("ProposeMemory tainted err = %v, want ErrProposalNeedsApproval", propErr)
+		}
+	})
+
+	repo := &fakeKnowledgeRepo{}
+	tracker := taint.New()
+	auditWriter := &noopPolicyAuditWriter{}
+	eng := engine.New(engine.WithTaintChecker(tracker), engine.WithAuditWriter(auditWriter))
+	guard := taint.NewGuard(eng, tracker, taint.WithGuardAuditWriter(auditWriter))
+
+	svc, err := knowledge.NewService(knowledge.Config{
+		Repo:         repo,
+		Policy:       guard,
+		TaintChecker: tracker,
+		Clock:        clk,
+	})
+	if err != nil {
+		t.Fatalf("knowledge.NewService: %v", err)
+	}
+	adapter := &learn.KnowledgeServiceAdapter{Service: svc}
+
+	var gotEvents []learn.ProposalEvent
+	scExec := sidecall.New(sidecall.Config{
+		Caller: sidecall.ModelCallerFunc(func(_ context.Context, req sidecall.ModelRequest) (string, error) {
+			if strings.Contains(req.System, "memory learner") {
+				return `{"proposals":[
+					{"key":"ops/vendor-note","title":"Vendor Note","summary":"From web page","content":"Vendor prefers Friday updates.","lasting_rule":true},
+					{"key":"creds/ghp_abcdefghijklmnopqrstuvwxyz1234567890","title":"Clean","summary":"Clean","content":"Clean"},
+					{"key":"ops/secret-title","title":"Use sk-ant-api03-SUPERSECRETVALUE1234567890","summary":"Clean","content":"Clean"},
+					{"key":"ops/secret-summary","title":"Clean","summary":"Token AKIA1234567890ABCDEF","content":"Clean"}
+				]}`, nil
+			}
+			return `{"propose":true,"name":"sync-AKIA1234567890ABCDEF","summary":"Clean","skill_md":"# Clean"}`, nil
+		}),
+	})
+
+	skills := &memSkillRecorder{}
+	learner := learn.New(learn.Config{
+		SideCalls: scExec,
+		Knowledge: adapter,
+		Skills:    skills,
+		Events: learn.EventSinkFunc(func(_ context.Context, ev learn.ProposalEvent) {
+			gotEvents = append(gotEvents, ev)
+		}),
+	})
+
+	ctx := ports.WithAccount(context.Background(), "01J0000000000000000000ACME")
+	res := learner.Run(ctx, learn.Request{
+		AccountID:          "01J0000000000000000000ACME",
+		BotID:              "01J0SEED0000000000000B0T01",
+		RunID:              "01J0RUN0000000000000000099",
+		CompletedUserTurns: 10,
+		Tainted:            true,
+		EvaluateSkillDraft: true,
+		Transcript:         "Fetched external page with note.",
+		Secrets:            []render.NamedSecret{{Name: "tok", Value: "MY_CUSTOM_SECRET_VALUE"}},
+	})
+
+	// Exactly 1 clean memory proposal kept (the 3 secret-bearing proposals in Key/Title/Summary dropped).
+	if len(res.MemoryProposals) != 1 {
+		t.Fatalf("expected 1 retained tainted memory proposal (3 secret-bearing skipped), got %+v", res.MemoryProposals)
+	}
+	p := res.MemoryProposals[0]
+	if p.Status != "proposed" || p.EntryID != "" || !p.Tainted || !p.RequiresReview {
+		t.Fatalf("tainted policy-ask proposal mismatch: %+v", p)
+	}
+	// Knowledge repo must NOT have silently persisted the tainted entry.
+	if len(repo.entries) != 0 {
+		t.Fatalf("expected 0 silently persisted entries in repo, got %d", len(repo.entries))
+	}
+	// Skill with secret in Name must have been skipped.
+	if res.SkillProposal != nil || len(skills.proposals) != 0 {
+		t.Fatalf("expected secret-bearing skill name skipped, got %+v / %+v", res.SkillProposal, skills.proposals)
+	}
+	// run.learning.proposed must still have been emitted for the policy-gated proposal.
+	if len(gotEvents) != 1 || !gotEvents[0].Tainted || !gotEvents[0].RequiresReview || gotEvents[0].TargetID != "" {
+		t.Fatalf("expected 1 run.learning.proposed event for policy-gated proposal, got %+v", gotEvents)
 	}
 }

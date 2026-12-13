@@ -74,45 +74,52 @@ func (e *ValidationError) Unwrap() error {
 	return e.Err
 }
 
+func untrustedParts(v any) (string, *Untrusted) {
+	switch u := v.(type) {
+	case Untrusted:
+		cp := u
+		return u.Value, &cp
+	case *Untrusted:
+		if u == nil {
+			return "", nil
+		}
+		cp := *u
+		return u.Value, &cp
+	case nil:
+		return "", nil
+	case string:
+		return u, nil
+	default:
+		return fmt.Sprint(v), nil
+	}
+}
+
+func rewrap(u *Untrusted, s string) any {
+	if u == nil {
+		return s
+	}
+	cp := *u
+	cp.Value = s
+	return cp
+}
+
 // AllowlistFuncMap returns the exact allowlisted template FuncMap specified in
 // docs/spec/PROMPTS.md §5: fence, truncate, join, date, bytes, default, upper, lower, list.
 func AllowlistFuncMap() template.FuncMap {
 	return template.FuncMap{
-		"fence": func(val any, source string) string {
-			return Fence(val, source)
+		"fence": func(val any, source any) string {
+			src, _ := untrustedParts(source)
+			return Fence(val, src)
 		},
-		"truncate": func(val any, maxRunes int) string {
-			var s string
-			var wrap *Untrusted
-			switch v := val.(type) {
-			case Untrusted:
-				s = v.Value
-				cp := v
-				wrap = &cp
-			case *Untrusted:
-				if v != nil {
-					s = v.Value
-					cp := *v
-					wrap = &cp
-				}
-			default:
-				s = fmt.Sprint(val)
-			}
+		"truncate": func(val any, maxRunes int) any {
+			s, wrap := untrustedParts(val)
 			if maxRunes <= 0 || utf8.RuneCountInString(s) <= maxRunes {
-				if wrap != nil {
-					return wrap.String()
-				}
-				return s
+				return rewrap(wrap, s)
 			}
 			runes := []rune(s)
-			clipped := string(runes[:maxRunes])
-			if wrap != nil {
-				wrap.Value = clipped
-				return wrap.String()
-			}
-			return clipped
+			return rewrap(wrap, string(runes[:maxRunes]))
 		},
-		"join": func(items any, sep string) string {
+		"join": func(items any, sep string) any {
 			if items == nil {
 				return ""
 			}
@@ -121,23 +128,34 @@ func AllowlistFuncMap() template.FuncMap {
 				return strings.Join(v, sep)
 			case []any:
 				parts := make([]string, 0, len(v))
+				var firstWrap *Untrusted
 				for _, item := range v {
-					parts = append(parts, fmt.Sprint(item))
+					s, w := untrustedParts(item)
+					if firstWrap == nil && w != nil {
+						firstWrap = w
+					}
+					parts = append(parts, s)
 				}
-				return strings.Join(parts, sep)
+				return rewrap(firstWrap, strings.Join(parts, sep))
 			default:
 				rv := reflect.ValueOf(items)
 				if rv.Kind() == reflect.Slice || rv.Kind() == reflect.Array {
 					parts := make([]string, 0, rv.Len())
+					var firstWrap *Untrusted
 					for i := 0; i < rv.Len(); i++ {
-						parts = append(parts, fmt.Sprint(rv.Index(i).Interface()))
+						s, w := untrustedParts(rv.Index(i).Interface())
+						if firstWrap == nil && w != nil {
+							firstWrap = w
+						}
+						parts = append(parts, s)
 					}
-					return strings.Join(parts, sep)
+					return rewrap(firstWrap, strings.Join(parts, sep))
 				}
-				return fmt.Sprint(items)
+				s, w := untrustedParts(items)
+				return rewrap(w, s)
 			}
 		},
-		"date": func(layout string, val any) string {
+		"date": func(layout string, val any) any {
 			if layout == "" {
 				layout = time.RFC3339
 			}
@@ -149,13 +167,12 @@ func AllowlistFuncMap() template.FuncMap {
 					return ""
 				}
 				return v.Format(layout)
-			case string:
-				if t, err := time.Parse(time.RFC3339, strings.TrimSpace(v)); err == nil {
-					return t.Format(layout)
-				}
-				return v
 			default:
-				return fmt.Sprint(val)
+				s, wrap := untrustedParts(val)
+				if t, err := time.Parse(time.RFC3339, strings.TrimSpace(s)); err == nil {
+					return rewrap(wrap, t.Format(layout))
+				}
+				return rewrap(wrap, s)
 			}
 		},
 		"bytes": formatBytes,
@@ -165,9 +182,15 @@ func AllowlistFuncMap() template.FuncMap {
 			}
 			return val
 		},
-		"upper": func(val any) string { return strings.ToUpper(fmt.Sprint(val)) },
-		"lower": func(val any) string { return strings.ToLower(fmt.Sprint(val)) },
-		"list":  func(items ...any) []any { return items },
+		"upper": func(val any) any {
+			s, wrap := untrustedParts(val)
+			return rewrap(wrap, strings.ToUpper(s))
+		},
+		"lower": func(val any) any {
+			s, wrap := untrustedParts(val)
+			return rewrap(wrap, strings.ToLower(s))
+		},
+		"list": func(items ...any) []any { return items },
 	}
 }
 
@@ -202,6 +225,10 @@ func isEmptyValue(v any) bool {
 		return true
 	}
 	switch t := v.(type) {
+	case Untrusted:
+		return strings.TrimSpace(t.Value) == ""
+	case *Untrusted:
+		return t == nil || strings.TrimSpace(t.Value) == ""
 	case string:
 		return strings.TrimSpace(t) == ""
 	case bool:
@@ -287,7 +314,7 @@ func Render(slot catalog.Slot, tmplStr string, vars map[string]any, layers []col
 
 	truncated := false
 	if slot.MaxBytes > 0 && len(text) > slot.MaxBytes {
-		text = truncateUTF8Bytes(text, slot.MaxBytes)
+		text = truncateRendered(text, slot.MaxBytes)
 		truncated = true
 	}
 
@@ -354,7 +381,8 @@ type astValidator struct {
 	prefixVars    map[string]catalog.SlotVar
 	listVars      map[string]catalog.SlotVar
 	untrustedVars map[string]bool
-	localTrust    map[string]bool // $var -> untrusted
+	localTrust    map[string]bool   // $var -> untrusted
+	localPath     map[string]string // $var -> resolved dotted path
 	dotStack      []dotContext
 }
 
@@ -376,6 +404,7 @@ func validateAST(slot catalog.Slot, src string, tree *parse.Tree) error {
 		listVars:      make(map[string]catalog.SlotVar),
 		untrustedVars: make(map[string]bool),
 		localTrust:    make(map[string]bool),
+		localPath:     make(map[string]string),
 		dotStack:      []dotContext{{rootPath: "", inList: false, untrusted: false}},
 	}
 	for _, sv := range slot.Vars {
@@ -450,9 +479,10 @@ func (v *astValidator) walkNode(node parse.Node) error {
 	case *parse.TextNode, *parse.CommentNode:
 		return nil
 	case *parse.ActionNode:
-		return v.checkPipe(n.Pipe, true)
+		_, _, err := v.checkPipe(n.Pipe, true)
+		return err
 	case *parse.IfNode:
-		if err := v.checkPipe(n.Pipe, false); err != nil {
+		if _, _, err := v.checkPipe(n.Pipe, false); err != nil {
 			return err
 		}
 		if err := v.walkList(n.List); err != nil {
@@ -460,24 +490,26 @@ func (v *astValidator) walkNode(node parse.Node) error {
 		}
 		return v.walkList(n.ElseList)
 	case *parse.RangeNode:
-		if err := v.checkPipe(n.Pipe, false); err != nil {
+		tainted, path, err := v.checkPipe(n.Pipe, false)
+		if err != nil {
 			return err
 		}
-		ctx := v.deriveSubDot(n.Pipe, true)
+		ctx := v.deriveSubDot(n.Pipe, true, tainted, path)
 		v.dotStack = append(v.dotStack, ctx)
-		err := v.walkList(n.List)
+		err = v.walkList(n.List)
 		v.dotStack = v.dotStack[:len(v.dotStack)-1]
 		if err != nil {
 			return err
 		}
 		return v.walkList(n.ElseList)
 	case *parse.WithNode:
-		if err := v.checkPipe(n.Pipe, false); err != nil {
+		tainted, path, err := v.checkPipe(n.Pipe, false)
+		if err != nil {
 			return err
 		}
-		ctx := v.deriveSubDot(n.Pipe, false)
+		ctx := v.deriveSubDot(n.Pipe, false, tainted, path)
 		v.dotStack = append(v.dotStack, ctx)
-		err := v.walkList(n.List)
+		err = v.walkList(n.List)
 		v.dotStack = v.dotStack[:len(v.dotStack)-1]
 		if err != nil {
 			return err
@@ -498,29 +530,76 @@ func (v *astValidator) walkNode(node parse.Node) error {
 	}
 }
 
-func (v *astValidator) deriveSubDot(pipe *parse.PipeNode, isRange bool) dotContext {
+func (v *astValidator) resolveNodePath(node parse.Node) string {
 	cur := v.currentDot()
-	if pipe == nil || len(pipe.Cmds) == 0 || len(pipe.Cmds[0].Args) == 0 {
-		return dotContext{rootPath: cur.rootPath, inList: isRange || cur.inList, untrusted: cur.untrusted}
-	}
-	if fn, ok := pipe.Cmds[0].Args[0].(*parse.FieldNode); ok {
-		full := v.resolveFieldPath(fn.Ident)
-		_, isList := v.listVars[full]
-		return dotContext{
-			rootPath:  full,
-			inList:    isRange || isList || cur.inList,
-			untrusted: cur.untrusted || v.untrustedVars[full],
+	switch n := node.(type) {
+	case *parse.FieldNode:
+		return v.resolveFieldPath(n.Ident)
+	case *parse.DotNode:
+		return cur.rootPath
+	case *parse.VariableNode:
+		if len(n.Ident) == 0 {
+			return ""
 		}
+		if n.Ident[0] == "$" {
+			if len(n.Ident) > 1 {
+				return "." + strings.Join(n.Ident[1:], ".")
+			}
+			return ""
+		}
+		base := v.localPath[n.Ident[0]]
+		if len(n.Ident) == 1 {
+			return base
+		}
+		rel := "." + strings.Join(n.Ident[1:], ".")
+		if base == "" || base == "." || base == "$" {
+			return rel
+		}
+		return base + rel
+	case *parse.ChainNode:
+		base := v.resolveNodePath(n.Node)
+		if len(n.Field) == 0 {
+			return base
+		}
+		rel := "." + strings.Join(n.Field, ".")
+		if base == "" || base == "." || base == "$" {
+			return rel
+		}
+		return base + rel
+	case *parse.PipeNode:
+		if len(n.Cmds) == 1 && len(n.Cmds[0].Args) == 1 {
+			return v.resolveNodePath(n.Cmds[0].Args[0])
+		}
+		return ""
+	default:
+		return ""
 	}
-	return dotContext{rootPath: cur.rootPath, inList: isRange || cur.inList, untrusted: cur.untrusted}
 }
 
-// checkPipe validates every variable referenced in pipe. When outputs is true
-// (i.e. an ActionNode printing into the prompt), any untrusted value MUST pass
-// through `fence` before being emitted.
-func (v *astValidator) checkPipe(pipe *parse.PipeNode, outputs bool) error {
+func (v *astValidator) deriveSubDot(pipe *parse.PipeNode, isRange bool, tainted bool, path string) dotContext {
+	cur := v.currentDot()
+	resolved := path
+	if resolved == "" && pipe != nil && len(pipe.Cmds) == 1 && len(pipe.Cmds[0].Args) == 1 {
+		resolved = v.resolveNodePath(pipe.Cmds[0].Args[0])
+	}
+	if resolved == "." || resolved == "$" {
+		resolved = ""
+	}
+	_, isList := v.listVars[resolved]
+	return dotContext{
+		rootPath:  resolved,
+		inList:    isRange || isList || cur.inList,
+		untrusted: tainted || cur.untrusted || v.untrustedVars[resolved],
+	}
+}
+
+// checkPipe validates every variable referenced in pipe and returns whether
+// the pipeline result is tainted, its resolved dotted path (when a direct
+// reference), and any validation error. When outputs is true (an ActionNode
+// printing into the prompt), any untrusted value MUST pass through `fence`.
+func (v *astValidator) checkPipe(pipe *parse.PipeNode, outputs bool) (bool, string, error) {
 	if pipe == nil {
-		return nil
+		return false, "", nil
 	}
 	// Assigning to a local variable does not output directly.
 	if len(pipe.Decl) > 0 {
@@ -530,15 +609,22 @@ func (v *astValidator) checkPipe(pipe *parse.PipeNode, outputs bool) error {
 	pipeUntrusted := false
 	pipeUntrustedVar := ""
 	pipeUntrustedPos := pipe.Position()
+	pipePath := ""
 
-	for _, cmd := range pipe.Cmds {
-		cmdUntrusted, cmdVar, cmdPos, fenced, err := v.checkCommand(cmd, pipeUntrusted, pipeUntrustedVar, pipeUntrustedPos)
+	for i, cmd := range pipe.Cmds {
+		cmdUntrusted, cmdVar, cmdPos, cmdPath, fenced, err := v.checkCommand(cmd, i, pipeUntrusted, pipeUntrustedVar, pipeUntrustedPos)
 		if err != nil {
-			return err
+			return false, "", err
+		}
+		if i == 0 {
+			pipePath = cmdPath
+		} else {
+			pipePath = ""
 		}
 		if fenced {
 			pipeUntrusted = false
 			pipeUntrustedVar = ""
+			pipePath = ""
 		} else if cmdUntrusted {
 			pipeUntrusted = true
 			pipeUntrustedVar = cmdVar
@@ -550,13 +636,18 @@ func (v *astValidator) checkPipe(pipe *parse.PipeNode, outputs bool) error {
 		for _, decl := range pipe.Decl {
 			if len(decl.Ident) > 0 {
 				v.localTrust[decl.Ident[0]] = pipeUntrusted
+				if pipePath != "" {
+					v.localPath[decl.Ident[0]] = pipePath
+				} else {
+					delete(v.localPath, decl.Ident[0])
+				}
 			}
 		}
 	}
 
 	if outputs && pipeUntrusted {
 		line, col := v.lineCol(pipeUntrustedPos)
-		return &ValidationError{
+		return true, pipePath, &ValidationError{
 			SlotID:   v.slot.ID,
 			Variable: pipeUntrustedVar,
 			Line:     line,
@@ -566,17 +657,18 @@ func (v *astValidator) checkPipe(pipe *parse.PipeNode, outputs bool) error {
 			Err:      ErrUntrustedUnfenced,
 		}
 	}
-	return nil
+	return pipeUntrusted, pipePath, nil
 }
 
 func (v *astValidator) checkCommand(
 	cmd *parse.CommandNode,
+	cmdIdx int,
 	inUntrusted bool,
 	inVar string,
 	inPos parse.Pos,
-) (outUntrusted bool, outVar string, outPos parse.Pos, fenced bool, err error) {
+) (outUntrusted bool, outVar string, outPos parse.Pos, outPath string, fenced bool, err error) {
 	if cmd == nil || len(cmd.Args) == 0 {
-		return inUntrusted, inVar, inPos, false, nil
+		return inUntrusted, inVar, inPos, "", false, nil
 	}
 
 	isFenceCall := false
@@ -584,18 +676,47 @@ func (v *astValidator) checkCommand(
 		isFenceCall = true
 	}
 
+	if isFenceCall {
+		if cmdIdx > 0 {
+			line, col := v.lineCol(cmd.Position())
+			return false, "", 0, "", false, &ValidationError{
+				SlotID:  v.slot.ID,
+				Line:    line,
+				Column:  col,
+				Kind:    "invalid_fence",
+				Message: `fence must be called as {{fence .x "source"}}; piped input binds to source`,
+				Err:     ErrInvalidTemplate,
+			}
+		}
+		if len(cmd.Args) != 3 {
+			line, col := v.lineCol(cmd.Position())
+			return false, "", 0, "", false, &ValidationError{
+				SlotID:  v.slot.ID,
+				Line:    line,
+				Column:  col,
+				Kind:    "invalid_fence",
+				Message: `fence requires 2 arguments: {{fence .x "source"}}`,
+				Err:     ErrInvalidTemplate,
+			}
+		}
+	}
+
 	foundUntrusted := inUntrusted
 	foundVar := inVar
 	foundPos := inPos
+	resolvedPath := ""
 
 	for idx, arg := range cmd.Args {
-		u, varName, pos, argErr := v.checkArg(arg)
+		u, varName, pos, argPath, argErr := v.checkArg(arg)
 		if argErr != nil {
-			return false, "", 0, false, argErr
+			return false, "", 0, "", false, argErr
 		}
-		// For fence(value, source): the value arg (idx 1) is fenced by this call;
-		// passing an untrusted value as the source attribute label (idx 2) is NOT fenced.
-		if isFenceCall && idx == 1 {
+		if len(cmd.Args) == 1 && idx == 0 {
+			resolvedPath = argPath
+		}
+		// For fence(value, source): both args are validated for known vars above;
+		// value is fenced and source is sanitized to [A-Za-z0-9_.:/-]{1,64}.
+		if isFenceCall && (idx == 1 || idx == 2) {
 			continue
 		}
 		if u {
@@ -606,58 +727,108 @@ func (v *astValidator) checkCommand(
 	}
 
 	if isFenceCall {
-		return false, "", 0, true, nil
+		return false, "", 0, "", true, nil
 	}
-	return foundUntrusted, foundVar, foundPos, false, nil
+	return foundUntrusted, foundVar, foundPos, resolvedPath, false, nil
 }
 
-func (v *astValidator) checkArg(arg parse.Node) (untrusted bool, varName string, pos parse.Pos, err error) {
+func (v *astValidator) isRootWholeNode(node parse.Node) bool {
+	switch n := node.(type) {
+	case *parse.DotNode:
+		return len(v.dotStack) == 1
+	case *parse.VariableNode:
+		return len(n.Ident) == 1 && n.Ident[0] == "$"
+	case *parse.PipeNode:
+		return len(n.Cmds) == 1 && len(n.Cmds[0].Args) == 1 && v.isRootWholeNode(n.Cmds[0].Args[0])
+	default:
+		return false
+	}
+}
+
+func (v *astValidator) checkArg(arg parse.Node) (untrusted bool, varName string, pos parse.Pos, resolvedPath string, err error) {
 	switch a := arg.(type) {
 	case *parse.FieldNode:
-		return v.checkFieldNode(a)
+		u, vn, vp, ferr := v.checkFieldNode(a)
+		return u, vn, vp, vn, ferr
 	case *parse.DotNode:
 		cur := v.currentDot()
-		if cur.untrusted {
-			return true, cur.rootPath, a.Position(), nil
+		if len(v.dotStack) == 1 {
+			if len(v.untrustedVars) > 0 {
+				return true, ".", a.Position(), ".", nil
+			}
+			return false, ".", a.Position(), ".", nil
 		}
-		return false, cur.rootPath, a.Position(), nil
+		if cur.untrusted {
+			return true, cur.rootPath, a.Position(), cur.rootPath, nil
+		}
+		return false, cur.rootPath, a.Position(), cur.rootPath, nil
 	case *parse.VariableNode:
 		if len(a.Ident) == 0 {
-			return false, "", a.Position(), nil
+			return false, "", a.Position(), "", nil
 		}
 		if a.Ident[0] == "$" {
 			if len(a.Ident) > 1 {
-				return v.checkRootPath("."+strings.Join(a.Ident[1:], "."), a.Position())
+				full := "." + strings.Join(a.Ident[1:], ".")
+				u, vn, vp, rerr := v.checkRootPath(full, a.Position())
+				return u, vn, vp, vn, rerr
 			}
-			return false, "$", a.Position(), nil
+			if len(v.untrustedVars) > 0 {
+				return true, "$", a.Position(), "$", nil
+			}
+			return false, "$", a.Position(), "$", nil
 		}
-		if v.localTrust[a.Ident[0]] {
-			return true, a.Ident[0], a.Position(), nil
+		baseTrust := v.localTrust[a.Ident[0]]
+		basePath := v.localPath[a.Ident[0]]
+		if len(a.Ident) > 1 {
+			rel := "." + strings.Join(a.Ident[1:], ".")
+			if basePath == "." || basePath == "$" {
+				u, vn, vp, rerr := v.checkRootPath(rel, a.Position())
+				return u || baseTrust, vn, vp, vn, rerr
+			}
+			if strings.HasPrefix(basePath, ".") {
+				full := basePath + rel
+				u, vn, vp, rerr := v.checkRootPath(full, a.Position())
+				return u || baseTrust, vn, vp, vn, rerr
+			}
+			return baseTrust, a.Ident[0] + rel, a.Position(), "", nil
 		}
-		return false, a.Ident[0], a.Position(), nil
+		return baseTrust, a.Ident[0], a.Position(), basePath, nil
 	case *parse.ChainNode:
-		return v.checkArg(a.Node)
-	case *parse.PipeNode:
-		pipeU := false
-		pipeVar := ""
-		pipePos := a.Position()
-		for _, c := range a.Cmds {
-			u, vn, vp, f, cerr := v.checkCommand(c, pipeU, pipeVar, pipePos)
-			if cerr != nil {
-				return false, "", 0, cerr
-			}
-			if f {
-				pipeU = false
-				pipeVar = ""
-			} else if u {
-				pipeU = true
-				pipeVar = vn
-				pipePos = vp
-			}
+		if len(a.Field) > 0 && v.isRootWholeNode(a.Node) {
+			full := "." + strings.Join(a.Field, ".")
+			u, vn, vp, rerr := v.checkRootPath(full, a.Position())
+			return u, vn, vp, vn, rerr
 		}
-		return pipeU, pipeVar, pipePos, nil
+		baseU, baseVar, basePos, basePath, berr := v.checkArg(a.Node)
+		if berr != nil {
+			return false, "", 0, "", berr
+		}
+		if len(a.Field) == 0 {
+			return baseU, baseVar, basePos, basePath, nil
+		}
+		rel := "." + strings.Join(a.Field, ".")
+		if basePath == "." || basePath == "$" {
+			u, vn, vp, rerr := v.checkRootPath(rel, a.Position())
+			return u || baseU, vn, vp, vn, rerr
+		}
+		if strings.HasPrefix(basePath, ".") {
+			full := basePath + rel
+			u, vn, vp, rerr := v.checkRootPath(full, a.Position())
+			return u || baseU, vn, vp, vn, rerr
+		}
+		return baseU, baseVar + rel, basePos, "", nil
+	case *parse.PipeNode:
+		pipeU, pipePath, perr := v.checkPipe(a, false)
+		if perr != nil {
+			return false, "", 0, "", perr
+		}
+		vn := pipePath
+		if vn == "" {
+			vn = a.String()
+		}
+		return pipeU, vn, a.Position(), pipePath, nil
 	default:
-		return false, "", arg.Position(), nil
+		return false, "", arg.Position(), "", nil
 	}
 }
 
@@ -715,12 +886,8 @@ func BuildExampleVars(slot catalog.Slot) map[string]any {
 	root := make(map[string]any)
 	for _, sv := range slot.Vars {
 		val := parseExampleValue(sv)
-		if sv.Trust == catalog.TrustUntrusted && sv.Type == catalog.VarString {
-			val = Untrusted{
-				Value:  fmt.Sprint(val),
-				Source: strings.TrimPrefix(sv.Name, "."),
-				Trust:  "untrusted",
-			}
+		if sv.Trust == catalog.TrustUntrusted {
+			val = wrapUntrustedDeep(val, strings.TrimPrefix(normalizeVarPath(sv.Name), "."))
 		}
 		setNestedPath(root, sv.Name, val)
 	}
@@ -757,9 +924,9 @@ func parseExampleValue(sv catalog.SlotVar) any {
 }
 
 func prepareRuntimeVars(slot catalog.Slot, in map[string]any) map[string]any {
-	out := deepCopyMap(in)
-	if out == nil {
-		out = make(map[string]any)
+	out := make(map[string]any, len(in))
+	for k, v := range in {
+		out[k] = normalizeVar(v)
 	}
 
 	// Ensure non-required declared variables default to typed zero values so
@@ -773,10 +940,129 @@ func prepareRuntimeVars(slot catalog.Slot, in map[string]any) map[string]any {
 			continue
 		}
 		if sv.Trust == catalog.TrustUntrusted {
-			wrapUntrustedAtPath(out, sv.Name)
+			applyUntrustedDeepAtPath(out, sv.Name)
 		}
 	}
 	return out
+}
+
+// normalizeVar converts Go structs (by exported field name, flattening
+// anonymous embedded structs), string-keyed typed maps (-> map[string]any),
+// and non-[]byte slices/arrays (-> []any), while passing primitives, Untrusted,
+// time.Time, json.Number, and fmt.Stringer values through unchanged.
+func normalizeVar(v any) any {
+	if v == nil {
+		return nil
+	}
+	switch v.(type) {
+	case Untrusted, *Untrusted, time.Time, *time.Time, json.Number, []byte,
+		string, bool,
+		int, int8, int16, int32, int64,
+		uint, uint8, uint16, uint32, uint64, uintptr,
+		float32, float64:
+		return v
+	}
+	if _, ok := v.(fmt.Stringer); ok {
+		return v
+	}
+
+	rv := reflect.ValueOf(v)
+	for rv.Kind() == reflect.Ptr {
+		if rv.IsNil() {
+			return nil
+		}
+		rv = rv.Elem()
+		iface := rv.Interface()
+		switch iface.(type) {
+		case Untrusted, time.Time, json.Number, []byte:
+			return iface
+		}
+		if _, ok := iface.(fmt.Stringer); ok {
+			return iface
+		}
+	}
+
+	switch rv.Kind() {
+	case reflect.Struct:
+		out := make(map[string]any)
+		flattenStructInto(rv, out)
+		return out
+	case reflect.Map:
+		if rv.IsNil() {
+			return map[string]any(nil)
+		}
+		if rv.Type().Key().Kind() != reflect.String {
+			return v
+		}
+		out := make(map[string]any, rv.Len())
+		iter := rv.MapRange()
+		for iter.Next() {
+			out[iter.Key().String()] = normalizeVar(iter.Value().Interface())
+		}
+		return out
+	case reflect.Slice:
+		if rv.IsNil() {
+			return []any(nil)
+		}
+		if rv.Type().Elem().Kind() == reflect.Uint8 {
+			return v
+		}
+		out := make([]any, rv.Len())
+		for i := 0; i < rv.Len(); i++ {
+			out[i] = normalizeVar(rv.Index(i).Interface())
+		}
+		return out
+	case reflect.Array:
+		if rv.Type().Elem().Kind() == reflect.Uint8 {
+			return v
+		}
+		out := make([]any, rv.Len())
+		for i := 0; i < rv.Len(); i++ {
+			out[i] = normalizeVar(rv.Index(i).Interface())
+		}
+		return out
+	default:
+		return v
+	}
+}
+
+func flattenStructInto(rv reflect.Value, out map[string]any) {
+	rt := rv.Type()
+	// First pass: explicit exported non-anonymous fields take precedence.
+	for i := 0; i < rt.NumField(); i++ {
+		sf := rt.Field(i)
+		if sf.Anonymous || !sf.IsExported() {
+			continue
+		}
+		out[sf.Name] = normalizeVar(rv.Field(i).Interface())
+	}
+	// Second pass: flatten anonymous embedded structs without overwriting outer fields.
+	for i := 0; i < rt.NumField(); i++ {
+		sf := rt.Field(i)
+		if !sf.Anonymous {
+			continue
+		}
+		fv := rv.Field(i)
+		for fv.Kind() == reflect.Ptr {
+			if fv.IsNil() {
+				break
+			}
+			fv = fv.Elem()
+		}
+		if fv.Kind() == reflect.Struct {
+			sub := make(map[string]any)
+			flattenStructInto(fv, sub)
+			for k, val := range sub {
+				if _, exists := out[k]; !exists {
+					out[k] = val
+				}
+			}
+		} else if sf.IsExported() {
+			if _, exists := out[sf.Name]; !exists {
+				out[sf.Name] = normalizeVar(rv.Field(i).Interface())
+			}
+		}
+	}
 }
 
 func zeroForVarType(t catalog.VarType) any {
@@ -794,7 +1080,53 @@ func zeroForVarType(t catalog.VarType) any {
 	}
 }
 
-func wrapUntrustedAtPath(root map[string]any, dotted string) {
+// wrapUntrustedDeep recursively wraps non-empty strings and non-Untrusted
+// fmt.Stringer values inside Untrusted, while keeping "" and non-string scalars
+// unwrapped so {{if .Field}} remains falsy on empty strings.
+func wrapUntrustedDeep(v any, src string) any {
+	if v == nil {
+		return nil
+	}
+	switch t := v.(type) {
+	case Untrusted, *Untrusted:
+		return v
+	case string:
+		if t == "" {
+			return ""
+		}
+		return Untrusted{
+			Value:  t,
+			Source: src,
+			Trust:  "untrusted",
+		}
+	case map[string]any:
+		out := make(map[string]any, len(t))
+		for k, elem := range t {
+			out[k] = wrapUntrustedDeep(elem, src)
+		}
+		return out
+	case []any:
+		out := make([]any, len(t))
+		for i, elem := range t {
+			out[i] = wrapUntrustedDeep(elem, src)
+		}
+		return out
+	case fmt.Stringer:
+		s := t.String()
+		if s == "" {
+			return ""
+		}
+		return Untrusted{
+			Value:  s,
+			Source: src,
+			Trust:  "untrusted",
+		}
+	default:
+		return v
+	}
+}
+
+func applyUntrustedDeepAtPath(root map[string]any, dotted string) {
 	parts := strings.Split(strings.TrimPrefix(normalizeVarPath(dotted), "."), ".")
 	if len(parts) == 0 {
 		return
@@ -812,16 +1144,8 @@ func wrapUntrustedAtPath(root map[string]any, dotted string) {
 	if !exists || val == nil {
 		return
 	}
-	switch v := val.(type) {
-	case Untrusted, *Untrusted:
-		return
-	case string:
-		cur[leaf] = Untrusted{
-			Value:  v,
-			Source: strings.TrimPrefix(normalizeVarPath(dotted), "."),
-			Trust:  "untrusted",
-		}
-	}
+	src := strings.TrimPrefix(normalizeVarPath(dotted), ".")
+	cur[leaf] = wrapUntrustedDeep(val, src)
 }
 
 func setNestedPath(root map[string]any, dotted string, val any) {
@@ -862,19 +1186,46 @@ func hasNestedPath(root map[string]any, dotted string) bool {
 	return true
 }
 
-func deepCopyMap(in map[string]any) map[string]any {
-	if in == nil {
-		return nil
+const (
+	untrustedOpenPrefix = "<untrusted_content "
+	untrustedCloseTag   = "</untrusted_content>"
+)
+
+// truncateRendered truncates s to at most maxBytes UTF-8 bytes while ensuring
+// no <untrusted_content> fence is left unclosed and no partial HTML entity
+// (&amp;, &lt;, &gt;, &#91;) is split at the cut boundary (#13).
+func truncateRendered(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
 	}
-	out := make(map[string]any, len(in))
-	for k, v := range in {
-		if m, ok := v.(map[string]any); ok {
-			out[k] = deepCopyMap(m)
-		} else {
-			out[k] = v
+	cut := truncateUTF8Bytes(s, maxBytes)
+	open := strings.LastIndex(cut, untrustedOpenPrefix)
+	if open < 0 {
+		return cut
+	}
+	if strings.Contains(cut[open:], untrustedCloseTag) {
+		return cut
+	}
+	hdrEnd := strings.IndexByte(cut[open:], '>')
+	if hdrEnd < 0 {
+		return cut[:open]
+	}
+	bodyStart := open + hdrEnd + 1
+	if maxBytes < bodyStart+len(untrustedCloseBoundary) {
+		return cut[:open]
+	}
+	limit := maxBytes - len(untrustedCloseBoundary)
+	prefix := truncateUTF8Bytes(s, limit)
+	if amp := strings.LastIndexByte(prefix[bodyStart:], '&'); amp >= 0 {
+		tail := prefix[bodyStart+amp:]
+		if !strings.ContainsAny(tail, "; \t\n") {
+			prefix = prefix[:bodyStart+amp]
 		}
 	}
-	return out
+	if strings.HasSuffix(prefix, "\n") {
+		return prefix + untrustedCloseTag
+	}
+	return prefix + untrustedCloseBoundary
 }
 
 func truncateUTF8Bytes(s string, maxBytes int) string {

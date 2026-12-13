@@ -57,10 +57,13 @@ var AllStages = []Stage{
 type Outcome string
 
 const (
-	OutcomeOK       Outcome = "ok"
-	OutcomeSkipped  Outcome = "skipped"
-	OutcomeFailed   Outcome = "failed"
-	OutcomeDegraded Outcome = "degraded"
+	OutcomeOK              Outcome = "ok"
+	OutcomeSkipped         Outcome = "skipped"
+	OutcomeFallback        Outcome = "fallback"
+	OutcomeRepaired        Outcome = "repaired"
+	OutcomeFailed          Outcome = "failed"
+	OutcomeCircuitOpen     Outcome = "circuit_open"
+	OutcomeBudgetExhausted Outcome = "budget_exhausted"
 )
 
 // Event types emitted around each pipeline stage.

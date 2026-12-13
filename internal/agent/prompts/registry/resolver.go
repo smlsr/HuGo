@@ -73,12 +73,15 @@ type cacheKey struct {
 	slotID    string
 }
 
+const maxCacheEntries = 4096
+
 // Resolver resolves and renders catalog slots using active database overrides.
 type Resolver struct {
 	reader          OverrideReader
 	enabledOverride *bool
 
 	mu    sync.RWMutex
+	gen   uint64
 	cache map[cacheKey]EffectiveSlot
 }
 
@@ -123,6 +126,7 @@ func (r *Resolver) Invalidate(accountID, slotID string) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.gen++
 	if accountID == "" && slotID == "" {
 		clear(r.cache)
 		return
@@ -163,8 +167,10 @@ func (r *Resolver) ResolveEffective(ctx context.Context, scope collab.PromptScop
 		taskSlug:  scope.TaskSlug,
 		slotID:    slot.ID,
 	}
+	var startGen uint64
 	if useCache {
 		r.mu.RLock()
+		startGen = r.gen
 		cached, hit := r.cache[key]
 		r.mu.RUnlock()
 		if hit {
@@ -190,7 +196,12 @@ func (r *Resolver) ResolveEffective(ctx context.Context, scope collab.PromptScop
 
 	if useCache {
 		r.mu.Lock()
-		r.cache[key] = cloneEffective(eff)
+		if r.gen == startGen {
+			if len(r.cache) >= maxCacheEntries {
+				clear(r.cache)
+			}
+			r.cache[key] = cloneEffective(eff)
+		}
 		r.mu.Unlock()
 	}
 	return eff, nil
@@ -278,9 +289,7 @@ func mergeOverrides(slot catalog.Slot, overrides []promptstore.PromptOverride) E
 		}
 		base = merged
 		disabled = isDisabled
-		for k, v := range ov.VarsDefaultMap() {
-			varsDefault[k] = v
-		}
+		deepMergeInto(varsDefault, ov.VarsDefaultMap())
 		layers = append(layers, EffectiveLayer{
 			Level:      sk,
 			ScopeID:    ov.ScopeID,
@@ -323,28 +332,64 @@ func matchesScopeOverlay(ov promptstore.PromptOverride, scope collab.PromptScope
 	}
 }
 
+func deepCopyValue(v any) any {
+	switch t := v.(type) {
+	case map[string]any:
+		return deepCopyVars(t)
+	case []any:
+		if t == nil {
+			return []any(nil)
+		}
+		cp := make([]any, len(t))
+		for i, elem := range t {
+			cp[i] = deepCopyValue(elem)
+		}
+		return cp
+	default:
+		return v
+	}
+}
+
+func deepCopyVars(in map[string]any) map[string]any {
+	if in == nil {
+		return nil
+	}
+	out := make(map[string]any, len(in))
+	for k, v := range in {
+		out[k] = deepCopyValue(v)
+	}
+	return out
+}
+
+func deepMergeInto(dst, src map[string]any) {
+	for k, v := range src {
+		if srcMap, ok := v.(map[string]any); ok {
+			if dstMap, ok2 := dst[k].(map[string]any); ok2 && dstMap != nil {
+				deepMergeInto(dstMap, srcMap)
+				continue
+			}
+			dst[k] = deepCopyVars(srcMap)
+			continue
+		}
+		dst[k] = deepCopyValue(v)
+	}
+}
+
 func mergeVarsDefaults(defaults, runtime map[string]any) map[string]any {
 	if len(defaults) == 0 {
-		return runtime
+		return deepCopyVars(runtime)
 	}
-	out := make(map[string]any, len(defaults)+len(runtime))
-	for k, v := range defaults {
-		out[k] = v
+	out := deepCopyVars(defaults)
+	if out == nil {
+		out = make(map[string]any, len(runtime))
 	}
-	for k, v := range runtime {
-		out[k] = v
-	}
+	deepMergeInto(out, runtime)
 	return out
 }
 
 func cloneEffective(e EffectiveSlot) EffectiveSlot {
 	cp := e
 	cp.Layers = append([]EffectiveLayer(nil), e.Layers...)
-	if e.VarsDefault != nil {
-		cp.VarsDefault = make(map[string]any, len(e.VarsDefault))
-		for k, v := range e.VarsDefault {
-			cp.VarsDefault[k] = v
-		}
-	}
+	cp.VarsDefault = deepCopyVars(e.VarsDefault)
 	return cp
 }

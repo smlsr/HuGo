@@ -447,3 +447,277 @@ func TestAC4_LockedSlotRefusedBelowPlatform(t *testing.T) {
 		t.Fatalf("core.safety did not preserve platform default:\ngot:\n%s", res.Text)
 	}
 }
+
+func TestTruncateKeepsUntrustedType(t *testing.T) {
+	slot := catalog.Slot{
+		ID:        "test.untrusted.transforms",
+		Placement: collab.PlacementUserPrefix,
+		Vars: []catalog.SlotVar{
+			{Name: "Payload", Type: catalog.VarString, Trust: catalog.TrustUntrusted},
+			{Name: "Items", Type: catalog.VarList, Trust: catalog.TrustUntrusted},
+			{Name: "Empty", Type: catalog.VarString, Trust: catalog.TrustUntrusted},
+		},
+		DefaultTemplate: `{{fence (truncate .Payload 12) "payload"}}|{{fence (upper .Payload) "upper"}}|{{fence (lower .Payload) "lower"}}|{{fence (join .Items ", ") "joined"}}|{{if .Empty}}NONEMPTY{{else}}EMPTY{{end}}`,
+	}
+	res, err := render.Render(slot, slot.DefaultTemplate, map[string]any{
+		"Payload": "Hello World Extended",
+		"Items":   []any{"Alpha", "Beta"},
+		"Empty":   "",
+	}, nil)
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	// Exactly 4 fenced blocks (never double-fenced).
+	if got := strings.Count(res.Text, "<untrusted_content "); got != 4 {
+		t.Fatalf("open fence count = %d, want 4:\n%s", got, res.Text)
+	}
+	if got := strings.Count(res.Text, "</untrusted_content>"); got != 4 {
+		t.Fatalf("close fence count = %d, want 4:\n%s", got, res.Text)
+	}
+	if strings.Contains(res.Text, "&lt;untrusted_content") {
+		t.Fatalf("double-fenced untrusted output detected:\n%s", res.Text)
+	}
+	if !strings.Contains(res.Text, "Hello World ") || !strings.Contains(res.Text, "HELLO WORLD EXTENDED") || !strings.Contains(res.Text, "hello world extended") {
+		t.Fatalf("transforms missing expected transformed text:\n%s", res.Text)
+	}
+	if !strings.Contains(res.Text, "Alpha, Beta") {
+		t.Fatalf("join output missing:\n%s", res.Text)
+	}
+	if !strings.HasSuffix(res.Text, "|EMPTY") {
+		t.Fatalf("empty Untrusted should evaluate falsy, got:\n%s", res.Text)
+	}
+}
+
+func TestRepairJSONSingleFence(t *testing.T) {
+	slot, ok := catalog.Lookup("repair.json")
+	if !ok {
+		t.Fatal("missing repair.json slot")
+	}
+	res, err := render.Render(slot, slot.DefaultTemplate, map[string]any{
+		"ValidationError": "invalid character '}'",
+		"PreviousOutput":  render.Untrusted{Source: "previous_output", Value: "{bad json output"},
+		"Original":        render.Untrusted{Source: "original_request", Value: "Return strict JSON."},
+	}, nil)
+	if err != nil {
+		t.Fatalf("Render(repair.json): %v", err)
+	}
+	if strings.Contains(res.Text, "&lt;untrusted_content") {
+		t.Fatalf("repair.json double-fenced untrusted input:\n%s", res.Text)
+	}
+	if got := strings.Count(res.Text, "<untrusted_content "); got != 2 {
+		t.Fatalf("repair.json open fence count = %d, want 2:\n%s", got, res.Text)
+	}
+	if got := strings.Count(res.Text, "</untrusted_content>"); got != 2 {
+		t.Fatalf("repair.json close fence count = %d, want 2:\n%s", got, res.Text)
+	}
+}
+
+func TestASTRejectsRootVarRangeUntrusted(t *testing.T) {
+	slot, ok := catalog.Lookup("ctx.board")
+	if !ok {
+		t.Fatal("missing ctx.board slot")
+	}
+	cases := []struct {
+		name string
+		tmpl string
+	}{
+		{"range_root_var_untrusted", `{{range $.RecentPosts}}{{.Body}}{{end}}`},
+		{"local_alias_range_untrusted", `{{$p := .RecentPosts}}{{range $p}}{{.Body}}{{end}}`},
+		{"range_item_var_untrusted", `{{range $x := $.RecentPosts}}{{$x.Body}}{{end}}`},
+		{"bare_dot_at_root", `{{.}}`},
+		{"bare_dollar_at_root", `{{$}}`},
+		{"with_root_var_untrusted", `{{with $.RecentPosts}}{{.}}{{end}}`},
+		{"chain_expression_untrusted", `{{range .RecentPosts}}{{(.Body)}}{{end}}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := render.ValidateTemplate(slot, tc.tmpl)
+			if !errors.Is(err, render.ErrUntrustedUnfenced) {
+				t.Fatalf("ValidateTemplate(%q) err = %v, want ErrUntrustedUnfenced", tc.tmpl, err)
+			}
+		})
+	}
+
+	// Ensure all catalog defaults still validate cleanly with deep untrusted wrapping.
+	for _, s := range catalog.All() {
+		if err := render.ValidateTemplate(s, s.DefaultTemplate); err != nil {
+			t.Fatalf("catalog default %s failed ValidateTemplate: %v", s.ID, err)
+		}
+	}
+}
+
+func TestFenceRejectsPipedInput(t *testing.T) {
+	slot, ok := catalog.Lookup("approval.autoreview.user")
+	if !ok {
+		t.Fatal("missing approval.autoreview.user slot")
+	}
+	for _, tc := range []struct {
+		name string
+		tmpl string
+	}{
+		{"piped_with_source", `{{.Args | fence "args"}}`},
+		{"piped_no_source", `{{.Args | fence}}`},
+		{"missing_source_arg", `{{fence .Args}}`},
+		{"extra_arg", `{{fence .Args "a" "b"}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := render.ValidateTemplate(slot, tc.tmpl)
+			if err == nil {
+				t.Fatalf("ValidateTemplate(%q) unexpectedly passed", tc.tmpl)
+			}
+		})
+	}
+
+	// Dynamic source arg in direct call (used by ctx.board and turn.recall) MUST remain allowed.
+	boardSlot, ok := catalog.Lookup("ctx.board")
+	if !ok {
+		t.Fatal("missing ctx.board")
+	}
+	if err := render.ValidateTemplate(boardSlot, `{{range .RecentPosts}}{{fence .Body .Source}}{{end}}`); err != nil {
+		t.Fatalf("direct {{fence .Body .Source}} unexpectedly rejected: %v", err)
+	}
+	res, err := render.Render(boardSlot, `{{range .RecentPosts}}{{fence .Body .Source}}{{end}}`, map[string]any{
+		"RecentPosts": []any{map[string]any{"Source": "alice@acme", "Body": "hi there"}},
+	}, nil)
+	if err != nil {
+		t.Fatalf("Render dynamic source fence: %v", err)
+	}
+	if !strings.Contains(res.Text, `source="aliceacme"`) || strings.Contains(res.Text, "&lt;untrusted_content") {
+		t.Fatalf("unexpected dynamic source fence output:\n%s", res.Text)
+	}
+}
+
+func TestMaxBytesKeepsFenceClosed(t *testing.T) {
+	// Case 1: Normal truncation cuts body, backs off partial HTML entity, and closes </untrusted_content>.
+	slot := catalog.Slot{
+		ID:        "test.maxbytes",
+		Placement: collab.PlacementUserPrefix,
+		Vars: []catalog.SlotVar{
+			{Name: "Body", Type: catalog.VarString, Trust: catalog.TrustUntrusted},
+		},
+		MaxBytes:        95,
+		DefaultTemplate: `{{fence .Body "web"}}`,
+	}
+	res, err := render.Render(slot, slot.DefaultTemplate, map[string]any{
+		"Body": strings.Repeat("a&b<c>", 40),
+	}, nil)
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	if !res.Truncated {
+		t.Fatalf("expected Truncated=true")
+	}
+	if len(res.Text) > slot.MaxBytes {
+		t.Fatalf("len(Text) = %d exceeds MaxBytes %d:\n%s", len(res.Text), slot.MaxBytes, res.Text)
+	}
+	if !strings.HasSuffix(res.Text, "\n</untrusted_content>") {
+		t.Fatalf("truncated fenced output did not preserve closing fence:\n%q", res.Text)
+	}
+	if strings.Contains(res.Text, "&amp\n") || strings.Contains(res.Text, "&lt\n") || strings.Contains(res.Text, "&\n") {
+		t.Fatalf("truncated output left partial HTML entity:\n%q", res.Text)
+	}
+
+	// Case 2: Tiny MaxBytes cannot fit header + closing fence -> drops incomplete open header cleanly.
+	tiny := slot
+	tiny.MaxBytes = 30
+	resTiny, err := render.Render(tiny, tiny.DefaultTemplate, map[string]any{"Body": "hello world"}, nil)
+	if err != nil {
+		t.Fatalf("Render tiny: %v", err)
+	}
+	if strings.Contains(resTiny.Text, "<untrusted_content") {
+		t.Fatalf("tiny MaxBytes left dangling open fence tag: %q", resTiny.Text)
+	}
+}
+
+func TestScrubFullPEMBlock(t *testing.T) {
+	pemFull := "before\n-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA1234567890\nABCDEF123456\n-----END RSA PRIVATE KEY-----\nafter"
+	cleaned, n := render.ScrubSecrets(pemFull, nil)
+	if n == 0 || strings.Contains(cleaned, "MIIEpAIBAAKCAQEA") || strings.Contains(cleaned, "END RSA PRIVATE KEY") {
+		t.Fatalf("full PEM block not fully scrubbed: n=%d out=%q", n, cleaned)
+	}
+	if !strings.Contains(cleaned, "[secret:private_key]") || !strings.Contains(cleaned, "after") {
+		t.Fatalf("expected [secret:private_key] and trailing text preserved, got: %q", cleaned)
+	}
+
+	// Truncated PEM inside a fence must NOT eat the closing </untrusted_content> tag.
+	fencedTrunc := "<untrusted_content source=\"upload\" trust=\"untrusted\">\n-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEF\n</untrusted_content>"
+	cleaned2, n2 := render.ScrubSecrets(fencedTrunc, nil)
+	if n2 == 0 || strings.Contains(cleaned2, "MIIEvQIBADAN") {
+		t.Fatalf("truncated fenced PEM body leaked: n=%d out=%q", n2, cleaned2)
+	}
+	if !strings.Contains(cleaned2, "[secret:private_key]\n</untrusted_content>") {
+		t.Fatalf("scrubbing truncated PEM ate closing fence tag: %q", cleaned2)
+	}
+}
+
+func TestScrubFencedEscapedSecret(t *testing.T) {
+	secretVal := "tok_a&b<c>d_987654321"
+	fenced := render.Fence(secretVal, "webhook")
+	if !strings.Contains(fenced, "&amp;") {
+		t.Fatalf("expected fence to escape secret characters, got: %q", fenced)
+	}
+	scrubbed, n := render.ScrubSecrets(fenced, []render.NamedSecret{
+		{Name: "webhook_tok", Value: secretVal},
+	})
+	if n == 0 || strings.Contains(scrubbed, "tok_a") || strings.Contains(scrubbed, "987654321") {
+		t.Fatalf("escaped secret inside fence leaked: n=%d out=%q", n, scrubbed)
+	}
+	if !strings.Contains(scrubbed, "[secret:webhook_tok]") {
+		t.Fatalf("expected [secret:webhook_tok], got: %q", scrubbed)
+	}
+
+	// S3: Truncated secret prefix right before </untrusted_content> or end of text is also redacted.
+	truncFenced := "<untrusted_content source=\"log\" trust=\"untrusted\">\nleaked=" + secretVal[:10] + "\n</untrusted_content>"
+	scrubbedTrunc, nTrunc := render.ScrubSecrets(truncFenced, []render.NamedSecret{
+		{Name: "webhook_tok", Value: secretVal},
+	})
+	if nTrunc == 0 || strings.Contains(scrubbedTrunc, "tok_a") {
+		t.Fatalf("truncated secret prefix before fence closer leaked: n=%d out=%q", nTrunc, scrubbedTrunc)
+	}
+	if !strings.Contains(scrubbedTrunc, "[secret:webhook_tok]\n</untrusted_content>") {
+		t.Fatalf("truncated boundary redaction broke fence closer: %q", scrubbedTrunc)
+	}
+}
+
+func TestRenderStructVars(t *testing.T) {
+	type EmbeddedMeta struct {
+		Author string
+	}
+	type Post struct {
+		EmbeddedMeta
+		Body string
+	}
+	type Meta struct {
+		Name string
+	}
+
+	slot := catalog.Slot{
+		ID:        "test.struct.vars",
+		Placement: collab.PlacementUserPrefix,
+		Vars: []catalog.SlotVar{
+			{Name: "Bot.Name", Type: catalog.VarString, Trust: catalog.TrustTrusted},
+			{Name: "Labels.env", Type: catalog.VarString, Trust: catalog.TrustTrusted},
+			{Name: "Posts", Type: catalog.VarList, Trust: catalog.TrustUntrusted},
+		},
+		DefaultTemplate: `Bot={{.Bot.Name}};Env={{.Labels.env}};{{range .Posts}}[{{fence .Author "author"}}]:{{fence .Body .Author}}{{end}}`,
+	}
+	res, err := render.Render(slot, slot.DefaultTemplate, map[string]any{
+		"Bot":    Meta{Name: "Atlas"},
+		"Labels": map[string]string{"env": "prod"},
+		"Posts": []Post{
+			{EmbeddedMeta: EmbeddedMeta{Author: "bob"}, Body: "Hello from struct"},
+		},
+	}, nil)
+	if err != nil {
+		t.Fatalf("Render with struct/typed-map/slice vars: %v", err)
+	}
+	if !strings.Contains(res.Text, "Bot=Atlas;Env=prod;") {
+		t.Fatalf("struct/typed-map fields did not render: %q", res.Text)
+	}
+	if !strings.Contains(res.Text, `source="bob"`) || !strings.Contains(res.Text, "Hello from struct") {
+		t.Fatalf("embedded struct + untrusted slice did not render/fence: %q", res.Text)
+	}
+	if strings.Contains(res.Text, "&lt;untrusted_content") {
+		t.Fatalf("struct untrusted field was double-fenced: %q", res.Text)
+	}
+}

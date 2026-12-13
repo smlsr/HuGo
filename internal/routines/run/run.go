@@ -919,10 +919,15 @@ func (e *Executor) Execute(ctx context.Context, req Request) (Result, error) {
 		if e.hydrator != nil {
 			if _, hydrateErr := e.hydrator.Hydrate(ctx, loopRun, hydrate.Options{
 				ConversationID: threadID,
-				RoutineID:      req.Routine.ID,
+				RoutineID:      routineID,
 			}); hydrateErr != nil {
-				return finalize(res, "failed", "hydrate_failed", hydrateErr)
+				if ctx.Err() != nil {
+					res.Status = fire.StatusCancelled
+					return finalize(res, "cancelled", "cancelled during hydrate", ctx.Err())
+				}
+				return e.handleFailure(ctx, routine, creatingChatID, fireID, threadID, res, scrub, emitRoutineEvent, finalize, fmt.Errorf("run: hydrate: %w", hydrateErr))
 			}
+			defer e.hydrator.Release(attemptRunID)
 		}
 
 		res.ModelCalled = true

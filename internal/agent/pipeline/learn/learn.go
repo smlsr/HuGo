@@ -116,6 +116,11 @@ type SkillProposer interface {
 	ProposeSkill(ctx context.Context, accountID, botID, runID string, prop SkillProposal) (string, error)
 }
 
+// ErrProposalNeedsApproval signals that a tainted memory proposal hit the
+// knowledge policy gate (ErrTaintedRequiresPolicy) and remains queued for
+// human review without dropping the proposal from Stage 9 results (D-091).
+var ErrProposalNeedsApproval = errors.New("learn: tainted proposal requires approval")
+
 // KnowledgeServiceAdapter bridges *knowledge.Service to KnowledgeProposer.
 type KnowledgeServiceAdapter struct {
 	Service *knowledge.Service
@@ -141,13 +146,18 @@ func (a KnowledgeServiceAdapter) ProposeMemory(ctx context.Context, accountID, b
 		Content:   prop.Content,
 		Rationale: rationale,
 		Actor: knowledge.Actor{
-			Kind:  "bot",
-			ID:    botID,
-			RunID: runID,
+			Kind:    "bot",
+			ID:      botID,
+			RunID:   runID,
+			Tainted: prop.Tainted,
 		},
 		IdempotencyKey: fmt.Sprintf("learn:%s:%s", runID, prop.Key),
 	})
 	if err != nil {
+		var apprErr *knowledge.ApprovalRequiredError
+		if errors.Is(err, knowledge.ErrTaintedRequiresPolicy) || (prop.Tainted && errors.As(err, &apprErr)) {
+			return "", fmt.Errorf("%w: %v", ErrProposalNeedsApproval, err)
+		}
 		return "", err
 	}
 	return res.Entry.ID, nil
@@ -166,6 +176,7 @@ type Request struct {
 	ExistingSkills     string
 	Transcript         string
 	EvaluateSkillDraft bool
+	Secrets            []render.NamedSecret
 }
 
 // Result summarizes what Stage 9 `learn` proposed or dropped.
@@ -278,6 +289,7 @@ func (l *Learner) Run(ctx context.Context, req Request) Result {
 	if l.sideCalls == nil {
 		return Result{Triggered: true, Dropped: true, DropReason: "sidecall_unavailable"}
 	}
+	defer l.sideCalls.ReleaseRun(req.RunID)
 
 	out := Result{Triggered: true}
 
@@ -295,6 +307,7 @@ func (l *Learner) Run(ctx context.Context, req Request) Result {
 				"Transcript": render.Untrusted{Source: "run_transcript", Value: req.Transcript},
 			},
 			UserText: "Extract durable non-secret memory proposals as JSON.",
+			Secrets:  req.Secrets,
 		},
 		func(resp memorySideCallResp) error {
 			for i, p := range resp.Proposals {
@@ -312,7 +325,7 @@ func (l *Learner) Run(ctx context.Context, req Request) Result {
 		out.DropReason = "memory_sidecall_failed_closed"
 	} else {
 		for _, raw := range memRes.Value.Proposals {
-			if containsSecret(raw.Content) || containsSecret(raw.Summary) {
+			if containsSecret(raw.Key) || containsSecret(raw.Title) || containsSecret(raw.Summary) || containsSecret(raw.Content) {
 				continue
 			}
 			prop := MemoryProposal{
@@ -328,9 +341,17 @@ func (l *Learner) Run(ctx context.Context, req Request) Result {
 			if l.knowledge != nil {
 				entryID, err := l.knowledge.ProposeMemory(ctx, req.AccountID, req.BotID, req.RunID, prop)
 				if err != nil {
-					continue
+					if errors.Is(err, ErrProposalNeedsApproval) {
+						prop.Status = "proposed"
+						prop.EntryID = ""
+						prop.Tainted = true
+						prop.RequiresReview = true
+					} else {
+						continue
+					}
+				} else {
+					prop.EntryID = entryID
 				}
-				prop.EntryID = entryID
 			}
 			out.MemoryProposals = append(out.MemoryProposals, prop)
 			l.emitProposal(ctx, req, "memory", prop.EntryID, prop.Key, prop.Status, prop.Tainted, prop.RequiresReview)
@@ -352,6 +373,7 @@ func (l *Learner) Run(ctx context.Context, req Request) Result {
 					"Transcript":     render.Untrusted{Source: "run_transcript", Value: req.Transcript},
 				},
 				UserText: "Propose a disabled reusable skill draft if warranted as JSON.",
+				Secrets:  req.Secrets,
 			},
 			func(resp skillSideCallResp) error {
 				if resp.Propose && (strings.TrimSpace(resp.Name) == "" || strings.TrimSpace(resp.SkillMD) == "") {
@@ -361,7 +383,8 @@ func (l *Learner) Run(ctx context.Context, req Request) Result {
 			},
 			skillSideCallResp{},
 		)
-		if !skRes.FailClosed && skRes.Value.Propose && !containsSecret(skRes.Value.SkillMD) {
+		if !skRes.FailClosed && skRes.Value.Propose &&
+			!containsSecret(skRes.Value.Name) && !containsSecret(skRes.Value.Summary) && !containsSecret(skRes.Value.SkillMD) {
 			prop := SkillProposal{
 				Name:           strings.TrimSpace(skRes.Value.Name),
 				Summary:        strings.TrimSpace(skRes.Value.Summary),

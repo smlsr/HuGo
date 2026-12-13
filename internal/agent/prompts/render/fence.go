@@ -132,14 +132,7 @@ func isStrippedControlOrBidi(r rune) bool {
 	return false
 }
 
-func sanitizeFencedBody(raw string) string {
-	if raw == "" {
-		return ""
-	}
-	raw = strings.ReplaceAll(raw, "\r\n", "\n")
-	raw = strings.ReplaceAll(raw, "\r", "\n")
-
-	// Strip C0/C1 controls and bidi overrides, and escape &, <, >.
+func fenceEscape(raw string) string {
 	var escaped strings.Builder
 	escaped.Grow(len(raw))
 	for _, r := range raw {
@@ -157,9 +150,21 @@ func sanitizeFencedBody(raw string) string {
 			escaped.WriteRune(r)
 		}
 	}
+	return escaped.String()
+}
+
+func sanitizeFencedBody(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	raw = strings.ReplaceAll(raw, "\r\n", "\n")
+	raw = strings.ReplaceAll(raw, "\r", "\n")
+
+	// Strip C0/C1 controls and bidi overrides, and escape &, <, >.
+	escaped := fenceEscape(raw)
 
 	// Defuse lines starting with forged envelope headers like "[From @boss]".
-	lines := strings.Split(escaped.String(), "\n")
+	lines := strings.Split(escaped, "\n")
 	for i, line := range lines {
 		trimmed := strings.TrimLeftFunc(line, unicode.IsSpace)
 		if len(trimmed) >= 5 && strings.EqualFold(trimmed[:5], "[from") {
@@ -170,13 +175,25 @@ func sanitizeFencedBody(raw string) string {
 	return strings.Join(lines, "\n")
 }
 
+// NamedSecret pairs a logical secret name with its raw runtime value so
+// ScrubSecrets replaces any occurrence with `[secret:<name>]`.
+type NamedSecret struct {
+	Name  string
+	Value string
+}
+
 type secretPattern struct {
-	name string
-	re   *regexp.Regexp
+	name       string
+	re         *regexp.Regexp
+	keepSuffix string
 }
 
 var secretPatterns = []secretPattern{
-	{name: "private_key", re: regexp.MustCompile(`(?is)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----`)},
+	{
+		name:       "private_key",
+		re:         regexp.MustCompile(`(?is)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|</untrusted_content>|\z)`),
+		keepSuffix: "</untrusted_content>",
+	},
 	{name: "aws_access_key", re: regexp.MustCompile(`\bAKIA[0-9A-Z]{16}\b`)},
 	{name: "anthropic_key", re: regexp.MustCompile(`\bsk-ant-[A-Za-z0-9_\-]{12,}\b`)},
 	{name: "openai_key", re: regexp.MustCompile(`\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_\-]{20,}\b`)},
@@ -200,10 +217,13 @@ func ContainsSecret(text string) (bool, string) {
 	return false, ""
 }
 
-// ScrubSecrets replaces any named secret values with `[secret:<name>]` and any
-// pattern-matched secrets with `[secret:<kind>]`, returning the scrubbed text
-// and total redaction count.
-func ScrubSecrets(text string, named map[string]string) (string, int) {
+const untrustedCloseBoundary = "\n</untrusted_content>"
+
+// ScrubSecrets replaces any named secret values (plus their fence-escaped forms
+// and truncated suffix-prefixes at fence/end boundaries) with `[secret:<name>]`
+// and any pattern-matched secrets with `[secret:<kind>]`, returning the
+// scrubbed text and total redaction count.
+func ScrubSecrets(text string, named []NamedSecret) (string, int) {
 	if text == "" {
 		return "", 0
 	}
@@ -211,38 +231,138 @@ func ScrubSecrets(text string, named map[string]string) (string, int) {
 	redactions := 0
 
 	if len(named) > 0 {
-		names := make([]string, 0, len(named))
-		for k := range named {
-			names = append(names, k)
-		}
-		sort.Slice(names, func(i, j int) bool {
-			if len(named[names[i]]) != len(named[names[j]]) {
-				return len(named[names[i]]) > len(named[names[j]])
-			}
-			return names[i] < names[j]
-		})
-		for _, name := range names {
-			val := named[name]
-			if len(val) < 4 {
+		// Deduplicate non-empty values keeping the first non-empty name per value.
+		dedup := make(map[string]string, len(named))
+		for _, ns := range named {
+			if ns.Value == "" {
 				continue
 			}
-			cnt := strings.Count(out, val)
-			if cnt > 0 {
-				placeholder := "[secret:" + sanitizeAttrLabel(name, "redacted") + "]"
-				out = strings.ReplaceAll(out, val, placeholder)
+			cleanName := strings.TrimSpace(ns.Name)
+			existing, seen := dedup[ns.Value]
+			if !seen {
+				dedup[ns.Value] = cleanName
+			} else if existing == "" && cleanName != "" {
+				dedup[ns.Value] = cleanName
+			}
+		}
+
+		// Expand each unique secret into raw and fence-escaped forms (S2).
+		type scrubItem struct {
+			name  string
+			value string
+		}
+		expanded := make(map[string]string, len(dedup)*2)
+		baseList := make([]NamedSecret, 0, len(dedup))
+		for val, name := range dedup {
+			if name == "" {
+				name = "redacted"
+			}
+			baseList = append(baseList, NamedSecret{Name: name, Value: val})
+		}
+		sort.Slice(baseList, func(i, j int) bool {
+			if len(baseList[i].Value) != len(baseList[j].Value) {
+				return len(baseList[i].Value) > len(baseList[j].Value)
+			}
+			if baseList[i].Name != baseList[j].Name {
+				return baseList[i].Name < baseList[j].Name
+			}
+			return baseList[i].Value < baseList[j].Value
+		})
+
+		items := make([]scrubItem, 0, len(baseList)*2)
+		for _, ns := range baseList {
+			if _, exists := expanded[ns.Value]; !exists {
+				expanded[ns.Value] = ns.Name
+				items = append(items, scrubItem{name: ns.Name, value: ns.Value})
+			}
+			if esc := fenceEscape(ns.Value); esc != "" && esc != ns.Value {
+				if _, exists := expanded[esc]; !exists {
+					expanded[esc] = ns.Name
+					items = append(items, scrubItem{name: ns.Name, value: esc})
+				}
+			}
+		}
+		sort.Slice(items, func(i, j int) bool {
+			if len(items[i].value) != len(items[j].value) {
+				return len(items[i].value) > len(items[j].value)
+			}
+			if items[i].name != items[j].name {
+				return items[i].name < items[j].name
+			}
+			return items[i].value < items[j].value
+		})
+
+		for _, item := range items {
+			placeholder := "[secret:" + sanitizeAttrLabel(item.name, "redacted") + "]"
+			if cnt := strings.Count(out, item.value); cnt > 0 {
+				out = strings.ReplaceAll(out, item.value, placeholder)
 				redactions += cnt
+			}
+		}
+
+		// Redact truncated suffix-prefixes (>= 6 bytes) of secrets >= 8 bytes at
+		// end-of-text and every "\n</untrusted_content>" boundary (S3).
+		for _, item := range items {
+			v := item.value
+			if len(v) < 8 {
+				continue
+			}
+			placeholder := "[secret:" + sanitizeAttrLabel(item.name, "redacted") + "]"
+			boundaries := scrubBoundaries(out)
+			for _, b := range boundaries {
+				maxK := len(v) - 1
+				if maxK > b {
+					maxK = b
+				}
+				for k := maxK; k >= 6; k-- {
+					if out[b-k:b] == v[:k] {
+						out = out[:b-k] + placeholder + out[b:]
+						redactions++
+						break
+					}
+				}
 			}
 		}
 	}
 
 	for _, sp := range secretPatterns {
+		placeholder := "[secret:" + sp.name + "]"
+		if sp.keepSuffix != "" {
+			out = sp.re.ReplaceAllStringFunc(out, func(match string) string {
+				redactions++
+				if strings.HasSuffix(match, sp.keepSuffix) {
+					return placeholder + "\n" + sp.keepSuffix
+				}
+				return placeholder
+			})
+			continue
+		}
 		matches := sp.re.FindAllStringIndex(out, -1)
 		if len(matches) > 0 {
-			placeholder := "[secret:" + sp.name + "]"
 			out = sp.re.ReplaceAllString(out, placeholder)
 			redactions += len(matches)
 		}
 	}
 
 	return out, redactions
+}
+
+// scrubBoundaries returns all truncation boundary offsets in descending order:
+// len(s) and each index where "\n</untrusted_content>" starts.
+func scrubBoundaries(s string) []int {
+	boundaries := []int{len(s)}
+	searchFrom := 0
+	for {
+		idx := strings.Index(s[searchFrom:], untrustedCloseBoundary)
+		if idx < 0 {
+			break
+		}
+		pos := searchFrom + idx
+		if pos > 0 && pos < len(s) {
+			boundaries = append(boundaries, pos)
+		}
+		searchFrom = pos + len(untrustedCloseBoundary)
+	}
+	sort.Slice(boundaries, func(i, j int) bool { return boundaries[i] > boundaries[j] })
+	return boundaries
 }
