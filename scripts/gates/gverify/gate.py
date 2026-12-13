@@ -465,6 +465,12 @@ def _classify_case_kind(case: dict[str, Any]) -> set[str]:
     return kinds
 
 
+def _normalize_base_url(raw: Any) -> str:
+    if not isinstance(raw, str):
+        return ""
+    return raw.strip().rstrip("/")
+
+
 def cmd_inspect_report(args: argparse.Namespace) -> int:
     env_name = args.env
     report_json_path = Path(args.report_json)
@@ -502,6 +508,12 @@ def cmd_inspect_report(args: argparse.Namespace) -> int:
     summary = report_doc.get("summary") if isinstance(report_doc.get("summary"), dict) else {}
     report_passed = report_doc.get("passed") is True
     report_version = str(report_doc.get("version", "")).strip()
+    raw_base_url = report_doc.get("base_url")
+    has_report_base_url = raw_base_url is not None and (
+        not isinstance(raw_base_url, str) or raw_base_url.strip() != ""
+    )
+    report_base_url = _normalize_base_url(raw_base_url)
+    expected_base_url = _normalize_base_url(args.expected_base_url)
 
     personas_seen: set[str] = set()
     screens_seen: set[str] = set()
@@ -582,6 +594,10 @@ def cmd_inspect_report(args: argparse.Namespace) -> int:
             errors.append(
                 f"{env_name}: verification report version {report_version!r} != expected {args.expected_version!r}"
             )
+        if expected_base_url and has_report_base_url and report_base_url != expected_base_url:
+            errors.append(
+                f"{env_name}: verification report base_url {report_base_url!r} != expected {expected_base_url!r}"
+            )
 
     # Verify report.html actually renders personas, screens, clickables, and routes.
     expected_personas = load_active_seeded_personas(repo_root)
@@ -635,6 +651,8 @@ def cmd_inspect_report(args: argparse.Namespace) -> int:
         "html_path": str(report_html_path),
         "passed": report_passed and len(failing_cases) == 0,
         "version": report_version,
+        "base_url": report_base_url,
+        "expected_base_url": expected_base_url,
         "summary": {
             "total": int(summary.get("total", len(cases))),
             "passed": int(summary.get("passed", 0)),
@@ -901,6 +919,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_rep.add_argument("--report-html", required=True)
     p_rep.add_argument("--repo-root", default=str(REPO_ROOT))
     p_rep.add_argument("--expected-version", default="")
+    p_rep.add_argument("--expected-base-url", default="")
     p_rep.add_argument("--require-coverage", action="store_true")
     p_rep.add_argument("--out", required=True)
     p_rep.set_defaults(func=cmd_inspect_report)

@@ -151,8 +151,9 @@ write_synthetic_report() {
   local env_name="$2"
   local version="$3"
   local mode="$4" # green | fail_clickable | truncated_html
+  local base_url="${5:-https://${env_name}.hugo.test}"
 
-  python3 - "$REPO_ROOT" "$out_dir" "$env_name" "$version" "$mode" <<'PY'
+  python3 - "$REPO_ROOT" "$out_dir" "$env_name" "$version" "$mode" "$base_url" <<'PY'
 import html, json, pathlib, sys
 import yaml
 
@@ -161,6 +162,7 @@ out_dir = pathlib.Path(sys.argv[2])
 env_name = sys.argv[3]
 version = sys.argv[4]
 mode = sys.argv[5]
+base_url = sys.argv[6]
 out_dir.mkdir(parents=True, exist_ok=True)
 
 users_doc = yaml.safe_load((repo_root / "fixtures/data/idp/users.yaml").read_text(encoding="utf-8"))
@@ -237,7 +239,7 @@ report = {
     "schema_version": "1.0",
     "generated_at": "2026-12-13T18:00:00Z",
     "env": env_name,
-    "base_url": f"https://{env_name}.hugo.test",
+    "base_url": base_url,
     "version": version,
     "commit": version.rsplit(".", 1)[-1],
     "passed": failed_count == 0,
@@ -282,7 +284,7 @@ make_stub_make() {
   cat >"$stub_path" <<EOF
 #!/usr/bin/env bash
 set -euo pipefail
-printf '%s\n' "\$*" >> "${log_path}"
+printf 'ENV_HUGO_BASE_URL=%s %s\n' "\${HUGO_BASE_URL:-}" "\$*" >> "${log_path}"
 if [ "\${1:-}" = "--no-print-directory" ]; then
   shift
 fi
@@ -334,8 +336,12 @@ test_AC1_gverify_both_reports_green_writes_5part_version() {
   local_port="$(tr -d '[:space:]' <"${case_dir}/local.port")"
   dev_port="$(tr -d '[:space:]' <"${case_dir}/dev.port")"
 
-  write_synthetic_report "${case_dir}/local" "local" "$STAMPED_VERSION" "green"
-  write_synthetic_report "${case_dir}/dev" "dev" "$STAMPED_VERSION" "green"
+  local local_url="http://127.0.0.1:${local_port}"
+  local dev_url="http://127.0.0.1:${dev_port}"
+
+  write_synthetic_report "${case_dir}/local" "local" "$STAMPED_VERSION" "green" "$local_url"
+  # Trailing slash verifies rstrip('/') normalization in inspect-report.
+  write_synthetic_report "${case_dir}/dev" "dev" "$STAMPED_VERSION" "green" "${dev_url}/"
 
   local stub_make="${case_dir}/stub-make.sh"
   local make_log="${case_dir}/make.log"
@@ -344,9 +350,11 @@ test_AC1_gverify_both_reports_green_writes_5part_version() {
   local out_json="${case_dir}/gates/G-VERIFY.json"
   local stderr_log="${case_dir}/stderr.log"
 
-  if ! GVERIFY_MAKE_BIN="$stub_make" bash "$GVERIFY_SCRIPT" \
-    --local-base-url "http://127.0.0.1:${local_port}" \
-    --dev-base-url "http://127.0.0.1:${dev_port}" \
+  # Export a poisoned ambient HUGO_BASE_URL to prove gverify.sh clears it and forwards
+  # explicit per-environment HUGO_BASE_URL as both env and make variable.
+  if ! HUGO_BASE_URL="https://ambient-wrong.example.test" GVERIFY_MAKE_BIN="$stub_make" bash "$GVERIFY_SCRIPT" \
+    --local-base-url "${local_url}/" \
+    --dev-base-url "${dev_url}/" \
     --local-report-dir "${case_dir}/local" \
     --dev-report-dir "${case_dir}/dev" \
     --out "$out_json" \
@@ -355,13 +363,15 @@ test_AC1_gverify_both_reports_green_writes_5part_version() {
     return
   fi
 
-  if ! python3 - "$out_json" "$STAMPED_VERSION" "$make_log" "$stderr_log" <<'PY'; then
+  if ! python3 - "$out_json" "$STAMPED_VERSION" "$make_log" "$stderr_log" "$local_url" "$dev_url" <<'PY'; then
 import json, pathlib, re, sys
 
 doc = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
 expected_ver = sys.argv[2]
 make_log = pathlib.Path(sys.argv[3]).read_text(encoding="utf-8")
 stderr_log = pathlib.Path(sys.argv[4]).read_text(encoding="utf-8")
+local_url = sys.argv[5]
+dev_url = sys.argv[6]
 
 assert doc["gate"] == "G-VERIFY", doc
 assert doc["ticket"] == "G-VERIFY", doc
@@ -378,9 +388,21 @@ assert doc["environments"]["local"]["fleet"]["ui_version_match"] is True
 assert doc["environments"]["dev"]["fleet"]["allUp"] is True
 assert doc["environments"]["dev"]["fleet"]["allVersionMatch"] is True
 assert doc["environments"]["dev"]["fleet"]["ui_version_match"] is True
+assert doc["environments"]["local"]["report"]["base_url"] == local_url
+assert doc["environments"]["dev"]["report"]["base_url"] == dev_url
 assert doc["failures"] == [], doc["failures"]
 
-for req_cmd in ("up", "seed -- --reset", "verify ENV=local", "test-all", "deploy ENV=dev REL=latest", "verify ENV=dev"):
+assert "ambient-wrong.example.test" not in make_log, f"ambient HUGO_BASE_URL leaked into make:\n{make_log}"
+for req_cmd in (
+    "ENV_HUGO_BASE_URL= up",
+    "ENV_HUGO_BASE_URL= seed -- --reset",
+    f"ENV_HUGO_BASE_URL={local_url} verify ENV=local VERIFY_OUT_DIR=",
+    f"HUGO_BASE_URL={local_url}",
+    "ENV_HUGO_BASE_URL= test-all",
+    "ENV_HUGO_BASE_URL= deploy ENV=dev REL=latest",
+    f"ENV_HUGO_BASE_URL={dev_url} verify ENV=dev VERIFY_OUT_DIR=",
+    f"HUGO_BASE_URL={dev_url}",
+):
     assert req_cmd in make_log, f"missing make invocation {req_cmd!r} in:\n{make_log}"
 
 assert '"event": "ver.g_verify"' in stderr_log, stderr_log
@@ -404,8 +426,11 @@ test_AC2_gverify_cloud_only_clickable_failure_names_case_persona_env() {
   local_port="$(tr -d '[:space:]' <"${case_dir}/local.port")"
   dev_port="$(tr -d '[:space:]' <"${case_dir}/dev.port")"
 
-  write_synthetic_report "${case_dir}/local" "local" "$STAMPED_VERSION" "green"
-  write_synthetic_report "${case_dir}/dev" "dev" "$STAMPED_VERSION" "fail_clickable"
+  local local_url="http://127.0.0.1:${local_port}"
+  local dev_url="http://127.0.0.1:${dev_port}"
+
+  write_synthetic_report "${case_dir}/local" "local" "$STAMPED_VERSION" "green" "$local_url"
+  write_synthetic_report "${case_dir}/dev" "dev" "$STAMPED_VERSION" "fail_clickable" "$dev_url"
 
   local stub_make="${case_dir}/stub-make.sh"
   make_stub_make "$stub_make" "${case_dir}/make.log" "$STAMPED_VERSION" "green" "fail_clickable"
@@ -415,8 +440,8 @@ test_AC2_gverify_cloud_only_clickable_failure_names_case_persona_env() {
 
   local rc=0
   GVERIFY_MAKE_BIN="$stub_make" bash "$GVERIFY_SCRIPT" \
-    --local-base-url "http://127.0.0.1:${local_port}" \
-    --dev-base-url "http://127.0.0.1:${dev_port}" \
+    --local-base-url "$local_url" \
+    --dev-base-url "$dev_url" \
     --local-report-dir "${case_dir}/local" \
     --dev-report-dir "${case_dir}/dev" \
     --out "$out_json" >"${case_dir}/stdout.log" 2>"$stderr_log" || rc=$?
@@ -454,18 +479,19 @@ PY
 
   # Negative sub-check 1: fleet allVersionMatch=false fails closed.
   start_mock_server "$STAMPED_VERSION" "$STAMPED_VERSION" 1 0 "${case_dir}/drift-fleet.port"
-  local drift_fleet_port
+  local drift_fleet_port drift_fleet_url
   drift_fleet_port="$(tr -d '[:space:]' <"${case_dir}/drift-fleet.port")"
-  write_synthetic_report "${case_dir}/dev-green" "dev" "$STAMPED_VERSION" "green"
+  drift_fleet_url="http://127.0.0.1:${drift_fleet_port}"
+  write_synthetic_report "${case_dir}/dev-green-fleet" "dev" "$STAMPED_VERSION" "green" "$drift_fleet_url"
   local stub_make_ok="${case_dir}/stub-make-ok.sh"
   make_stub_make "$stub_make_ok" "${case_dir}/make-ok.log" "$STAMPED_VERSION" "green" "green"
 
   local fleet_rc=0
   GVERIFY_MAKE_BIN="$stub_make_ok" bash "$GVERIFY_SCRIPT" \
-    --local-base-url "http://127.0.0.1:${local_port}" \
-    --dev-base-url "http://127.0.0.1:${drift_fleet_port}" \
+    --local-base-url "$local_url" \
+    --dev-base-url "$drift_fleet_url" \
     --local-report-dir "${case_dir}/local" \
-    --dev-report-dir "${case_dir}/dev-green" \
+    --dev-report-dir "${case_dir}/dev-green-fleet" \
     --out "${case_dir}/gates/G-VERIFY-fleet-drift.json" >"${case_dir}/fdrift.out" 2>"${case_dir}/fdrift.err" || fleet_rc=$?
 
   if [ "$fleet_rc" -eq 0 ]; then
@@ -479,15 +505,17 @@ PY
 
   # Negative sub-check 2: footer ui-version mismatch fails closed.
   start_mock_server "$STAMPED_VERSION" "0.1.0.999.deadbeef0" 1 1 "${case_dir}/drift-ui.port"
-  local drift_ui_port
+  local drift_ui_port drift_ui_url
   drift_ui_port="$(tr -d '[:space:]' <"${case_dir}/drift-ui.port")"
+  drift_ui_url="http://127.0.0.1:${drift_ui_port}"
+  write_synthetic_report "${case_dir}/dev-green-ui" "dev" "$STAMPED_VERSION" "green" "$drift_ui_url"
 
   local drift_rc=0
   GVERIFY_MAKE_BIN="$stub_make_ok" bash "$GVERIFY_SCRIPT" \
-    --local-base-url "http://127.0.0.1:${local_port}" \
-    --dev-base-url "http://127.0.0.1:${drift_ui_port}" \
+    --local-base-url "$local_url" \
+    --dev-base-url "$drift_ui_url" \
     --local-report-dir "${case_dir}/local" \
-    --dev-report-dir "${case_dir}/dev-green" \
+    --dev-report-dir "${case_dir}/dev-green-ui" \
     --out "${case_dir}/gates/G-VERIFY-drift.json" >"${case_dir}/drift.out" 2>"${case_dir}/drift.err" || drift_rc=$?
 
   if [ "$drift_rc" -eq 0 ]; then
@@ -496,6 +524,99 @@ PY
   fi
   if ! grep -q "ui-version" "${case_dir}/drift.err"; then
     fail_test "AC2" "footer ui-version drift error missing from stderr: $(cat "${case_dir}/drift.err")"
+    return
+  fi
+
+  # Negative sub-check 3: empty DEV_BASE_URL fails closed BEFORE invoking 07_dev_verify.
+  local stub_make_empty_dev="${case_dir}/stub-make-empty-dev.sh"
+  local empty_dev_make_log="${case_dir}/make-empty-dev.log"
+  make_stub_make "$stub_make_empty_dev" "$empty_dev_make_log" "$STAMPED_VERSION" "green" "green"
+
+  local empty_dev_rc=0
+  HUGO_BASE_URL="https://ambient-wrong.example.test" GVERIFY_MAKE_BIN="$stub_make_empty_dev" bash "$GVERIFY_SCRIPT" \
+    --local-base-url "$local_url" \
+    --dev-env "unconfigured-env" \
+    --local-report-dir "${case_dir}/local" \
+    --dev-report-dir "${case_dir}/dev-empty" \
+    --out "${case_dir}/gates/G-VERIFY-empty-dev.json" >"${case_dir}/empty-dev.out" 2>"${case_dir}/empty-dev.err" || empty_dev_rc=$?
+
+  if [ "$empty_dev_rc" -eq 0 ]; then
+    fail_test "AC2" "expected non-zero exit when DEV_BASE_URL is empty"
+    return
+  fi
+  if ! python3 - "${case_dir}/gates/G-VERIFY-empty-dev.json" "$empty_dev_make_log" <<'PY'; then
+import json, pathlib, sys
+doc = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+make_log = pathlib.Path(sys.argv[2]).read_text(encoding="utf-8")
+assert doc["ok"] is False, doc
+assert doc["cloud_verified"] is False, doc
+assert "verify ENV=unconfigured-env" not in make_log, f"07_dev_verify must not run with empty DEV_BASE_URL:\n{make_log}"
+assert "ambient-wrong.example.test" not in make_log, make_log
+step_failures = [f for f in doc["failures"] if f.get("kind") == "step" and f.get("step") == "07_dev_verify"]
+assert len(step_failures) == 1, doc["failures"]
+assert "cloud base URL not configured" in step_failures[0]["detail"], step_failures[0]
+PY
+    fail_test "AC2" "empty DEV_BASE_URL refusal did not fail closed before 07_dev_verify"
+    return
+  fi
+
+  # Negative sub-check 4: empty explicit LOCAL_BASE_URL fails closed BEFORE invoking 04_local_verify.
+  local stub_make_empty_local="${case_dir}/stub-make-empty-local.sh"
+  local empty_local_make_log="${case_dir}/make-empty-local.log"
+  make_stub_make "$stub_make_empty_local" "$empty_local_make_log" "$STAMPED_VERSION" "green" "green"
+
+  local empty_local_rc=0
+  HUGO_BASE_URL="https://ambient-wrong.example.test" GVERIFY_MAKE_BIN="$stub_make_empty_local" bash "$GVERIFY_SCRIPT" \
+    --local-only \
+    --local-base-url "   " \
+    --local-report-dir "${case_dir}/local" \
+    --out "${case_dir}/gates/G-VERIFY-empty-local.json" >"${case_dir}/empty-local.out" 2>"${case_dir}/empty-local.err" || empty_local_rc=$?
+
+  if [ "$empty_local_rc" -eq 0 ]; then
+    fail_test "AC2" "expected non-zero exit when explicit LOCAL_BASE_URL is empty"
+    return
+  fi
+  if ! python3 - "${case_dir}/gates/G-VERIFY-empty-local.json" "$empty_local_make_log" <<'PY'; then
+import json, pathlib, sys
+doc = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+make_log = pathlib.Path(sys.argv[2]).read_text(encoding="utf-8")
+assert doc["ok"] is False, doc
+assert "verify ENV=local" not in make_log, f"04_local_verify must not run with empty LOCAL_BASE_URL:\n{make_log}"
+assert "ambient-wrong.example.test" not in make_log, make_log
+step_failures = [f for f in doc["failures"] if f.get("kind") == "step" and f.get("step") == "04_local_verify"]
+assert len(step_failures) == 1, doc["failures"]
+assert "base URL not configured" in step_failures[0]["detail"], step_failures[0]
+PY
+    fail_test "AC2" "empty explicit LOCAL_BASE_URL refusal did not fail closed before 04_local_verify"
+    return
+  fi
+
+  # Negative sub-check 5: report.json base_url mismatch against expected ingress fails closed.
+  write_synthetic_report "${case_dir}/dev-wrong-url" "dev" "$STAMPED_VERSION" "green" "https://hugo.localtest.me"
+  local url_mismatch_rc=0
+  GVERIFY_MAKE_BIN="$stub_make_ok" bash "$GVERIFY_SCRIPT" \
+    --local-base-url "$local_url" \
+    --dev-base-url "$dev_url" \
+    --local-report-dir "${case_dir}/local" \
+    --dev-report-dir "${case_dir}/dev-wrong-url" \
+    --out "${case_dir}/gates/G-VERIFY-url-mismatch.json" >"${case_dir}/url-mismatch.out" 2>"${case_dir}/url-mismatch.err" || url_mismatch_rc=$?
+
+  if [ "$url_mismatch_rc" -eq 0 ]; then
+    fail_test "AC2" "expected non-zero exit when dev report.json base_url mismatches --dev-base-url"
+    return
+  fi
+  if ! python3 - "${case_dir}/gates/G-VERIFY-url-mismatch.json" "${case_dir}/url-mismatch.err" "$dev_url" <<'PY'; then
+import json, pathlib, sys
+doc = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+stderr_txt = pathlib.Path(sys.argv[2]).read_text(encoding="utf-8")
+dev_url = sys.argv[3]
+assert doc["ok"] is False, doc
+assert doc["cloud_verified"] is False, doc
+assert doc["environments"]["local"]["ok"] is True, doc["environments"]["local"]
+assert doc["environments"]["dev"]["ok"] is False, doc["environments"]["dev"]
+assert "base_url" in stderr_txt and "https://hugo.localtest.me" in stderr_txt and dev_url in stderr_txt, stderr_txt
+PY
+    fail_test "AC2" "inspect-report did not fail closed on report.json base_url mismatch"
     return
   fi
 
@@ -509,17 +630,18 @@ test_AC3_gverify_report_html_shows_every_persona_screen_clickable_route() {
   mkdir -p "${case_dir}/local" "${case_dir}/dev" "${case_dir}/gates"
 
   start_mock_server "$STAMPED_VERSION" "$STAMPED_VERSION" 1 1 "${case_dir}/local.port"
-  local local_port
+  local local_port local_url
   local_port="$(tr -d '[:space:]' <"${case_dir}/local.port")"
+  local_url="http://127.0.0.1:${local_port}"
 
-  write_synthetic_report "${case_dir}/local" "local" "$STAMPED_VERSION" "green"
+  write_synthetic_report "${case_dir}/local" "local" "$STAMPED_VERSION" "green" "$local_url"
   local stub_make="${case_dir}/stub-make.sh"
   make_stub_make "$stub_make" "${case_dir}/make.log" "$STAMPED_VERSION" "green" "green"
 
   local ok_out="${case_dir}/gates/G-VERIFY.local.json"
   if ! GVERIFY_MAKE_BIN="$stub_make" bash "$GVERIFY_SCRIPT" \
     --local-only \
-    --local-base-url "http://127.0.0.1:${local_port}" \
+    --local-base-url "$local_url" \
     --local-report-dir "${case_dir}/local" \
     --out "$ok_out" >"${case_dir}/ok.out" 2>"${case_dir}/ok.err"; then
     fail_test "AC3" "local-only gate failed on full report.html: $(cat "${case_dir}/ok.err")"
@@ -545,11 +667,11 @@ PY
   fi
 
   # Negative check: truncated report.html missing persona/screen/clickable/route entries fails closed.
-  write_synthetic_report "${case_dir}/truncated" "local" "$STAMPED_VERSION" "truncated_html"
+  write_synthetic_report "${case_dir}/truncated" "local" "$STAMPED_VERSION" "truncated_html" "$local_url"
   local trunc_rc=0
   GVERIFY_MAKE_BIN="$stub_make" bash "$GVERIFY_SCRIPT" \
     --local-only \
-    --local-base-url "http://127.0.0.1:${local_port}" \
+    --local-base-url "$local_url" \
     --local-report-dir "${case_dir}/truncated" \
     --out "${case_dir}/gates/G-VERIFY.trunc.json" >"${case_dir}/trunc.out" 2>"${case_dir}/trunc.err" || trunc_rc=$?
 

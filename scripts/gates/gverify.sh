@@ -27,9 +27,10 @@ HELPER_PY="${SCRIPT_DIR}/gverify/gate.py"
 TEST_SCRIPT="${SCRIPT_DIR}/gverify/gverify_test.sh"
 BUILDINFO_SCRIPT="${REPO_ROOT}/scripts/buildinfo.sh"
 
-# Scrub Make and git recursion variables so nested `make` invocations behave cleanly.
+# Scrub Make, git, and ambient ingress variables so nested `make` invocations behave deterministically.
 unset MAKEFLAGS MAKEOVERRIDES MFLAGS GNUMAKEFLAGS || true
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR || true
+unset HUGO_BASE_URL || true
 export PYTHONDONTWRITEBYTECODE=1
 
 MAKE_BIN="${GVERIFY_MAKE_BIN:-make}"
@@ -46,10 +47,20 @@ SKIP_DEV_VERIFY=0
 REQUIRE_COVERAGE=1
 LOG_JSON="${GVERIFY_LOG_JSON:-0}"
 
-LOCAL_BASE_URL="${GVERIFY_LOCAL_BASE_URL:-${HUGO_BASE_URL:-}}"
+LOCAL_BASE_URL=""
+LOCAL_BASE_URL_EXPLICIT=0
+if [ -n "${GVERIFY_LOCAL_BASE_URL:-}" ]; then
+  LOCAL_BASE_URL="$GVERIFY_LOCAL_BASE_URL"
+  LOCAL_BASE_URL_EXPLICIT=1
+fi
 DEV_ENV="${GVERIFY_DEV_ENV:-dev}"
 DEV_REL="${GVERIFY_DEV_REL:-latest}"
-DEV_BASE_URL="${GVERIFY_DEV_BASE_URL:-}"
+DEV_BASE_URL=""
+DEV_BASE_URL_EXPLICIT=0
+if [ -n "${GVERIFY_DEV_BASE_URL:-}" ]; then
+  DEV_BASE_URL="$GVERIFY_DEV_BASE_URL"
+  DEV_BASE_URL_EXPLICIT=1
+fi
 LOCAL_REPORT_DIR="${GVERIFY_LOCAL_REPORT_DIR:-}"
 DEV_REPORT_DIR="${GVERIFY_DEV_REPORT_DIR:-}"
 OUT_PATH="${GVERIFY_OUT:-}"
@@ -128,8 +139,8 @@ while [ $# -gt 0 ]; do
     --out=*) OUT_PATH="${1#--out=}"; shift ;;
     --local-base-url)
       [ $# -ge 2 ] || { echo "gverify.sh: --local-base-url requires a URL" >&2; exit 2; }
-      LOCAL_BASE_URL="$2"; shift 2 ;;
-    --local-base-url=*) LOCAL_BASE_URL="${1#--local-base-url=}"; shift ;;
+      LOCAL_BASE_URL="$2"; LOCAL_BASE_URL_EXPLICIT=1; shift 2 ;;
+    --local-base-url=*) LOCAL_BASE_URL="${1#--local-base-url=}"; LOCAL_BASE_URL_EXPLICIT=1; shift ;;
     --dev-env)
       [ $# -ge 2 ] || { echo "gverify.sh: --dev-env requires a value" >&2; exit 2; }
       DEV_ENV="$2"; shift 2 ;;
@@ -140,8 +151,8 @@ while [ $# -gt 0 ]; do
     --dev-rel=*) DEV_REL="${1#--dev-rel=}"; shift ;;
     --dev-base-url)
       [ $# -ge 2 ] || { echo "gverify.sh: --dev-base-url requires a URL" >&2; exit 2; }
-      DEV_BASE_URL="$2"; shift 2 ;;
-    --dev-base-url=*) DEV_BASE_URL="${1#--dev-base-url=}"; shift ;;
+      DEV_BASE_URL="$2"; DEV_BASE_URL_EXPLICIT=1; shift 2 ;;
+    --dev-base-url=*) DEV_BASE_URL="${1#--dev-base-url=}"; DEV_BASE_URL_EXPLICIT=1; shift ;;
     --local-report-dir)
       [ $# -ge 2 ] || { echo "gverify.sh: --local-report-dir requires a directory" >&2; exit 2; }
       LOCAL_REPORT_DIR="$2"; shift 2 ;;
@@ -289,20 +300,30 @@ sys.exit(1)
 PY
 }
 
-if [ -z "$LOCAL_BASE_URL" ]; then
+normalize_base_url() {
+  local val="$1"
+  val="${val#"${val%%[![:space:]]*}"}"
+  val="${val%"${val##*[![:space:]]}"}"
+  while [ "${val%/}" != "$val" ]; do
+    val="${val%/}"
+  done
+  printf '%s' "$val"
+}
+
+if [ "$LOCAL_BASE_URL_EXPLICIT" -eq 0 ] && [ -z "$LOCAL_BASE_URL" ]; then
   if val="$(read_env_file_key "${TARGET_REPO_ROOT}/config/local.env" "HUGO_BASE_URL")"; then
     LOCAL_BASE_URL="$val"
   else
     LOCAL_BASE_URL="https://hugo.localtest.me"
   fi
 fi
-LOCAL_BASE_URL="${LOCAL_BASE_URL%/}"
-if [ "$LOCAL_ONLY" -eq 0 ] && [ -z "$DEV_BASE_URL" ]; then
+LOCAL_BASE_URL="$(normalize_base_url "$LOCAL_BASE_URL")"
+if [ "$LOCAL_ONLY" -eq 0 ] && [ "$DEV_BASE_URL_EXPLICIT" -eq 0 ] && [ -z "$DEV_BASE_URL" ]; then
   if [[ "$DEV_ENV" =~ ^[A-Za-z0-9._-]+$ ]] && val="$(read_env_file_key "${TARGET_REPO_ROOT}/config/${DEV_ENV}.env" "HUGO_BASE_URL")"; then
     DEV_BASE_URL="$val"
   fi
 fi
-DEV_BASE_URL="${DEV_BASE_URL%/}"
+DEV_BASE_URL="$(normalize_base_url "$DEV_BASE_URL")"
 
 tls_flag_for_url() {
   local url="$1"
@@ -430,9 +451,11 @@ if [ "$SKIP_LOCAL_VERIFY" -eq 1 ]; then
   record_step_status "local" "04_local_verify" 0 "skipped via --skip-local-verify" skipped
 elif [ "$LOCAL_SEED_OK" -eq 0 ]; then
   record_step_status "local" "04_local_verify" 1 "skipped because upstream local setup failed"
+elif [ -z "$LOCAL_BASE_URL" ]; then
+  record_step_status "local" "04_local_verify" 1 "local: base URL not configured (pass --local-base-url or set HUGO_BASE_URL in config/local.env)"
 else
   run_step "local" "04_local_verify" \
-    "$MAKE_BIN" verify ENV=local VERIFY_OUT_DIR="$LOCAL_REPORT_DIR" || true
+    env HUGO_BASE_URL="$LOCAL_BASE_URL" "$MAKE_BIN" verify ENV=local VERIFY_OUT_DIR="$LOCAL_REPORT_DIR" "HUGO_BASE_URL=${LOCAL_BASE_URL}" || true
 fi
 
 if [ "$SKIP_TEST_ALL" -eq 1 ]; then
@@ -445,23 +468,36 @@ fi
 
 # Local fleet parity + footer ui-version check
 LOCAL_FLEET_JSON="${WORK_DIR}/local-fleet.json"
-LOCAL_TLS_FLAG="$(tls_flag_for_url "$LOCAL_BASE_URL")"
-LOCAL_FLEET_CMD=(
-  "$PYTHON_BIN" "$HELPER_PY" probe-fleet
-  --env local
-  --base-url "$LOCAL_BASE_URL"
-  --timeout "$TIMEOUT"
-  --out "$LOCAL_FLEET_JSON"
-)
-if [ "$VERSION_OK" -eq 1 ]; then
-  LOCAL_FLEET_CMD+=(--expected-version "$BUILD_VERSION")
+if [ -z "$LOCAL_BASE_URL" ]; then
+  "$PYTHON_BIN" - "$LOCAL_FLEET_JSON" <<'PY'
+import json, pathlib, sys
+out_p = pathlib.Path(sys.argv[1])
+out_p.write_text(json.dumps({
+    "env": "local",
+    "base_url": "",
+    "ok": False,
+    "errors": ["local: base URL not configured (pass --local-base-url or set HUGO_BASE_URL in config/local.env)"],
+}, indent=2) + "\n", encoding="utf-8")
+PY
+else
+  LOCAL_TLS_FLAG="$(tls_flag_for_url "$LOCAL_BASE_URL")"
+  LOCAL_FLEET_CMD=(
+    "$PYTHON_BIN" "$HELPER_PY" probe-fleet
+    --env local
+    --base-url "$LOCAL_BASE_URL"
+    --timeout "$TIMEOUT"
+    --out "$LOCAL_FLEET_JSON"
+  )
+  if [ "$VERSION_OK" -eq 1 ]; then
+    LOCAL_FLEET_CMD+=(--expected-version "$BUILD_VERSION")
+  fi
+  if [ -n "$LOCAL_TLS_FLAG" ]; then
+    LOCAL_FLEET_CMD+=("$LOCAL_TLS_FLAG")
+  fi
+  set +e
+  "${LOCAL_FLEET_CMD[@]}"
+  set -e
 fi
-if [ -n "$LOCAL_TLS_FLAG" ]; then
-  LOCAL_FLEET_CMD+=("$LOCAL_TLS_FLAG")
-fi
-set +e
-"${LOCAL_FLEET_CMD[@]}"
-set -e
 
 # Always inspect local verification report.{json,html} so failures report exact case/persona/env
 LOCAL_REPORT_INSPECT="${WORK_DIR}/local-report.json"
@@ -475,6 +511,9 @@ LOCAL_INSPECT_CMD=(
 )
 if [ "$VERSION_OK" -eq 1 ]; then
   LOCAL_INSPECT_CMD+=(--expected-version "$BUILD_VERSION")
+fi
+if [ -n "$LOCAL_BASE_URL" ]; then
+  LOCAL_INSPECT_CMD+=(--expected-base-url "$LOCAL_BASE_URL")
 fi
 if [ "$REQUIRE_COVERAGE" -eq 1 ]; then
   LOCAL_INSPECT_CMD+=(--require-coverage)
@@ -505,9 +544,11 @@ if [ "$LOCAL_ONLY" -eq 0 ]; then
     record_step_status "$DEV_ENV" "07_dev_verify" 0 "skipped via --skip-dev-verify" skipped
   elif [ "$DEV_DEPLOY_OK" -eq 0 ]; then
     record_step_status "$DEV_ENV" "07_dev_verify" 1 "skipped because make deploy ENV=${DEV_ENV} failed"
+  elif [ -z "$DEV_BASE_URL" ]; then
+    record_step_status "$DEV_ENV" "07_dev_verify" 1 "${DEV_ENV}: cloud base URL not configured (pass --dev-base-url or set HUGO_BASE_URL in config/${DEV_ENV}.env)"
   else
     run_step "$DEV_ENV" "07_dev_verify" \
-      "$MAKE_BIN" verify "ENV=${DEV_ENV}" "VERIFY_OUT_DIR=${DEV_REPORT_DIR}" || true
+      env HUGO_BASE_URL="$DEV_BASE_URL" "$MAKE_BIN" verify "ENV=${DEV_ENV}" "VERIFY_OUT_DIR=${DEV_REPORT_DIR}" "HUGO_BASE_URL=${DEV_BASE_URL}" || true
   fi
 
   DEV_FLEET_JSON="${WORK_DIR}/dev-fleet.json"
@@ -558,6 +599,9 @@ PY
     DEV_INSPECT_CMD+=(--expected-version "$DEV_REL")
   elif [ "$DEV_REL" = "latest" ] && [ "$VERSION_OK" -eq 1 ]; then
     DEV_INSPECT_CMD+=(--expected-version "$BUILD_VERSION")
+  fi
+  if [ -n "$DEV_BASE_URL" ]; then
+    DEV_INSPECT_CMD+=(--expected-base-url "$DEV_BASE_URL")
   fi
   if [ "$REQUIRE_COVERAGE" -eq 1 ]; then
     DEV_INSPECT_CMD+=(--require-coverage)
