@@ -98,6 +98,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/auth/password/login": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Password login
+         * @description Authenticates an active user using a case-insensitive username or email
+         *     identifier and password verified in constant time against an Argon2id
+         *     credential stored in `user_password_credentials` (`CR-022`).
+         *
+         *     - Single active account returns `200 OK` with a 15-minute EdDSA access JWT
+         *       and rotating SHA-256-hashed refresh token (`Session`) plus an `HttpOnly`
+         *       `hugo_refresh` cookie (`Cache-Control: no-store`).
+         *     - Multiple active accounts return `202 Accepted` with a signed 5-minute
+         *       EdDSA chooser ticket (`ChooserChallenge`) consumed by
+         *       `POST /api/v1/auth/choose-account`.
+         *     - Every credential refusal (unknown identifier, missing credential, wrong
+         *       password, inactive user, or no active account) runs constant-time
+         *       Argon2id verification and returns the single uniform
+         *       `401 invalid_credentials` problem+json body logged at `INFO` without
+         *       recording identifiers, emails, usernames, or passwords.
+         *     - Per-IP and per-identifier rate limiting returns `429 rate_limited`.
+         */
+        post: operations["passwordLogin"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/auth/choose-account": {
         parameters: {
             query?: never;
@@ -445,6 +480,37 @@ export interface paths {
          *     attempting to modify `email` returns `422 validation_failed`.
          */
         patch: operations["updateMyProfile"];
+        trace?: never;
+    };
+    "/api/v1/me/password": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set or rotate my password
+         * @description Sets or rotates the authenticated user's Argon2id password credential in
+         *     `user_password_credentials` (`CR-022`).
+         *
+         *     - Enforced by the shared Casbin enforcer (`x-authz: {obj: profile, act: write}`)
+         *       in domain `acct:<account_id>`.
+         *     - When the caller already has a password credential, `current_password` is
+         *       required and verified in constant time (missing or wrong password returns
+         *       uniform `401 invalid_credentials` logged at `INFO` without credentials).
+         *     - Enforces `new_password` length between 12 and 128 characters
+         *       (`422 validation_failed` with RFC 6901 `pointer: "/new_password"`).
+         *     - Clears `must_change_password` and writes a hash-chained `audit_events`
+         *       row in the same database transaction.
+         */
+        put: operations["changeMyPassword"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v1/me/auth-methods": {
@@ -7815,6 +7881,41 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** @description Request payload for `POST /api/v1/auth/password/login` (CR-022). Accepts a case-insensitive username or email identifier plus a plaintext password verified in constant time against Argon2id credentials. */
+        PasswordLoginRequest: {
+            /** @description Case-insensitive username (e.g. `admin`) or email address (e.g. `owner@acme.test`). */
+            identifier: string;
+            /**
+             * Format: password
+             * @description Account password verified against Argon2id hash (never logged).
+             */
+            password: string;
+        };
+        /** @description Request payload for `PUT /api/v1/me/password` (CR-022). Sets or rotates the authenticated user's first-party password credential. */
+        ChangeMyPasswordRequest: {
+            /**
+             * Format: password
+             * @description Required when the authenticated user already has an active password credential; verified in constant time before rotating.
+             */
+            current_password?: string;
+            /**
+             * Format: password
+             * @description Replacement password (12 to 128 characters; hashed with Argon2id and never logged).
+             */
+            new_password: string;
+        };
+        /** @description Confirmation returned by `PUT /api/v1/me/password` (CR-022). */
+        PasswordUpdated: {
+            /** @description Always `true` when the password credential was created or rotated. */
+            updated: boolean;
+            /** @description Always `false` after self-service rotation clears any bootstrap password-change flag. */
+            must_change_password: boolean;
+            /**
+             * Format: date-time
+             * @description UTC RFC 3339 timestamp when the password credential was last updated.
+             */
+            updated_at: string;
+        };
         /** @description Request payload for `POST /api/v1/auth/choose-account`. Consumes a signed 5-minute chooser ticket and issues a session for the selected account. */
         ChooseAccountRequest: {
             /** @description Signed 5-minute EdDSA chooser ticket returned by `login` or `ssoCallback`. When omitted, falls back to the `hugo_chooser` HttpOnly cookie. */
@@ -14998,6 +15099,59 @@ export interface operations {
             503: components["responses"]["Unavailable"];
         };
     };
+    passwordLogin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PasswordLoginRequest"];
+            };
+        };
+        responses: {
+            /** @description Single-account password sign-in succeeded; returns the issued 15-minute EdDSA access JWT and rotating refresh token. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    /** @description HttpOnly rotating refresh cookie (`hugo_refresh`). */
+                    "Set-Cookie"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Session"];
+                };
+            };
+            /** @description Multiple active tenant accounts matched; caller must select an account via `POST /api/v1/auth/choose-account`. */
+            202: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChooserChallenge"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
     chooseAccount: {
         parameters: {
             query?: never;
@@ -15542,6 +15696,43 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UserProfile"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    changeMyPassword: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChangeMyPasswordRequest"];
+            };
+        };
+        responses: {
+            /** @description Password credential created or updated. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PasswordUpdated"];
                 };
             };
             400: components["responses"]["BadRequest"];

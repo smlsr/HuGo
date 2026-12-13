@@ -18,6 +18,7 @@ import 'package:hugo_api/src/model/choose_account_request.dart';
 import 'package:hugo_api/src/model/chooser_challenge.dart';
 import 'package:hugo_api/src/model/login_request.dart';
 import 'package:hugo_api/src/model/logout_request.dart';
+import 'package:hugo_api/src/model/password_login_request.dart';
 import 'package:hugo_api/src/model/problem.dart';
 import 'package:hugo_api/src/model/public_auth_provider_list.dart';
 import 'package:hugo_api/src/model/reauth_request_approve_request.dart';
@@ -845,6 +846,97 @@ _responseData = rawData == null ? null : deserialize<Session, Session>(rawData, 
 
     try {
       _bodyData = jsonEncode(logoutRequest);
+
+    } catch(error, stackTrace) {
+      throw DioException(
+         requestOptions: _options.compose(
+          _dio.options,
+          _path,
+        ),
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    final _response = await _dio.request<Object>(
+      _path,
+      data: _bodyData,
+      options: _options,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    Session? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<Session, Session>(rawData, 'Session', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<Session>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
+  /// Password login
+  /// Authenticates an active user using a case-insensitive username or email identifier and password verified in constant time against an Argon2id credential stored in &#x60;user_password_credentials&#x60; (&#x60;CR-022&#x60;).  - Single active account returns &#x60;200 OK&#x60; with a 15-minute EdDSA access JWT   and rotating SHA-256-hashed refresh token (&#x60;Session&#x60;) plus an &#x60;HttpOnly&#x60;   &#x60;hugo_refresh&#x60; cookie (&#x60;Cache-Control: no-store&#x60;). - Multiple active accounts return &#x60;202 Accepted&#x60; with a signed 5-minute   EdDSA chooser ticket (&#x60;ChooserChallenge&#x60;) consumed by   &#x60;POST /api/v1/auth/choose-account&#x60;. - Every credential refusal (unknown identifier, missing credential, wrong   password, inactive user, or no active account) runs constant-time   Argon2id verification and returns the single uniform   &#x60;401 invalid_credentials&#x60; problem+json body logged at &#x60;INFO&#x60; without   recording identifiers, emails, usernames, or passwords. - Per-IP and per-identifier rate limiting returns &#x60;429 rate_limited&#x60;. 
+  ///
+  /// Parameters:
+  /// * [passwordLoginRequest] 
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [Session] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<Session>> passwordLogin({ 
+    required PasswordLoginRequest passwordLoginRequest,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/auth/password/login';
+    final _options = Options(
+      method: r'POST',
+      headers: <String, dynamic>{
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[],
+        ...?extra,
+      },
+      contentType: 'application/json',
+      validateStatus: validateStatus,
+    );
+
+    dynamic _bodyData;
+
+    try {
+      _bodyData = jsonEncode(passwordLoginRequest);
 
     } catch(error, stackTrace) {
       throw DioException(

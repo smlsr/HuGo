@@ -1435,3 +1435,134 @@ func (r *testSpecRouter) FindRoute(req *http.Request) (*routers.Route, map[strin
 		Operation: entry.operation,
 	}, params, nil
 }
+
+// TestCR022_PlatformOperatorSelfAllowedAndCrossTenantReturns404WithAudit verifies
+// that wildcard `role:operator` `self:read` and `profile:write` rules allow a
+// pure platform operator to read/update their own account, while NEVER bypassing
+// cross-tenant 404 isolation + `cross_tenant` refusal audit when targeting a
+// foreign tenant via `X-Hugo-Account` or `?account_id=`.
+func TestCR022_PlatformOperatorSelfAllowedAndCrossTenantReturns404WithAudit(t *testing.T) {
+	ctx := context.Background()
+	fx := setupSeededFixture(t, nil)
+
+	const (
+		platAcctID = "01J0000000000000000000PLAT"
+		platUserID = "01J00000000000000000PLAT01"
+		platEmail  = "platform-admin@hugo.test"
+	)
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	if err := fx.store.DB().Table("accounts").Create(&corestore.Account{
+		ID:        platAcctID,
+		Name:      "HuGo Platform",
+		Slug:      "platform",
+		PlanID:    "team",
+		CreatedAt: now,
+	}).Error; err != nil {
+		t.Fatalf("seed platform account: %v", err)
+	}
+	disp := "Platform Admin"
+	if err := fx.store.DB().Table("users").Create(&corestore.User{
+		ID:          platUserID,
+		Email:       platEmail,
+		DisplayName: &disp,
+		AuthType:    "password",
+		Status:      "active",
+		CreatedAt:   now,
+	}).Error; err != nil {
+		t.Fatalf("seed platform operator user: %v", err)
+	}
+	if _, err := fx.enforcer.AddGroupingPolicy(ctx, enforcer.SubjectForUser(platUserID), "role:operator", enforcer.PlatformDomain); err != nil {
+		t.Fatalf("AddGroupingPolicy(role:operator, *): %v", err)
+	}
+
+	chainAuditor := enforcer.NewAuditChainAdapter(fx.auditChain)
+	mw, err := enforcer.NewMiddleware(enforcer.MiddlewareConfig{
+		Enforcer:      fx.enforcer,
+		Authenticator: fx.authenticator,
+		AccountLookup: enforcer.NewCoreAccountLookup(fx.store.Accounts()),
+		Auditor:       multiAuditRecorder{recorders: []enforcer.AuditRecorder{fx.auditor, chainAuditor}},
+		Logger:        fx.logger,
+	})
+	if err != nil {
+		t.Fatalf("NewMiddleware: %v", err)
+	}
+
+	var selfHits, profileHits atomic.Int32
+	r := chi.NewRouter()
+	r.Use(httpx.VersionHeaders)
+	r.Use(mw.Handler)
+	r.Get("/api/v1/me", func(w http.ResponseWriter, _ *http.Request) {
+		selfHits.Add(1)
+		_ = httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
+	})
+	r.Put("/api/v1/me/password", func(w http.ResponseWriter, _ *http.Request) {
+		profileHits.Add(1)
+		_ = httpx.WriteJSON(w, http.StatusOK, map[string]any{"updated": true})
+	})
+
+	opToken := mintTestToken(t, platEmail, "platform")
+
+	// 1. Own self & profile (no foreign target) -> 200 OK.
+	reqSelf := httptest.NewRequest(http.MethodGet, "/api/v1/me", nil)
+	reqSelf.Header.Set("Authorization", "Bearer "+opToken)
+	recSelf := httptest.NewRecorder()
+	r.ServeHTTP(recSelf, reqSelf)
+	if recSelf.Code != http.StatusOK || selfHits.Load() != 1 {
+		t.Fatalf("operator own GET /api/v1/me = (%d, hits=%d), want (200, 1); body=%s", recSelf.Code, selfHits.Load(), recSelf.Body.String())
+	}
+
+	reqProf := httptest.NewRequest(http.MethodPut, "/api/v1/me/password", nil)
+	reqProf.Header.Set("Authorization", "Bearer "+opToken)
+	recProf := httptest.NewRecorder()
+	r.ServeHTTP(recProf, reqProf)
+	if recProf.Code != http.StatusOK || profileHits.Load() != 1 {
+		t.Fatalf("operator own PUT /api/v1/me/password = (%d, hits=%d), want (200, 1); body=%s", recProf.Code, profileHits.Load(), recProf.Body.String())
+	}
+
+	// 2. Foreign tenant via X-Hugo-Account or ?account_id= on self / profile -> 404 + cross_tenant audit!
+	crossCases := []struct {
+		name    string
+		method  string
+		path    string
+		header  string
+		wantObj string
+	}{
+		{name: "self_header_globex", method: http.MethodGet, path: "/api/v1/me", header: "globex", wantObj: "self"},
+		{name: "self_query_acme", method: http.MethodGet, path: "/api/v1/me?account_id=acme", wantObj: "self"},
+		{name: "profile_header_acme", method: http.MethodPut, path: "/api/v1/me/password", header: "acme", wantObj: "profile"},
+	}
+	for _, tc := range crossCases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, tc.path, nil)
+			req.Header.Set("Authorization", "Bearer "+opToken)
+			if tc.header != "" {
+				req.Header.Set(enforcer.HeaderTargetAccount, tc.header)
+			}
+			rec := httptest.NewRecorder()
+			r.ServeHTTP(rec, req)
+			if rec.Code != http.StatusNotFound {
+				t.Fatalf("%s status = %d, want 404; body=%s", tc.name, rec.Code, rec.Body.String())
+			}
+			for _, forbiddenLeak := range []string{"acme", "globex", acmeAccountID, globexAccountID} {
+				if strings.Contains(rec.Body.String(), forbiddenLeak) {
+					t.Errorf("%s 404 response leaked %q: %s", tc.name, forbiddenLeak, rec.Body.String())
+				}
+			}
+		})
+	}
+	if selfHits.Load() != 1 || profileHits.Load() != 1 {
+		t.Fatalf("cross-tenant operator requests reached handlers: selfHits=%d profileHits=%d, want (1, 1)", selfHits.Load(), profileHits.Load())
+	}
+
+	// Verify 3 cross_tenant refusal audit events recorded on platform's audit chain.
+	events := fx.auditor.Events()
+	if len(events) != len(crossCases) {
+		t.Fatalf("recorded refusal audit events = %d, want %d (%+v)", len(events), len(crossCases), events)
+	}
+	for i, tc := range crossCases {
+		ev := events[i]
+		if ev.Reason != "cross_tenant" || ev.Status != http.StatusNotFound || ev.Target != tc.wantObj {
+			t.Errorf("audit event[%d] = %+v, want reason=cross_tenant status=404 target=%q", i, ev, tc.wantObj)
+		}
+	}
+}

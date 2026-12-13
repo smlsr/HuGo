@@ -125,6 +125,7 @@ HUGO_PUBLIC_PORTAL_URL: {{ $pub.portalUrl | default (include "hugo.baseUrl" .) |
 HUGO_RELEASE_VERSION: {{ $ver | quote }}
 HUGO_SECRET_IDS_JSON: {{ toJson ($secrets.secretIds | default dict) | quote }}
 HUGO_SECRET_NAMES_JSON: {{ toJson ($secrets.secretNames | default dict) | quote }}
+HUGO_TRUSTED_PROXY_CIDRS: {{ .Values.global.trustedProxyCidrs | default "35.191.0.0/16,130.211.0.0/22,127.0.0.1/32,::1/128" | quote }}
 INFERENCE_BIFROST_URL: {{ $bifrost.url | default "http://hugo-bifrost:8080" | quote }}
 INFERENCE_VK_HEADER: {{ $bifrost.vkHeader | default "x-bf-vk" | quote }}
 GOOGLE_GEMINI_BACKEND_MODE: {{ $bifrost.googleBackendMode | default "google_vertex" | quote }}
