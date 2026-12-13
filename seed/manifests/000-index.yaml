@@ -56,6 +56,9 @@ manifests:
   - file: 170-research-bundles.yaml
     owner: CAP-RESEARCH-GATHERER
     description: Completed sample Acme atlas Research Bundle (Q4 Competitive Landscape) with 4 sub-questions, 8 tainted sources, and contradiction check.
+  - file: 185-model-profiles.yaml
+    owner: CAP-MDL-SEED
+    description: CR-010 natural-language model profiles and curated policy for acme, cloud_auto_only Auto Lockdown policy for globex, and atlas default_selection.
   - file: 210-devices.yaml
     owner: SEED-OPS
     description: One host device (acme-host-01) and one companion device (acme-companion-01) for acme.
