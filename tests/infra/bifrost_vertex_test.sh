@@ -417,11 +417,83 @@ PY
   wait "$ep_pid" || true
 }
 
+test_R2_03_entrypoint_shim_exit_during_reload_sigkills_wedged_bifrost() {
+  local work="${TMPDIR_BASE}/r2_03"
+  mkdir -p "${work}/data" "${work}/etc" "${work}/bin"
+  local cfg_src="${work}/etc/config.json"
+  local bf_pid_file="${work}/bifrost.pid"
+  local shim_pid_file="${work}/shim.pid"
+
+  printf '{"revision":1}\n' > "$cfg_src"
+
+  # Wedged stub bifrost that ignores SIGTERM/SIGINT completely.
+  cat > "${work}/bin/wedged-bifrost" <<EOF
+#!/bin/sh
+trap '' TERM INT
+echo "\$\$" > "${bf_pid_file}"
+while :; do sleep 1; done
+EOF
+  chmod +x "${work}/bin/wedged-bifrost"
+
+  cat > "${work}/bin/fake-shim" <<EOF
+#!/bin/sh
+echo "\$\$" > "${shim_pid_file}"
+trap 'exit 0' TERM INT
+while :; do sleep 1; done
+EOF
+  chmod +x "${work}/bin/fake-shim"
+
+  # Long grace (30s) so exiting within 5s proves SIGKILL escalation on shim death, not grace expiry.
+  BIFROST_ADMIN_KEY="test-admin-key-r2-03" \
+  BIFROST_RELOAD_GRACE_SECONDS=30 \
+  APP_DIR="${work}/data" \
+  BIFROST_CONFIG_SOURCE="$cfg_src" \
+  BIFROST_ENTRYPOINT="${work}/bin/wedged-bifrost" \
+  HUGO_HEALTHSHIM_BIN="${work}/bin/fake-shim" \
+  LISTEN_ADDR=":18083" \
+  sh "$ENTRYPOINT_SCRIPT" &
+  local ep_pid=$!
+  PIDS+=("$ep_pid")
+
+  for _ in $(seq 1 40); do
+    [ -s "$bf_pid_file" ] && [ -s "$shim_pid_file" ] && break
+    sleep 0.1
+  done
+  [ -s "$bf_pid_file" ] || fail "wedged-bifrost did not start"
+  [ -s "$shim_pid_file" ] || fail "fake-shim did not start"
+  local bf_pid shim_pid
+  bf_pid="$(cat "$bf_pid_file")"
+  shim_pid="$(cat "$shim_pid_file")"
+
+  # Trigger reload so entrypoint enters the 30s grace wait loop on wedged-bifrost.
+  kill -HUP "$ep_pid"
+  sleep 0.3
+
+  # Kill healthshim mid-reload: entrypoint MUST escalate to SIGKILL on wedged-bifrost and exit < 5s!
+  kill -KILL "$shim_pid" 2>/dev/null || true
+  local exited=0
+  for _ in $(seq 1 50); do
+    if ! kill -0 "$ep_pid" 2>/dev/null; then
+      exited=1
+      break
+    fi
+    sleep 0.1
+  done
+  [ "$exited" -eq 1 ] || fail "entrypoint hung waiting on wedged bifrost after healthshim died during reload"
+  wait "$ep_pid" || true
+
+  if kill -0 "$bf_pid" 2>/dev/null; then
+    kill -KILL "$bf_pid" 2>/dev/null || true
+    fail "wedged bifrost (pid=${bf_pid}) survived entrypoint exit after healthshim died during reload"
+  fi
+}
+
 run_test test_AC1_vertex_provision_local_parity_and_cloud_enablement_iam
 run_test test_AC2_google_ai_studio_backend_mode_render_and_secret_ref_indirection
 run_test test_AC3_compose_and_helm_plane_separation_and_schema_validation
 run_test test_AC4_entrypoint_sighup_supervised_restart_and_healthz_recovery
 run_test test_R1_20_entrypoint_coalesced_sighup_and_shim_exit
+run_test test_R2_03_entrypoint_shim_exit_during_reload_sigkills_wedged_bifrost
 
 if [ "$FAIL" -ne 0 ]; then
   printf 'FAILED (%d passed, %d failed)\n' "$PASS" "$FAIL" >&2

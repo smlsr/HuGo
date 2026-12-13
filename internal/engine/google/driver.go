@@ -184,14 +184,13 @@ func New(ctx context.Context, cfg Config) (*Driver, error) {
 		}
 	}
 
+	if ctx != nil && ctx.Err() != nil {
+		return nil, fmt.Errorf("google engine: %w", ctx.Err())
+	}
+
 	client, err := genai.NewClient(ctx, clientCfg)
 	if err != nil {
-		var apiErr genai.APIError
-		if backendMode == BackendModeVertex && !errors.As(err, &apiErr) {
-			return nil, fmt.Errorf("%w: google_vertex ADC unavailable for %s/%s: %s",
-				engine.ErrAuth, vertexProjectID, vertexRegion, sanitizeProviderText(err.Error(), ""))
-		}
-		return nil, mapProviderError(err, 0, apiKey)
+		return nil, classifyNewClientError(ctx, backendMode, vertexProjectID, vertexRegion, apiKey, err)
 	}
 
 	logger := cfg.Logger
@@ -641,6 +640,32 @@ func (t *retryAfterTransport) RoundTrip(req *http.Request) (*http.Response, erro
 		}
 	}
 	return resp, nil
+}
+
+type sanitizedErr struct {
+	msg   string
+	cause error
+}
+
+func (e *sanitizedErr) Error() string { return e.msg }
+func (e *sanitizedErr) Unwrap() error { return e.cause }
+
+func classifyNewClientError(ctx context.Context, backendMode, vertexProjectID, vertexRegion, apiKey string, err error) error {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return mapProviderError(err, 0, apiKey)
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return fmt.Errorf("google engine: %w", ctx.Err())
+	}
+	var apiErr genai.APIError
+	if backendMode == BackendModeVertex && !errors.As(err, &apiErr) {
+		return fmt.Errorf("%w: google_vertex ADC unavailable for %s/%s: %w",
+			engine.ErrAuth, vertexProjectID, vertexRegion, &sanitizedErr{
+				msg:   sanitizeProviderText(err.Error(), ""),
+				cause: err,
+			})
+	}
+	return mapProviderError(err, 0, apiKey)
 }
 
 func wrapHTTPClient(src *http.Client) *http.Client {

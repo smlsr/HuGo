@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hugo-ai/hugo/internal/bot/app"
 	"github.com/hugo-ai/hugo/internal/engine/registry"
@@ -241,4 +242,72 @@ func TestR1_12_InvalidBackendModeFailsClosedAuthFailed(t *testing.T) {
 	if cat.Status != registry.StatusUnavailable || cat.Reason != registry.ReasonAuthFailed {
 		t.Fatalf("invalid backend mode status/reason = (%q, %q), want (%q, %q)", cat.Status, cat.Reason, registry.StatusUnavailable, registry.ReasonAuthFailed)
 	}
+}
+
+func TestR2_02_VertexNewPreservesContextCancellationAndErrorChain(t *testing.T) {
+	t.Setenv("HUGO_ENV", "ci")
+	t.Setenv("VERTEX_BASE_URL", "")
+	t.Setenv("HUGO_FAKES_URL", "")
+	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", t.TempDir()+"/missing-adc.json")
+	t.Setenv("HOME", t.TempDir())
+
+	cfg := Config{
+		BackendMode:     BackendModeVertex,
+		VertexProjectID: DefaultVertexProjectID,
+		VertexRegion:    DefaultVertexRegion,
+	}
+
+	t.Run("ContextCanceled", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		_, err := New(ctx, cfg)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("New(canceled ctx) err = %v, want errors.Is(context.Canceled)", err)
+		}
+		if errors.Is(err, engine.ErrAuth) {
+			t.Fatalf("New(canceled ctx) must NOT classify cancellation as engine.ErrAuth: %v", err)
+		}
+	})
+
+	t.Run("DeadlineExceeded", func(t *testing.T) {
+		ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+		defer cancel()
+		_, err := New(ctx, cfg)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("New(expired ctx) err = %v, want errors.Is(context.DeadlineExceeded)", err)
+		}
+		if errors.Is(err, engine.ErrAuth) {
+			t.Fatalf("New(expired ctx) must NOT classify deadline exceeded as engine.ErrAuth: %v", err)
+		}
+	})
+
+	t.Run("ADCUnavailableWrapsErrAuthAndCause", func(t *testing.T) {
+		_, err := New(context.Background(), cfg)
+		if !errors.Is(err, engine.ErrAuth) {
+			t.Fatalf("New(missing ADC) err = %v, want errors.Is(engine.ErrAuth)", err)
+		}
+		var se *sanitizedErr
+		if !errors.As(err, &se) || se.Unwrap() == nil {
+			t.Fatalf("New(missing ADC) lost underlying error chain: %v", err)
+		}
+	})
+
+	t.Run("NewClientWrappedContextErrorsNotConvertedToErrAuth", func(t *testing.T) {
+		for _, want := range []error{context.Canceled, context.DeadlineExceeded} {
+			got := classifyNewClientError(
+				context.Background(),
+				BackendModeVertex,
+				DefaultVertexProjectID,
+				DefaultVertexRegion,
+				"",
+				errors.Join(errors.New("adc token fetch aborted"), want),
+			)
+			if !errors.Is(got, want) {
+				t.Fatalf("classifyNewClientError(%v) = %v, want errors.Is(%v)", want, got, want)
+			}
+			if errors.Is(got, engine.ErrAuth) {
+				t.Fatalf("classifyNewClientError(%v) must NOT wrap engine.ErrAuth: %v", want, got)
+			}
+		}
+	})
 }

@@ -123,11 +123,15 @@ while kill -0 "$SHIM_PID" 2>/dev/null; do
         kill -0 "$SHIM_PID" 2>/dev/null || break
         if [ "$waited" -ge "${BIFROST_RELOAD_GRACE_SECONDS:-15}" ]; then
           kill -KILL "$BIFROST_PID" 2>/dev/null || true
+          break
         fi
         sleep 1 &
         wait $! || true
         waited=$((waited + 1))
       done
+      if kill -0 "$BIFROST_PID" 2>/dev/null; then
+        kill -KILL "$BIFROST_PID" 2>/dev/null || true
+      fi
       wait "$BIFROST_PID" 2>/dev/null || true
     fi
     RELOAD_REQUESTED=0
@@ -154,7 +158,16 @@ if ! kill -0 "$BIFROST_PID" 2>/dev/null; then
   wait "$SHIM_PID" 2>/dev/null || true
 else
   wait "$SHIM_PID" || rc=$?
-  kill "$BIFROST_PID" 2>/dev/null || true
+  kill -TERM "$BIFROST_PID" 2>/dev/null || true
+  waited=0
+  while kill -0 "$BIFROST_PID" 2>/dev/null; do
+    if [ "$waited" -ge "${BIFROST_RELOAD_GRACE_SECONDS:-15}" ]; then
+      kill -KILL "$BIFROST_PID" 2>/dev/null || true
+      break
+    fi
+    sleep 1
+    waited=$((waited + 1))
+  done
   wait "$BIFROST_PID" 2>/dev/null || true
 fi
 exit "$rc"

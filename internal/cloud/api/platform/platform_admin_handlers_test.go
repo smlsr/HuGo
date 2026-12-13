@@ -1625,3 +1625,130 @@ func TestR1_13_RevokeFixturesSingleOwner(t *testing.T) {
 		}
 	}
 }
+
+func TestBugbotR2_PlatformSeedManifestColumnsMatchSQLSchema(t *testing.T) {
+	ctx := context.Background()
+	env := setupPlatformAdminTestEnv(t)
+
+	sqlDB, err := env.store.DB().DB()
+	if err != nil {
+		t.Fatalf("store.DB().DB(): %v", err)
+	}
+	if _, err := sqlDB.ExecContext(ctx, "PRAGMA foreign_keys = ON"); err != nil {
+		t.Fatalf("PRAGMA foreign_keys: %v", err)
+	}
+
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("runtime.Caller failed")
+	}
+	root := filepath.Clean(filepath.Join(filepath.Dir(file), "..", "..", "..", ".."))
+	manifestsDir := filepath.Join(root, "seed", "manifests")
+	raw270, err := os.ReadFile(filepath.Join(manifestsDir, "270-platform-admin.yaml"))
+	if err != nil {
+		t.Fatalf("ReadFile(270-platform-admin.yaml): %v", err)
+	}
+	raw271, err := os.ReadFile(filepath.Join(manifestsDir, "271-platform-secrets.yaml"))
+	if err != nil {
+		t.Fatalf("ReadFile(271-platform-secrets.yaml): %v", err)
+	}
+	platformFS := fstest.MapFS{
+		"000-index.yaml":            {Data: []byte("version: 1\nmanifests:\n  - 270-platform-admin.yaml\n  - 271-platform-secrets.yaml\n")},
+		"270-platform-admin.yaml":   {Data: raw270},
+		"271-platform-secrets.yaml": {Data: raw271},
+	}
+	manifests, err := seed.LoadManifests(platformFS)
+	if err != nil {
+		t.Fatalf("LoadManifests: %v", err)
+	}
+
+	tableCols := func(table string) map[string]bool {
+		t.Helper()
+		rows, err := sqlDB.QueryContext(ctx, "PRAGMA table_info("+table+")")
+		if err != nil {
+			t.Fatalf("PRAGMA table_info(%s): %v", table, err)
+		}
+		defer rows.Close()
+		cols := make(map[string]bool)
+		for rows.Next() {
+			var (
+				cid       int
+				name      string
+				colType   string
+				notNull   int
+				dfltValue any
+				pk        int
+			)
+			if err := rows.Scan(&cid, &name, &colType, &notNull, &dfltValue, &pk); err != nil {
+				t.Fatalf("scan table_info(%s): %v", table, err)
+			}
+			cols[name] = true
+		}
+		if len(cols) == 0 {
+			t.Fatalf("table %s missing from platformadmin SQL schema", table)
+		}
+		return cols
+	}
+
+	// Verify 0018_platform_admin.sql Postgres DDL also uses version_num (not version).
+	pgDDL, err := os.ReadFile(filepath.Join(root, "db", "migrations", "0018_platform_admin.sql"))
+	if err != nil {
+		t.Fatalf("ReadFile(0018_platform_admin.sql): %v", err)
+	}
+	if !strings.Contains(string(pgDDL), "UNIQUE (secret_id, version_num)") {
+		t.Fatalf("expected 0018_platform_admin.sql to declare UNIQUE (secret_id, version_num)")
+	}
+
+	checkedSections := 0
+	foundContractVersion := false
+	for _, m := range manifests {
+		for _, sec := range m.NormalizedSections() {
+			if !strings.HasPrefix(sec.Entity, "platform_") {
+				continue
+			}
+			checkedSections++
+			cols := tableCols(sec.Entity)
+			for _, nk := range sec.NaturalKey {
+				if !cols[nk] {
+					t.Errorf("%s section %s natural_key column %q does not exist in table schema (cols=%v)", m.Name, sec.Entity, nk, cols)
+				}
+			}
+			for i, rec := range sec.Records {
+				for k := range rec {
+					if !cols[k] {
+						t.Errorf("%s section %s record[%d] column %q does not exist in table schema", m.Name, sec.Entity, i, k)
+					}
+				}
+				// Execute live SQL INSERT for platform_secrets & platform_secret_versions to verify
+				// NOT NULL, CHECK, FK, and UNIQUE constraints match the real table DDL.
+				if sec.Entity == "platform_secrets" || sec.Entity == "platform_secret_versions" {
+					colNames := make([]string, 0, len(rec))
+					placeholders := make([]string, 0, len(rec))
+					args := make([]any, 0, len(rec))
+					for k, v := range rec {
+						colNames = append(colNames, k)
+						placeholders = append(placeholders, "?")
+						args = append(args, v)
+					}
+					query := "INSERT INTO " + sec.Entity + " (" + strings.Join(colNames, ", ") + ") VALUES (" + strings.Join(placeholders, ", ") + ")"
+					if _, err := sqlDB.ExecContext(ctx, query, args...); err != nil {
+						t.Errorf("%s SQL INSERT into %s record[%d] failed: %v", m.Name, sec.Entity, i, err)
+					}
+					if sec.Entity == "platform_secret_versions" && rec["id"] == "01JPLATSECVER0000000000101" {
+						if vNum, ok := rec["version_num"]; !ok || vNum == nil {
+							t.Errorf("contract revoke fixture 01JPLATSECVER0000000000101 missing version_num")
+						} else {
+							foundContractVersion = true
+						}
+					}
+				}
+			}
+		}
+	}
+	if checkedSections == 0 {
+		t.Fatal("expected platform_* seed sections to be validated")
+	}
+	if !foundContractVersion {
+		t.Fatal("expected 01JPLATSECVER0000000000101 in 270-platform-admin.yaml platform_secret_versions")
+	}
+}
