@@ -37,6 +37,144 @@ func (a deviceCommandsAdapter) Enqueue(ctx context.Context, deviceID string, cmd
 	return cmd.ToPortCommand(), nil
 }
 
+type isTaintedChecker interface {
+	IsTainted(runID string) bool
+}
+
+type isTaintedAdapter struct {
+	checker isTaintedChecker
+}
+
+func (a isTaintedAdapter) Tainted(ctx context.Context, runID string) (bool, error) {
+	if a.checker == nil {
+		return false, nil
+	}
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return true, err
+		}
+	}
+	if runID == "" {
+		return false, nil
+	}
+	return a.checker.IsTainted(runID), nil
+}
+
+type policyTaintAdapter struct {
+	policy ports.Policy
+}
+
+func (a policyTaintAdapter) Tainted(ctx context.Context, runID string) (bool, error) {
+	if a.policy == nil || runID == "" {
+		return false, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return true, err
+	}
+	acct, _ := ports.AccountFromContext(ctx)
+	dec, err := a.policy.Decide(ctx, ports.PolicyRequest{
+		AccountID: acct,
+		RunID:     runID,
+		Kind:      ports.ActionKindChange,
+		Target:    "model_policy",
+		Call:      ports.ToolCall{Name: "put_model_policy"},
+	})
+	if err != nil {
+		return true, err
+	}
+	if dec.Outcome == ports.PolicyOutcomeDeny && (dec.Step == taint.StepTaint || dec.RuleID == taint.RuleHardBlockModelPolicy) {
+		return true, nil
+	}
+	return false, nil
+}
+
+func resolveTaintChecker(a *app.App) TaintChecker {
+	if a == nil {
+		return nil
+	}
+	if a.Repos != nil {
+		for _, key := range []string{"policy.taint_tracker", "taint.tracker"} {
+			if raw, ok := a.Repos.Lookup(key); ok && raw != nil {
+				if tc, ok := raw.(TaintChecker); ok {
+					return tc
+				}
+				if ic, ok := raw.(isTaintedChecker); ok {
+					return isTaintedAdapter{checker: ic}
+				}
+			}
+		}
+	}
+	if a.Policy != nil {
+		if tc, ok := a.Policy.(TaintChecker); ok {
+			return tc
+		}
+		if ic, ok := a.Policy.(isTaintedChecker); ok {
+			return isTaintedAdapter{checker: ic}
+		}
+		return policyTaintAdapter{policy: a.Policy}
+	}
+	tracker := taint.New(taint.WithLogger(a.Logger))
+	if a.Repos != nil {
+		a.Repos.Register("policy.taint_tracker", tracker)
+	}
+	return tracker
+}
+
+type coreAccountOwnerResolver struct {
+	grants      ports.GrantRepo[corestore.Grant]
+	memberships ports.MembershipRepo[corestore.Membership]
+}
+
+func (r coreAccountOwnerResolver) ResolveAccountOwnerUserID(ctx context.Context) (string, error) {
+	if r.grants != nil {
+		for _, role := range []string{"owner", "admin"} {
+			page, err := r.grants.List(ctx, ports.ListOpts{
+				Limit:  1,
+				Filter: map[string]string{"role": role},
+			})
+			if err != nil {
+				return "", err
+			}
+			if len(page.Items) > 0 && page.Items[0].UserID != "" {
+				return page.Items[0].UserID, nil
+			}
+		}
+	}
+	if r.memberships != nil {
+		page, err := r.memberships.List(ctx, ports.ListOpts{Limit: 1})
+		if err != nil {
+			return "", err
+		}
+		if len(page.Items) > 0 && page.Items[0].UserID != "" {
+			return page.Items[0].UserID, nil
+		}
+	}
+	return "", ports.ErrNotFound
+}
+
+func resolveAccountOwnerResolver(a *app.App) AccountOwnerResolver {
+	if a == nil || a.Repos == nil {
+		return nil
+	}
+	var (
+		grants      ports.GrantRepo[corestore.Grant]
+		memberships ports.MembershipRepo[corestore.Membership]
+	)
+	if raw, ok := a.Repos.Lookup("core.grants"); ok && raw != nil {
+		grants, _ = raw.(ports.GrantRepo[corestore.Grant])
+	}
+	if raw, ok := a.Repos.Lookup("core.memberships"); ok && raw != nil {
+		memberships, _ = raw.(ports.MembershipRepo[corestore.Membership])
+	}
+	if grants == nil && memberships == nil {
+		return nil
+	}
+	return coreAccountOwnerResolver{grants: grants, memberships: memberships}
+}
+
 // WireApp attaches the 15 CR-010 model profiles, governance policy, catalog,
 // pre-flight select, and conversation run handlers onto hugo-cloud's App
 // container during composition root initialization.
@@ -100,22 +238,7 @@ func WireApp(a *app.App) {
 			cfg.Enforcer, _ = raw.(*authzenforcer.Enforcer)
 		}
 
-		// Resolve optional taint tracker.
-		for _, key := range []string{"policy.taint_tracker", "taint.tracker"} {
-			if raw, ok := a.Repos.Lookup(key); ok && raw != nil {
-				if tc, ok := raw.(TaintChecker); ok {
-					cfg.Taint = tc
-					break
-				}
-			}
-		}
-		if cfg.Taint == nil {
-			if tr, ok := a.Policy.(*taint.Guard); ok && tr != nil {
-				if tc, ok := any(tr).(TaintChecker); ok {
-					cfg.Taint = tc
-				}
-			}
-		}
+		cfg.OwnerResolver = resolveAccountOwnerResolver(a)
 
 		// Resolve bots/conversations/messages/runs store.
 		if rawBots, ok := a.Repos.Lookup("bots.store"); ok {
@@ -149,6 +272,9 @@ func WireApp(a *app.App) {
 
 	if cfg.Enforcer == nil && a.Enforcer != nil {
 		cfg.Enforcer, _ = a.Enforcer.(*authzenforcer.Enforcer)
+	}
+	if cfg.Taint == nil {
+		cfg.Taint = resolveTaintChecker(a)
 	}
 
 	// Open GORM-backed stores over coreDB when not already registered.

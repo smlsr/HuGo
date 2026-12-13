@@ -59,119 +59,174 @@ func (h *Handler) PutAccountModelPolicy(w http.ResponseWriter, r *http.Request, 
 	if h.checkTaintMutation(w, r, ctx, principal, "putAccountModelPolicy") {
 		return
 	}
-	h.runWithIdempotency(w, r, ctx, func(w http.ResponseWriter, r *http.Request) {
-		if h.policies == nil {
-			httpx.ErrorContext(w, ctx, http.StatusServiceUnavailable, httpx.CodeUnavailable, errors.New("account model policy repository unavailable"))
+	if h.policies == nil {
+		httpx.ErrorContext(w, ctx, http.StatusServiceUnavailable, httpx.CodeUnavailable, errors.New("account model policy repository unavailable"))
+		return
+	}
+
+	var req gen.PutAccountModelPolicyRequest
+	if !decodeJSONBody(w, r, maxSmallBodyBytes, &req) {
+		return
+	}
+
+	lockMode := modelselect.LockMode(strings.TrimSpace(string(req.LockMode)))
+	if !lockMode.Valid() {
+		h.writeValidation(w, ctx, "/lock_mode", "lock_mode must be one of unrestricted, curated, profile_locked, cloud_auto_only")
+		return
+	}
+
+	botID := derefString(req.BotId)
+	if botID != "" {
+		if _, ok := h.verifyBotInTenant(w, ctx, principal, botID, "putAccountModelPolicy"); !ok {
 			return
 		}
+	}
 
-		var req gen.PutAccountModelPolicyRequest
-		if !decodeJSONBody(w, r, maxSmallBodyBytes, &req) {
+	roleName := strings.ToLower(derefString(req.RoleName))
+	lockedProfileID := derefString(req.LockedProfileId)
+	if lockedProfileID != "" {
+		if lockMode == modelselect.LockModeCloudAutoOnly {
+			h.writeValidation(w, ctx, "/locked_profile_id", "locked_profile_id cannot be set when lock_mode is cloud_auto_only")
 			return
 		}
-
-		lockMode := modelselect.LockMode(strings.TrimSpace(string(req.LockMode)))
-		if !lockMode.Valid() {
-			h.writeValidation(w, ctx, "/lock_mode", "lock_mode must be one of unrestricted, curated, profile_locked, cloud_auto_only")
+		if h.profiles == nil {
+			httpx.ErrorContext(w, ctx, http.StatusServiceUnavailable, httpx.CodeUnavailable, errors.New("model profiles repository unavailable"))
 			return
 		}
-
-		botID := derefString(req.BotId)
-		if botID != "" {
-			if _, ok := h.verifyBotInTenant(w, ctx, principal, botID, "putAccountModelPolicy"); !ok {
-				return
-			}
-		}
-
-		roleName := strings.ToLower(derefString(req.RoleName))
-		lockedProfileID := derefString(req.LockedProfileId)
-		if lockedProfileID != "" {
-			if h.profiles == nil {
-				httpx.ErrorContext(w, ctx, http.StatusServiceUnavailable, httpx.CodeUnavailable, errors.New("model profiles repository unavailable"))
-				return
-			}
-			prof, err := h.profiles.Get(ctx, lockedProfileID)
-			if err != nil {
-				if errors.Is(err, ports.ErrNotFound) {
-					h.writeNotFound(w, ctx, principal, authzObjModelProfile, authzActRead, "putAccountModelPolicy")
-					return
-				}
-				h.writeError(w, ctx, principal, botID, "", "putAccountModelPolicy", err)
-				return
-			}
-			if prof.DeletedAt != nil || (prof.AccountID != "" && prof.AccountID != principal.AccountID) {
+		prof, err := h.profiles.Get(ctx, lockedProfileID)
+		if err != nil {
+			if errors.Is(err, ports.ErrNotFound) {
 				h.writeNotFound(w, ctx, principal, authzObjModelProfile, authzActRead, "putAccountModelPolicy")
 				return
 			}
+			h.writeError(w, ctx, principal, botID, "", "putAccountModelPolicy", err)
+			return
 		}
+		if prof.DeletedAt != nil || (prof.AccountID != "" && prof.AccountID != principal.AccountID) {
+			h.writeNotFound(w, ctx, principal, authzObjModelProfile, authzActRead, "putAccountModelPolicy")
+			return
+		}
+		// Reject private user-scoped profiles (which deadlock non-admin users)
+		// and bot-scoped profiles that do not match the exact policy bot_id.
+		if prof.Scope == modelselect.ProfileScopeUser {
+			h.writeValidation(w, ctx, "/locked_profile_id", "locked_profile_id cannot reference a user-scoped profile")
+			return
+		}
+		if prof.Scope == modelselect.ProfileScopeBot && (botID == "" || prof.BotID != botID) {
+			h.writeValidation(w, ctx, "/locked_profile_id", "bot-scoped locked_profile_id requires a bot-scoped policy matching the same bot_id")
+			return
+		}
+	}
 
-		var allowedModes []modelselect.SelectionMode
-		if req.AllowedModes != nil {
-			allowedModes = make([]modelselect.SelectionMode, 0, len(*req.AllowedModes))
-			for _, m := range *req.AllowedModes {
-				mode := modelselect.SelectionMode(strings.TrimSpace(string(m)))
-				if !mode.Valid() {
-					h.writeValidation(w, ctx, "/allowed_modes", "allowed_modes contains invalid selection mode")
-					return
-				}
-				if !slices.Contains(allowedModes, mode) {
-					allowedModes = append(allowedModes, mode)
-				}
-			}
-		} else {
-			switch lockMode {
-			case modelselect.LockModeCloudAutoOnly:
-				allowedModes = []modelselect.SelectionMode{modelselect.SelectionModeCloud}
-			case modelselect.LockModeProfileLocked:
-				allowedModes = []modelselect.SelectionMode{modelselect.SelectionModeProfile}
-			default:
-				allowedModes = modelselect.AllSelectionModes()
-			}
-		}
-
-		allowLocalBYOK := true
-		if lockMode == modelselect.LockModeCloudAutoOnly {
-			allowLocalBYOK = false
-		}
-		if req.AllowLocalByok != nil {
-			allowLocalBYOK = *req.AllowLocalByok
-		}
-
-		allowCustomProfileText := true
-		if lockMode == modelselect.LockModeCloudAutoOnly || lockMode == modelselect.LockModeProfileLocked {
-			allowCustomProfileText = false
-		}
-		if req.AllowCustomProfileText != nil {
-			allowCustomProfileText = *req.AllowCustomProfileText
-		}
-
-		maxEffort := modelselect.ReasoningEffortMax
-		if req.MaxReasoningEffort != nil && strings.TrimSpace(string(*req.MaxReasoningEffort)) != "" {
-			maxEffort = modelselect.ReasoningEffort(strings.TrimSpace(string(*req.MaxReasoningEffort)))
-			if !maxEffort.Valid() {
-				h.writeValidation(w, ctx, "/max_reasoning_effort", "invalid max_reasoning_effort")
+	var allowedModes []modelselect.SelectionMode
+	if req.AllowedModes != nil {
+		allowedModes = make([]modelselect.SelectionMode, 0, len(*req.AllowedModes))
+		for _, m := range *req.AllowedModes {
+			mode := modelselect.SelectionMode(strings.TrimSpace(string(m)))
+			if !mode.Valid() {
+				h.writeValidation(w, ctx, "/allowed_modes", "allowed_modes contains invalid selection mode")
 				return
 			}
-		}
-
-		maxCost := modelselect.CostTierUnlimited
-		if req.MaxCostTier != nil && strings.TrimSpace(string(*req.MaxCostTier)) != "" {
-			maxCost = modelselect.CostTier(strings.TrimSpace(string(*req.MaxCostTier)))
-			if !maxCost.Valid() {
-				h.writeValidation(w, ctx, "/max_cost_tier", "invalid max_cost_tier")
-				return
+			if !slices.Contains(allowedModes, mode) {
+				allowedModes = append(allowedModes, mode)
 			}
 		}
-
-		var allowedCloudModels []string
-		if req.AllowedCloudModels != nil {
-			allowedCloudModels = slices.Clone(*req.AllowedCloudModels)
+	} else {
+		switch lockMode {
+		case modelselect.LockModeCloudAutoOnly:
+			allowedModes = []modelselect.SelectionMode{modelselect.SelectionModeCloud}
+		case modelselect.LockModeProfileLocked:
+			allowedModes = []modelselect.SelectionMode{modelselect.SelectionModeProfile}
+		default:
+			allowedModes = modelselect.AllSelectionModes()
 		}
-		var allowedLocalProviders []string
-		if req.AllowedLocalProviders != nil {
-			allowedLocalProviders = slices.Clone(*req.AllowedLocalProviders)
-		}
+	}
 
+	// Reject contradictory governance combinations before persistence or caching.
+	switch lockMode {
+	case modelselect.LockModeProfileLocked:
+		if lockedProfileID == "" {
+			h.writeValidation(w, ctx, "/locked_profile_id", "locked_profile_id is required when lock_mode is profile_locked")
+			return
+		}
+		if req.AllowedModes != nil && !slices.Contains(allowedModes, modelselect.SelectionModeProfile) {
+			h.writeValidation(w, ctx, "/allowed_modes", "allowed_modes must include \"profile\" when lock_mode is profile_locked")
+			return
+		}
+		if req.AllowCustomProfileText != nil && *req.AllowCustomProfileText {
+			h.writeValidation(w, ctx, "/allow_custom_profile_text", "allow_custom_profile_text cannot be true when lock_mode is profile_locked")
+			return
+		}
+	case modelselect.LockModeCurated, modelselect.LockModeUnrestricted:
+		if req.AllowedModes != nil && len(allowedModes) == 0 {
+			h.writeValidation(w, ctx, "/allowed_modes", "allowed_modes must not be empty")
+			return
+		}
+	case modelselect.LockModeCloudAutoOnly:
+		if req.AllowCustomProfileText != nil && *req.AllowCustomProfileText {
+			h.writeValidation(w, ctx, "/allow_custom_profile_text", "allow_custom_profile_text cannot be true when lock_mode is cloud_auto_only")
+			return
+		}
+		if req.AllowLocalByok != nil && *req.AllowLocalByok {
+			h.writeValidation(w, ctx, "/allow_local_byok", "allow_local_byok cannot be true when lock_mode is cloud_auto_only")
+			return
+		}
+		if req.AllowedModes != nil && (len(allowedModes) != 1 || allowedModes[0] != modelselect.SelectionModeCloud) {
+			h.writeValidation(w, ctx, "/allowed_modes", "allowed_modes may only contain \"cloud\" when lock_mode is cloud_auto_only")
+			return
+		}
+	}
+
+	allowLocalBYOK := true
+	if lockMode == modelselect.LockModeCloudAutoOnly {
+		allowLocalBYOK = false
+	}
+	if req.AllowLocalByok != nil {
+		allowLocalBYOK = *req.AllowLocalByok
+	}
+
+	allowCustomProfileText := true
+	if lockMode == modelselect.LockModeCloudAutoOnly || lockMode == modelselect.LockModeProfileLocked {
+		allowCustomProfileText = false
+	}
+	if req.AllowCustomProfileText != nil {
+		allowCustomProfileText = *req.AllowCustomProfileText
+	}
+
+	maxEffort := modelselect.ReasoningEffortMax
+	if req.MaxReasoningEffort != nil && strings.TrimSpace(string(*req.MaxReasoningEffort)) != "" {
+		maxEffort = modelselect.ReasoningEffort(strings.TrimSpace(string(*req.MaxReasoningEffort)))
+		if !maxEffort.Valid() {
+			h.writeValidation(w, ctx, "/max_reasoning_effort", "invalid max_reasoning_effort")
+			return
+		}
+	}
+
+	maxCost := modelselect.CostTierUnlimited
+	if req.MaxCostTier != nil && strings.TrimSpace(string(*req.MaxCostTier)) != "" {
+		maxCost = modelselect.CostTier(strings.TrimSpace(string(*req.MaxCostTier)))
+		if !maxCost.Valid() {
+			h.writeValidation(w, ctx, "/max_cost_tier", "invalid max_cost_tier")
+			return
+		}
+	}
+
+	updatedBy, err := policyUpdatedBy(principal)
+	if err != nil {
+		h.writeError(w, ctx, principal, botID, "", "putAccountModelPolicy", err)
+		return
+	}
+
+	var allowedCloudModels []string
+	if req.AllowedCloudModels != nil {
+		allowedCloudModels = slices.Clone(*req.AllowedCloudModels)
+	}
+	var allowedLocalProviders []string
+	if req.AllowedLocalProviders != nil {
+		allowedLocalProviders = slices.Clone(*req.AllowedLocalProviders)
+	}
+
+	h.runWithIdempotency(w, r, ctx, principal, func(w http.ResponseWriter, r *http.Request) {
 		existing, getErr := h.policies.GetByScope(ctx, botID, roleName)
 		hasExisting := getErr == nil
 		if getErr != nil && !errors.Is(getErr, ports.ErrNotFound) {
@@ -196,7 +251,7 @@ func (h *Handler) PutAccountModelPolicy(w http.ResponseWriter, r *http.Request, 
 			MaxReasoningEffort:     maxEffort,
 			MaxCostTier:            maxCost,
 			Version:                1,
-			UpdatedBy:              actorUserID(principal),
+			UpdatedBy:              updatedBy,
 			UpdatedAt:              now,
 		}
 		if hasExisting {

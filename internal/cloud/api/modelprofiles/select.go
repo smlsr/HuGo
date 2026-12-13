@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/hugo-ai/hugo/api/gen"
 	authzenforcer "github.com/hugo-ai/hugo/internal/authz/enforcer"
@@ -19,10 +20,28 @@ import (
 	"github.com/hugo-ai/hugo/pkg/ports/modelselect"
 )
 
+const (
+	minStageTTLSeconds = 10
+	maxStageTTLSeconds = 300
+	maxTaskExcerptLen  = 4096
+)
+
+func validRunOrigin(origin string) bool {
+	switch origin {
+	case "person", "routine", "outside":
+		return true
+	default:
+		return false
+	}
+}
+
 // SelectRunModel serves POST /api/v1/bots/{botId}/runs/select (F22 Step 1).
 func (h *Handler) SelectRunModel(w http.ResponseWriter, r *http.Request, botId string, params gen.SelectRunModelParams) {
 	ctx, principal, ok := h.enforce(w, r, authzObjConversation, authzActWrite, "selectRunModel")
 	if !ok {
+		return
+	}
+	if h.checkTaintMutation(w, r, ctx, principal, "selectRunModel") {
 		return
 	}
 	if h.selector == nil {
@@ -44,9 +63,9 @@ func (h *Handler) SelectRunModel(w http.ResponseWriter, r *http.Request, botId s
 		return
 	}
 
-	idemKey := derefString(params.IdempotencyKey)
-	if idemKey == "" {
-		idemKey = strings.TrimSpace(r.Header.Get(httpx.HeaderIdempotencyKey))
+	rawIdemKey := derefString(params.IdempotencyKey)
+	if rawIdemKey == "" {
+		rawIdemKey = r.Header.Get(httpx.HeaderIdempotencyKey)
 	}
 
 	h.handleSelectCore(w, r, ctx, principal, selectCoreInput{
@@ -60,7 +79,7 @@ func (h *Handler) SelectRunModel(w http.ResponseWriter, r *http.Request, botId s
 		localCandidates: req.LocalCandidates,
 		stagePrompt:     req.StagePrompt,
 		stageTTLSeconds: req.StageTtlSeconds,
-		idempotencyKey:  idemKey,
+		idempotencyKey:  rawIdemKey,
 	})
 }
 
@@ -68,6 +87,9 @@ func (h *Handler) SelectRunModel(w http.ResponseWriter, r *http.Request, botId s
 func (h *Handler) SelectInferenceModel(w http.ResponseWriter, r *http.Request, params gen.SelectInferenceModelParams) {
 	ctx, principal, ok := h.enforce(w, r, authzObjInference, authzActUse, "selectInferenceModel")
 	if !ok {
+		return
+	}
+	if h.checkTaintMutation(w, r, ctx, principal, "selectInferenceModel") {
 		return
 	}
 	if h.selector == nil {
@@ -87,9 +109,9 @@ func (h *Handler) SelectInferenceModel(w http.ResponseWriter, r *http.Request, p
 		}
 	}
 
-	idemKey := derefString(params.IdempotencyKey)
-	if idemKey == "" {
-		idemKey = strings.TrimSpace(r.Header.Get(httpx.HeaderIdempotencyKey))
+	rawIdemKey := derefString(params.IdempotencyKey)
+	if rawIdemKey == "" {
+		rawIdemKey = r.Header.Get(httpx.HeaderIdempotencyKey)
 	}
 
 	h.handleSelectCore(w, r, ctx, principal, selectCoreInput{
@@ -103,7 +125,7 @@ func (h *Handler) SelectInferenceModel(w http.ResponseWriter, r *http.Request, p
 		localCandidates: req.LocalCandidates,
 		stagePrompt:     req.StagePrompt,
 		stageTTLSeconds: req.StageTtlSeconds,
-		idempotencyKey:  idemKey,
+		idempotencyKey:  rawIdemKey,
 	})
 }
 
@@ -123,11 +145,32 @@ type selectCoreInput struct {
 
 func (h *Handler) handleSelectCore(
 	w http.ResponseWriter,
-	_ *http.Request,
+	r *http.Request,
 	ctx context.Context,
 	principal authzenforcer.Principal,
 	in selectCoreInput,
 ) {
+	// Validate optional Idempotency-Key and scope it by caller + method + path.
+	scopedIdemKey := ""
+	if strings.TrimSpace(in.idempotencyKey) != "" {
+		trimmed, valid := validateIdempotencyKey(in.idempotencyKey)
+		if !valid {
+			httpx.ErrorContext(w, ctx, http.StatusBadRequest, httpx.CodeInvalidRequest, errors.New("invalid Idempotency-Key header"))
+			return
+		}
+		scopedIdemKey = scopeIdempotencyKey(principal, r, trimmed)
+	}
+
+	if utf8.RuneCountInString(in.taskExcerpt) > maxTaskExcerptLen {
+		h.writeValidation(w, ctx, "/task_excerpt", "task_excerpt exceeds maximum length of 4096 characters")
+		return
+	}
+
+	if in.stageTTLSeconds != nil && (*in.stageTTLSeconds < minStageTTLSeconds || *in.stageTTLSeconds > maxStageTTLSeconds) {
+		h.writeValidation(w, ctx, "/stage_ttl_seconds", "stage_ttl_seconds must be between 10 and 300 seconds")
+		return
+	}
+
 	// Validate existing conversation ownership if provided.
 	if in.conversationID != "" && h.conversations != nil {
 		conv, err := h.conversations.Get(ctx, in.conversationID)
@@ -176,27 +219,17 @@ func (h *Handler) handleSelectCore(
 		}
 	}
 
-	// Multi-role defense-in-depth: validate against the combined effective policy
-	// across every role assigned to the caller in Casbin.
-	roles := h.resolveCallerRoles(ctx, principal)
-	actorRole := ""
-	if len(roles) > 0 {
-		actorRole = roles[0]
+	callerID, err := actorReceiptID(principal)
+	if err != nil {
+		h.writeError(w, ctx, principal, in.botID, "", in.op, err)
+		return
 	}
-	if len(roles) > 1 && h.policies != nil {
-		eff, _, err := h.resolveEffectivePolicy(ctx, principal, in.botID, "")
-		if err != nil {
-			h.writeError(w, ctx, principal, in.botID, "", in.op, err)
-			return
-		}
-		if !eff.AllowsMode(sel.Mode) {
-			h.writeError(w, ctx, principal, in.botID, "", in.op, modelselect.ErrModelPolicyViolation)
-			return
-		}
-		if sel.Mode == modelselect.SelectionModeManual && !eff.AllowsModelRef(sel.ModelRef) {
-			h.writeError(w, ctx, principal, in.botID, "", in.op, modelselect.ErrModelNotAllowed)
-			return
-		}
+
+	localCandidates := genCandidatesToPort(in.localCandidates)
+	prep, err := h.prepareSelectionForPolicy(ctx, principal, in.botID, callerID, sel, localCandidates, false)
+	if err != nil {
+		h.writeError(w, ctx, principal, in.botID, "", in.op, err)
+		return
 	}
 
 	var promptBytes []byte
@@ -215,7 +248,7 @@ func (h *Handler) handleSelectCore(
 	}
 
 	var stageTTL time.Duration
-	if in.stageTTLSeconds != nil && *in.stageTTLSeconds > 0 {
+	if in.stageTTLSeconds != nil {
 		stageTTL = time.Duration(*in.stageTTLSeconds) * time.Second
 	}
 
@@ -227,18 +260,24 @@ func (h *Handler) handleSelectCore(
 	dec, err := h.selector.SelectAndStage(ctx, modelselect.SelectRequest{
 		BotID:           selectorBotID,
 		ConversationID:  in.conversationID,
-		ActorUserID:     actorUserID(principal),
-		ActorRole:       actorRole,
-		Selection:       sel,
+		ActorUserID:     callerID,
+		ActorRole:       prep.strictestRole,
+		Selection:       prep.effectiveSel,
 		TaskExcerpt:     in.taskExcerpt,
 		PromptPayload:   promptBytes,
 		ContentType:     "application/json",
 		Hints:           genPromptHintsToPort(in.hints),
-		LocalCandidates: genCandidatesToPort(in.localCandidates),
+		LocalCandidates: localCandidates,
 		StagePrompt:     stagePrompt,
 		StageTTL:        stageTTL,
-		IdempotencyKey:  in.idempotencyKey,
+		IdempotencyKey:  scopedIdemKey,
 	})
+	if err != nil {
+		h.writeError(w, ctx, principal, in.botID, "", in.op, err)
+		return
+	}
+
+	dec, err = h.verifyMultiRoleDecision(ctx, prep, dec, localCandidates, callerID, in.botID)
 	if err != nil {
 		h.writeError(w, ctx, principal, in.botID, "", in.op, err)
 		return
@@ -248,13 +287,25 @@ func (h *Handler) handleSelectCore(
 	if in.conversationID == "" && dec.ConversationID != "" && in.botID != "" && h.conversations != nil {
 		if _, gErr := h.conversations.Get(ctx, dec.ConversationID); errors.Is(gErr, ports.ErrNotFound) {
 			botCopy := in.botID
-			_ = h.conversations.Put(ctx, bots.Conversation{
+			if putErr := h.conversations.Put(ctx, bots.Conversation{
 				ID:        dec.ConversationID,
 				AccountID: principal.AccountID,
 				BotID:     &botCopy,
 				Kind:      "direct",
 				CreatedAt: h.clock.Now().UTC(),
-			})
+			}); putErr != nil && !errors.Is(putErr, ports.ErrConflict) {
+				if dec.Staged && h.staged != nil && dec.SelectionID != "" {
+					_ = h.staged.Evict(ctx, dec.SelectionID)
+				}
+				h.writeError(w, ctx, principal, in.botID, "", in.op, putErr)
+				return
+			}
+		} else if gErr != nil {
+			if dec.Staged && h.staged != nil && dec.SelectionID != "" {
+				_ = h.staged.Evict(ctx, dec.SelectionID)
+			}
+			h.writeError(w, ctx, principal, in.botID, "", in.op, gErr)
+			return
 		}
 	}
 
@@ -285,6 +336,12 @@ func (h *Handler) EvictStagedSelection(w http.ResponseWriter, r *http.Request, s
 		return
 	}
 
+	caller, callerErr := actorReceiptID(principal)
+	if callerErr != nil {
+		h.writeError(w, ctx, principal, "", "", "evictStagedSelection", callerErr)
+		return
+	}
+
 	// Enforce tenant & caller ownership isolation before evicting.
 	if h.receipts != nil {
 		rec, err := h.receipts.Get(ctx, selID)
@@ -300,8 +357,7 @@ func (h *Handler) EvictStagedSelection(w http.ResponseWriter, r *http.Request, s
 			h.writeNotFound(w, ctx, principal, authzObjInference, authzActUse, "evictStagedSelection")
 			return
 		}
-		caller := actorUserID(principal)
-		if rec.ActorUserID != "" && caller != "" && rec.ActorUserID != caller {
+		if rec.ActorUserID != "" && rec.ActorUserID != caller {
 			if !h.hasPermission(ctx, principal, authzObjModelPolicy, authzActAdmin) {
 				h.writeNotFound(w, ctx, principal, authzObjInference, authzActUse, "evictStagedSelection")
 				return
@@ -324,61 +380,139 @@ func (h *Handler) CreateConversationRun(w http.ResponseWriter, r *http.Request, 
 	if !ok {
 		return
 	}
-	h.runWithIdempotency(w, r, ctx, func(w http.ResponseWriter, r *http.Request) {
-		botID := strings.TrimSpace(botId)
-		convID := strings.TrimSpace(conversationId)
-		if botID == "" || convID == "" {
+	if h.checkTaintMutation(w, r, ctx, principal, "createConversationRun") {
+		return
+	}
+
+	botID := strings.TrimSpace(botId)
+	convID := strings.TrimSpace(conversationId)
+	if botID == "" || convID == "" {
+		h.writeNotFound(w, ctx, principal, authzObjConversation, authzActRead, "createConversationRun")
+		return
+	}
+
+	if _, ok := h.verifyBotInTenant(w, ctx, principal, botID, "createConversationRun"); !ok {
+		return
+	}
+
+	if h.conversations != nil {
+		conv, err := h.conversations.Get(ctx, convID)
+		if err != nil {
+			if errors.Is(err, ports.ErrNotFound) {
+				h.writeNotFound(w, ctx, principal, authzObjConversation, authzActRead, "createConversationRun")
+				return
+			}
+			h.writeError(w, ctx, principal, botID, "", "createConversationRun", err)
+			return
+		}
+		if conv.AccountID != "" && conv.AccountID != principal.AccountID {
 			h.writeNotFound(w, ctx, principal, authzObjConversation, authzActRead, "createConversationRun")
 			return
 		}
-
-		if _, ok := h.verifyBotInTenant(w, ctx, principal, botID, "createConversationRun"); !ok {
+		if conv.BotID != nil && *conv.BotID != botID {
+			h.writeNotFound(w, ctx, principal, authzObjConversation, authzActRead, "createConversationRun")
 			return
 		}
+	}
 
-		if h.conversations != nil {
-			conv, err := h.conversations.Get(ctx, convID)
+	var req gen.CreateConversationRunRequest
+	if !decodeJSONBody(w, r, maxJSONBodyBytes, &req) {
+		return
+	}
+
+	selID := derefString(req.SelectionId)
+	hasInlinePrompt := req.PromptPayload != nil || (req.Blocks != nil && len(*req.Blocks) > 0) || derefString(req.Text) != ""
+	if selID != "" && (req.Selection != nil || hasInlinePrompt) {
+		h.writeValidation(w, ctx, "/selection_id", "selection_id is mutually exclusive with inline selection and prompt fields")
+		return
+	}
+	if selID == "" && !hasInlinePrompt {
+		h.writeValidation(w, ctx, "/selection_id", "either selection_id or an inline prompt (prompt_payload, blocks, or text) is required")
+		return
+	}
+
+	origin := "person"
+	if req.Origin != nil && strings.TrimSpace(string(*req.Origin)) != "" {
+		origin = strings.TrimSpace(string(*req.Origin))
+		if !validRunOrigin(origin) {
+			h.writeValidation(w, ctx, "/origin", "origin must be one of person, routine, outside")
+			return
+		}
+	}
+	parentRun := derefString(req.ParentRun)
+
+	caller, callerErr := actorReceiptID(principal)
+	if callerErr != nil {
+		h.writeError(w, ctx, principal, botID, "", "createConversationRun", callerErr)
+		return
+	}
+
+	// Verify receipt ownership (staged path) or profile visibility (inline path)
+	// BEFORE entering idempotency replay so another tenant user can never probe
+	// or replay cached run responses.
+	var (
+		inlineBlocks []gen.EventMessageBlock
+		inlineSel    modelselect.ModelSelection
+	)
+	if selID != "" {
+		if h.receipts != nil {
+			rec, err := h.receipts.Get(ctx, selID)
 			if err != nil {
 				if errors.Is(err, ports.ErrNotFound) {
-					h.writeNotFound(w, ctx, principal, authzObjConversation, authzActRead, "createConversationRun")
+					h.writeNotFound(w, ctx, principal, authzObjConversation, authzActWrite, "createConversationRun")
 					return
 				}
 				h.writeError(w, ctx, principal, botID, "", "createConversationRun", err)
 				return
 			}
-			if conv.AccountID != "" && conv.AccountID != principal.AccountID {
-				h.writeNotFound(w, ctx, principal, authzObjConversation, authzActRead, "createConversationRun")
+			if (rec.AccountID != "" && rec.AccountID != principal.AccountID) ||
+				(rec.BotID != "" && rec.BotID != botID) ||
+				(rec.ConversationID != "" && rec.ConversationID != convID) ||
+				(rec.ActorUserID != "" && rec.ActorUserID != caller) {
+				h.writeNotFound(w, ctx, principal, authzObjConversation, authzActWrite, "createConversationRun")
 				return
 			}
-			if conv.BotID != nil && *conv.BotID != botID {
-				h.writeNotFound(w, ctx, principal, authzObjConversation, authzActRead, "createConversationRun")
+		}
+		if h.staged == nil {
+			httpx.ErrorContext(w, ctx, http.StatusServiceUnavailable, httpx.CodeUnavailable, errors.New("staged prompt store unavailable"))
+			return
+		}
+	} else {
+		parsedBlocks, parseErr := extractBlocksFromInlineRequest(req)
+		if parseErr != nil {
+			h.writeValidation(w, ctx, "/prompt_payload", parseErr.Error())
+			return
+		}
+		inlineBlocks = parsedBlocks
+
+		inlineSel = modelselect.ModelSelection{
+			Mode:            modelselect.SelectionModeCloud,
+			ReasoningEffort: modelselect.ReasoningEffortAuto,
+		}
+		if req.Selection != nil {
+			inlineSel = genSelectionToPort(*req.Selection)
+		}
+		if err := modelselect.ValidateModelSelection(inlineSel); err != nil {
+			h.writeError(w, ctx, principal, botID, "", "createConversationRun", err)
+			return
+		}
+		if inlineSel.Mode == modelselect.SelectionModeProfile && inlineSel.ProfileID != "" && h.profiles != nil {
+			prof, ok := h.loadVisibleProfile(w, ctx, principal, inlineSel.ProfileID, "createConversationRun")
+			if !ok {
+				return
+			}
+			if prof.Scope == modelselect.ProfileScopeBot && prof.BotID != "" && prof.BotID != botID {
+				h.writeError(w, ctx, principal, botID, "", "createConversationRun", modelselect.ErrModelPolicyViolation)
 				return
 			}
 		}
-
-		var req gen.CreateConversationRunRequest
-		if !decodeJSONBody(w, r, maxJSONBodyBytes, &req) {
+		if h.selector == nil {
+			httpx.ErrorContext(w, ctx, http.StatusServiceUnavailable, httpx.CodeUnavailable, errors.New("model selector unavailable"))
 			return
 		}
+	}
 
-		selID := derefString(req.SelectionId)
-		hasInlinePrompt := req.PromptPayload != nil || (req.Blocks != nil && len(*req.Blocks) > 0) || derefString(req.Text) != ""
-		if selID != "" && (req.Selection != nil || hasInlinePrompt) {
-			h.writeValidation(w, ctx, "/selection_id", "selection_id is mutually exclusive with inline selection and prompt fields")
-			return
-		}
-		if selID == "" && !hasInlinePrompt {
-			h.writeValidation(w, ctx, "/selection_id", "either selection_id or an inline prompt (prompt_payload, blocks, or text) is required")
-			return
-		}
-
-		origin := "person"
-		if req.Origin != nil && strings.TrimSpace(string(*req.Origin)) != "" {
-			origin = strings.TrimSpace(string(*req.Origin))
-		}
-		parentRun := derefString(req.ParentRun)
-		caller := actorUserID(principal)
-
+	h.runWithIdempotency(w, r, ctx, principal, func(w http.ResponseWriter, r *http.Request) {
 		type runPin struct {
 			SelectionID     string
 			SelectionMode   modelselect.SelectionMode
@@ -390,31 +524,6 @@ func (h *Handler) CreateConversationRun(w http.ResponseWriter, r *http.Request, 
 		var blocks []gen.EventMessageBlock
 
 		if selID != "" {
-			// Validate receipt ownership BEFORE touching StagedPromptStore so cross-tenant
-			// or cross-user probes return 404 without burning the legitimate staged entry.
-			if h.receipts != nil {
-				rec, err := h.receipts.Get(ctx, selID)
-				if err != nil {
-					if errors.Is(err, ports.ErrNotFound) {
-						h.writeNotFound(w, ctx, principal, authzObjConversation, authzActWrite, "createConversationRun")
-						return
-					}
-					h.writeError(w, ctx, principal, botID, "", "createConversationRun", err)
-					return
-				}
-				if (rec.AccountID != "" && rec.AccountID != principal.AccountID) ||
-					(rec.BotID != "" && rec.BotID != botID) ||
-					(rec.ConversationID != "" && rec.ConversationID != convID) ||
-					(rec.ActorUserID != "" && caller != "" && rec.ActorUserID != caller) {
-					h.writeNotFound(w, ctx, principal, authzObjConversation, authzActWrite, "createConversationRun")
-					return
-				}
-			}
-
-			if h.staged == nil {
-				httpx.ErrorContext(w, ctx, http.StatusServiceUnavailable, httpx.CodeUnavailable, errors.New("staged prompt store unavailable"))
-				return
-			}
 			consumed, err := h.staged.Consume(ctx, modelselect.StageConsumeRequest{
 				SelectionID:    selID,
 				ConversationID: convID,
@@ -442,55 +551,30 @@ func (h *Handler) CreateConversationRun(w http.ResponseWriter, r *http.Request, 
 				ReasoningEffort: consumed.ReasoningEffort,
 			}
 		} else {
-			parsedBlocks, parseErr := extractBlocksFromInlineRequest(req)
-			if parseErr != nil {
-				h.writeValidation(w, ctx, "/prompt_payload", parseErr.Error())
+			blocks = inlineBlocks
+			localCandidates := genCandidatesToPort(req.LocalCandidates)
+			prep, prepErr := h.prepareSelectionForPolicy(ctx, principal, botID, caller, inlineSel, localCandidates, false)
+			if prepErr != nil {
+				h.writeError(w, ctx, principal, botID, "", "createConversationRun", prepErr)
 				return
-			}
-			blocks = parsedBlocks
-
-			sel := modelselect.ModelSelection{
-				Mode:            modelselect.SelectionModeCloud,
-				ReasoningEffort: modelselect.ReasoningEffortAuto,
-			}
-			if req.Selection != nil {
-				sel = genSelectionToPort(*req.Selection)
-			}
-			if err := modelselect.ValidateModelSelection(sel); err != nil {
-				h.writeError(w, ctx, principal, botID, "", "createConversationRun", err)
-				return
-			}
-			if sel.Mode == modelselect.SelectionModeProfile && sel.ProfileID != "" && h.profiles != nil {
-				prof, ok := h.loadVisibleProfile(w, ctx, principal, sel.ProfileID, "createConversationRun")
-				if !ok {
-					return
-				}
-				if prof.Scope == modelselect.ProfileScopeBot && prof.BotID != "" && prof.BotID != botID {
-					h.writeError(w, ctx, principal, botID, "", "createConversationRun", modelselect.ErrModelPolicyViolation)
-					return
-				}
 			}
 
-			if h.selector == nil {
-				httpx.ErrorContext(w, ctx, http.StatusServiceUnavailable, httpx.CodeUnavailable, errors.New("model selector unavailable"))
-				return
-			}
-			roles := h.resolveCallerRoles(ctx, principal)
-			actorRole := ""
-			if len(roles) > 0 {
-				actorRole = roles[0]
-			}
 			dec, err := h.selector.SelectAndStage(ctx, modelselect.SelectRequest{
 				BotID:           botID,
 				ConversationID:  convID,
 				ActorUserID:     caller,
-				ActorRole:       actorRole,
-				Selection:       sel,
+				ActorRole:       prep.strictestRole,
+				Selection:       prep.effectiveSel,
 				TaskExcerpt:     excerptFromBlocks(blocks),
 				Hints:           genPromptHintsToPort(req.Hints),
-				LocalCandidates: genCandidatesToPort(req.LocalCandidates),
+				LocalCandidates: localCandidates,
 				StagePrompt:     false,
 			})
+			if err != nil {
+				h.writeError(w, ctx, principal, botID, "", "createConversationRun", err)
+				return
+			}
+			dec, err = h.verifyMultiRoleDecision(ctx, prep, dec, localCandidates, caller, botID)
 			if err != nil {
 				h.writeError(w, ctx, principal, botID, "", "createConversationRun", err)
 				return
@@ -568,7 +652,9 @@ func (h *Handler) CreateConversationRun(w http.ResponseWriter, r *http.Request, 
 		}
 
 		if h.receipts != nil && pin.SelectionID != "" {
-			_ = h.receipts.AttachRun(ctx, pin.SelectionID, runID)
+			if attachErr := h.receipts.AttachRun(ctx, pin.SelectionID, runID); attachErr != nil && !errors.Is(attachErr, ports.ErrNotFound) {
+				h.logOutcome(ctx, principal.AccountID, botID, runID, "createConversationRun", "attach_run_error")
+			}
 		}
 
 		// Deliver to online paired device or enqueue durable offline command.
@@ -614,11 +700,14 @@ func (h *Handler) CreateConversationRun(w http.ResponseWriter, r *http.Request, 
 					"resolved_model":   pin.ResolvedModel,
 					"reasoning_effort": string(pin.ReasoningEffort),
 				})
-				if cmd, cErr := h.commands.Enqueue(ctx, deviceID, CommandTypeConversationRunCreate, cmdPayload); cErr == nil {
-					w.Header().Set(HeaderCommandID, fmt.Sprintf("%s:%d", cmd.DeviceID, cmd.CSeq))
-					w.Header().Set(HeaderQueued, "true")
-					status = http.StatusAccepted
+				cmd, cErr := h.commands.Enqueue(ctx, deviceID, CommandTypeConversationRunCreate, cmdPayload)
+				if cErr != nil {
+					h.writeError(w, ctx, principal, botID, runID, "createConversationRun", cErr)
+					return
 				}
+				w.Header().Set(HeaderCommandID, fmt.Sprintf("%s:%d", cmd.DeviceID, cmd.CSeq))
+				w.Header().Set(HeaderQueued, "true")
+				status = http.StatusAccepted
 			}
 		}
 

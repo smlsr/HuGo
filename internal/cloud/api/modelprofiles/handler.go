@@ -5,14 +5,19 @@
 package modelprofiles
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"slices"
+	"sort"
 	"strings"
 
 	"github.com/hugo-ai/hugo/api/gen"
@@ -83,9 +88,16 @@ const (
 )
 
 // TaintChecker reports whether a run has absorbed untrusted external content
-// (satisfied directly by *internal/policy/taint.Tracker).
+// (satisfied directly by *internal/policy/taint.Tracker and *taint.Guard).
 type TaintChecker interface {
 	Tainted(ctx context.Context, runID string) (bool, error)
+}
+
+// AccountOwnerResolver resolves a tenant user ID to satisfy the non-null
+// model_profiles.owner_user_id FK when an API-key principal creates an
+// account- or bot-scoped model profile.
+type AccountOwnerResolver interface {
+	ResolveAccountOwnerUserID(ctx context.Context) (string, error)
 }
 
 // BotDeviceResolver resolves the active paired device ID holding a bot lease.
@@ -135,6 +147,7 @@ type Config struct {
 	Auditor        authzenforcer.AuditRecorder
 	PolicyAudit    *audit.Recorder
 	Taint          TaintChecker
+	OwnerResolver  AccountOwnerResolver
 	Clock          ports.Clock
 	Logger         *slog.Logger
 	ServiceName    string
@@ -164,6 +177,7 @@ type Handler struct {
 	auditor        authzenforcer.AuditRecorder
 	policyAudit    *audit.Recorder
 	taint          TaintChecker
+	ownerResolver  AccountOwnerResolver
 	clock          ports.Clock
 	logger         *slog.Logger
 	serviceName    string
@@ -207,6 +221,7 @@ func New(cfg Config) (*Handler, error) {
 		auditor:        cfg.Auditor,
 		policyAudit:    cfg.PolicyAudit,
 		taint:          cfg.Taint,
+		ownerResolver:  cfg.OwnerResolver,
 		clock:          cfg.Clock,
 		logger:         cfg.Logger,
 		serviceName:    cfg.ServiceName,
@@ -302,14 +317,65 @@ func (s *serverWrapper) CreateConversationRun(w http.ResponseWriter, r *http.Req
 	s.api.CreateConversationRun(w, r, botId, conversationId, params)
 }
 
-// runWithIdempotency wraps mutating endpoints with Idempotency-Key replay AFTER
-// Casbin authorization succeeds, binding the tenant-scoped ctx onto r.
-func (h *Handler) runWithIdempotency(w http.ResponseWriter, r *http.Request, ctx context.Context, fn func(http.ResponseWriter, *http.Request)) {
-	if h.idempotencyMW != nil && strings.TrimSpace(r.Header.Get(httpx.HeaderIdempotencyKey)) != "" {
-		h.idempotencyMW.Middleware(http.HandlerFunc(fn)).ServeHTTP(w, r.WithContext(ctx))
+// runWithIdempotency wraps mutating endpoints with principal-, method-, and
+// path-scoped Idempotency-Key replay AFTER Casbin authorization, secondary
+// permission checks, and resource visibility/ownership checks succeed.
+func (h *Handler) runWithIdempotency(
+	w http.ResponseWriter,
+	r *http.Request,
+	ctx context.Context,
+	principal authzenforcer.Principal,
+	fn func(http.ResponseWriter, *http.Request),
+) {
+	rawKey := r.Header.Get(httpx.HeaderIdempotencyKey)
+	if h.idempotencyMW != nil && strings.TrimSpace(rawKey) != "" {
+		cloned := r.Clone(ctx)
+		if trimmed, ok := validateIdempotencyKey(rawKey); ok {
+			cloned.Header.Set(httpx.HeaderIdempotencyKey, scopeIdempotencyKey(principal, r, trimmed))
+		}
+		h.idempotencyMW.Middleware(http.HandlerFunc(fn)).ServeHTTP(w, cloned)
 		return
 	}
 	fn(w, r.WithContext(ctx))
+}
+
+func validateIdempotencyKey(raw string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || len(trimmed) > httpx.MaxIdempotencyKeyLength {
+		return "", false
+	}
+	for i := 0; i < len(trimmed); i++ {
+		if trimmed[i] < 0x21 || trimmed[i] > 0x7e {
+			return "", false
+		}
+	}
+	return trimmed, true
+}
+
+func canonicalRequestPath(u *url.URL) string {
+	if u == nil {
+		return "/"
+	}
+	if u.Path == "" {
+		return "/"
+	}
+	return u.Path
+}
+
+func scopeIdempotencyKey(principal authzenforcer.Principal, r *http.Request, trimmedRawKey string) string {
+	method := ""
+	var reqURL *url.URL
+	if r != nil {
+		method = strings.ToUpper(strings.TrimSpace(r.Method))
+		reqURL = r.URL
+	}
+	sum := sha256.Sum256([]byte(
+		strings.TrimSpace(principal.Subject) + "|" +
+			method + "|" +
+			canonicalRequestPath(reqURL) + "|" +
+			trimmedRawKey,
+	))
+	return hex.EncodeToString(sum[:])
 }
 
 // enforce authenticates and authorizes the caller via Casbin (fail-closed) and
@@ -475,20 +541,19 @@ func (h *Handler) resolveEffectivePolicy(ctx context.Context, principal authzenf
 	}
 
 	// Multiple assigned roles: intersect all applicable layers via
-	// AccountModelPolicy rows so no role restriction can ever be bypassed.
-	layers, err := h.collectPolicyLayers(ctx, botID, roles)
+	// AccountModelPolicy rows so no role restriction can ever be bypassed, and
+	// select the strictest single role for downstream single-role selector calls.
+	all, err := h.listAllPolicies(ctx)
 	if err != nil {
 		return modelselect.EffectiveModelPolicy{}, roles[0], err
 	}
+	layers := filterPolicyLayers(all, botID, roles)
 	eff := modelselect.IntersectPolicies(principal.AccountID, botID, strings.Join(roles, ","), layers...)
-	return eff, roles[0], nil
+	strictestRole := pickStrictestRole(principal.AccountID, botID, roles, all)
+	return eff, strictestRole, nil
 }
 
-func (h *Handler) collectPolicyLayers(ctx context.Context, botID string, roles []string) ([]modelselect.AccountModelPolicy, error) {
-	all, err := h.listAllPolicies(ctx)
-	if err != nil {
-		return nil, err
-	}
+func filterPolicyLayers(all []modelselect.AccountModelPolicy, botID string, roles []string) []modelselect.AccountModelPolicy {
 	roleSet := make(map[string]bool, len(roles))
 	for _, r := range roles {
 		roleSet[strings.ToLower(strings.TrimSpace(r))] = true
@@ -507,12 +572,225 @@ func (h *Handler) collectPolicyLayers(ctx context.Context, botID string, roles [
 			botRoleOverrides = append(botRoleOverrides, p)
 		}
 	}
+	sortPoliciesDeterministic := func(ps []modelselect.AccountModelPolicy) {
+		sort.Slice(ps, func(i, j int) bool {
+			if ps[i].RoleName != ps[j].RoleName {
+				return ps[i].RoleName < ps[j].RoleName
+			}
+			return ps[i].ID < ps[j].ID
+		})
+	}
+	sortPoliciesDeterministic(acctDefault)
+	sortPoliciesDeterministic(roleOverrides)
+	sortPoliciesDeterministic(botOverrides)
+	sortPoliciesDeterministic(botRoleOverrides)
+
 	layers := make([]modelselect.AccountModelPolicy, 0, len(acctDefault)+len(roleOverrides)+len(botOverrides)+len(botRoleOverrides))
 	layers = append(layers, acctDefault...)
 	layers = append(layers, roleOverrides...)
 	layers = append(layers, botOverrides...)
 	layers = append(layers, botRoleOverrides...)
-	return layers, nil
+	return layers
+}
+
+func pickStrictestRole(accountID, botID string, roles []string, all []modelselect.AccountModelPolicy) string {
+	if len(roles) == 0 {
+		return ""
+	}
+	bestRole := roles[0]
+	bestEff := modelselect.IntersectPolicies(accountID, botID, bestRole, filterPolicyLayers(all, botID, []string{bestRole})...)
+	for _, role := range roles[1:] {
+		candEff := modelselect.IntersectPolicies(accountID, botID, role, filterPolicyLayers(all, botID, []string{role})...)
+		if policyMoreRestrictive(candEff, bestEff) {
+			bestRole = role
+			bestEff = candEff
+		}
+	}
+	return bestRole
+}
+
+func policyMoreRestrictive(a, b modelselect.EffectiveModelPolicy) bool {
+	if a.LockMode.Strictness() != b.LockMode.Strictness() {
+		return a.LockMode.Strictness() > b.LockMode.Strictness()
+	}
+	if len(a.AllowedModes) != len(b.AllowedModes) {
+		return len(a.AllowedModes) < len(b.AllowedModes)
+	}
+	if a.AllowLocalBYOK != b.AllowLocalBYOK {
+		return !a.AllowLocalBYOK
+	}
+	if a.AllowCustomProfileText != b.AllowCustomProfileText {
+		return !a.AllowCustomProfileText
+	}
+	if a.MaxCostTier.Rank() != b.MaxCostTier.Rank() {
+		return a.MaxCostTier.Rank() < b.MaxCostTier.Rank()
+	}
+	if a.MaxReasoningEffort.CeilingRank() != b.MaxReasoningEffort.CeilingRank() {
+		return a.MaxReasoningEffort.CeilingRank() < b.MaxReasoningEffort.CeilingRank()
+	}
+	if a.CloudModelsRestricted != b.CloudModelsRestricted {
+		return a.CloudModelsRestricted
+	}
+	if a.CloudModelsRestricted && len(a.AllowedCloudModels) != len(b.AllowedCloudModels) {
+		return len(a.AllowedCloudModels) < len(b.AllowedCloudModels)
+	}
+	if a.LocalProvidersRestricted != b.LocalProvidersRestricted {
+		return a.LocalProvidersRestricted
+	}
+	if a.LocalProvidersRestricted && len(a.AllowedLocalProviders) != len(b.AllowedLocalProviders) {
+		return len(a.AllowedLocalProviders) < len(b.AllowedLocalProviders)
+	}
+	return false
+}
+
+type preparedSelection struct {
+	combinedEff   modelselect.EffectiveModelPolicy
+	strictestRole string
+	effectiveSel  modelselect.ModelSelection
+	multiRole     bool
+}
+
+// prepareSelectionForPolicy resolves the caller's strictest-wins policy across
+// every Casbin role held by principal. For multi-role callers it pre-evaluates
+// sel against the combined EffectiveModelPolicy so stricter secondary roles can
+// never be bypassed via roles[0].
+func (h *Handler) prepareSelectionForPolicy(
+	ctx context.Context,
+	principal authzenforcer.Principal,
+	botID string,
+	callerID string,
+	sel modelselect.ModelSelection,
+	localCandidates []modelselect.SelectionCandidate,
+	isTestProfile bool,
+) (preparedSelection, error) {
+	roles := h.resolveCallerRoles(ctx, principal)
+	if len(roles) == 0 {
+		return preparedSelection{effectiveSel: sel}, nil
+	}
+	if len(roles) == 1 || h.policies == nil {
+		return preparedSelection{
+			strictestRole: roles[0],
+			effectiveSel:  sel,
+		}, nil
+	}
+
+	combinedEff, strictestRole, err := h.resolveEffectivePolicy(ctx, principal, botID, "")
+	if err != nil {
+		return preparedSelection{}, err
+	}
+
+	eval := selector.NewPolicyEvaluator(selector.NewAuditRecorder(h.policyAudit))
+	var evaluated selector.EvaluatedSelection
+	if isTestProfile {
+		evaluated, err = eval.EvaluateTestProfileRequest(ctx, combinedEff, sel, callerID, botID)
+	} else {
+		evaluated, err = eval.EvaluateRequest(ctx, combinedEff, sel, callerID, botID)
+	}
+	if err != nil {
+		return preparedSelection{}, err
+	}
+
+	if !isTestProfile && evaluated.EffectiveSelection.Mode == modelselect.SelectionModeManual {
+		cloudCatalog, catErr := h.catalog.ListCloudCandidates(ctx)
+		if catErr != nil {
+			return preparedSelection{}, catErr
+		}
+		if _, err := eval.CheckManualCandidate(ctx, combinedEff, evaluated.EffectiveSelection.ModelRef, cloudCatalog, localCandidates, callerID, botID); err != nil {
+			return preparedSelection{}, err
+		}
+	}
+
+	return preparedSelection{
+		combinedEff:   combinedEff,
+		strictestRole: strictestRole,
+		effectiveSel:  evaluated.EffectiveSelection,
+		multiRole:     true,
+	}, nil
+}
+
+// verifyMultiRoleDecision post-validates a selector decision against the
+// combined multi-role EffectiveModelPolicy (handling split constraints where
+// different roles restrict different axes such as allowlist vs cost tier).
+func (h *Handler) verifyMultiRoleDecision(
+	ctx context.Context,
+	prep preparedSelection,
+	dec modelselect.SelectDecision,
+	localCandidates []modelselect.SelectionCandidate,
+	callerID string,
+	botID string,
+) (modelselect.SelectDecision, error) {
+	if !prep.multiRole {
+		return dec, nil
+	}
+	policy := selector.NormalizePolicy(prep.combinedEff)
+
+	evictIfStaged := func() {
+		if dec.Staged && h.staged != nil && dec.SelectionID != "" {
+			_ = h.staged.Evict(ctx, dec.SelectionID)
+		}
+	}
+
+	if policy.LockMode == modelselect.LockModeProfileLocked &&
+		strings.TrimSpace(policy.LockedProfileID) != "" &&
+		strings.TrimSpace(dec.ProfileID) != strings.TrimSpace(policy.LockedProfileID) {
+		evictIfStaged()
+		return modelselect.SelectDecision{}, fmt.Errorf("%w: account is locked to profile %q", modelselect.ErrProfileLocked, policy.LockedProfileID)
+	}
+
+	parsed, err := modelselect.ParseModelRef(dec.Target)
+	if err != nil {
+		evictIfStaged()
+		return modelselect.SelectDecision{}, err
+	}
+	if !selector.AllowsCandidateRef(policy, parsed) {
+		evictIfStaged()
+		return modelselect.SelectDecision{}, fmt.Errorf("%w: model %q is outside combined role policy allowlist", modelselect.ErrModelNotAllowed, parsed.String())
+	}
+
+	if policy.MaxCostTier != "" && policy.MaxCostTier != modelselect.CostTierUnlimited {
+		canon := parsed.String()
+		switch parsed.Scope {
+		case modelselect.ProviderScopeCloud:
+			cloudCatalog, catErr := h.catalog.ListCloudCandidates(ctx)
+			if catErr != nil {
+				evictIfStaged()
+				return modelselect.SelectDecision{}, catErr
+			}
+			var found bool
+			var tier modelselect.CostTier
+			for _, c := range cloudCatalog {
+				if cp, pErr := modelselect.ParseModelRef(c.Ref); pErr == nil && cp.String() == canon {
+					found = true
+					tier = c.CostTier
+					break
+				}
+			}
+			if found && tier != "" {
+				if !policy.AllowsCostTier(tier) {
+					evictIfStaged()
+					return modelselect.SelectDecision{}, fmt.Errorf("%w: model %q exceeds combined role max_cost_tier %q", modelselect.ErrModelNotAllowed, canon, policy.MaxCostTier)
+				}
+			} else {
+				evictIfStaged()
+				return modelselect.SelectDecision{}, fmt.Errorf("%w: model %q has unknown cost tier under max_cost_tier %q", modelselect.ErrModelPolicyViolation, canon, policy.MaxCostTier)
+			}
+		case modelselect.ProviderScopeLocal:
+			for _, c := range localCandidates {
+				if cp, pErr := modelselect.ParseModelRef(c.Ref); pErr == nil && cp.String() == canon {
+					if c.CostTier != "" && !policy.AllowsCostTier(c.CostTier) {
+						evictIfStaged()
+						return modelselect.SelectDecision{}, fmt.Errorf("%w: model %q exceeds combined role max_cost_tier %q", modelselect.ErrModelNotAllowed, canon, policy.MaxCostTier)
+					}
+					break
+				}
+			}
+		}
+	}
+
+	dec.ReasoningEffort = modelselect.ClampReasoningEffort(dec.ReasoningEffort, policy.MaxReasoningEffort)
+	_ = callerID
+	_ = botID
+	return dec, nil
 }
 
 func (h *Handler) listAllPolicies(ctx context.Context) ([]modelselect.AccountModelPolicy, error) {
@@ -710,31 +988,126 @@ func decodeJSONBody(w http.ResponseWriter, r *http.Request, maxBytes int64, dst 
 		httpx.ErrorContext(w, r.Context(), http.StatusBadRequest, httpx.CodeInvalidRequest, errors.New("malformed JSON request body"))
 		return false
 	}
+	// Restore r.Body so downstream idempotency middleware still hashes the exact
+	// request bytes after pre-idempotency authz and visibility checks succeed.
+	r.Body = io.NopCloser(bytes.NewReader(raw))
+	r.ContentLength = int64(len(raw))
 	return true
 }
 
-func actorUserID(principal authzenforcer.Principal) string {
+const maxULIDLen = 26
+
+func isAPIKeyPrincipal(principal authzenforcer.Principal) bool {
+	if strings.TrimSpace(principal.UserID) != "" {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(principal.AuthMethod), "api_key") {
+		return true
+	}
+	return strings.HasPrefix(strings.TrimSpace(principal.Subject), "key:")
+}
+
+// authenticatedUserID returns the caller's 26-char user ULID when authenticated
+// as a user principal. API-key principals (UserID == "" and Subject "key:...")
+// return ("", false).
+func authenticatedUserID(principal authzenforcer.Principal) (string, bool) {
 	if u := strings.TrimSpace(principal.UserID); u != "" {
-		return u
+		if strings.HasPrefix(u, "key:") || len(u) > maxULIDLen {
+			return "", false
+		}
+		return u, true
 	}
-	if s := strings.TrimSpace(principal.Subject); s != "" {
-		return strings.TrimPrefix(s, "user:")
+	if isAPIKeyPrincipal(principal) {
+		return "", false
 	}
-	return ""
+	s := strings.TrimSpace(principal.Subject)
+	if strings.HasPrefix(s, authzenforcer.UserSubjectPrefix) {
+		u := strings.TrimSpace(strings.TrimPrefix(s, authzenforcer.UserSubjectPrefix))
+		if u != "" && len(u) <= maxULIDLen {
+			return u, true
+		}
+	}
+	return "", false
+}
+
+// actorReceiptID returns the validated <=26-char caller ULID for receipt and
+// staged-prompt ownership binding (char(26) NOT NULL, no users FK): the user
+// ULID for user principals, or the stripped 26-char API key ULID for API-key
+// principals ("key:<ulid>" -> "<ulid>").
+func actorReceiptID(principal authzenforcer.Principal) (string, error) {
+	if u := strings.TrimSpace(principal.UserID); u != "" {
+		if len(u) > maxULIDLen {
+			return "", fmt.Errorf("%w: actor_user_id must be at most 26 characters", ports.ErrInvalidInput)
+		}
+		return u, nil
+	}
+	s := strings.TrimSpace(principal.Subject)
+	switch {
+	case strings.HasPrefix(s, authzenforcer.UserSubjectPrefix):
+		s = strings.TrimSpace(strings.TrimPrefix(s, authzenforcer.UserSubjectPrefix))
+	case strings.HasPrefix(s, "key:"):
+		s = strings.TrimSpace(strings.TrimPrefix(s, "key:"))
+	}
+	if s == "" || len(s) > maxULIDLen {
+		return "", fmt.Errorf("%w: caller principal lacks a valid 26-character actor identifier", ports.ErrInvalidInput)
+	}
+	return s, nil
+}
+
+// policyUpdatedBy returns the nullable char(26) updated_by identifier for
+// account_model_policies: the user ULID for user principals, or "" (SQL NULL)
+// for API-key principals without an associated user_id.
+func policyUpdatedBy(principal authzenforcer.Principal) (string, error) {
+	if isAPIKeyPrincipal(principal) {
+		return "", nil
+	}
+	if u := strings.TrimSpace(principal.UserID); u != "" {
+		if len(u) > maxULIDLen {
+			return "", fmt.Errorf("%w: updated_by must be at most 26 characters", ports.ErrInvalidInput)
+		}
+		return u, nil
+	}
+	if u, ok := authenticatedUserID(principal); ok {
+		return u, nil
+	}
+	if s := strings.TrimSpace(principal.Subject); s != "" && len(s) <= maxULIDLen {
+		return s, nil
+	}
+	return "", fmt.Errorf("%w: updated_by must be at most 26 characters", ports.ErrInvalidInput)
+}
+
+// resolveProfileOwnerUserID resolves a valid <=26-char owner_user_id for
+// account- or bot-scoped model_profiles. User principals use their own user
+// ULID; API-key principals resolve an account owner/member user via
+// OwnerResolver when configured (satisfying Postgres model_profiles.owner_user_id
+// REFERENCES users), falling back to the 26-char key ULID when no core user
+// directory is wired.
+func (h *Handler) resolveProfileOwnerUserID(ctx context.Context, principal authzenforcer.Principal) (string, error) {
+	if u, ok := authenticatedUserID(principal); ok {
+		return u, nil
+	}
+	if !isAPIKeyPrincipal(principal) {
+		return "", fmt.Errorf("%w: valid user principal required for owner_user_id", ports.ErrInvalidInput)
+	}
+	if h.ownerResolver != nil {
+		uid, err := h.ownerResolver.ResolveAccountOwnerUserID(ctx)
+		if err != nil {
+			if errors.Is(err, ports.ErrNotFound) {
+				return "", fmt.Errorf("%w: cannot resolve account owner user for API-key profile creation", ports.ErrInvalidInput)
+			}
+			return "", err
+		}
+		uid = strings.TrimSpace(uid)
+		if uid == "" || len(uid) > maxULIDLen {
+			return "", fmt.Errorf("%w: resolved account owner user_id is invalid", ports.ErrInvalidInput)
+		}
+		return uid, nil
+	}
+	return actorReceiptID(principal)
 }
 
 func (h *Handler) newULID() string {
 	return corestore.NewULID()
-}
-
-func clampLimit(limit *gen.Limit) int {
-	if limit == nil || *limit <= 0 {
-		return defaultPageLimit
-	}
-	if *limit > maxPageLimit {
-		return maxPageLimit
-	}
-	return *limit
 }
 
 func stringPtrIfNonEmpty(s string) *string {
