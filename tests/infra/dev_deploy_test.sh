@@ -411,6 +411,13 @@ if [[ "$url" == *"/api/v1/oidc-providers"* ]]; then
   printf '200'
   exit 0
 fi
+if [[ "$url" == *"/api/v1/auth/providers"* ]]; then
+  if [ -n "$body" ] && [ "$body" != "/dev/null" ]; then
+    printf '{"items":[{"idp":"google","provider_preset":"google","jit_provision":true}]}\n' > "$body"
+  fi
+  printf '200'
+  exit 0
+fi
 n="$(cat "${TEST_TLS_COUNT_FILE}")"
 if [ "$n" -le 1 ]; then
   printf '000'
@@ -503,7 +510,7 @@ assert_contains "AC3 phase (c) builds hugo-otel-collector image" "$CALL_LOG" "ot
 assert_contains "AC3 phase (d) deploys with SKIP_PUBLIC_SMOKE=1" "$CALL_LOG" "SKIP_PUBLIC_SMOKE=1"
 assert_contains "AC3 phase (e) runs cloud-seed ENV=dev" "$CALL_LOG" "cloud-seed ENV=dev"
 assert_contains "AC3 phase (e) bootstraps hugo-admin-password in Secret Manager" "$OUT_LOG" "Bootstrapped Secret Manager secret hugo-admin-password"
-assert_contains "AC3 phase (e) reconciles cloud Google OIDC provider" "$OUT_LOG" "Reconciled cloud Google OIDC provider 01J00000000000000000000281"
+assert_contains "AC3 phase (e) reconciles canonical cloud Google OIDC provider" "$OUT_LOG" "Reconciled canonical cloud Google OIDC provider 01J00000000000000000000281"
 assert_contains "AC3 phase (f) polls PROVISIONING then ACTIVE" "$OUT_LOG" "state=PROVISIONING"
 assert_contains "AC3 phase (f) detects ACTIVE + HTTP 200" "$OUT_LOG" "state=ACTIVE https_healthz=200"
 assert_contains "AC3 phase (f) provisions Bifrost VK and passes to cloud_ready" "$CALL_LOG" "READY env=dev base=https://hugoai.smldev.net no_imp=1 blobs=UNSET plugins=UNSET bifrost=http://127.0.0.1:18081 vk_len=17"
@@ -532,15 +539,14 @@ assert g["redirect_uris"] == [
     "https://hugoai.smldev.net/",
 ], g
 assert g["enabled"] is True, g
-assert g["provider_preset"] == "google", g
-assert g["jit_provision"] is True, g
-assert g["jit_default_plan_id"] == "free", g
+assert "provider_preset" not in g and "jit_provision" not in g, g
 PY
-  ok "AC3 phase (e) disables fake IdP and PATCHes Google OIDC to accounts.google.com with Secret Manager client_id + gsm:hugo-google-oidc-client-secret + google preset/JIT"
+  ok "AC3 phase (e) disables fake IdP and PATCHes canonical Google OIDC row to accounts.google.com with Secret Manager client_id + gsm:hugo-google-oidc-client-secret"
 else
-  bad "AC3 phase (e) disables fake IdP and PATCHes Google OIDC to accounts.google.com with Secret Manager client_id + gsm:hugo-google-oidc-client-secret + google preset/JIT"
+  bad "AC3 phase (e) disables fake IdP and PATCHes canonical Google OIDC row to accounts.google.com with Secret Manager client_id + gsm:hugo-google-oidc-client-secret"
 fi
 assert_contains "AC3 phase (e) grants hugo-dev-api GSA secretAccessor on hugo-google-oidc-client-secret" "$CALL_LOG" "GCLOUD secrets add-iam-policy-binding hugo-google-oidc-client-secret --project=hugo-517401 --member=serviceAccount:hugo-dev-api@hugo-517401.iam.gserviceaccount.com --role=roles/secretmanager.secretAccessor"
+assert_not_contains "AC3 phase (e) does not use silent iam service-accounts describe prechecks" "$CALL_LOG" "GCLOUD iam service-accounts describe"
 
 # Verify release.json carries all 7 images with real digests
 if python3 - "$REL_OUT" <<'PY'; then
@@ -970,12 +976,14 @@ GCLOUD_BIN="${STUB_BIN}/gcloud" \
     bad "AC8 --unseal-only failed"
   fi
 
-  # AC8b: --unseal-only skips secretAccessor binding cleanly when hugo-dev-api GSA does not exist yet (pre-first-tf-apply)
+  # AC8b: --unseal-only (--allow-missing-gsa) skips ONLY explicit missing-service-account error without describe prechecks
   NOGSA_BIN="${TMP_DIR}/nogsa-bin"
   mkdir -p "$NOGSA_BIN"
   cat > "${NOGSA_BIN}/gcloud" <<EOF
 #!/usr/bin/env bash
-if [ "\${1:-}" = "iam" ] && [ "\${2:-}" = "service-accounts" ] && [ "\${3:-}" = "describe" ]; then
+if [ "\${1:-}" = "secrets" ] && [ "\${2:-}" = "add-iam-policy-binding" ] && [ "\${3:-}" = "hugo-google-oidc-client-secret" ]; then
+  printf 'GCLOUD %s\n' "\$*" >> "\${TEST_CALL_LOG}"
+  echo "ERROR: (gcloud.secrets.add-iam-policy-binding) INVALID_ARGUMENT: Service account hugo-dev-api@hugo-517401.iam.gserviceaccount.com does not exist." >&2
   exit 1
 fi
 exec "${STUB_BIN}/gcloud" "\$@"
@@ -989,14 +997,62 @@ EOF
   SUMMARY_OUT="$SUMMARY_FILE" \
   GCLOUD_BIN="${NOGSA_BIN}/gcloud" \
     bash "${ROOT_DIR}/scripts/cloud/dev-deploy.sh" --unseal-only >"${TMP_DIR}/unseal-nogsa.out" 2>&1; then
-    assert_contains "AC8b pre-tf-apply --unseal-only skips IAM cleanly when hugo-dev-api GSA does not exist yet" \
+    assert_contains "AC8b pre-tf-apply --unseal-only invokes add-iam-policy-binding directly" \
+      "$CALL_LOG" "GCLOUD secrets add-iam-policy-binding hugo-google-oidc-client-secret"
+    assert_not_contains "AC8b pre-tf-apply --unseal-only never calls iam service-accounts describe" \
+      "$CALL_LOG" "iam service-accounts describe"
+    assert_contains "AC8b pre-tf-apply --unseal-only skips IAM cleanly when GCP reports GSA does not exist" \
       "${TMP_DIR}/unseal-nogsa.out" "does not exist yet (Terraform module.data will bind on tf-apply)"
-    assert_not_contains "AC8b pre-tf-apply --unseal-only does not call add-iam-policy-binding on hugo-google-oidc-client-secret" \
-      "$CALL_LOG" "add-iam-policy-binding hugo-google-oidc-client-secret"
   else
     cat "${TMP_DIR}/unseal-nogsa.out" >&2
     bad "AC8b pre-tf-apply --unseal-only failed when GSA was absent"
   fi
+
+  # AC8c: --unseal-only (--allow-missing-gsa) fails closed on PERMISSION_DENIED / UNAUTHENTICATED
+  PERM_DENIED_BIN="${TMP_DIR}/perm-denied-bin"
+  mkdir -p "$PERM_DENIED_BIN"
+  cat > "${PERM_DENIED_BIN}/gcloud" <<EOF
+#!/usr/bin/env bash
+if [ "\${1:-}" = "secrets" ] && [ "\${2:-}" = "add-iam-policy-binding" ] && [ "\${3:-}" = "hugo-google-oidc-client-secret" ]; then
+  echo "ERROR: (gcloud.secrets.add-iam-policy-binding) PERMISSION_DENIED: Permission 'secretmanager.secrets.setIamPolicy' denied on resource" >&2
+  exit 1
+fi
+exec "${STUB_BIN}/gcloud" "\$@"
+EOF
+  chmod +x "${PERM_DENIED_BIN}/gcloud"
+  set +e
+  TEST_CALL_LOG="$CALL_LOG" \
+  TEST_SECRETS_DIR="$SEAL_GSM" \
+  SEALED_GOOGLE_OIDC_SECRET_FILE="$SEALED_B64" \
+  SEAL_GOOGLE_OIDC_CLIENT_ID_FILE="$SEAL_CID_FILE" \
+  SUMMARY_OUT="$SUMMARY_FILE" \
+  GCLOUD_BIN="${PERM_DENIED_BIN}/gcloud" \
+    bash "${ROOT_DIR}/scripts/cloud/dev-deploy.sh" --unseal-only >"${TMP_DIR}/unseal-denied.out" 2>&1
+  rc_ac8c=$?
+  set -e
+  assert_eq "AC8c --unseal-only fails closed on PERMISSION_DENIED from add-iam-policy-binding" "$rc_ac8c" "1"
+  assert_contains "AC8c surfaces redacted PERMISSION_DENIED stderr" "${TMP_DIR}/unseal-denied.out" "PERMISSION_DENIED"
+
+  # AC8d: post-deploy reconcile_cloud_google_oidc uses --strict and fails closed even on missing GSA
+  set +e
+  TEST_CALL_LOG="$CALL_LOG" \
+  TEST_SECRETS_DIR="$TEST_SECRETS_DIR" \
+  TEST_OIDC_PATCH_LOG="$OIDC_PATCH_LOG" \
+  CLOUD_OIDC_API_URL="http://127.0.0.1:18080" \
+  RELEASE_JSON="$REL_OUT" \
+  SUMMARY_OUT="$SUMMARY_FILE" \
+  TF_ENVS_DIR="$FAKE_ENVS" \
+  GCLOUD_BIN="${NOGSA_BIN}/gcloud" \
+  TF_BIN="${FAKE_BIN}/terraform" \
+  MAKE_BIN="${STUB_BIN}/make" \
+  CURL_BIN="${STUB_BIN}/curl" \
+  HUGO_BIN="${STUB_BIN}/hugo" \
+    bash "${ROOT_DIR}/scripts/cloud/dev-deploy.sh" \
+      --skip-tf --skip-images --skip-deploy --skip-tls-wait --skip-ready --skip-playwright >"${TMP_DIR}/reconcile-strict-iam.out" 2>&1
+  rc_ac8d=$?
+  set -e
+  assert_eq "AC8d reconcile_cloud_google_oidc (--strict) fails closed when GSA does not exist" "$rc_ac8d" "1"
+  assert_contains "AC8d prints missing-GSA stderr in --strict mode" "${TMP_DIR}/reconcile-strict-iam.out" "does not exist"
 else
   cat "$SEAL_OUT" >&2
   bad "AC8 --seal-bootstrap-only failed"
@@ -1214,16 +1270,25 @@ if [[ "$url" == *"/api/v1/oidc-providers"* ]]; then
   printf '500'
   exit 0
 fi
+if [[ "$url" == *"/api/v1/auth/providers"* ]]; then
+  if [ -n "$body" ] && [ "$body" != "/dev/null" ]; then
+    default_auth_json='{"items":[{"idp":"google","provider_preset":"google","jit_provision":true}]}'
+    printf '%s\n' "${TEST_AUTH_PROVIDERS_JSON:-$default_auth_json}" > "$body"
+  fi
+  printf '%s' "${TEST_AUTH_PROVIDERS_CODE:-200}"
+  exit 0
+fi
 printf '200'
 EOF
 chmod +x "${OIDC_FIX_DIR}/bin/curl"
 
-# AC11a: Existing non-canonical disabled idp=google row is PATCHed in place (zero POSTs)
+# AC11a: Non-canonical idp=google row WITHOUT canonical 01J...281 disables stray enabled row and fails closed (never falls back to non-canonical PATCH or POST)
 : > "$OIDC_FIX_LOG"
-if TEST_CALL_LOG="$CALL_LOG" \
+set +e
+TEST_CALL_LOG="$CALL_LOG" \
 TEST_SECRETS_DIR="$TEST_SECRETS_DIR" \
 TEST_OIDC_REQ_LOG="$OIDC_FIX_LOG" \
-TEST_OIDC_LIST_JSON='{"items":[{"id":"01J00000000000000000000999","idp":"google","issuer":"https://accounts.google.com","client_id":"old-cid","enabled":false,"provider_preset":"google","jit_provision":true}]}' \
+TEST_OIDC_LIST_JSON='{"items":[{"id":"01J00000000000000000000999","idp":"google","issuer":"https://accounts.google.com","client_id":"old-cid","enabled":true}]}' \
 CLOUD_OIDC_API_URL="http://127.0.0.1:18080" \
 RELEASE_JSON="$REL_OUT" \
 SUMMARY_OUT="$SUMMARY_FILE" \
@@ -1234,21 +1299,21 @@ MAKE_BIN="${STUB_BIN}/make" \
 CURL_BIN="${OIDC_FIX_DIR}/bin/curl" \
 HUGO_BIN="${STUB_BIN}/hugo" \
   bash "${ROOT_DIR}/scripts/cloud/dev-deploy.sh" \
-    --skip-tf --skip-images --skip-deploy --skip-tls-wait --skip-ready --skip-playwright >"${OIDC_FIX_DIR}/ac11a.out" 2>&1; then
-  assert_contains "AC11a PATCHes existing non-canonical idp=google row ID in place" "$OIDC_FIX_LOG" "PATCH http://127.0.0.1:18080/api/v1/oidc-providers/01J00000000000000000000999"
-  assert_contains "AC11a PATCH carries provider_preset=google and jit_provision=true" "$OIDC_FIX_LOG" '"provider_preset": "google"'
-  assert_not_contains "AC11a never issues POST /api/v1/oidc-providers" "$OIDC_FIX_LOG" "POST "
-else
-  cat "${OIDC_FIX_DIR}/ac11a.out" >&2
-  bad "AC11a non-canonical idp=google reconciliation exited non-zero"
-fi
+    --skip-tf --skip-images --skip-deploy --skip-tls-wait --skip-ready --skip-playwright >"${OIDC_FIX_DIR}/ac11a.out" 2>&1
+rc_ac11a=$?
+set -e
+assert_eq "AC11a missing canonical 01J...281 with only non-canonical idp=google row fails closed" "$rc_ac11a" "1"
+assert_contains "AC11a disables stray enabled non-canonical idp=google row first" "$OIDC_FIX_LOG" 'PATCH http://127.0.0.1:18080/api/v1/oidc-providers/01J00000000000000000000999 {"enabled":false}'
+assert_not_contains "AC11a never enables non-canonical idp=google row" "$OIDC_FIX_LOG" '"enabled": true'
+assert_not_contains "AC11a never issues POST /api/v1/oidc-providers" "$OIDC_FIX_LOG" "POST "
+assert_contains "AC11a explains canonical 01J...281 JIT requirement" "${OIDC_FIX_DIR}/ac11a.out" "make cloud-seed ENV=dev"
 
-# AC11b: Duplicate enabled stray idp=google row is disabled BEFORE enabling canonical row 01J...281
+# AC11b: Duplicate enabled stray idp=google row is disabled BEFORE enabling canonical row 01J...281, then GET /api/v1/auth/providers is verified
 : > "$OIDC_FIX_LOG"
 if TEST_CALL_LOG="$CALL_LOG" \
 TEST_SECRETS_DIR="$TEST_SECRETS_DIR" \
 TEST_OIDC_REQ_LOG="$OIDC_FIX_LOG" \
-TEST_OIDC_LIST_JSON='{"items":[{"id":"01J00000000000000000000281","idp":"google","issuer":"https://hugo.localtest.me/fake/idp/google","client_id":"hugo-web-google","enabled":false,"provider_preset":"google","jit_provision":true},{"id":"01J00000000000000000000888","idp":"google","issuer":"https://accounts.google.com","client_id":"dup","enabled":true,"provider_preset":"custom","jit_provision":false}]}' \
+TEST_OIDC_LIST_JSON='{"items":[{"id":"01J00000000000000000000281","idp":"google","issuer":"https://hugo.localtest.me/fake/idp/google","client_id":"hugo-web-google","enabled":false},{"id":"01J00000000000000000000888","idp":"google","issuer":"https://accounts.google.com","client_id":"dup","enabled":true}]}' \
 CLOUD_OIDC_API_URL="http://127.0.0.1:18080" \
 RELEASE_JSON="$REL_OUT" \
 SUMMARY_OUT="$SUMMARY_FILE" \
@@ -1268,10 +1333,11 @@ assert len(patches) == 2, patches
 assert "/01J00000000000000000000888" in patches[0] and '"enabled":false' in patches[0], patches
 assert "/01J00000000000000000000281" in patches[1] and '"enabled": true' in patches[1], patches
 assert not any(l.startswith("POST ") for l in lines), lines
+assert any(l.startswith("GET ") and "/api/v1/auth/providers" in l for l in lines), lines
 PY
-    ok "AC11b disables stray duplicate idp=google row strictly before enabling canonical 01J...281"
+    ok "AC11b disables stray duplicate idp=google row strictly before enabling canonical 01J...281 and verifies /api/v1/auth/providers"
   else
-    bad "AC11b disables stray duplicate idp=google row strictly before enabling canonical 01J...281"
+    bad "AC11b disables stray duplicate idp=google row strictly before enabling canonical 01J...281 and verifies /api/v1/auth/providers"
   fi
 else
   cat "${OIDC_FIX_DIR}/ac11b.out" >&2
@@ -1299,7 +1365,7 @@ HUGO_BIN="${STUB_BIN}/hugo" \
 rc_ac11c=$?
 set -e
 assert_eq "AC11c missing seeded Google row exits 1 instead of POST fallback" "$rc_ac11c" "1"
-assert_contains "AC11c error directs operator to make cloud-seed" "${OIDC_FIX_DIR}/ac11c.out" "refusing POST fallback"
+assert_contains "AC11c error directs operator to make cloud-seed" "${OIDC_FIX_DIR}/ac11c.out" "refusing non-canonical or POST fallback"
 assert_not_contains "AC11c never calls POST /api/v1/oidc-providers" "$OIDC_FIX_LOG" "POST "
 
 # AC11d: PATCH 404 on canonical Google row fails fast with zero POST fallback
@@ -1324,8 +1390,56 @@ HUGO_BIN="${STUB_BIN}/hugo" \
 rc_ac11d=$?
 set -e
 assert_eq "AC11d PATCH 404 exits 1 instead of POST fallback" "$rc_ac11d" "1"
-assert_contains "AC11d PATCH 404 error explains provider_preset/jit_provision protection" "${OIDC_FIX_DIR}/ac11d.out" "refusing POST fallback"
+assert_contains "AC11d PATCH 404 error explains provider_preset/jit_provision protection" "${OIDC_FIX_DIR}/ac11d.out" "refusing non-canonical or POST fallback"
 assert_not_contains "AC11d PATCH 404 never calls POST /api/v1/oidc-providers" "$OIDC_FIX_LOG" "POST "
+
+# AC11e: Post-PATCH GET /api/v1/auth/providers returning 200 without idp=google fails closed
+: > "$OIDC_FIX_LOG"
+set +e
+TEST_CALL_LOG="$CALL_LOG" \
+TEST_SECRETS_DIR="$TEST_SECRETS_DIR" \
+TEST_OIDC_REQ_LOG="$OIDC_FIX_LOG" \
+TEST_OIDC_LIST_JSON='{"items":[{"id":"01J00000000000000000000281","idp":"google","enabled":true}]}' \
+TEST_AUTH_PROVIDERS_JSON='{"items":[]}' \
+CLOUD_OIDC_API_URL="http://127.0.0.1:18080" \
+RELEASE_JSON="$REL_OUT" \
+SUMMARY_OUT="$SUMMARY_FILE" \
+TF_ENVS_DIR="$FAKE_ENVS" \
+GCLOUD_BIN="${STUB_BIN}/gcloud" \
+TF_BIN="${FAKE_BIN}/terraform" \
+MAKE_BIN="${STUB_BIN}/make" \
+CURL_BIN="${OIDC_FIX_DIR}/bin/curl" \
+HUGO_BIN="${STUB_BIN}/hugo" \
+  bash "${ROOT_DIR}/scripts/cloud/dev-deploy.sh" \
+    --skip-tf --skip-images --skip-deploy --skip-tls-wait --skip-ready --skip-playwright >"${OIDC_FIX_DIR}/ac11e.out" 2>&1
+rc_ac11e=$?
+set -e
+assert_eq "AC11e GET /api/v1/auth/providers 200 missing idp=google fails closed" "$rc_ac11e" "1"
+assert_contains "AC11e explains missing idp=google from /api/v1/auth/providers" "${OIDC_FIX_DIR}/ac11e.out" "without idp=google"
+
+# AC11f: Post-PATCH GET /api/v1/auth/providers returning idp=google with jit_provision=false fails closed
+: > "$OIDC_FIX_LOG"
+set +e
+TEST_CALL_LOG="$CALL_LOG" \
+TEST_SECRETS_DIR="$TEST_SECRETS_DIR" \
+TEST_OIDC_REQ_LOG="$OIDC_FIX_LOG" \
+TEST_OIDC_LIST_JSON='{"items":[{"id":"01J00000000000000000000281","idp":"google","enabled":true}]}' \
+TEST_AUTH_PROVIDERS_JSON='{"items":[{"idp":"google","provider_preset":"generic","jit_provision":false}]}' \
+CLOUD_OIDC_API_URL="http://127.0.0.1:18080" \
+RELEASE_JSON="$REL_OUT" \
+SUMMARY_OUT="$SUMMARY_FILE" \
+TF_ENVS_DIR="$FAKE_ENVS" \
+GCLOUD_BIN="${STUB_BIN}/gcloud" \
+TF_BIN="${FAKE_BIN}/terraform" \
+MAKE_BIN="${STUB_BIN}/make" \
+CURL_BIN="${OIDC_FIX_DIR}/bin/curl" \
+HUGO_BIN="${STUB_BIN}/hugo" \
+  bash "${ROOT_DIR}/scripts/cloud/dev-deploy.sh" \
+    --skip-tf --skip-images --skip-deploy --skip-tls-wait --skip-ready --skip-playwright >"${OIDC_FIX_DIR}/ac11f.out" 2>&1
+rc_ac11f=$?
+set -e
+assert_eq "AC11f GET /api/v1/auth/providers 200 with jit_provision=false fails closed" "$rc_ac11f" "1"
+assert_contains "AC11f explains preset/jit verification failure" "${OIDC_FIX_DIR}/ac11f.out" "jit_provision=true"
 
 # ---------------------------------------------------------------------------
 # AC12: Pre-tf-apply Terraform adoption of hugo-google-oidc-client-secret (adopt-data-secrets.sh)

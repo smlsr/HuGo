@@ -982,25 +982,43 @@ ensure_seal_keypair() {
   log "Exported RSA seal public key PEM to ${SEAL_PUBKEY_OUT}"
 }
 
-# Ensures the `hugo-cloud-api` workload GSA holds `roles/secretmanager.secretAccessor` on
-# `hugo-google-oidc-client-secret` when both the secret and GSA exist (covers `--unseal-only`
-# and `SKIP_TF=1` runs without waiting for Terraform `module.data` IAM reconciliation).
+# Grants `roles/secretmanager.secretAccessor` on `hugo-google-oidc-client-secret` to the
+# `hugo-cloud-api` workload GSA by invoking `gcloud secrets add-iam-policy-binding` directly
+# (no `describe` prechecks that could mask PERMISSION_DENIED or auth failures).
+#
+# Modes:
+#   --strict            (default) Any non-zero gcloud exit prints redacted stderr and fails.
+#   --allow-missing-gsa Permits ONLY an explicit missing-service-account error before first
+#                       `tf-apply` (e.g. `--unseal-only`); PERMISSION_DENIED, UNAUTHENTICATED,
+#                       and all other errors print redacted stderr and fail.
 ensure_google_oidc_secret_accessor_iam() {
+  local mode="${1:---strict}"
+  case "$mode" in
+    --strict|--allow-missing-gsa) ;;
+    *) die "ensure_google_oidc_secret_accessor_iam: invalid mode '${mode}'" ;;
+  esac
+
   local api_gsa="${HUGO_API_GSA:-${TF_API_GSA:-hugo-${ENV_NAME}-api@${PROJECT_ID}.iam.gserviceaccount.com}}"
-  if ! "$GCLOUD_BIN" secrets describe "$GOOGLE_OIDC_CLIENT_SECRET_ID" --project="$PROJECT_ID" >/dev/null 2>&1; then
-    return 0
-  fi
-  if ! "$GCLOUD_BIN" iam service-accounts describe "$api_gsa" --project="$PROJECT_ID" >/dev/null 2>&1; then
-    log "Skipping secretAccessor binding on ${GOOGLE_OIDC_CLIENT_SECRET_ID}: service account ${api_gsa} does not exist yet (Terraform module.data will bind on tf-apply)"
-    return 0
-  fi
-  "$GCLOUD_BIN" secrets add-iam-policy-binding "$GOOGLE_OIDC_CLIENT_SECRET_ID" \
+  local iam_err="${work_dir}/oidc-iam.err"
+  : >"$iam_err"
+  if "$GCLOUD_BIN" secrets add-iam-policy-binding "$GOOGLE_OIDC_CLIENT_SECRET_ID" \
     --project="$PROJECT_ID" \
     --member="serviceAccount:${api_gsa}" \
-    --role="roles/secretmanager.secretAccessor" >/dev/null 2>"${work_dir}/oidc-iam.err" || {
-    redact_stream <"${work_dir}/oidc-iam.err" >&2 || true
-    die "failed to grant roles/secretmanager.secretAccessor on ${GOOGLE_OIDC_CLIENT_SECRET_ID} to ${api_gsa}"
-  }
+    --role="roles/secretmanager.secretAccessor" >/dev/null 2>"$iam_err"; then
+    return 0
+  fi
+
+  if [ "$mode" = "--allow-missing-gsa" ]; then
+    if grep -qiE '(does not exist|NOT_FOUND)' "$iam_err" \
+      && ! grep -qiE '(PERMISSION_DENIED|UNAUTHENTICATED|FORBIDDEN|denied|unauthorized|Secret \[)' "$iam_err" \
+      && { grep -Fq "$api_gsa" "$iam_err" || grep -qiE '(service account|serviceAccount)' "$iam_err"; }; then
+      log "Skipping secretAccessor binding on ${GOOGLE_OIDC_CLIENT_SECRET_ID}: service account ${api_gsa} does not exist yet (Terraform module.data will bind on tf-apply)"
+      return 0
+    fi
+  fi
+
+  redact_stream <"$iam_err" >&2 || true
+  die "failed to grant roles/secretmanager.secretAccessor on ${GOOGLE_OIDC_CLIENT_SECRET_ID} to ${api_gsa}"
 }
 
 # Unseals `.deploy/sealed-google-oidc-secret.b64` in RAM using `hugo-bootstrap-seal-privkey` from
@@ -1020,11 +1038,13 @@ unseal_google_oidc_secrets_if_present() {
   fi
 
   if [ ! -r "$SEALED_GOOGLE_OIDC_SECRET_FILE" ]; then
-    ensure_google_oidc_secret_accessor_iam
+    if gsm_has_enabled_version "$GOOGLE_OIDC_CLIENT_SECRET_ID"; then
+      ensure_google_oidc_secret_accessor_iam --allow-missing-gsa
+    fi
     return 0
   fi
   if [ "$FORCE_ROTATE_SEALED_OIDC_SECRET" != "1" ] && gsm_has_enabled_version "$GOOGLE_OIDC_CLIENT_SECRET_ID"; then
-    ensure_google_oidc_secret_accessor_iam
+    ensure_google_oidc_secret_accessor_iam --allow-missing-gsa
     log "Secret Manager secret ${GOOGLE_OIDC_CLIENT_SECRET_ID} already has an enabled version; skipping unseal (set FORCE_ROTATE_SEALED_OIDC_SECRET=1 to rotate)"
     return 0
   fi
@@ -1076,7 +1096,7 @@ PY
     die "failed to store unsealed secret into ${GOOGLE_OIDC_CLIENT_SECRET_ID}"
   }
   unset plain_secret
-  ensure_google_oidc_secret_accessor_iam
+  ensure_google_oidc_secret_accessor_iam --allow-missing-gsa
   log "Unsealed and stored ${GOOGLE_OIDC_CLIENT_SECRET_ID} version in Secret Manager (${PROJECT_ID})"
 }
 
@@ -1141,15 +1161,13 @@ reconcile_cloud_google_oidc() {
     printf '{"items":[]}\n' >"$list_body"
   fi
 
-  local fake_ids="" google_ids="" has_canonical_google="0" target_google_id="" extra_google_enabled_ids="" target_google_jit_ok="1"
+  local fake_ids="" google_ids="" has_canonical_google="0" stray_google_enabled_ids=""
   {
     IFS= read -r fake_ids || true
     IFS= read -r google_ids || true
     IFS= read -r has_canonical_google || true
-    IFS= read -r target_google_id || true
-    IFS= read -r extra_google_enabled_ids || true
-    IFS= read -r target_google_jit_ok || true
-  } <<<"$(python3 - "$list_body" "$GOOGLE_OIDC_PROVIDER_ID" <<'PY' 2>/dev/null || printf '\n\n0\n\n\n1\n'
+    IFS= read -r stray_google_enabled_ids || true
+  } <<<"$(python3 - "$list_body" "$GOOGLE_OIDC_PROVIDER_ID" <<'PY' 2>/dev/null || printf '\n\n0\n\n'
 import json, sys
 doc = json.load(open(sys.argv[1], encoding="utf-8"))
 items = doc.get("items") if isinstance(doc, dict) else []
@@ -1158,7 +1176,7 @@ if not isinstance(items, list):
 canonical = sys.argv[2]
 fake_enabled = []
 google_enabled = []
-google_candidates = []
+stray_google_enabled = []
 has_canon = "0"
 for item in items:
     if not isinstance(item, dict):
@@ -1166,36 +1184,19 @@ for item in items:
     pid = str(item.get("id") or "").strip()
     idp = str(item.get("idp") or "").strip().lower()
     enabled = bool(item.get("enabled"))
-    preset = str(item.get("provider_preset") or "").strip().lower()
-    jit_raw = item.get("jit_provision")
     if pid == canonical:
         has_canon = "1"
     if idp == "fake" and enabled and pid:
         fake_enabled.append(pid)
     if (idp == "google" or pid == canonical) and enabled and pid:
         google_enabled.append(pid)
-    if (idp == "google" or pid == canonical) and pid:
-        # Rank canonical seeded row first, then existing google-preset JIT rows, then enabled rows.
-        is_canon = 1 if pid == canonical else 0
-        is_jit_preset = 1 if (preset == "google" and jit_raw is True) else 0
-        is_enabled = 1 if enabled else 0
-        google_candidates.append(((is_canon, is_jit_preset, is_enabled), pid, preset, jit_raw))
+    if idp == "google" and enabled and pid and pid != canonical:
+        stray_google_enabled.append(pid)
 
-target_id = ""
-target_jit_ok = "1"
-if google_candidates:
-    google_candidates.sort(key=lambda entry: entry[0], reverse=True)
-    _, target_id, preset, jit_raw = google_candidates[0]
-    if target_id != canonical and ((preset and preset != "google") or jit_raw is False):
-        target_jit_ok = "0"
-
-extra_enabled = [pid for pid in google_enabled if pid != target_id]
 print(" ".join(fake_enabled))
 print(" ".join(google_enabled))
 print(has_canon)
-print(target_id)
-print(" ".join(extra_enabled))
-print(target_jit_ok)
+print(" ".join(stray_google_enabled))
 PY
 )"
 
@@ -1216,36 +1217,36 @@ PY
   fi
 
   if [ "$DEV_GOOGLE_OIDC_READY" = "1" ]; then
-    ensure_google_oidc_secret_accessor_iam
+    ensure_google_oidc_secret_accessor_iam --strict
 
-    if [ -z "$target_google_id" ]; then
-      if [ "$list_code" = "200" ]; then
-        rm -f "$auth_cfg" "$payload_file" "$list_body"
-        die "Phase (e): no seeded Google OIDC provider row found in GET /api/v1/oidc-providers (expected canonical preset ${GOOGLE_OIDC_PROVIDER_ID} from seed/manifests/281-google-oidc-preset.yaml); refusing POST fallback because POST creates provider_preset='custom' with jit_provision=false — run 'make cloud-seed ENV=${ENV_NAME}' first"
-      fi
-      target_google_id="$GOOGLE_OIDC_PROVIDER_ID"
-    fi
-
-    # Disable any extra enabled `idp=google` rows before enabling target_google_id to prevent 409 ErrDuplicateEnabledIDP.
-    if [ -n "$extra_google_enabled_ids" ]; then
+    # Disable any stray enabled non-canonical `idp=google` rows first to prevent 409 ErrDuplicateEnabledIDP
+    # and ensure only canonical seeded row 01J00000000000000000000281 (provider_preset='google', jit_provision=true)
+    # serves Google SSO.
+    if [ -n "$stray_google_enabled_ids" ]; then
       printf '{"enabled":false}\n' >"$payload_file"
       local egid="" egcode=""
-      for egid in $extra_google_enabled_ids; do
+      for egid in $stray_google_enabled_ids; do
         egcode="$(patch_oidc_provider "$api_base" "$egid" "$payload_file" "$auth_cfg" "$resp_body")"
         if [ "$egcode" != "200" ] && [ "$egcode" != "404" ]; then
           rm -f "$auth_cfg" "$payload_file" "$list_body"
           redact_stream <"${work_dir}/oidc-patch.err" >&2 || true
           redact_stream <"$resp_body" >&2 || true
-          die "Phase (e): disabling duplicate enabled Google OIDC provider ${egid} failed with HTTP ${egcode}"
+          die "Phase (e): disabling stray non-canonical Google OIDC provider ${egid} failed with HTTP ${egcode}"
         fi
-        log "Phase (e): Disabled duplicate enabled Google OIDC provider ${egid}"
+        log "Phase (e): Disabled stray non-canonical Google OIDC provider ${egid}"
       done
+    fi
+
+    # UpdateOidcProvider / providers.Store.Put ignore provider_preset and jit_provision on PATCH/POST,
+    # so ONLY canonical seeded row 01J00000000000000000000281 (seed/manifests/281-google-oidc-preset.yaml)
+    # carries provider_preset='google' and jit_provision=true in Cloud SQL. Fail closed if absent.
+    if [ "$list_code" = "200" ] && [ "$has_canonical_google" != "1" ]; then
+      rm -f "$auth_cfg" "$payload_file" "$list_body"
+      die "Phase (e): canonical seeded Google OIDC preset row ${GOOGLE_OIDC_PROVIDER_ID} not found in GET /api/v1/oidc-providers; refusing non-canonical or POST fallback because only seed/manifests/281-google-oidc-preset.yaml preserves provider_preset='google' and jit_provision=true — run 'make cloud-seed ENV=${ENV_NAME}' first"
     fi
 
     # `internal/secrets/gsm/gsm.go` resolves `gsm:<secret-id>` against GOOGLE_CLOUD_PROJECT (`hugo-517401`)
     # directly as `/v1/projects/<project>/secrets/<secret-id>/versions/latest:access`.
-    # PATCH updates the seeded row in place so `provider_preset='google'` and `jit_provision=true`
-    # from `seed/manifests/281-google-oidc-preset.yaml` are preserved idempotently across reruns.
     local target_secret_ref="gsm:${GOOGLE_OIDC_CLIENT_SECRET_ID}"
     python3 - "$payload_file" "$DEV_GOOGLE_OIDC_CLIENT_ID" "$target_secret_ref" "$PUBLIC_BASE_URL" <<'PY'
 import json, sys
@@ -1259,28 +1260,67 @@ payload = {
         f"{base}/",
     ],
     "enabled": True,
-    "provider_preset": "google",
-    "jit_provision": True,
-    "jit_default_plan_id": "free",
 }
 with open(out, "w", encoding="utf-8") as fh:
     json.dump(payload, fh)
 PY
     local code=""
-    code="$(patch_oidc_provider "$api_base" "$target_google_id" "$payload_file" "$auth_cfg" "$resp_body")"
+    code="$(patch_oidc_provider "$api_base" "$GOOGLE_OIDC_PROVIDER_ID" "$payload_file" "$auth_cfg" "$resp_body")"
     rm -f "$auth_cfg" "$payload_file" "$list_body"
     if [ "$code" = "404" ]; then
-      die "Phase (e): Google OIDC preset row ${target_google_id} returned HTTP 404; refusing POST fallback because POST allocates a random ULID with provider_preset='custom' and jit_provision=false — run 'make cloud-seed ENV=${ENV_NAME}' so seed/manifests/281-google-oidc-preset.yaml seeds canonical row ${GOOGLE_OIDC_PROVIDER_ID}"
+      die "Phase (e): canonical Google OIDC preset row ${GOOGLE_OIDC_PROVIDER_ID} returned HTTP 404; refusing non-canonical or POST fallback because only seed/manifests/281-google-oidc-preset.yaml preserves provider_preset='google' and jit_provision=true — run 'make cloud-seed ENV=${ENV_NAME}' first"
     fi
     if [ "$code" != "200" ]; then
       redact_stream <"${work_dir}/oidc-patch.err" >&2 || true
       redact_stream <"$resp_body" >&2 || true
-      die "Phase (e): reconciling Google OIDC provider ${target_google_id} failed with HTTP ${code}"
+      die "Phase (e): reconciling canonical Google OIDC provider ${GOOGLE_OIDC_PROVIDER_ID} failed with HTTP ${code}"
     fi
-    if [ "$target_google_jit_ok" = "0" ]; then
-      log "Phase (e): warning: reconciled non-canonical Google OIDC row ${target_google_id} without seeded provider_preset=google/jit_provision=true; run 'make cloud-seed ENV=${ENV_NAME}' to ensure canonical preset ${GOOGLE_OIDC_PROVIDER_ID}"
+
+    # Verify public auth-providers discovery advertises idp=google (and provider_preset=google /
+    # jit_provision=true when populated by hugo-cloud-api). Pre-CR-022 servers without the route
+    # return 404/501 and are tolerated; malformed 200 JSON, missing idp=google, or 5xx fails closed.
+    local pub_body="${work_dir}/auth-providers.json"
+    local pub_code=""
+    pub_code="$("$CURL_BIN" -sS --max-time 15 -o "$pub_body" -w '%{http_code}' "${api_base}/api/v1/auth/providers" 2>"${work_dir}/auth-providers.err" || echo "000")"
+    if [ "$pub_code" = "200" ]; then
+      if ! python3 - "$pub_body" <<'PY'; then
+import json, sys
+try:
+    doc = json.load(open(sys.argv[1], encoding="utf-8"))
+except (OSError, ValueError):
+    sys.exit(1)
+if not isinstance(doc, dict):
+    sys.exit(1)
+items = doc.get("items") if isinstance(doc.get("items"), list) else doc.get("providers")
+if not isinstance(items, list):
+    sys.exit(1)
+google_ok = False
+for p in items:
+    if not isinstance(p, dict):
+        continue
+    if str(p.get("idp") or "").strip().lower() != "google":
+        continue
+    if "provider_preset" in p and str(p.get("provider_preset") or "").strip().lower() != "google":
+        continue
+    if "jit_provision" in p and p.get("jit_provision") is not True:
+        continue
+    google_ok = True
+    break
+if not google_ok:
+    sys.exit(1)
+PY
+        redact_stream <"$pub_body" >&2 || true
+        rm -f "$pub_body"
+        die "Phase (e): GET /api/v1/auth/providers returned HTTP 200 without idp=google (preset=google, jit_provision=true) after enabling ${GOOGLE_OIDC_PROVIDER_ID}"
+      fi
+    elif [ "$pub_code" != "404" ] && [ "$pub_code" != "501" ]; then
+      redact_stream <"${work_dir}/auth-providers.err" >&2 || true
+      redact_stream <"$pub_body" >&2 || true
+      rm -f "$pub_body"
+      die "Phase (e): GET /api/v1/auth/providers verification failed with HTTP ${pub_code} after enabling ${GOOGLE_OIDC_PROVIDER_ID}"
     fi
-    log "Phase (e): Reconciled cloud Google OIDC provider ${target_google_id} (issuer=https://accounts.google.com, provider_preset=google, jit_provision=true, redirect_uris=[${PUBLIC_BASE_URL}/api/v1/auth/sso/callback, ${PUBLIC_BASE_URL}/], secret_ref=${target_secret_ref}, enabled=true)"
+    rm -f "$pub_body"
+    log "Phase (e): Reconciled canonical cloud Google OIDC provider ${GOOGLE_OIDC_PROVIDER_ID} (issuer=https://accounts.google.com, redirect_uris=[${PUBLIC_BASE_URL}/api/v1/auth/sso/callback, ${PUBLIC_BASE_URL}/], secret_ref=${target_secret_ref}, enabled=true)"
   else
     # Either hugo-google-oidc-client-id or hugo-google-oidc-client-secret is absent in Secret Manager:
     # disable idp=google so /login never renders a broken Google SSO button.
