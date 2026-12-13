@@ -515,14 +515,6 @@ export function LoginRoute({
 
       <Card>
         <CardHeader>
-          <div className="mb-2 flex items-center gap-2">
-            <img
-              src="/hugo-lockup-dark.svg"
-              alt="HuGo"
-              data-testid="brand-lockup"
-              className="h-9 w-auto"
-            />
-          </div>
           <div className="flex items-center justify-between gap-2">
             <CardTitle>Sign in to HuGo</CardTitle>
             <StatusPill

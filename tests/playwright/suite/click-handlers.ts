@@ -18,7 +18,7 @@ export type ClickHandler = (ctx: ClickHandlerContext) => Promise<void>;
 
 /** Optional query/hash suffix appended when navigating before exercising a specific clickable. */
 export function resolveClickNavigationSuffix(screen: string, testid: string): string {
-  if (screen === 'S01' && testid === 'login-error-retry') {
+  if (screen === 'S01' && (testid === 'login-error-retry' || testid === 'login-google-retry')) {
     return '?error=access_denied';
   }
   if (screen === 'S01' && testid === 'login-account-pick') {
@@ -106,6 +106,23 @@ async function clickPanelTabIfPresent(page: Page, labelRegex: RegExp): Promise<v
 
 export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
   // === S01 Sign in & /auth/app-complete ===
+  'S01:login-identifier-input': async ({ page }) => {
+    await fillAndVerify(page, 'login-identifier-input', 'owner@acme.test');
+  },
+  'S01:login-password-input': async ({ page }) => {
+    await fillAndVerify(page, 'login-password-input', 'hugo-local-dev-pass');
+  },
+  'S01:login-password-submit': async ({ page }) => {
+    await fillAndVerify(page, 'login-identifier-input', 'owner@acme.test');
+    await fillAndVerify(page, 'login-password-input', 'hugo-local-dev-pass');
+    const submitBtn = locateClickable(page, 'login-password-submit');
+    await expect(submitBtn).toBeEnabled();
+    await Promise.all([
+      page.waitForResponse((r) => r.url().includes('/api/v1/auth/password/login') && r.ok()),
+      submitBtn.click(),
+    ]);
+    await expect(page.getByTestId('screen-roster')).toBeVisible();
+  },
   'S01:login-sso': async ({ page }) => {
     await clickVisible(page, 'login-sso');
     await expect(page.getByTestId('fake-idp-redirect').or(page.getByTestId('screen-roster')).first()).toBeVisible();

@@ -226,6 +226,71 @@ const PUBLIC_PROVIDERS = {
 };
 
 async function installS01Fixture(page: Page, testid: string): Promise<void> {
+  if (testid === 'login-identifier-input' || testid === 'login-password-input') {
+    await page.route('**/api/v1/auth/providers*', (route) => json(route, PUBLIC_PROVIDERS));
+    return;
+  }
+
+  if (testid === 'login-password-submit') {
+    let signedIn = false;
+    await page.route('**/api/v1/auth/providers*', (route) => json(route, PUBLIC_PROVIDERS));
+    await page.route('**/api/v1/auth/password/login*', (route) => {
+      signedIn = true;
+      return json(route, {
+        access_token: 'tok-password-ok',
+        account_id: ACME_ACCOUNT_ID,
+        user_id: '01J0SEED000000000000000001',
+      });
+    });
+    await page.route('**/api/v1/me/permissions*', (route) => {
+      if (!signedIn) {
+        return json(route, { code: 'unauthenticated', message: 'Sign in required' }, 401);
+      }
+      return json(route, {
+        account_id: ACME_ACCOUNT_ID,
+        role: 'owner',
+        permissions: [
+          { obj: 'bot', act: 'read' },
+          { obj: 'bot', act: 'write' },
+          { obj: 'channel', act: 'read' },
+          { obj: 'approval', act: 'read' },
+          { obj: 'self', act: 'read' },
+        ],
+      });
+    });
+    await page.route('**/api/v1/me', (route) => {
+      if (!signedIn) {
+        return json(route, { code: 'unauthenticated', message: 'Sign in required' }, 401);
+      }
+      return json(route, {
+        id: '01J0SEED000000000000000001',
+        email: 'owner@acme.test',
+        name: 'Acme Owner',
+        account_id: ACME_ACCOUNT_ID,
+        account_slug: 'acme',
+        role: 'owner',
+      });
+    });
+    await page.route('**/api/v1/bots', (route) =>
+      json(route, {
+        items: [
+          {
+            id: SEED_IDS.botId,
+            name: 'atlas',
+            summary: 'Operations assistant',
+            status: 'active',
+            approval_mode: 'ask',
+            placement: 'cloud',
+            default_conversation_id: SEED_IDS.conversationId,
+          },
+        ],
+      }),
+    );
+    await page.route('**/api/v1/channels*', (route) => json(route, { items: [] }));
+    await page.route('**/api/v1/approvals*', (route) => json(route, { items: [] }));
+    return;
+  }
+
   if (testid === 'login-google-retry') {
     let calls = 0;
     await page.route('**/api/v1/auth/providers*', (route) => {
