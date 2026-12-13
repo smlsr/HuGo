@@ -3961,6 +3961,28 @@
         },
         "type": "object"
       },
+      "ChangeMyPasswordRequest": {
+        "description": "Request payload for `PUT /api/v1/me/password` (CR-022). Sets or rotates the authenticated user's first-party password credential.",
+        "properties": {
+          "current_password": {
+            "description": "Required when the authenticated user already has an active password credential; verified in constant time before rotating.",
+            "format": "password",
+            "maxLength": 128,
+            "type": "string"
+          },
+          "new_password": {
+            "description": "Replacement password (12 to 128 characters; hashed with Argon2id and never logged).",
+            "format": "password",
+            "maxLength": 128,
+            "minLength": 12,
+            "type": "string"
+          }
+        },
+        "required": [
+          "new_password"
+        ],
+        "type": "object"
+      },
       "Channel": {
         "description": "Projection of table `channels` (secret and tenant columns never returned).",
         "properties": {
@@ -9183,6 +9205,53 @@
             "writeOnly": true
           }
         },
+        "type": "object"
+      },
+      "PasswordLoginRequest": {
+        "description": "Request payload for `POST /api/v1/auth/password/login` (CR-022). Accepts a case-insensitive username or email identifier plus a plaintext password verified in constant time against Argon2id credentials.",
+        "properties": {
+          "identifier": {
+            "description": "Case-insensitive username (e.g. `admin`) or email address (e.g. `owner@acme.test`).",
+            "maxLength": 320,
+            "minLength": 1,
+            "type": "string"
+          },
+          "password": {
+            "description": "Account password verified against Argon2id hash (never logged).",
+            "format": "password",
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "identifier",
+          "password"
+        ],
+        "type": "object"
+      },
+      "PasswordUpdated": {
+        "description": "Confirmation returned by `PUT /api/v1/me/password` (CR-022).",
+        "properties": {
+          "must_change_password": {
+            "description": "Always `false` after self-service rotation clears any bootstrap password-change flag.",
+            "type": "boolean"
+          },
+          "updated": {
+            "description": "Always `true` when the password credential was created or rotated.",
+            "type": "boolean"
+          },
+          "updated_at": {
+            "description": "UTC RFC 3339 timestamp when the password credential was last updated.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "updated",
+          "must_change_password",
+          "updated_at"
+        ],
         "type": "object"
       },
       "PeerDelivery": {
@@ -23286,6 +23355,170 @@
         },
         "x-status": "implemented",
         "x-ticket": "AUTH-LOGIN-CHOOSER"
+      }
+    },
+    "/api/v1/auth/password/login": {
+      "post": {
+        "description": "Authenticates an active user using a case-insensitive username or email\nidentifier and password verified in constant time against an Argon2id\ncredential stored in `user_password_credentials` (`CR-022`).\n\n- Single active account returns `200 OK` with a 15-minute EdDSA access JWT\n  and rotating SHA-256-hashed refresh token (`Session`) plus an `HttpOnly`\n  `hugo_refresh` cookie (`Cache-Control: no-store`).\n- Multiple active accounts return `202 Accepted` with a signed 5-minute\n  EdDSA chooser ticket (`ChooserChallenge`) consumed by\n  `POST /api/v1/auth/choose-account`.\n- Every credential refusal (unknown identifier, missing credential, wrong\n  password, inactive user, or no active account) runs constant-time\n  Argon2id verification and returns the single uniform\n  `401 invalid_credentials` problem+json body logged at `INFO` without\n  recording identifiers, emails, usernames, or passwords.\n- Per-IP and per-identifier rate limiting returns `429 rate_limited`.\n",
+        "operationId": "passwordLogin",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "examples": {
+                "emailLogin": {
+                  "summary": "Sign in with email and password",
+                  "value": {
+                    "identifier": "owner@acme.test",
+                    "password": "example-password-1234"
+                  }
+                },
+                "usernameLogin": {
+                  "summary": "Sign in with username and password",
+                  "value": {
+                    "identifier": "owner",
+                    "password": "example-password-1234"
+                  }
+                }
+              },
+              "schema": {
+                "$ref": "#/components/schemas/PasswordLoginRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "ownerAcmeSession": {
+                    "summary": "Issued Acme Robotics session",
+                    "value": {
+                      "access_token": "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1c2VyOjAxSjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxIn0.sig",
+                      "account_id": "01J00000000000000000000010",
+                      "account_slug": "acme",
+                      "display_name": "Owner Acme",
+                      "email": "owner@acme.test",
+                      "expires_at": "2026-12-12T12:15:00Z",
+                      "expires_in": 900,
+                      "refresh_token": "rt_example_opaque_refresh_token",
+                      "session_id": "01J00000000000000000000099",
+                      "token_type": "Bearer",
+                      "user_id": "01J00000000000000000000001"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Session"
+                }
+              }
+            },
+            "description": "Single-account password sign-in succeeded; returns the issued 15-minute EdDSA access JWT and rotating refresh token.",
+            "headers": {
+              "Cache-Control": {
+                "description": "Always `no-store`.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Set-Cookie": {
+                "description": "HttpOnly rotating refresh cookie (`hugo_refresh`).",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Commit": {
+                "description": "9-character lowercase commit short hash (or dev) of the responding API instance.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Version": {
+                "$ref": "#/components/headers/Version"
+              },
+              "X-RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateRemaining"
+              }
+            }
+          },
+          "202": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "multiAccountChooser": {
+                    "summary": "Multi-account chooser challenge",
+                    "value": {
+                      "accounts": [
+                        {
+                          "account_id": "01J00000000000000000000010",
+                          "account_slug": "acme",
+                          "display_name": "Owner Acme",
+                          "email": "owner@acme.test",
+                          "user_id": "01J00000000000000000000001"
+                        }
+                      ],
+                      "chooser_ticket": "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJ0b2tlbl91c2UiOiJjaG9vc2VyIn0.sig",
+                      "expires_at": "2026-12-12T12:05:00Z",
+                      "expires_in": 300
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ChooserChallenge"
+                }
+              }
+            },
+            "description": "Multiple active tenant accounts matched; caller must select an account via `POST /api/v1/auth/choose-account`.",
+            "headers": {
+              "Cache-Control": {
+                "description": "Always `no-store`.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Commit": {
+                "description": "9-character lowercase commit short hash (or dev) of the responding API instance.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Version": {
+                "$ref": "#/components/headers/Version"
+              },
+              "X-RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateRemaining"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "422": {
+            "$ref": "#/components/responses/Validation"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "security": [],
+        "summary": "Password login",
+        "tags": [
+          "auth"
+        ],
+        "x-audience": "external",
+        "x-public-reason": "first-party username or email and password sign-in before any session exists",
+        "x-status": "implemented",
+        "x-ticket": "CR-022"
       }
     },
     "/api/v1/auth/providers": {
@@ -46751,6 +46984,113 @@
         },
         "x-status": "implemented",
         "x-ticket": "CAP-USER-PROFILE"
+      }
+    },
+    "/api/v1/me/password": {
+      "put": {
+        "description": "Sets or rotates the authenticated user's Argon2id password credential in\n`user_password_credentials` (`CR-022`).\n\n- Enforced by the shared Casbin enforcer (`x-authz: {obj: profile, act: write}`)\n  in domain `acct:\u003caccount_id\u003e`.\n- When the caller already has a password credential, `current_password` is\n  required and verified in constant time (missing or wrong password returns\n  uniform `401 invalid_credentials` logged at `INFO` without credentials).\n- Enforces `new_password` length between 12 and 128 characters\n  (`422 validation_failed` with RFC 6901 `pointer: \"/new_password\"`).\n- Clears `must_change_password` and writes a hash-chained `audit_events`\n  row in the same database transaction.\n",
+        "operationId": "changeMyPassword",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "examples": {
+                "rotatePassword": {
+                  "summary": "Rotate an existing password credential",
+                  "value": {
+                    "current_password": "old-password-1234",
+                    "new_password": "new-strong-password-5678"
+                  }
+                }
+              },
+              "schema": {
+                "$ref": "#/components/schemas/ChangeMyPasswordRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "updated": {
+                    "summary": "Password rotated",
+                    "value": {
+                      "must_change_password": false,
+                      "updated": true,
+                      "updated_at": "2026-12-13T14:30:00Z"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/PasswordUpdated"
+                }
+              }
+            },
+            "description": "Password credential created or updated.",
+            "headers": {
+              "Cache-Control": {
+                "description": "Always `no-store`.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Commit": {
+                "description": "9-character lowercase commit short hash (or dev) of the responding API instance.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Version": {
+                "$ref": "#/components/headers/Version"
+              },
+              "X-RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateRemaining"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "422": {
+            "$ref": "#/components/responses/Validation"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "apiKey": []
+          }
+        ],
+        "summary": "Set or rotate my password",
+        "tags": [
+          "me"
+        ],
+        "x-audience": "external",
+        "x-authz": {
+          "act": "write",
+          "obj": "profile"
+        },
+        "x-status": "implemented",
+        "x-ticket": "CR-022"
       }
     },
     "/api/v1/me/permissions": {

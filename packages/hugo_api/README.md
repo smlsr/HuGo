@@ -109,6 +109,7 @@ Class | Method | HTTP request | Description
 [*AuthApi*](doc/AuthApi.md) | [**listReauthRequests**](doc/AuthApi.md#listreauthrequests) | **GET** /api/v1/auth/reauth/requests | List pending companion and subagent re-auth requests
 [*AuthApi*](doc/AuthApi.md) | [**login**](doc/AuthApi.md#login) | **POST** /api/v1/auth/login | Login
 [*AuthApi*](doc/AuthApi.md) | [**logout**](doc/AuthApi.md#logout) | **POST** /api/v1/auth/logout | Logout
+[*AuthApi*](doc/AuthApi.md) | [**passwordLogin**](doc/AuthApi.md#passwordlogin) | **POST** /api/v1/auth/password/login | Password login
 [*AuthApi*](doc/AuthApi.md) | [**pollReauthRequest**](doc/AuthApi.md#pollreauthrequest) | **POST** /api/v1/auth/reauth/requests/{requestId}/poll | Poll companion or subagent re-auth request
 [*AuthApi*](doc/AuthApi.md) | [**refreshSession**](doc/AuthApi.md#refreshsession) | **POST** /api/v1/auth/refresh | Refresh session
 [*AuthApi*](doc/AuthApi.md) | [**ssoCallback**](doc/AuthApi.md#ssocallback) | **GET** /api/v1/auth/sso/callback | Sso callback
@@ -270,6 +271,7 @@ Class | Method | HTTP request | Description
 [*McpApi*](doc/McpApi.md) | [**testMcpServer**](doc/McpApi.md#testmcpserver) | **POST** /api/v1/mcp/servers/{serverId}/test | Test mcp server
 [*McpApi*](doc/McpApi.md) | [**updateMcpServer**](doc/McpApi.md#updatemcpserver) | **PATCH** /api/v1/mcp/servers/{serverId} | Update mcp server
 [*McpgatewayApi*](doc/McpgatewayApi.md) | [**mcpGateway**](doc/McpgatewayApi.md#mcpgateway) | **POST** /api/v1/mcp/gateway | Mcp gateway
+[*MeApi*](doc/MeApi.md) | [**changeMyPassword**](doc/MeApi.md#changemypassword) | **PUT** /api/v1/me/password | Set or rotate my password
 [*MeApi*](doc/MeApi.md) | [**getMe**](doc/MeApi.md#getme) | **GET** /api/v1/me | Get me
 [*MeApi*](doc/MeApi.md) | [**getMyPermissions**](doc/MeApi.md#getmypermissions) | **GET** /api/v1/me/permissions | Get my permissions
 [*MeApi*](doc/MeApi.md) | [**getMyProfile**](doc/MeApi.md#getmyprofile) | **GET** /api/v1/me/profile | Get my profile
@@ -562,6 +564,7 @@ Class | Method | HTTP request | Description
  - [CalendarEventWritableKind](doc/CalendarEventWritableKind.md)
  - [CalendarNow](doc/CalendarNow.md)
  - [CancelAssignmentRequest](doc/CancelAssignmentRequest.md)
+ - [ChangeMyPasswordRequest](doc/ChangeMyPasswordRequest.md)
  - [Channel](doc/Channel.md)
  - [ChannelMember](doc/ChannelMember.md)
  - [CheckoutRequest](doc/CheckoutRequest.md)
@@ -735,6 +738,8 @@ Class | Method | HTTP request | Description
  - [OidcProviderTestResult](doc/OidcProviderTestResult.md)
  - [OidcProviderUpdateRequest](doc/OidcProviderUpdateRequest.md)
  - [OpenTunnel426Response](doc/OpenTunnel426Response.md)
+ - [PasswordLoginRequest](doc/PasswordLoginRequest.md)
+ - [PasswordUpdated](doc/PasswordUpdated.md)
  - [PeerDelivery](doc/PeerDelivery.md)
  - [PeerGrant](doc/PeerGrant.md)
  - [PeerGrantStatus](doc/PeerGrantStatus.md)

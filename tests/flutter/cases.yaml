@@ -672,6 +672,22 @@ screens:
 clickables:
 - screen: S01
   route: /login
+  testid: login-identifier-input
+  expect: accepts username or email for first-party password sign-in (`CR-022`)
+  persona: owner@acme.test
+- screen: S01
+  route: /login
+  testid: login-password-input
+  expect: accepts password for first-party password sign-in (`CR-022`)
+  persona: owner@acme.test
+- screen: S01
+  route: /login
+  testid: login-password-submit
+  expect: submits `POST /api/v1/auth/password/login`, issuing a session (`200`) or multi-account chooser
+    (`202`) without refreshing on `401` (`CR-022`)
+  persona: owner@acme.test
+- screen: S01
+  route: /login
   testid: login-sso
   expect: redirects to the configured enterprise OIDC IdP
   persona: owner@acme.test

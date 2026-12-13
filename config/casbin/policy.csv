@@ -126,6 +126,12 @@ p, role:owner, *, policy, read, allow
 p, role:admin, *, policy, read, allow
 p, role:member, *, policy, read, allow
 p, role:viewer, *, policy, read, allow
+p, role:owner, *, profile, write, allow
+p, role:admin, *, profile, write, allow
+p, role:member, *, profile, write, allow
+p, role:viewer, *, profile, write, allow
+p, role:approver, *, profile, write, allow
+p, role:operator, *, profile, write, allow
 p, role:owner, *, registry, admin, allow
 p, role:admin, *, registry, admin, allow
 p, role:operator, *, registry, admin, allow
@@ -156,6 +162,7 @@ p, role:admin, *, self, read, allow
 p, role:member, *, self, read, allow
 p, role:viewer, *, self, read, allow
 p, role:approver, *, self, read, allow
+p, role:operator, *, self, read, allow
 p, role:owner, *, self, write, allow
 p, role:admin, *, self, write, allow
 p, role:member, *, self, write, allow

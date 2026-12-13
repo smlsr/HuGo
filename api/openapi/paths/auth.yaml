@@ -417,6 +417,134 @@
         $ref: '../hugo.v1.yaml#/components/responses/Internal'
       '503':
         $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/api/v1/auth/password/login:
+  post:
+    operationId: passwordLogin
+    tags:
+    - auth
+    summary: Password login
+    description: |
+      Authenticates an active user using a case-insensitive username or email
+      identifier and password verified in constant time against an Argon2id
+      credential stored in `user_password_credentials` (`CR-022`).
+
+      - Single active account returns `200 OK` with a 15-minute EdDSA access JWT
+        and rotating SHA-256-hashed refresh token (`Session`) plus an `HttpOnly`
+        `hugo_refresh` cookie (`Cache-Control: no-store`).
+      - Multiple active accounts return `202 Accepted` with a signed 5-minute
+        EdDSA chooser ticket (`ChooserChallenge`) consumed by
+        `POST /api/v1/auth/choose-account`.
+      - Every credential refusal (unknown identifier, missing credential, wrong
+        password, inactive user, or no active account) runs constant-time
+        Argon2id verification and returns the single uniform
+        `401 invalid_credentials` problem+json body logged at `INFO` without
+        recording identifiers, emails, usernames, or passwords.
+      - Per-IP and per-identifier rate limiting returns `429 rate_limited`.
+    x-audience: external
+    x-status: implemented
+    x-ticket: CR-022
+    security: []
+    x-public-reason: first-party username or email and password sign-in before any session exists
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/PasswordLoginRequest'
+          examples:
+            usernameLogin:
+              summary: Sign in with username and password
+              value:
+                identifier: owner
+                password: example-password-1234
+            emailLogin:
+              summary: Sign in with email and password
+              value:
+                identifier: owner@acme.test
+                password: example-password-1234
+    responses:
+      '200':
+        description: Single-account password sign-in succeeded; returns the issued 15-minute EdDSA access JWT and rotating refresh token.
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
+          Set-Cookie:
+            description: HttpOnly rotating refresh cookie (`hugo_refresh`).
+            schema:
+              type: string
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/Session'
+            examples:
+              ownerAcmeSession:
+                summary: Issued Acme Robotics session
+                value:
+                  session_id: 01J00000000000000000000099
+                  access_token: eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1c2VyOjAxSjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxIn0.sig
+                  refresh_token: rt_example_opaque_refresh_token
+                  token_type: Bearer
+                  expires_in: 900
+                  expires_at: '2026-12-12T12:15:00Z'
+                  account_id: 01J00000000000000000000010
+                  account_slug: acme
+                  user_id: 01J00000000000000000000001
+                  email: owner@acme.test
+                  display_name: Owner Acme
+      '202':
+        description: Multiple active tenant accounts matched; caller must select an account via `POST /api/v1/auth/choose-account`.
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/ChooserChallenge'
+            examples:
+              multiAccountChooser:
+                summary: Multi-account chooser challenge
+                value:
+                  chooser_ticket: eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJ0b2tlbl91c2UiOiJjaG9vc2VyIn0.sig
+                  expires_in: 300
+                  expires_at: '2026-12-12T12:05:00Z'
+                  accounts:
+                  - account_id: 01J00000000000000000000010
+                    account_slug: acme
+                    user_id: 01J00000000000000000000001
+                    email: owner@acme.test
+                    display_name: Owner Acme
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
 /api/v1/auth/choose-account:
   post:
     operationId: chooseAccount

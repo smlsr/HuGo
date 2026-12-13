@@ -991,3 +991,103 @@ func TestBugbot6_PlatformImplementedOperationsProvidePayloads(t *testing.T) {
 		t.Fatalf("expected >= 17 implemented platform operations, checked %d", checked)
 	}
 }
+
+func TestCR022_PasswordOperationsNonMutatingAndFullRoleMatrix(t *testing.T) {
+	root := repoRoot(t)
+	spec, err := apigen.GetSpec()
+	if err != nil {
+		t.Fatalf("GetSpec: %v", err)
+	}
+	ops, err := LoadCasesFile(filepath.Join(root, "tests", "plan", "cases", "api", "operations.yaml"))
+	if err != nil {
+		t.Fatalf("LoadCasesFile(operations.yaml): %v", err)
+	}
+
+	var pwSpecs []CaseSpec
+	for _, c := range ops {
+		if c.OperationID == "passwordLogin" || c.OperationID == "changeMyPassword" {
+			pwSpecs = append(pwSpecs, c)
+		}
+	}
+	if len(pwSpecs) != 2 {
+		t.Fatalf("expected both passwordLogin and changeMyPassword in operations.yaml, found %d", len(pwSpecs))
+	}
+
+	usersFile := filepath.Join(root, "fixtures", "data", "idp", "users.yaml")
+	expanded, _, err := ExpandCasesWithSpec(pwSpecs, spec, usersFile, "", "")
+	if err != nil {
+		t.Fatalf("ExpandCasesWithSpec: %v", err)
+	}
+
+	gotCases := make(map[string]ExpandedCase, len(expanded))
+	for _, c := range expanded {
+		gotCases[c.ID] = c
+	}
+
+	loginCase, ok := gotCases["passwordLogin:allow:anonymous"]
+	if !ok {
+		t.Fatalf("missing passwordLogin:allow:anonymous case")
+	}
+	if loginCase.Body == nil || loginCase.Expected2xx || len(loginCase.ExpectedStatuses) != 1 || loginCase.ExpectedStatuses[0] != http.StatusUnauthorized {
+		t.Fatalf("passwordLogin case must send explicit body and expect [401], got body=%#v expected2xx=%v statuses=%v",
+			loginCase.Body, loginCase.Expected2xx, loginCase.ExpectedStatuses)
+	}
+
+	for _, role := range []string{"owner", "admin", "member", "viewer", "approver", "operator"} {
+		id := "changeMyPassword:allow:" + role
+		c, ok := gotCases[id]
+		if !ok {
+			t.Fatalf("missing %s case", id)
+		}
+		if c.Body == nil || c.Expected2xx || len(c.ExpectedStatuses) != 1 || c.ExpectedStatuses[0] != http.StatusUnprocessableEntity {
+			t.Fatalf("%s must send non-mutating short new_password and expect [422], got body=%#v expected2xx=%v statuses=%v",
+				id, c.Body, c.Expected2xx, c.ExpectedStatuses)
+		}
+	}
+	anonDeny, ok := gotCases["changeMyPassword:deny:anonymous"]
+	if !ok {
+		t.Fatalf("missing changeMyPassword:deny:anonymous case")
+	}
+	if len(anonDeny.ExpectedStatuses) != 1 || anonDeny.ExpectedStatuses[0] != http.StatusUnauthorized {
+		t.Fatalf("changeMyPassword:deny:anonymous expected [401], got %v", anonDeny.ExpectedStatuses)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/auth/password/login":
+			w.Header().Set("Content-Type", "application/problem+json")
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"type":"about:blank","title":"Unauthorized","status":401,"code":"invalid_credentials","detail":"invalid credentials"}`))
+		case r.Method == http.MethodPut && r.URL.Path == "/api/v1/me/password":
+			if strings.TrimSpace(r.Header.Get("Authorization")) == "" {
+				w.Header().Set("Content-Type", "application/problem+json")
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte(`{"type":"about:blank","title":"Unauthorized","status":401,"code":"invalid_credentials","detail":"authentication required"}`))
+				return
+			}
+			w.Header().Set("Content-Type", "application/problem+json")
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_, _ = w.Write([]byte(`{"type":"about:blank","title":"Unprocessable Entity","status":422,"code":"validation_failed","detail":"new_password must be at least 12 characters","pointer":"/new_password"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	res, err := RunExpanded(context.Background(), expanded, RunnerOptions{
+		BaseURL:     srv.URL,
+		Env:         "local",
+		HTTPClient:  srv.Client(),
+		OpenAPISpec: spec,
+		TokenMintFunc: func(email, account string) (string, error) {
+			return "test-tok-" + email + "-" + account, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("RunExpanded: %v", err)
+	}
+	if !res.Passed || res.FailCnt != 0 || res.PassCnt != 8 {
+		t.Fatalf("expected all 8 password cases to pass OpenAPI schema validation, got passed=%v pass=%d fail=%d cases=%+v",
+			res.Passed, res.PassCnt, res.FailCnt, res.Cases)
+	}
+}

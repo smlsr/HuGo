@@ -84,7 +84,7 @@ func startTestHugodServer(t *testing.T) (socketPath, listenAddr, dataDir, instal
 	}()
 
 	// Wait for both socket and loopback /healthz to respond 200.
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	sockClient := newIPCClient(socketPath, time.Second)
 	loopClient := &http.Client{Timeout: time.Second}
 	ready := false

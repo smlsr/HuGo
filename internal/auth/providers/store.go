@@ -849,6 +849,17 @@ func (s *Store) resolveExternalSecretRef(ctx context.Context, ref string) (strin
 	}
 
 	raw, err := s.secrets.Get(ctx, parsedRef.String())
+	if err != nil && errors.Is(err, ports.ErrNotFound) && parsedRef.Scheme == ports.SecretSchemeEnv && parsedRef.Key == "HUGO_GOOGLE_OIDC_CLIENT_SECRET" {
+		for _, fallbackRef := range []string{
+			"gsm:HUGO_GOOGLE_OIDC_CLIENT_SECRET",
+			"gsm:hugo-google-oidc-client-secret",
+		} {
+			if fbVal, fbErr := s.secrets.Get(ctx, fallbackRef); fbErr == nil && strings.TrimSpace(fbVal) != "" {
+				raw, err = fbVal, nil
+				break
+			}
+		}
+	}
 	if err != nil {
 		s.logOutcome(ctx, slog.LevelError, "", "provider_secret_resolve_error")
 		return "", ErrSecretResolution
@@ -905,10 +916,17 @@ func (s *Store) resolveExternalFallbackValue(
 	if override, ok := secretIDs[envKey]; ok && strings.TrimSpace(override) != "" {
 		secretID = strings.TrimSpace(override)
 	}
+	gsmCandidates := make([]string, 0, 2)
 	if secretID != "" {
-		gsmRef := string(ports.SecretSchemeGSM) + ":" + secretID
-		if strings.HasPrefix(strings.ToLower(secretID), string(ports.SecretSchemeGSM)+":") {
-			gsmRef = secretID
+		gsmCandidates = append(gsmCandidates, secretID)
+	}
+	if envKey != "" && envKey != secretID {
+		gsmCandidates = append(gsmCandidates, envKey)
+	}
+	for _, cand := range gsmCandidates {
+		gsmRef := string(ports.SecretSchemeGSM) + ":" + cand
+		if strings.HasPrefix(strings.ToLower(cand), string(ports.SecretSchemeGSM)+":") {
+			gsmRef = cand
 		}
 		if parsed, pErr := ports.ParseSecretRef(gsmRef); pErr == nil && parsed.Scheme == ports.SecretSchemeGSM {
 			if val, err := s.secrets.Get(ctx, parsed.String()); err == nil {
@@ -960,10 +978,17 @@ func (s *Store) resolveExternalFallbackRef(
 	if override, ok := secretIDs[envKey]; ok && strings.TrimSpace(override) != "" {
 		secretID = strings.TrimSpace(override)
 	}
+	gsmCandidates := make([]string, 0, 2)
 	if secretID != "" {
-		gsmRef := string(ports.SecretSchemeGSM) + ":" + secretID
-		if strings.HasPrefix(strings.ToLower(secretID), string(ports.SecretSchemeGSM)+":") {
-			gsmRef = secretID
+		gsmCandidates = append(gsmCandidates, secretID)
+	}
+	if envKey != "" && envKey != secretID {
+		gsmCandidates = append(gsmCandidates, envKey)
+	}
+	for _, cand := range gsmCandidates {
+		gsmRef := string(ports.SecretSchemeGSM) + ":" + cand
+		if strings.HasPrefix(strings.ToLower(cand), string(ports.SecretSchemeGSM)+":") {
+			gsmRef = cand
 		}
 		if parsed, pErr := ports.ParseSecretRef(gsmRef); pErr == nil && parsed.Scheme == ports.SecretSchemeGSM {
 			if val, err := s.secrets.Get(ctx, parsed.String()); err == nil {

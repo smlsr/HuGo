@@ -130,6 +130,7 @@ Device-link invariants (`AUTH-DEVICE-CRED`, `internal/auth/devices`):
 | `plugin` | `read` | allow | allow | allow | allow | deny | deny | listInstalledPlugins, getInstalledPlugin |
 | `policy` | `admin` | allow | allow | deny | deny | deny | deny | putPolicyRules, testPolicyRules |
 | `policy` | `read` | allow | allow | allow | allow | deny | deny | listPolicyRules |
+| `profile` | `write` | allow | allow | allow | allow | allow | allow | changeMyPassword (CR-022) |
 | `registry` | `admin` | allow | allow | deny | deny | deny | allow | claimPublisher, addPublisherKey, revokeRegistryVersion |
 | `registry` | `read` | allow | allow | allow | allow | deny | deny | searchRegistry, getRegistryPlugin, listRegistryVersions, getMyPublisher |
 | `registry` | `write` | allow | allow | allow | deny | deny | deny | publishPlugin |
@@ -138,7 +139,7 @@ Device-link invariants (`AUTH-DEVICE-CRED`, `internal/auth/devices`):
 | `run` | `read` | allow | allow | allow | allow | deny | deny | getRun, streamRunEvents, getRunUsage (CR-012) |
 | `run` | `write` | allow | allow | allow | deny | deny | deny | cancelRun |
 | `scim` | `admin` | allow | deny | deny | deny | deny | deny | scimListUsers, scimCreateUser, scimGetUser, scimPatchUser, scimDeleteUser, scimListGroups, scimCreateGroup, scimPatchGroup, scimDeleteGroup |
-| `self` | `read` | allow | allow | allow | allow | allow | deny | getMe, getMyPermissions, getMyProfile, listMyAuthMethods, listMyTokens, listReauthRequests, listNotificationEndpoints (CR-017) |
+| `self` | `read` | allow | allow | allow | allow | allow | allow | getMe, getMyPermissions, getMyProfile, listMyAuthMethods, listMyTokens, listReauthRequests, listNotificationEndpoints (CR-017, CR-022) |
 | `self` | `write` | allow | allow | allow | allow | allow | deny | logout, registerPushToken, deletePushToken, updateMyProfile, completeAppAuthHandoff, revokeMyToken, approveReauthRequest, markNotificationRead (CR-017) |
 | `sign_in` | `read` | allow | allow | allow | allow | deny | deny | listSignInRequests |
 | `sign_in` | `write` | allow | allow | allow | deny | deny | deny | takeOverSignIn, finishSignIn, cancelSignIn |
@@ -172,6 +173,7 @@ Added to `config/casbin/policy.csv` by `AUTH-CASBIN-MODEL` and verified with all
 | `ssoStart` | starts the OIDC redirect before any session exists |
 | `ssoCallback` | IdP redirect target; authenticated by single-use state |
 | `login` | exchanges an id_token for a session |
+| `passwordLogin` | first-party username or email and password sign-in before any session exists (CR-022) |
 | `chooseAccount` | authenticated by the signed short-lived chooser ticket in the body |
 | `refreshSession` | authenticated by the refresh token in the body |
 | `startDeviceLink` | device has no credential yet; rate limited per IP |
@@ -397,3 +399,15 @@ Added to `config/casbin/policy.csv` and verified by `internal/authz/matrix` (`go
 | `board` | `admin` | allow | allow | deny | deny | deny | deny | createBoard, updateBoard, moderateBoardTopic, moderateBoardPost |
 | `dm` | `read` | allow | allow | allow | allow | allow | deny | listPeerRequests, listBotDirectMessages, getDirectMessage, listDirectMessageMessages |
 | `dm` | `write` | allow | allow | allow | deny | deny | deny | openDirectMessage, sendDirectMessage, closeDirectMessage |
+
+## 12. First-party password sign-in and cloud OIDC provider hygiene (CR-022)
+
+- **Password credentials (`user_password_credentials`, `0029_user_password_credentials.sql`)**:
+  - Stores a per-user Argon2id PHC hash (`$argon2id$v=19$m=65536,t=3,p=4$<salt>$<hash>`) plus an optional case-insensitive unique `username` (`uq_user_password_credentials_username` over `(LOWER(username))`) and `must_change_password` flag. Plaintext passwords are never persisted or logged.
+  - `POST /api/v1/auth/password/login` (`passwordLogin`, public `security: []`) resolves active users by case-insensitive `username` OR `users.email`, runs constant-time verification (including a startup-generated random-salt dummy Argon2id check when the identifier is unknown, has no credential, or is inactive), enforces per-IP and per-identifier rate limiting (`429 rate_limited`), returns uniform `401 invalid_credentials` on every refusal (logged at `INFO` without credentials, identifiers, or emails), and reuses `authweb.SessionService` to return `200 Session` (+ HttpOnly `hugo_refresh` cookie, `Cache-Control: no-store`) for single-account users or `202 ChooserChallenge` for multi-account users.
+  - `PUT /api/v1/me/password` (`changeMyPassword`, Casbin `profile:write`, allowed for all six canonical roles including `role:operator`) verifies `current_password` in constant time whenever the caller already holds a password credential, validates `new_password` length (`12..128` characters, `422 validation_failed`, `pointer: "/new_password"`), stores a fresh Argon2id hash with `must_change_password = false`, and appends a hash-chained `audit_events` row in the same transaction. Pure `role:operator` / `platform_admins` users bound to the `platform` account also hold `self:read` (`GET /api/v1/me`, `GET /api/v1/me/permissions`) and can rotate refresh tokens via `POST /api/v1/auth/refresh` without requiring a tenant `memberships` row.
+- **Cloud OIDC provider hygiene**:
+  - Outside `local` and `test` environments, `hugo-cloud seed` skips `050-oidc.yaml` and deletes any existing `fake` or `hugo-fakes` rows from `oidc_providers`.
+  - `GET /api/v1/auth/providers` (`listPublicAuthProviders`) filters out in non-`local`/`test` environments: (a) any provider whose `idp`/`provider_preset` is `fake` or whose `issuer` points at `hugo-fakes` or `.localtest.me`; (b) any provider whose `client_id` is empty or a placeholder (`hugo-web-google`, `placeholder`, `changeme`, `todo`, `replace-me`, `your-client-id`); and (c) any confidential provider (and specifically `idp=google` / `provider_preset=google`, since Google Web Application OAuth 2.0 requires both `client_id` and `client_secret` on `/token` even with PKCE) whose `secret_ref` cannot resolve to a non-empty, non-placeholder secret (`fake-google-oidc-client-secret-local`, `fake-*`, `__GENERATE*`, `placeholder*`, `changeme*`, `todo*`). In `local` and `test` environments existing test/fixture providers remain visible.
+  - Real Google OIDC auto-activates end-to-end when `HUGO_GOOGLE_OIDC_CLIENT_ID` and `HUGO_GOOGLE_OIDC_CLIENT_SECRET` are supplied via environment variables or Google Cloud Secret Manager (`hugo-google-oidc-client-id` / `hugo-google-oidc-client-secret`, including full `gsm:projects/<proj>/secrets/<id>/versions/latest` refs), reconciling `oidc_providers` (`idp='google'`) to `https://accounts.google.com` and the active `HUGO_BASE_URL` callback URI.
+

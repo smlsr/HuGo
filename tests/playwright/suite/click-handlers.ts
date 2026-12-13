@@ -106,6 +106,21 @@ async function clickPanelTabIfPresent(page: Page, labelRegex: RegExp): Promise<v
 
 export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
   // === S01 Sign in & /auth/app-complete ===
+  'S01:login-identifier-input': async ({ page }) => {
+    await fillAndVerify(page, 'login-identifier-input', 'owner@acme.test');
+  },
+  'S01:login-password-input': async ({ page }) => {
+    await fillAndVerify(page, 'login-password-input', 'correct-horse-battery-staple');
+  },
+  'S01:login-password-submit': async ({ page }) => {
+    await fillAndVerify(page, 'login-identifier-input', 'owner@acme.test');
+    await fillAndVerify(page, 'login-password-input', 'correct-horse-battery-staple');
+    await Promise.all([
+      page.waitForResponse((r) => r.url().includes('/api/v1/auth/password/login') && r.ok()),
+      clickVisible(page, 'login-password-submit'),
+    ]);
+    await expect(page.getByTestId('screen-roster')).toBeVisible();
+  },
   'S01:login-sso': async ({ page }) => {
     await clickVisible(page, 'login-sso');
     await expect(page.getByTestId('fake-idp-redirect').or(page.getByTestId('screen-roster')).first()).toBeVisible();

@@ -105,6 +105,7 @@ import 'package:hugo_api/src/model/calendar_event_update_request.dart';
 import 'package:hugo_api/src/model/calendar_event_writable_kind.dart';
 import 'package:hugo_api/src/model/calendar_now.dart';
 import 'package:hugo_api/src/model/cancel_assignment_request.dart';
+import 'package:hugo_api/src/model/change_my_password_request.dart';
 import 'package:hugo_api/src/model/channel.dart';
 import 'package:hugo_api/src/model/channel_member.dart';
 import 'package:hugo_api/src/model/checkout_request.dart';
@@ -278,6 +279,8 @@ import 'package:hugo_api/src/model/oidc_provider_preset.dart';
 import 'package:hugo_api/src/model/oidc_provider_test_result.dart';
 import 'package:hugo_api/src/model/oidc_provider_update_request.dart';
 import 'package:hugo_api/src/model/open_tunnel426_response.dart';
+import 'package:hugo_api/src/model/password_login_request.dart';
+import 'package:hugo_api/src/model/password_updated.dart';
 import 'package:hugo_api/src/model/peer_delivery.dart';
 import 'package:hugo_api/src/model/peer_grant.dart';
 import 'package:hugo_api/src/model/peer_grant_status.dart';
@@ -1013,6 +1016,8 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return CalendarNow.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'CancelAssignmentRequest':
           return CancelAssignmentRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ChangeMyPasswordRequest':
+          return ChangeMyPasswordRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Channel':
           return Channel.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ChannelMember':
@@ -1534,6 +1539,10 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return OidcProviderUpdateRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'OpenTunnel426Response':
           return OpenTunnel426Response.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PasswordLoginRequest':
+          return PasswordLoginRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PasswordUpdated':
+          return PasswordUpdated.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PeerDelivery':
           if (value is PeerDelivery) {
             return value as ReturnType;

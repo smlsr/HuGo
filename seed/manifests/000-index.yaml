@@ -108,6 +108,9 @@ manifests:
   - file: 283-notification-endpoints.yaml
     owner: CAP-NOTIFY-UNIVERSAL
     description: Seeded human endpoints (macos, ios, windows, android, web) and excluded headless companion (Atlas box) for acme/owner@acme.test (CR-017, F33).
+  - file: 284-password-credentials.yaml
+    owner: CR-022
+    description: Deterministic local/test Argon2id password credentials for owner, acme-admin, member, and platform-admin personas (skipped outside local/test; cloud uses HUGO_BOOTSTRAP_ADMIN_PASSWORD).
   - file: 290-showcase-routines.yaml
     owner: CAP-SHOWCASE-TASKS
     description: Disabled hugo.smldev.net showcase routine presets (9 routines, 10 triggers, 54 DAG steps) on the acme atlas, scout, ledger and relay bots, generated from internal/roster/showcase.
