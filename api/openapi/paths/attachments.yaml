@@ -7,7 +7,7 @@
     description: |
       Lists input attachments and output artifacts across interactive runs, delegated assignments, routine fires, board posts, direct messages and transfers (`D-081`), newest first.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-TASK-TRANSFER-ATTACH-01
     security:
     - session: []
@@ -153,7 +153,7 @@
     description: |
       Returns one attachment's metadata and link targets.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-TASK-TRANSFER-ATTACH-01
     security:
     - session: []
@@ -225,7 +225,7 @@
     description: |
       Soft-deletes the link. The blob stays until storage policy garbage collection finds no other reference.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-TASK-TRANSFER-ATTACH-01
     security:
     - session: []
@@ -275,7 +275,7 @@
     description: |
       Streams the bytes from the content-addressed blob store, or answers `302` to a short-lived signed blob URL. `Content-Disposition` carries the sanitized filename.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-TASK-TRANSFER-ATTACH-01
     security:
     - session: []
@@ -342,7 +342,7 @@
     description: |
       Lists the input attachments and output artifacts of one run.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-TASK-TRANSFER-ATTACH-01
     security:
     - session: []
@@ -425,7 +425,7 @@
     description: |
       Links an uploaded blob (`createBlobUpload`) to the run as an input. The run sees it on its next step through the `turn.attachments` slot and `attachment_read`; extracted text is fenced. Person uploads are trusted; everything else taints the run.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-TASK-TRANSFER-ATTACH-01
     security:
     - session: []
@@ -519,7 +519,7 @@
     description: |
       Links an uploaded blob to the conversation; the next `sendMessage` turn carries it as an input attachment.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-TASK-TRANSFER-ATTACH-01
     security:
     - session: []
@@ -613,7 +613,7 @@
     description: |
       Lists the standing input attachments every fire receives and the output artifacts produced by past fires.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-TASK-TRANSFER-ATTACH-01
     security:
     - session: []
@@ -696,7 +696,7 @@
     description: |
       Replaces the standing input attachments handed to every fire (max 20).
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-TASK-TRANSFER-ATTACH-01
     security:
     - session: []
@@ -791,7 +791,7 @@
     description: |
       Returns the settled output of one scheduled fire: reply sentinel (`none`, `silent`, `needs_input`, `failure`), summary, the delivered message, delivery targets and output artifacts.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-TASK-TRANSFER-ATTACH-01
     security:
     - session: []

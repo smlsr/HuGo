@@ -81,3 +81,6 @@ manifests:
   - file: 265-client-version-policy.yaml
     owner: CAP-UPDATE-GATE
     description: Default client_version_policies rows for all 7 platforms aligned to root VERSION (D-051).
+  - file: 294-attachments-transfers.yaml
+    owner: CAP-TASK-TRANSFER-ATTACH-03
+    description: Seeded task attachments, morning-brief routine outputs (none/silent sentinels), and completed/failed host <-> companion run transfers (D-080, D-081).

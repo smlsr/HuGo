@@ -15501,7 +15501,7 @@
           "attachments"
         ],
         "x-audience": "external",
-        "x-status": "planned"
+        "x-status": "implemented"
       }
     },
     "/api/v1/attachments/{attachmentId}": {
@@ -15573,7 +15573,7 @@
           "attachments"
         ],
         "x-audience": "external",
-        "x-status": "planned"
+        "x-status": "implemented"
       },
       "get": {
         "description": "Returns one attachment's metadata and link targets.\n",
@@ -15669,7 +15669,7 @@
           "attachments"
         ],
         "x-audience": "external",
-        "x-status": "planned"
+        "x-status": "implemented"
       }
     },
     "/api/v1/attachments/{attachmentId}/content": {
@@ -15766,7 +15766,7 @@
           "attachments"
         ],
         "x-audience": "external",
-        "x-status": "planned"
+        "x-status": "implemented"
       }
     },
     "/api/v1/audit/events": {
@@ -25004,7 +25004,7 @@
           "transfers"
         ],
         "x-audience": "external",
-        "x-status": "planned"
+        "x-status": "implemented"
       }
     },
     "/api/v1/calendar/events": {
@@ -28738,7 +28738,7 @@
           "attachments"
         ],
         "x-audience": "external",
-        "x-status": "planned"
+        "x-status": "implemented"
       }
     },
     "/api/v1/conversations/{conversationId}/messages": {
@@ -42965,7 +42965,7 @@
           "attachments"
         ],
         "x-audience": "external",
-        "x-status": "planned"
+        "x-status": "implemented"
       },
       "put": {
         "description": "Replaces the standing input attachments handed to every fire (max 20).\n",
@@ -43100,7 +43100,7 @@
           "attachments"
         ],
         "x-audience": "external",
-        "x-status": "planned"
+        "x-status": "implemented"
       }
     },
     "/api/v1/routines/{routineId}/run": {
@@ -43493,7 +43493,7 @@
           "attachments"
         ],
         "x-audience": "external",
-        "x-status": "planned"
+        "x-status": "implemented"
       }
     },
     "/api/v1/routines/{routineId}/runs/{fireId}/steps": {
@@ -44011,7 +44011,7 @@
           "attachments"
         ],
         "x-audience": "external",
-        "x-status": "planned"
+        "x-status": "implemented"
       },
       "post": {
         "description": "Links an uploaded blob (`createBlobUpload`) to the run as an input. The run sees it on its next step through the `turn.attachments` slot and `attachment_read`; extracted text is fenced. Person uploads are trusted; everything else taints the run.\n",
@@ -44139,7 +44139,7 @@
           "attachments"
         ],
         "x-audience": "external",
-        "x-status": "planned"
+        "x-status": "implemented"
       }
     },
     "/api/v1/runs/{runId}/cancel": {
@@ -44754,7 +44754,7 @@
           "transfers"
         ],
         "x-audience": "external",
-        "x-status": "planned"
+        "x-status": "implemented"
       },
       "post": {
         "description": "Starts a voluntary host \u003c-\u003e companion transfer of one run (`D-080`): the source finishes the current tool call, parks the run (`transferring`), uploads the park snapshot, workspace manifest, attachments and KV snapshot as content-addressed blobs; the cloud grants the bot lease to the target with `fence + 1`; the target resumes with the pinned prompt pack (`prompt_pack_sha`) and pinned models. One transfer in flight per run; refused (`409`) while an approval card is open. Browser profiles never move.\n",
@@ -44883,7 +44883,7 @@
           "transfers"
         ],
         "x-audience": "external",
-        "x-status": "planned"
+        "x-status": "implemented"
       }
     },
     "/api/v1/runs/{runId}/usage": {
@@ -48789,7 +48789,7 @@
           "transfers"
         ],
         "x-audience": "external",
-        "x-status": "planned"
+        "x-status": "implemented"
       }
     },
     "/api/v1/transfers/{transferId}/cancel": {
@@ -48897,7 +48897,7 @@
           "transfers"
         ],
         "x-audience": "external",
-        "x-status": "planned"
+        "x-status": "implemented"
       }
     },
     "/scim/v2/Groups": {

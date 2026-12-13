@@ -2381,7 +2381,7 @@ paths:
       x-authz:
         act: read
         obj: attachment
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-TASK-TRANSFER-ATTACH-01
   /api/v1/attachments/{attachmentId}:
     delete:
@@ -2431,7 +2431,7 @@ paths:
       x-authz:
         act: write
         obj: attachment
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-TASK-TRANSFER-ATTACH-01
     get:
       description: |
@@ -2503,7 +2503,7 @@ paths:
       x-authz:
         act: read
         obj: attachment
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-TASK-TRANSFER-ATTACH-01
   /api/v1/attachments/{attachmentId}/content:
     get:
@@ -2570,7 +2570,7 @@ paths:
       x-authz:
         act: read
         obj: attachment
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-TASK-TRANSFER-ATTACH-01
   /api/v1/audit/events:
     get:
@@ -9382,7 +9382,7 @@ paths:
       x-authz:
         act: transfer
         obj: run
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-TASK-TRANSFER-ATTACH-02
   /api/v1/calendar/events:
     get:
@@ -12188,7 +12188,7 @@ paths:
       x-authz:
         act: write
         obj: attachment
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-TASK-TRANSFER-ATTACH-01
   /api/v1/conversations/{conversationId}/messages:
     get:
@@ -24419,7 +24419,7 @@ paths:
       x-authz:
         act: read
         obj: attachment
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-TASK-TRANSFER-ATTACH-01
     put:
       description: |
@@ -24513,7 +24513,7 @@ paths:
       x-authz:
         act: write
         obj: attachment
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-TASK-TRANSFER-ATTACH-01
   /api/v1/routines/{routineId}/run:
     post:
@@ -24798,7 +24798,7 @@ paths:
       x-authz:
         act: read
         obj: attachment
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-TASK-TRANSFER-ATTACH-01
   /api/v1/routines/{routineId}/runs/{fireId}/steps:
     get:
@@ -25166,7 +25166,7 @@ paths:
       x-authz:
         act: read
         obj: attachment
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-TASK-TRANSFER-ATTACH-01
     post:
       description: |
@@ -25259,7 +25259,7 @@ paths:
       x-authz:
         act: write
         obj: attachment
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-TASK-TRANSFER-ATTACH-01
   /api/v1/runs/{runId}/cancel:
     post:
@@ -25705,7 +25705,7 @@ paths:
       x-authz:
         act: read
         obj: run
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-TASK-TRANSFER-ATTACH-02
     post:
       description: |
@@ -25799,7 +25799,7 @@ paths:
       x-authz:
         act: transfer
         obj: run
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-TASK-TRANSFER-ATTACH-02
   /api/v1/runs/{runId}/usage:
     get:
@@ -28634,7 +28634,7 @@ paths:
       x-authz:
         act: read
         obj: run
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-TASK-TRANSFER-ATTACH-02
   /api/v1/transfers/{transferId}/cancel:
     post:
@@ -28713,7 +28713,7 @@ paths:
       x-authz:
         act: transfer
         obj: run
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-TASK-TRANSFER-ATTACH-02
   /api/v1/tunnel:
     get:

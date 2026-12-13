@@ -1678,7 +1678,7 @@ paths:
       tags:
         - attachments
       x-audience: external
-      x-status: planned
+      x-status: implemented
   /api/v1/attachments/{attachmentId}:
     delete:
       description: |
@@ -1724,7 +1724,7 @@ paths:
       tags:
         - attachments
       x-audience: external
-      x-status: planned
+      x-status: implemented
     get:
       description: |
         Returns one attachment's metadata and link targets.
@@ -1792,7 +1792,7 @@ paths:
       tags:
         - attachments
       x-audience: external
-      x-status: planned
+      x-status: implemented
   /api/v1/attachments/{attachmentId}/content:
     get:
       description: |
@@ -1855,7 +1855,7 @@ paths:
       tags:
         - attachments
       x-audience: external
-      x-status: planned
+      x-status: implemented
   /api/v1/audit/events:
     get:
       description: |
@@ -8400,7 +8400,7 @@ paths:
       tags:
         - transfers
       x-audience: external
-      x-status: planned
+      x-status: implemented
   /api/v1/calendar/events:
     get:
       description: |
@@ -11089,7 +11089,7 @@ paths:
       tags:
         - attachments
       x-audience: external
-      x-status: planned
+      x-status: implemented
   /api/v1/conversations/{conversationId}/messages:
     get:
       description: Lists persisted messages in a conversation in chronological order
@@ -21273,7 +21273,7 @@ paths:
       tags:
         - attachments
       x-audience: external
-      x-status: planned
+      x-status: implemented
     put:
       description: |
         Replaces the standing input attachments handed to every fire (max 20).
@@ -21363,7 +21363,7 @@ paths:
       tags:
         - attachments
       x-audience: external
-      x-status: planned
+      x-status: implemented
   /api/v1/routines/{routineId}/run:
     post:
       description: |
@@ -21636,7 +21636,7 @@ paths:
       tags:
         - attachments
       x-audience: external
-      x-status: planned
+      x-status: implemented
   /api/v1/routines/{routineId}/runs/{fireId}/steps:
     get:
       description: |
@@ -21984,7 +21984,7 @@ paths:
       tags:
         - attachments
       x-audience: external
-      x-status: planned
+      x-status: implemented
     post:
       description: |
         Links an uploaded blob (`createBlobUpload`) to the run as an input. The run sees it on its next step through the `turn.attachments` slot and `attachment_read`; extracted text is fenced. Person uploads are trusted; everything else taints the run.
@@ -22073,7 +22073,7 @@ paths:
       tags:
         - attachments
       x-audience: external
-      x-status: planned
+      x-status: implemented
   /api/v1/runs/{runId}/cancel:
     post:
       description: Cancel an active or parked run. Forwarded live over the tunnel
@@ -22499,7 +22499,7 @@ paths:
       tags:
         - transfers
       x-audience: external
-      x-status: planned
+      x-status: implemented
     post:
       description: |
         Starts a voluntary host <-> companion transfer of one run (`D-080`): the source finishes the current tool call, parks the run (`transferring`), uploads the park snapshot, workspace manifest, attachments and KV snapshot as content-addressed blobs; the cloud grants the bot lease to the target with `fence + 1`; the target resumes with the pinned prompt pack (`prompt_pack_sha`) and pinned models. One transfer in flight per run; refused (`409`) while an approval card is open. Browser profiles never move.
@@ -22589,7 +22589,7 @@ paths:
       tags:
         - transfers
       x-audience: external
-      x-status: planned
+      x-status: implemented
   /api/v1/runs/{runId}/usage:
     get:
       description: Return the CR-012 per-run itemized usage and cost receipt from
@@ -25292,7 +25292,7 @@ paths:
       tags:
         - transfers
       x-audience: external
-      x-status: planned
+      x-status: implemented
   /api/v1/transfers/{transferId}/cancel:
     post:
       description: |
@@ -25367,7 +25367,7 @@ paths:
       tags:
         - transfers
       x-audience: external
-      x-status: planned
+      x-status: implemented
   /scim/v2/Groups:
     get:
       operationId: scimListGroups

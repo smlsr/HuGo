@@ -17370,7 +17370,7 @@
           "act": "read",
           "obj": "attachment"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-TASK-TRANSFER-ATTACH-01"
       }
     },
@@ -17447,7 +17447,7 @@
           "act": "write",
           "obj": "attachment"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-TASK-TRANSFER-ATTACH-01"
       },
       "get": {
@@ -17548,7 +17548,7 @@
           "act": "read",
           "obj": "attachment"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-TASK-TRANSFER-ATTACH-01"
       }
     },
@@ -17650,7 +17650,7 @@
           "act": "read",
           "obj": "attachment"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-TASK-TRANSFER-ATTACH-01"
       }
     },
@@ -27219,7 +27219,7 @@
           "act": "transfer",
           "obj": "run"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-TASK-TRANSFER-ATTACH-02"
       }
     },
@@ -31099,7 +31099,7 @@
           "act": "write",
           "obj": "attachment"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-TASK-TRANSFER-ATTACH-01"
       }
     },
@@ -48237,7 +48237,7 @@
           "act": "read",
           "obj": "attachment"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-TASK-TRANSFER-ATTACH-01"
       },
       "put": {
@@ -48377,7 +48377,7 @@
           "act": "write",
           "obj": "attachment"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-TASK-TRANSFER-ATTACH-01"
       }
     },
@@ -48785,7 +48785,7 @@
           "act": "read",
           "obj": "attachment"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-TASK-TRANSFER-ATTACH-01"
       }
     },
@@ -49328,7 +49328,7 @@
           "act": "read",
           "obj": "attachment"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-TASK-TRANSFER-ATTACH-01"
       },
       "post": {
@@ -49461,7 +49461,7 @@
           "act": "write",
           "obj": "attachment"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-TASK-TRANSFER-ATTACH-01"
       }
     },
@@ -50101,7 +50101,7 @@
           "act": "read",
           "obj": "run"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-TASK-TRANSFER-ATTACH-02"
       },
       "post": {
@@ -50235,7 +50235,7 @@
           "act": "transfer",
           "obj": "run"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-TASK-TRANSFER-ATTACH-02"
       }
     },
@@ -54306,7 +54306,7 @@
           "act": "read",
           "obj": "run"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-TASK-TRANSFER-ATTACH-02"
       }
     },
@@ -54419,7 +54419,7 @@
           "act": "transfer",
           "obj": "run"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-TASK-TRANSFER-ATTACH-02"
       }
     },

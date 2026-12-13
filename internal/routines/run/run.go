@@ -221,6 +221,10 @@ type Config struct {
 
 	// Logger optionally overrides Telemetry.Logger for rtn.rtn_run logs.
 	Logger *slog.Logger
+
+	// OutputHook optionally wires CR-018 standing input attachments, `MEDIA:`
+	// reply artifacts, and settled `routine_runs` output persistence.
+	OutputHook OutputHook
 }
 
 // Request carries all inputs needed to execute one claimed routine fire.
@@ -288,9 +292,12 @@ type Request struct {
 	Secrets          []contextasm.NamedSecret
 	Metadata         map[string]string
 	Workspace        contextasm.WorkspaceWriter
-	Compact          contextasm.CompactConfig
-	MaxSteps         int
-	Fence            *int64
+	// WorkspaceDir optionally names the local workspace directory used to resolve
+	// `MEDIA:` output lines on routine settle.
+	WorkspaceDir string
+	Compact      contextasm.CompactConfig
+	MaxSteps     int
+	Fence        *int64
 
 	// BypassBackoff skips cross-fire backoff cooldown checks (e.g. manual runs).
 	BypassBackoff bool
@@ -345,6 +352,7 @@ type Executor struct {
 	instruments     *telemetry.Instruments
 	tracer          trace.Tracer
 	logger          *slog.Logger
+	outputHook      OutputHook
 }
 
 // NewExecutor constructs an Executor from cfg.
@@ -445,6 +453,7 @@ func NewExecutor(cfg Config) (*Executor, error) {
 		instruments:     inst,
 		tracer:          tracer,
 		logger:          logger,
+		outputHook:      cfg.OutputHook,
 	}, nil
 }
 
@@ -797,6 +806,24 @@ func (e *Executor) Execute(ctx context.Context, req Request) (Result, error) {
 	// 8. Execute model loop with origin="routine" in its own thread, retrying
 	// transient infrastructure errors with exponential backoff when retry="safe".
 	history := buildRoutineHistory(routine, req.Trigger, checksRes, unseenItems, req.TriggerPayload)
+	loopCtx := ctx
+	if e.outputHook != nil {
+		loopCtx = e.outputHook.WithFireContext(ctx, routineID, fireID)
+		knownSecrets := make([]string, 0, len(req.Secrets))
+		for _, ns := range req.Secrets {
+			if ns.Value != "" {
+				knownSecrets = append(knownSecrets, ns.Value)
+			}
+		}
+		if slotText, slotErr := e.outputHook.RenderStandingAttachments(ctx, routineID, knownSecrets); slotErr == nil && strings.TrimSpace(slotText) != "" {
+			if len(history) > 0 {
+				history[len(history)-1].Blocks = append(history[len(history)-1].Blocks, ports.ContentBlock{
+					Kind: ports.BlockKindText,
+					Text: slotText,
+				})
+			}
+		}
+	}
 	metadata := buildRoutineMetadata(req.Metadata, routineID, fireID, req.Trigger.ID, creatingChatID)
 
 	allowInfraRetry := strings.EqualFold(strings.TrimSpace(routine.Retry), "safe") && e.maxInfraRetries > 0
@@ -842,7 +869,7 @@ func (e *Executor) Execute(ctx context.Context, req Request) (Result, error) {
 		}
 
 		res.ModelCalled = true
-		loopRes, loopErr = e.loop.Execute(ctx, loopRun)
+		loopRes, loopErr = e.loop.Execute(loopCtx, loopRun)
 		if loopErr == nil && (loopRes == nil || loopRes.Status == "" || loopRes.Status == loop.StatusDone) {
 			break
 		}
@@ -890,9 +917,38 @@ func (e *Executor) Execute(ctx context.Context, req Request) (Result, error) {
 		return e.handleFailure(ctx, routine, creatingChatID, fireID, threadID, res, scrub, emitRoutineEvent, finalize, effErr)
 	}
 
-	// 9. Report completed run summary back to the creating chat (if configured).
-	if creatingChatID != "" && e.reporter != nil {
-		summary := scrub(extractSummary(loopRes, routine))
+	// 9. Settle CR-018 routine output (MEDIA: lines, reply sentinel, output row)
+	// and report completed run summary back to the creating chat unless [SILENT].
+	rawSummary := extractSummary(loopRes, routine)
+	summary := scrub(rawSummary)
+	suppressChat := false
+	if e.outputHook != nil {
+		outMsgID := ""
+		if creatingChatID != "" {
+			outMsgID = fmt.Sprintf("rtn-report-%s", fireID)
+		}
+		decision, settleErr := e.outputHook.SettleRoutineOutput(ctx, RoutineOutputSettle{
+			AccountID:       accountID,
+			BotID:           botID,
+			RoutineID:       routineID,
+			FireID:          fireID,
+			RunID:           res.RunID,
+			CreatingChatID:  creatingChatID,
+			ThreadID:        threadID,
+			WorkspaceDir:    req.WorkspaceDir,
+			FinalReply:      rawSummary,
+			OutputMessageID: outMsgID,
+			CompletedAt:     e.clock.Now().UTC(),
+		})
+		if settleErr != nil {
+			return e.handleFailure(ctx, routine, creatingChatID, fireID, threadID, res, scrub, emitRoutineEvent, finalize, fmt.Errorf("run: settle routine output: %w", settleErr))
+		}
+		suppressChat = decision.SuppressChatDelivery
+		if strings.TrimSpace(decision.CleanedSummary) != "" {
+			summary = scrub(decision.CleanedSummary)
+		}
+	}
+	if !suppressChat && creatingChatID != "" && e.reporter != nil {
 		if reportErr := e.reporter.ReportToChat(ctx, ChatReport{
 			AccountID:      accountID,
 			BotID:          botID,
