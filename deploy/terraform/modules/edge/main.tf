@@ -79,6 +79,11 @@ data "google_compute_global_address" "existing" {
   }
 }
 
+moved {
+  from = google_compute_global_address.edge
+  to   = google_compute_global_address.edge[0]
+}
+
 resource "google_compute_global_address" "edge" {
   count = var.manage_static_ip ? 1 : 0
 
@@ -89,6 +94,8 @@ resource "google_compute_global_address" "edge" {
   ip_version   = "IPV4"
 
   lifecycle {
+    # Fail closed if a direct `terraform apply` or `terraform destroy` attempts to destroy a state-tracked edge IP.
+    prevent_destroy = true
     # Pre-reserved addresses imported by scripts/cloud/adopt-edge.sh must never be replaced on description drift.
     ignore_changes = [description]
 

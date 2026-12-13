@@ -248,7 +248,7 @@ fi
 
 export TF_VAR_project_id="${TF_VAR_project_id:-$PROJECT_ID}"
 
-describe_args=(compute addresses describe "$IP_NAME" --global "--project=${PROJECT_ID}" "--format=value(address)")
+describe_args=(compute addresses describe "$IP_NAME" --global --quiet "--project=${PROJECT_ID}" "--format=value(address)")
 imp="${GOOGLE_IMPERSONATE_SERVICE_ACCOUNT:-}"
 if [ -n "$imp" ]; then
   describe_args+=("--impersonate-service-account=${imp}")
@@ -265,6 +265,13 @@ if "$GCLOUD_BIN" "${describe_args[@]}" >"${TMP_DIR}/desc.out" 2>"${TMP_DIR}/desc
     IP_STATUS="stub"
   fi
 elif grep -qiE 'not[ _-]?found|was not found|404' "${TMP_DIR}/desc.err" || [ ! -s "${TMP_DIR}/desc.err" ]; then
+  IP_STATUS="missing"
+elif [ "$ENSURE_MISSING" -eq 1 ] && [ -z "$EXPECTED_IP" ] && grep -qiE 'SERVICE_DISABLED|API \[compute\.googleapis\.com\] not enabled|Compute Engine API has not been used|compute\.googleapis\.com.*not enabled' "${TMP_DIR}/desc.err"; then
+  if [ "$MANAGE_STATIC_IP" = "false" ]; then
+    printf '[adopt-edge] compute.googleapis.com is not yet enabled on %s; delegating API enablement and IP reservation to provision-edge-ip.sh\n' "$PROJECT_ID"
+  else
+    printf '[adopt-edge] compute.googleapis.com is not yet enabled on %s; deferring API enablement and static IP creation to terraform apply\n' "$PROJECT_ID"
+  fi
   IP_STATUS="missing"
 else
   echo "error: adopt-edge.sh: gcloud compute addresses describe ${IP_NAME} failed:" >&2
@@ -324,8 +331,12 @@ if [ -n "$EXPECTED_IP" ] && [ "$ACTUAL_IP" != "$EXPECTED_IP" ]; then
 fi
 
 STATE_LIST="$(read_state_list)"
-if printf '%s\n' "$STATE_LIST" | grep -Fxq 'module.edge.google_compute_global_address.edge[0]' \
-  || printf '%s\n' "$STATE_LIST" | grep -Fxq 'module.edge.google_compute_global_address.edge'; then
+if printf '%s\n' "$STATE_LIST" | grep -Fxq 'module.edge.google_compute_global_address.edge[0]'; then
+  exit 0
+fi
+if printf '%s\n' "$STATE_LIST" | grep -Fxq 'module.edge.google_compute_global_address.edge'; then
+  printf '[adopt-edge] moving legacy state address module.edge.google_compute_global_address.edge -> module.edge.google_compute_global_address.edge[0]\n'
+  "$TF_BIN" -chdir="$ENV_DIR" state mv 'module.edge.google_compute_global_address.edge' 'module.edge.google_compute_global_address.edge[0]' >/dev/null
   exit 0
 fi
 

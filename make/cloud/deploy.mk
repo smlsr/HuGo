@@ -413,8 +413,8 @@ cloud-down: ## Tear down Helm release and Terraform infrastructure for ENV=<env>
 		export GOOGLE_IMPERSONATE_SERVICE_ACCOUNT="$${impersonate_sa}"; \
 		export CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT="$${impersonate_sa}"; \
 	fi; \
-	tmp_kc=""; state_out=""; state_err=""; \
-	trap 'rm -f "$${tmp_kc:-}" "$${state_out:-}" "$${state_err:-}"' EXIT; \
+	tmp_kc=""; state_out=""; state_err=""; desc_err=""; \
+	trap 'rm -f "$${tmp_kc:-}" "$${state_out:-}" "$${state_err:-}" "$${desc_err:-}"' EXIT; \
 	if [ "$${SKIP_HELM:-0}" != "1" ] && command -v "$${helm_bin}" >/dev/null 2>&1; then \
 		gcloud_bin="$${GCLOUD_BIN:-gcloud}"; \
 		cluster_name="$${CLUSTER:-hugo-$${env_name}-gke}"; \
@@ -451,47 +451,70 @@ cloud-down: ## Tear down Helm release and Terraform infrastructure for ENV=<env>
 	fi; \
 	site_domain="$$(bash scripts/cloud/site_domain.sh --dir "$${env_dir}" --tf-bin "$${tf_bin}")"; \
 	if [ -n "$${site_domain}" ]; then export TF_VAR_site_domain="$${site_domain}"; fi; \
-	if [ "$${release_edge_ip}" = "0" ]; then \
-		state_out="$$(mktemp)"; \
-		state_err="$$(mktemp)"; \
-		state_rc=0; \
-		"$${tf_bin}" -chdir="$${env_dir}" state list >"$${state_out}" 2>"$${state_err}" || state_rc=$$?; \
-		if [ "$${state_rc}" -ne 0 ] && ! grep -qiE 'no state file was found|state file is empty' "$${state_err}"; then \
-			echo "error: cloud-down: terraform state list failed (exit $${state_rc}); refusing to run terraform destroy while edge static IP state cannot be verified:" >&2; \
-			if [ -r scripts/deploy/redact.py ] && command -v python3 >/dev/null 2>&1; then \
-				python3 scripts/deploy/redact.py <"$${state_err}" >&2; \
-			else \
-				echo "<redacted-stderr>" >&2; \
-			fi; \
-			rm -f "$${state_out}" "$${state_err}"; \
-			exit 1; \
+	if [ "$${release_edge_ip}" = "1" ] && ! command -v "$${GCLOUD_BIN:-gcloud}" >/dev/null 2>&1; then \
+		echo "error: cloud-down: $${GCLOUD_BIN:-gcloud} not found on PATH; cannot verify or release static IP hugo-$${env_name}-edge-ip with RELEASE_EDGE_IP=1 / DESTROY_EDGE_IP=true" >&2; \
+		exit 1; \
+	fi; \
+	state_out="$$(mktemp)"; \
+	state_err="$$(mktemp)"; \
+	state_rc=0; \
+	"$${tf_bin}" -chdir="$${env_dir}" state list >"$${state_out}" 2>"$${state_err}" || state_rc=$$?; \
+	if [ "$${state_rc}" -ne 0 ] && ! grep -qiE 'no state file was found|state file is empty' "$${state_err}"; then \
+		echo "error: cloud-down: terraform state list failed (exit $${state_rc}); refusing to run terraform destroy while edge static IP state cannot be verified:" >&2; \
+		if [ -r scripts/deploy/redact.py ] && command -v python3 >/dev/null 2>&1; then \
+			python3 scripts/deploy/redact.py <"$${state_err}" >&2; \
+		else \
+			echo "<redacted-stderr>" >&2; \
 		fi; \
-		detached_ip=0; \
-		for edge_ip_addr in 'module.edge.google_compute_global_address.edge' 'module.edge.google_compute_global_address.edge[0]'; do \
-			if grep -Fxq "$${edge_ip_addr}" "$${state_out}"; then \
-				echo "cloud-down: detaching static IP hugo-$${env_name}-edge-ip ($${edge_ip_addr}) from state so DNS stays intact (RELEASE_EDGE_IP=1 or DESTROY_EDGE_IP=true releases it)"; \
-				"$${tf_bin}" -chdir="$${env_dir}" state rm "$${edge_ip_addr}" >/dev/null; \
-				detached_ip=1; \
-			fi; \
-		done; \
 		rm -f "$${state_out}" "$${state_err}"; \
-		if [ "$${detached_ip}" -eq 0 ]; then \
-			echo "cloud-down: keeping permanent static IP hugo-$${env_name}-edge-ip (read-only data source / preserved outside destroy; RELEASE_EDGE_IP=1 or DESTROY_EDGE_IP=true releases it)"; \
+		exit 1; \
+	fi; \
+	detached_ip=0; \
+	for edge_ip_addr in 'module.edge.google_compute_global_address.edge' 'module.edge.google_compute_global_address.edge[0]'; do \
+		if grep -Fxq "$${edge_ip_addr}" "$${state_out}"; then \
+			if [ "$${release_edge_ip}" = "0" ]; then \
+				echo "cloud-down: detaching static IP hugo-$${env_name}-edge-ip ($${edge_ip_addr}) from state so DNS stays intact (RELEASE_EDGE_IP=1 or DESTROY_EDGE_IP=true releases it)"; \
+			else \
+				echo "cloud-down: detaching protected state address $${edge_ip_addr} before explicit gcloud release"; \
+			fi; \
+			"$${tf_bin}" -chdir="$${env_dir}" state rm "$${edge_ip_addr}" >/dev/null; \
+			detached_ip=1; \
 		fi; \
+	done; \
+	rm -f "$${state_out}" "$${state_err}"; \
+	if [ "$${release_edge_ip}" = "0" ] && [ "$${detached_ip}" -eq 0 ]; then \
+		echo "cloud-down: keeping permanent static IP hugo-$${env_name}-edge-ip (read-only data source / preserved outside destroy; RELEASE_EDGE_IP=1 or DESTROY_EDGE_IP=true releases it)"; \
 	fi; \
 	destroy_args=(destroy -input=false); \
 	if [ "$${tf_auto_approve}" = "1" ]; then destroy_args+=(-auto-approve); fi; \
 	"$${tf_bin}" -chdir="$${env_dir}" "$${destroy_args[@]}"; \
 	if [ "$${release_edge_ip}" = "1" ]; then \
 		gcloud_bin="$${GCLOUD_BIN:-gcloud}"; \
-		if command -v "$${gcloud_bin}" >/dev/null 2>&1; then \
-			del_imp=(); \
-			if [ "$${no_impersonate}" != "1" ] && [ -n "$${impersonate_sa}" ]; then \
-				del_imp=("--impersonate-service-account=$${impersonate_sa}"); \
-			fi; \
-			if "$${gcloud_bin}" compute addresses describe "hugo-$${env_name}-edge-ip" --global "--project=$${project}" --format='value(address)' $${del_imp[@]+"$${del_imp[@]}"} >/dev/null 2>&1; then \
-				echo "cloud-down: releasing static IP hugo-$${env_name}-edge-ip per explicit RELEASE_EDGE_IP=1 / DESTROY_EDGE_IP=true"; \
-				"$${gcloud_bin}" compute addresses delete "hugo-$${env_name}-edge-ip" --global "--project=$${project}" --quiet $${del_imp[@]+"$${del_imp[@]}"}; \
-			fi; \
+		if ! command -v "$${gcloud_bin}" >/dev/null 2>&1; then \
+			echo "error: cloud-down: $${gcloud_bin} not found on PATH; cannot verify or release static IP hugo-$${env_name}-edge-ip with RELEASE_EDGE_IP=1 / DESTROY_EDGE_IP=true" >&2; \
+			exit 1; \
 		fi; \
+		del_imp=(); \
+		if [ "$${no_impersonate}" != "1" ] && [ -n "$${impersonate_sa}" ]; then \
+			del_imp=("--impersonate-service-account=$${impersonate_sa}"); \
+		fi; \
+		desc_err="$$(mktemp)"; \
+		desc_rc=0; \
+		"$${gcloud_bin}" compute addresses describe "hugo-$${env_name}-edge-ip" --global --quiet "--project=$${project}" --format='value(address)' $${del_imp[@]+"$${del_imp[@]}"} >/dev/null 2>"$${desc_err}" || desc_rc=$$?; \
+		if [ "$${desc_rc}" -eq 0 ]; then \
+			echo "cloud-down: releasing static IP hugo-$${env_name}-edge-ip per explicit RELEASE_EDGE_IP=1 / DESTROY_EDGE_IP=true"; \
+			"$${gcloud_bin}" compute addresses delete "hugo-$${env_name}-edge-ip" --global "--project=$${project}" --quiet $${del_imp[@]+"$${del_imp[@]}"}; \
+		elif grep -qiE 'not[ _-]?found|was not found|404' "$${desc_err}"; then \
+			echo "cloud-down: static IP hugo-$${env_name}-edge-ip already absent in $${project}"; \
+		else \
+			echo "error: cloud-down: failed to verify static IP hugo-$${env_name}-edge-ip before explicit release (exit $${desc_rc}):" >&2; \
+			if [ -r scripts/deploy/redact.py ] && command -v python3 >/dev/null 2>&1; then \
+				python3 scripts/deploy/redact.py <"$${desc_err}" >&2; \
+			else \
+				echo "<redacted-stderr>" >&2; \
+			fi; \
+			rm -f "$${desc_err}"; \
+			exit 1; \
+		fi; \
+		rm -f "$${desc_err}"; \
 	fi

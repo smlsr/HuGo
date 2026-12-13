@@ -63,8 +63,8 @@ jobs:
       - name: Reserve edge IP and print the DNS record
         env:
           ENV: ${{ inputs.env || 'dev' }}
-          SITE_DOMAIN: ${{ inputs.site_domain || vars.SITE_DOMAIN || '' }}
-          EXPECTED_EDGE_IP: ${{ vars.EXPECTED_EDGE_IP || '' }}
+          SITE_DOMAIN: ${{ inputs.site_domain || ((inputs.env || 'dev') == 'dev' && vars.SITE_DOMAIN || '') }}
+          EXPECTED_EDGE_IP: ${{ (inputs.env || 'dev') == 'dev' && vars.EXPECTED_EDGE_IP || '' }}
           OPERATOR_EMAIL: ${{ inputs.operator_email || '' }}
           PROJECT: ${{ vars.GCP_PROJECT_ID || 'hugo-517401' }}
         run: bash scripts/cloud/provision-edge-ip.sh

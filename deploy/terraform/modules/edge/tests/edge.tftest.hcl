@@ -312,7 +312,7 @@ run "AC2_invalid_dns_zone_domain_rejected" {
 }
 
 run "AC1_opt_in_managed_static_ip_creates_global_address" {
-  command = apply
+  command = plan
 
   variables {
     manage_static_ip = true
@@ -327,7 +327,7 @@ run "AC1_opt_in_managed_static_ip_creates_global_address" {
       google_compute_global_address.edge[0].ip_version == "IPV4" &&
       output.static_ip_managed == true
     )
-    error_message = "Expected manage_static_ip = true to create managed global external IPv4 address hugo-dev-edge-ip."
+    error_message = "Expected manage_static_ip = true to plan managed global external IPv4 address hugo-dev-edge-ip."
   }
 }
 

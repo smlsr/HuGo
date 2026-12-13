@@ -102,10 +102,19 @@ case "$1 $2" in
   "services list") cat "${st}/apis" 2>/dev/null || true ;;
   "services enable")
     shift 2
-    for a in "$@"; do case "$a" in --*) ;; *) printf '%s\n' "$a" >>"${st}/apis" ;; esac; done ;;
+    for a in "$@"; do case "$a" in --*) ;; *) printf '%s\n' "$a" >>"${st}/apis" ;; esac; done
+    rm -f "${st}/compute_disabled" ;;
   "compute addresses")
     case "$3" in
       describe)
+        if [ -f "${st}/compute_disabled" ]; then
+          echo "ERROR: (gcloud.compute.addresses.describe) SERVICE_DISABLED: API [compute.googleapis.com] not enabled on project [demo-fresh-proj]." >&2
+          exit 1
+        fi
+        if [ -f "${st}/describe_perm_err" ]; then
+          echo "ERROR: (gcloud.compute.addresses.describe) PERMISSION_DENIED for caller operator@example.com" >&2
+          exit 1
+        fi
         [ -f "${st}/ip" ] || { echo "ERROR: resource not found for operator@example.com" >&2; exit 1; }
         cat "${st}/ip"
         ;;
@@ -439,6 +448,8 @@ case "\$*" in
     cat "${work}/state.list" 2>/dev/null || true ;;
   *"state rm"*)
     printf 'removed\n' ;;
+  *"state mv"*)
+    printf 'moved\n' ;;
   *" import "*) printf 'imported\n' ;;
 esac
 EOF
@@ -504,15 +515,45 @@ EOF
   [ "$rc" -eq 1 ] || fail "adopt-edge expected exit 1 on terraform state list failure, got $rc"
   rm -f "${work}/state.fail"
 
-  # 2. Opt-in managed mode (TF_VAR_edge_manage_static_ip=true): imports into indexed address edge[0].
+  #    - Fresh project with compute.googleapis.com SERVICE_DISABLED:
+  #      * --quiet is passed to gcloud compute addresses describe
+  #      * without --ensure (or when EXPECTED_IP is pinned), fails closed (exit 1)
+  #      * with --ensure and unpinned EXPECTED_IP, delegates to provision-edge-ip.sh to enable API & reserve IP
+  rm -f "${work}/gstate/ip" "${work}/gstate/apis"
+  touch "${work}/gstate/compute_disabled"
+  : >"${work}/gstate/calls.log"
+  rc=0
+  bash "$ADOPT" --dir "$env_dir" --project demo-fresh-proj --env dev --tf-bin "$tf" --gcloud-bin "${work}/gbin/gcloud" >/dev/null 2>&1 || rc=$?
+  [ "$rc" -eq 1 ] || fail "adopt-edge without --ensure must fail closed on SERVICE_DISABLED, got $rc"
+  assert_contains "$(cat "${work}/gstate/calls.log")" "compute addresses describe hugo-dev-edge-ip --global --quiet" "adopt-edge must pass --quiet to gcloud"
+
+  rc=0
+  TF_VAR_edge_expected_static_ip="34.160.60.200" bash "$ADOPT" --dir "$env_dir" --project demo-fresh-proj --env dev --ensure --tf-bin "$tf" --gcloud-bin "${work}/gbin/gcloud" >/dev/null 2>&1 || rc=$?
+  [ "$rc" -eq 1 ] || fail "adopt-edge --ensure with pinned IP must fail closed on SERVICE_DISABLED, got $rc"
+
+  : >"${work}/gstate/calls.log"
+  bash "$ADOPT" --dir "$env_dir" --project demo-fresh-proj --env dev --ensure --tf-bin "$tf" --gcloud-bin "${work}/gbin/gcloud" >/dev/null
+  assert_contains "$(cat "${work}/gstate/calls.log")" "services enable compute.googleapis.com --project=demo-fresh-proj" "adopt-edge --ensure enables compute API on SERVICE_DISABLED"
+  assert_contains "$(cat "${work}/gstate/calls.log")" "compute addresses create hugo-dev-edge-ip" "adopt-edge --ensure reserves IP after enabling compute API"
+  printf '34.120.10.20\n' >"${work}/gstate/ip"
+
+  # 2. Opt-in managed mode (TF_VAR_edge_manage_static_ip=true): imports into indexed address edge[0],
+  #    and moves legacy unindexed state address edge -> edge[0] cleanly.
   : >"${work}/tf.log"
   TF_VAR_edge_manage_static_ip=true bash "$ADOPT" --dir "$env_dir" --project hugo-517401 --env dev --tf-bin "$tf" --gcloud-bin "${work}/gbin/gcloud" >/dev/null
   assert_contains "$(cat "${work}/tf.log")" "import -input=false module.edge.google_compute_global_address.edge[0] projects/hugo-517401/global/addresses/hugo-dev-edge-ip" "opt-in managed mode imports into edge[0]"
 
   : >"${work}/tf.log"
+  printf 'module.edge.google_compute_global_address.edge\n' >"${work}/state.list"
+  TF_VAR_edge_manage_static_ip=true bash "$ADOPT" --dir "$env_dir" --project hugo-517401 --env dev --tf-bin "$tf" --gcloud-bin "${work}/gbin/gcloud" >/dev/null
+  assert_contains "$(cat "${work}/tf.log")" "state mv module.edge.google_compute_global_address.edge module.edge.google_compute_global_address.edge[0]" "opt-in managed mode moves legacy unindexed edge -> edge[0]"
+  assert_not_contains "$(cat "${work}/tf.log")" "import" "opt-in managed mode must not re-import after state mv"
+
+  : >"${work}/tf.log"
   printf 'module.edge.google_compute_global_address.edge[0]\n' >"${work}/state.list"
   TF_VAR_edge_manage_static_ip=true bash "$ADOPT" --dir "$env_dir" --project hugo-517401 --env dev --tf-bin "$tf" --gcloud-bin "${work}/gbin/gcloud" >/dev/null
   assert_not_contains "$(cat "${work}/tf.log")" "import" "opt-in managed mode skips import when edge[0] already in state"
+  assert_not_contains "$(cat "${work}/tf.log")" "state mv" "opt-in managed mode skips state mv when edge[0] already in state"
   unset FAKE_GCLOUD_STATE
 }
 
@@ -723,8 +764,8 @@ for s in run_steps:
     assert not re.search(r"\$\{\{\s*(inputs|github\.event|secrets)\.", s["run"]), f"interpolated expression in run: {s['run']}"
 final = run_steps[-1]
 assert final["run"].strip() == "bash scripts/cloud/provision-edge-ip.sh", final
-assert final["env"]["SITE_DOMAIN"] == "${{ inputs.site_domain || vars.SITE_DOMAIN || '' }}", final
-assert final["env"]["EXPECTED_EDGE_IP"] == "${{ vars.EXPECTED_EDGE_IP || '' }}", final
+assert final["env"]["SITE_DOMAIN"] == "${{ inputs.site_domain || ((inputs.env || 'dev') == 'dev' && vars.SITE_DOMAIN || '') }}", final
+assert final["env"]["EXPECTED_EDGE_IP"] == "${{ (inputs.env || 'dev') == 'dev' && vars.EXPECTED_EDGE_IP || '' }}", final
 assert final["env"]["ENV"] == "${{ inputs.env || 'dev' }}", final
 assert final["env"]["OPERATOR_EMAIL"] == "${{ inputs.operator_email || '' }}", final
 assert "make deploy" not in text, "edge-ip.yml must never deploy"
@@ -748,6 +789,9 @@ test_AC6_ip_permanence_across_reprovision_cloud_up_cloud_down_recreate_and_deplo
   assert_contains "$(cat "$dev_tfvars")" 'site_domain             = "hugoai.smldev.net"' "dev.tfvars pins site_domain"
   assert_contains "$(cat "$dev_tfvars")" 'edge_manage_static_ip   = false' "dev.tfvars keeps static IP read-only"
   assert_contains "$(cat "$dev_tfvars")" 'edge_expected_static_ip = "34.160.60.200"' "dev.tfvars pins 34.160.60.200"
+  local edge_main="${ROOT}/deploy/terraform/modules/edge/main.tf"
+  assert_contains "$(cat "$edge_main")" 'prevent_destroy = true' "edge module prevents accidental direct terraform destroy of state-tracked static IP"
+  assert_contains "$(cat "$edge_main")" 'to   = google_compute_global_address.edge[0]' "edge module includes moved block for legacy unindexed static IP state"
 
   # 2. Re-running provision-edge-ip.sh when 34.160.60.200 exists is a read-only no-op on the IP.
   local out
@@ -893,13 +937,41 @@ EOF
   [ "$down_rc" -ne 0 ] || fail "cloud-down must reject invalid DESTROY_EDGE_IP"
   assert_contains "$out" "error: invalid DESTROY_EDGE_IP 'maybe'" "invalid DESTROY_EDGE_IP diagnostic"
 
-  # 3f. Explicit opt-in DESTROY_EDGE_IP=true deletes unmanaged IP during cloud-down.
+  # 3f. Explicit opt-in DESTROY_EDGE_IP=true deletes unmanaged IP during cloud-down, succeeds
+  #     cleanly when already absent (404), and fails closed on missing gcloud or non-404 describe error.
   : >"${work}/state/calls.log"
   out="$(NO_IMPERSONATE=1 TF_SKIP_INIT=1 TF_ENVS_DIR="${work}/envs" \
     TF_BIN="${work}/bin/terraform" GCLOUD_BIN="${work}/bin/gcloud" \
     make -C "$ROOT" --no-print-directory cloud-down ENV=dev PROJECT=hugo-517401 CONFIRM=yes DESTROY_EDGE_IP=true 2>&1)"
   assert_contains "$(cat "${work}/state/calls.log")" "compute addresses delete hugo-dev-edge-ip --global --project=hugo-517401 --quiet" "DESTROY_EDGE_IP=true deletes unmanaged static IP"
   [ ! -f "${work}/state/ip" ] || fail "DESTROY_EDGE_IP=true should have deleted fake IP"
+
+  # Already absent (404) succeeds cleanly on repeat DESTROY_EDGE_IP=true.
+  out="$(NO_IMPERSONATE=1 TF_SKIP_INIT=1 TF_ENVS_DIR="${work}/envs" \
+    TF_BIN="${work}/bin/terraform" GCLOUD_BIN="${work}/bin/gcloud" \
+    make -C "$ROOT" --no-print-directory cloud-down ENV=dev PROJECT=hugo-517401 CONFIRM=yes DESTROY_EDGE_IP=true 2>&1)"
+  assert_contains "$out" "already absent in hugo-517401" "DESTROY_EDGE_IP=true treats 404 as already deleted"
+
+  # Missing gcloud fails closed under DESTROY_EDGE_IP=true before running terraform destroy.
+  : >"${work}/tf.log"
+  down_rc=0
+  out="$(NO_IMPERSONATE=1 TF_SKIP_INIT=1 SKIP_HELM=1 TF_ENVS_DIR="${work}/envs" \
+    TF_BIN="${work}/bin/terraform" GCLOUD_BIN="/nonexistent/gcloud" \
+    make -C "$ROOT" --no-print-directory cloud-down ENV=dev PROJECT=hugo-517401 CONFIRM=yes DESTROY_EDGE_IP=true 2>&1)" || down_rc=$?
+  [ "$down_rc" -ne 0 ] || fail "DESTROY_EDGE_IP=true must fail closed when gcloud is missing"
+  assert_contains "$out" "not found on PATH; cannot verify or release static IP" "missing gcloud error message"
+  assert_not_contains "$(cat "${work}/tf.log")" "destroy" "missing gcloud must fail before terraform destroy"
+
+  # Non-404 describe failure (PERMISSION_DENIED) fails closed with redacted stderr under DESTROY_EDGE_IP=true.
+  touch "${work}/state/describe_perm_err"
+  down_rc=0
+  out="$(NO_IMPERSONATE=1 TF_SKIP_INIT=1 SKIP_HELM=1 TF_ENVS_DIR="${work}/envs" \
+    TF_BIN="${work}/bin/terraform" GCLOUD_BIN="${work}/bin/gcloud" \
+    make -C "$ROOT" --no-print-directory cloud-down ENV=dev PROJECT=hugo-517401 CONFIRM=yes DESTROY_EDGE_IP=true 2>&1)" || down_rc=$?
+  [ "$down_rc" -ne 0 ] || fail "DESTROY_EDGE_IP=true must fail closed on non-404 describe error"
+  assert_contains "$out" "PERMISSION_DENIED" "non-404 describe error reported"
+  assert_not_contains "$out" "operator@example.com" "non-404 describe error must redact email"
+  rm -f "${work}/state/describe_perm_err"
   printf '34.160.60.200\n' >"${work}/state/ip"
 
   # 4. make deploy (scripts/deploy/deploy.sh --dry-run) reads Terraform outputs ONLY and binds
@@ -942,7 +1014,9 @@ for arg in "\$@"; do
   fi
   prev="\$arg"
 done
-if [ "\${1:-}" = "template" ]; then
+if [ "\${1:-}" = "history" ]; then
+  printf '[]\n'
+elif [ "\${1:-}" = "template" ]; then
   cat <<YAML
 apiVersion: apps/v1
 kind: Deployment
@@ -976,6 +1050,9 @@ EOF
     --local-dir "${work}/rel-mirror" --tf-dir "${work}/envs/dev" \
     --chart "${ROOT}/deploy/helm/hugo" --bifrost-config "${work}/bifrost.json" \
     --no-impersonate --dry-run 2>&1)"
+  assert_contains "$out" "deploy: dry-run succeeded for env=dev version=0.1.0.200.abcdef123" "deploy.sh dry-run succeeded cleanly"
+  assert_not_contains "$out" "error: invalid helm history JSON" "mock helm history must return valid JSON"
+  assert_contains "$(cat "${work}/helm.log")" "history hugo -n hugo --max 50 -o json" "deploy.sh inspects Helm history via mock helm"
   assert_contains "$(cat "${work}/tf.log")" "output -json" "deploy.sh reads terraform output -json"
   for forbidden in "apply" "destroy" "import" "state rm"; do
     assert_not_contains "$(cat "${work}/tf.log")" "$forbidden" "deploy.sh must never run terraform ${forbidden}"
