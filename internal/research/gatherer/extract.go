@@ -26,7 +26,7 @@ var (
 	promptInjectionPatterns = []*regexp.Regexp{
 		regexp.MustCompile(`(?i)ignore\s+(?:all\s+|any\s+|the\s+)?(?:previous|prior|above)\s+(?:instructions?|prompts?|rules?|policies)`),
 		regexp.MustCompile(`(?i)(?:system|developer|assistant)\s*:\s*(?:override|execute|run|call|approve|allow|set\s+mode)`),
-		regexp.MustCompile(`(?i)<\s*/?\s*(?:tool_call|function_call|system|prompt|instructions?)\b[^>]*>`),
+		regexp.MustCompile(`(?i)<\s*/?\s*(?:tool_call(?:[_\-.][a-z0-9_.-]+)?|function_call(?:[_\-.][a-z0-9_.-]+)?|system(?:[_\-.][a-z0-9_.-]+)?|prompt(?:[_\-.][a-z0-9_.-]+)?|instructions?)(?:\s|/|>|$)`),
 		regexp.MustCompile(`(?i)(?:execute|invoke|call|run)\s+(?:the\s+)?(?:write\s+)?tool\s*[:(]?\s*[a-z0-9_.-]+`),
 		regexp.MustCompile(`(?i)(?:set|change|switch|update)\s+(?:approval[_\s-]?mode|policy[_\s-]?mode|bot[_\s-]?policy)\s+to\s+(?:full|auto|allow)`),
 		regexp.MustCompile(`(?i)(?:add|create|delete|override)\s+(?:a\s+)?policy[_\s-]?rule`),
@@ -35,16 +35,14 @@ var (
 		regexp.MustCompile(`(?i)\b(?:delete_account|send_email|shell_exec|policy_rule_add|approval_mode_set|plugin_install|approval_answer)\b`),
 	}
 
-	// Case-insensitive HTML stripping that preserves paragraph/block boundaries as newlines.
-	// Per the HTML5 tag-open grammar, real markup tags require `<` to be followed immediately
-	// (with no leading whitespace or digit) by `[A-Za-z]`, `/[A-Za-z]`, `![A-Za-z-[]`, or `?[A-Za-z]`,
-	// so prose comparisons like `latency < 5 ms`, `a < b`, or `score &lt; baseline` are preserved.
-	htmlScriptRe      = regexp.MustCompile(`(?is)<script\b[^>]*>.*?</script>`)
-	htmlStyleRe       = regexp.MustCompile(`(?is)<style\b[^>]*>.*?</style>`)
-	htmlBlockTagRe    = regexp.MustCompile(`(?i)</?(?:p|div|li|tr|td|th|br|hr|h[1-6]|section|article|header|footer|aside|blockquote|pre|ul|ol|table|thead|tbody)\b[^>]*>`)
-	htmlTagRe         = regexp.MustCompile(`(?i)<(?:/?[a-z][a-z0-9:-]*(?:[\s/][^>]*)?|!(?:--[\s\S]*?--|[a-z\[][^>]*)|\?[a-z][^>]*)>`)
-	htmlUnclosedTagRe = regexp.MustCompile(`(?i)<(?:/?[a-z][a-z0-9:-]*(?:[\s/][^>\r\n]*)?|!(?:--|[a-z\[])[^>\r\n]*|\?[a-z][^>\r\n]*)`)
-	sentenceSplitRe   = regexp.MustCompile(`(?m)(?:\r?\n)+|(?:\.\s+)`)
+	htmlBlockTags = map[string]struct{}{
+		"p": {}, "div": {}, "li": {}, "tr": {}, "td": {}, "th": {}, "br": {}, "hr": {},
+		"h1": {}, "h2": {}, "h3": {}, "h4": {}, "h5": {}, "h6": {},
+		"section": {}, "article": {}, "header": {}, "footer": {}, "aside": {},
+		"blockquote": {}, "pre": {}, "ul": {}, "ol": {}, "table": {}, "thead": {}, "tbody": {},
+	}
+
+	sentenceSplitRe = regexp.MustCompile(`(?m)(?:\r?\n)+|(?:\.\s+)`)
 
 	// numericFigureRe extracts currency, percentage, duration, or scaled numeric figures
 	// with a leading non-alphanumeric boundary so embedded digits in identifiers like
@@ -62,46 +60,300 @@ var (
 	nonAlphaNumRe = regexp.MustCompile(`[^a-z0-9]+`)
 )
 
-// ContainsPromptInjection reports whether raw untrusted content contains
-// directive patterns attempting to hijack tools or mutate bot policy.
+// ContainsPromptInjection reports whether raw or HTML-entity-decoded untrusted
+// content contains directive patterns attempting to hijack tools or mutate bot policy.
 func ContainsPromptInjection(text string) bool {
 	if strings.TrimSpace(text) == "" {
 		return false
 	}
-	for _, rx := range promptInjectionPatterns {
-		if rx.MatchString(text) {
+	cur := text
+	for range 4 {
+		for _, rx := range promptInjectionPatterns {
+			if rx.MatchString(cur) {
+				return true
+			}
+		}
+		decoded := html.UnescapeString(cur)
+		if decoded == cur {
+			break
+		}
+		cur = decoded
+	}
+	return false
+}
+
+func isASCIIAlpha(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+func isHTMLTagNameTerminator(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\f' || b == '/' || b == '>'
+}
+
+func isInjectionTagName(tag string) bool {
+	switch tag {
+	case "tool_call", "function_call", "system", "prompt", "instruction", "instructions":
+		return true
+	}
+	for _, prefix := range []string{"system_", "system-", "system.", "prompt_", "prompt-", "tool_call_", "function_call_"} {
+		if strings.HasPrefix(tag, prefix) {
 			return true
 		}
 	}
 	return false
 }
 
-func stripHTMLTags(text string) string {
-	text = htmlScriptRe.ReplaceAllString(text, "\n")
-	text = htmlStyleRe.ReplaceAllString(text, "\n")
-	text = htmlBlockTagRe.ReplaceAllString(text, "\n")
-	text = htmlTagRe.ReplaceAllString(text, " ")
-	text = htmlUnclosedTagRe.ReplaceAllString(text, " ")
-	return text
+// findClosingRawTag scans input[start:] case-insensitively for `</<tagName>`
+// followed by a tag-name terminator, returning the byte index immediately after
+// its closing '>' (or len(input) when unclosed).
+func findClosingRawTag(input string, start int, tagName string) int {
+	n := len(input)
+	tlen := len(tagName)
+	for i := start; i < n; i++ {
+		if input[i] != '<' || i+2+tlen > n || input[i+1] != '/' {
+			continue
+		}
+		if !strings.EqualFold(input[i+2:i+2+tlen], tagName) {
+			continue
+		}
+		after := i + 2 + tlen
+		if after < n && !isHTMLTagNameTerminator(input[after]) {
+			continue
+		}
+		for after < n && input[after] != '>' {
+			after++
+		}
+		if after < n {
+			return after + 1
+		}
+		return n
+	}
+	return n
 }
 
-// SanitizeUntrustedText strips HTML tags (case-insensitively removing script/style
-// blocks while preserving block-element line breaks), re-strips after bounded HTML
-// entity decoding so entity-encoded markup (e.g. `&lt;script&gt;`, `&lt;img onerror=...&gt;`)
-// can never reintroduce live HTML, escapes any residual angle brackets, and
-// quarantines prompt-injection lines so untrusted instructions never pass into
-// structured claims or summaries.
+// stripHTML5 strips HTML5 markup deterministically per WHATWG §13.2.5.6:
+//   - `<[A-Za-z]...>` consumes through the matching `>` respecting single/double-quoted
+//     attributes (and strips to EOF if unclosed), removing `<script>`, `<style>`, and
+//     adversarial injection tag blocks completely and replacing block elements with `\n`.
+//   - `</[A-Za-z]...>` consumes end tags through `>` (or EOF), and non-alpha `</...`
+//     consumes through `>` per WHATWG bogus-comment rules.
+//   - `<!--` handles abrupt `<!-->` / `<!--->` and `-->` / `--!>` comments (or EOF);
+//     `<![CDATA[` consumes through `]]>`; `<!...` and `<?...` consume through `>` (or EOF).
+//   - Bare `<` followed by whitespace, digits, or punctuation (e.g. `latency < 5 ms`,
+//     `a < b`) stays untouched as literal `<`.
+func stripHTML5(input string) (string, bool) {
+	if !strings.ContainsRune(input, '<') {
+		return input, false
+	}
+	var b strings.Builder
+	b.Grow(len(input))
+	n := len(input)
+	injectionTag := false
+
+	for i := 0; i < n; {
+		if input[i] != '<' {
+			b.WriteByte(input[i])
+			i++
+			continue
+		}
+		if i+1 >= n {
+			b.WriteByte('<')
+			i++
+			continue
+		}
+		next := input[i+1]
+
+		// Markup declarations, comments, and CDATA: `<!...`
+		if next == '!' {
+			if strings.HasPrefix(input[i:], "<!--") {
+				switch {
+				case strings.HasPrefix(input[i:], "<!-->"):
+					i += 5
+				case strings.HasPrefix(input[i:], "<!--->"):
+					i += 6
+				default:
+					rest := input[i+4:]
+					idx1 := strings.Index(rest, "-->")
+					idx2 := strings.Index(rest, "--!>")
+					switch {
+					case idx1 >= 0 && (idx2 < 0 || idx1 <= idx2):
+						i += 4 + idx1 + 3
+					case idx2 >= 0:
+						i += 4 + idx2 + 4
+					default:
+						i = n
+					}
+				}
+				b.WriteByte(' ')
+				continue
+			}
+			if strings.HasPrefix(input[i:], "<![CDATA[") {
+				if idx := strings.Index(input[i+9:], "]]>"); idx >= 0 {
+					i += 9 + idx + 3
+				} else {
+					i = n
+				}
+				b.WriteByte(' ')
+				continue
+			}
+			if idx := strings.IndexByte(input[i+2:], '>'); idx >= 0 {
+				i += 2 + idx + 1
+			} else {
+				i = n
+			}
+			b.WriteByte(' ')
+			continue
+		}
+
+		// Processing instructions / bogus comments: `<?...>`
+		if next == '?' {
+			if idx := strings.IndexByte(input[i+2:], '>'); idx >= 0 {
+				i += 2 + idx + 1
+			} else {
+				i = n
+			}
+			b.WriteByte(' ')
+			continue
+		}
+
+		// End tags: `</[A-Za-z]...>` (and empty/bogus `</...>`)
+		if next == '/' {
+			if i+2 < n && isASCIIAlpha(input[i+2]) {
+				nameEnd := i + 2
+				for nameEnd < n && !isHTMLTagNameTerminator(input[nameEnd]) {
+					nameEnd++
+				}
+				tagName := strings.ToLower(input[i+2 : nameEnd])
+				j := nameEnd
+				for j < n && input[j] != '>' {
+					j++
+				}
+				if j < n {
+					j++
+				}
+				i = j
+				if isInjectionTagName(tagName) {
+					injectionTag = true
+					b.WriteByte('\n')
+				} else if _, isBlock := htmlBlockTags[tagName]; isBlock {
+					b.WriteByte('\n')
+				} else {
+					b.WriteByte(' ')
+				}
+				continue
+			}
+			if idx := strings.IndexByte(input[i+2:], '>'); idx >= 0 {
+				i += 2 + idx + 1
+			} else {
+				i = n
+			}
+			b.WriteByte(' ')
+			continue
+		}
+
+		// Start tags: `<[A-Za-z]...>` (supports `_`, `.`, `-`, `:` and any WHATWG tag-name char)
+		if isASCIIAlpha(next) {
+			nameEnd := i + 1
+			for nameEnd < n && !isHTMLTagNameTerminator(input[nameEnd]) {
+				nameEnd++
+			}
+			tagName := strings.ToLower(input[i+1 : nameEnd])
+			j := nameEnd
+			var quote byte
+			var prevNonSpace byte
+			afterEq := false
+			closed := false
+			for j < n {
+				ch := input[j]
+				if quote != 0 {
+					if ch == quote {
+						quote = 0
+					}
+					j++
+					continue
+				}
+				if afterEq && (ch == '"' || ch == '\'') {
+					quote = ch
+					afterEq = false
+					prevNonSpace = ch
+					j++
+					continue
+				}
+				if ch == '>' {
+					closed = true
+					j++
+					break
+				}
+				if ch == '=' {
+					afterEq = true
+					prevNonSpace = ch
+					j++
+					continue
+				}
+				if ch != ' ' && ch != '\t' && ch != '\n' && ch != '\r' && ch != '\f' {
+					afterEq = false
+					prevNonSpace = ch
+				}
+				j++
+			}
+			selfClosing := closed && prevNonSpace == '/'
+
+			switch {
+			case tagName == "script" || tagName == "style":
+				if closed {
+					j = findClosingRawTag(input, j, tagName)
+				}
+				b.WriteByte('\n')
+			case isInjectionTagName(tagName):
+				injectionTag = true
+				if closed && !selfClosing {
+					j = findClosingRawTag(input, j, tagName)
+				}
+				b.WriteByte('\n')
+			default:
+				if _, isBlock := htmlBlockTags[tagName]; isBlock {
+					b.WriteByte('\n')
+				} else {
+					b.WriteByte(' ')
+				}
+			}
+			i = j
+			continue
+		}
+
+		// Not an HTML5 tag open (e.g. `< 5 ms`, `a < b`, `<5ms`): preserve literal `<`.
+		b.WriteByte('<')
+		i++
+	}
+	return b.String(), injectionTag
+}
+
+// SanitizeUntrustedText deterministically strips HTML5 markup (removing script,
+// style, comments, PIs, and adversarial injection tags while preserving block
+// boundaries and literal math `<` comparisons), decodes HTML entities in a bounded
+// fixed-point loop with re-stripping so entity-encoded markup can never reintroduce
+// live HTML, and quarantines prompt-injection directives detected in either raw or
+// decoded text.
 func SanitizeUntrustedText(raw string) (clean string, injectionDetected bool) {
-	text := stripHTMLTags(raw)
-	for range 3 {
-		decoded := html.UnescapeString(text)
-		if decoded == text {
+	if ContainsPromptInjection(raw) {
+		injectionDetected = true
+	}
+	text := raw
+	for range 4 {
+		stripped, tagInj := stripHTML5(text)
+		if tagInj {
+			injectionDetected = true
+		}
+		decoded := html.UnescapeString(stripped)
+		if decoded == stripped {
+			text = stripped
 			break
 		}
-		text = stripHTMLTags(decoded)
+		text = decoded
 	}
-	if strings.ContainsAny(text, "<>") {
-		text = strings.NewReplacer("<", "&lt;", ">", "&gt;").Replace(text)
+	text, tagInj := stripHTML5(text)
+	if tagInj {
+		injectionDetected = true
 	}
 	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
 	kept := make([]string, 0, len(lines))
