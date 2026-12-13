@@ -141,3 +141,104 @@ func TestAC2_GoogleAIStudioModeRequiresSecretRefAndHugodWireSelectsExplicitBacke
 		t.Fatalf("expected google_ai_studio without GEMINI_API_KEY to be unavailable")
 	}
 }
+
+func TestR1_10_VertexDescribeHasNoRequiredAPIKey(t *testing.T) {
+	t.Setenv(BackendModeEnvVar, BackendModeVertex)
+	t.Setenv(GeminiAPIKeyEnvVar, "")
+
+	reg := registry.New()
+	if err := Register(reg, WithFactoryModels([]ports.ModelInfo{{ID: "gemini-2.5-pro", DisplayName: "Gemini 2.5 Pro"}})); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	cfg := DefaultEngineConfig(map[string]string{
+		"google_backend_mode": BackendModeVertex,
+		"base_url":            "http://127.0.0.1:19999/fake/vertex/",
+	})
+	if err := reg.LoadConfigs(context.Background(), []registry.EngineConfig{cfg}); err != nil {
+		t.Fatalf("LoadConfigs(google_vertex): %v", err)
+	}
+
+	drv, err := reg.For(registry.ModelRef{Engine: DriverID})
+	if err != nil {
+		t.Fatalf("For(google): %v", err)
+	}
+	desc := drv.Describe()
+	for _, f := range desc.AuthFields {
+		if f.Name == "api_key" || f.Required {
+			t.Fatalf("google_vertex Describe() exposed forbidden/required auth field: %+v", f)
+		}
+	}
+
+	cat, err := reg.Models(context.Background(), DriverID)
+	if err != nil {
+		t.Fatalf("Models(google): %v", err)
+	}
+	if cat.Status != registry.StatusAvailable {
+		t.Fatalf("Models(google) status = %q (reason=%q), want available", cat.Status, cat.Reason)
+	}
+	_, model, err := reg.LookupModel(context.Background(), registry.ModelRef{Engine: DriverID, Model: "gemini-2.5-pro"})
+	if err != nil {
+		t.Fatalf("LookupModel(google/gemini-2.5-pro): %v", err)
+	}
+	if model.ID != "gemini-2.5-pro" {
+		t.Fatalf("LookupModel got %q, want gemini-2.5-pro", model.ID)
+	}
+}
+
+func TestR1_11_MissingADCMarksUnavailableNotFatal(t *testing.T) {
+	t.Setenv("HUGO_ENV", "ci")
+	t.Setenv(BackendModeEnvVar, BackendModeVertex)
+	t.Setenv("VERTEX_BASE_URL", "")
+	t.Setenv("HUGO_FAKES_URL", "")
+	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", t.TempDir()+"/missing-adc.json")
+	t.Setenv("HOME", t.TempDir())
+
+	hugodApp, err := app.New(context.Background(), app.Config{
+		SkipSQLite:       true,
+		DisableTelemetry: true,
+		Env:              "ci",
+		InstallToken:     "test-install-token",
+		Registrars:       []func(*app.App) error{Wire},
+	})
+	if err != nil {
+		t.Fatalf("hugod app.New with google.Wire (missing ADC in ci) must not abort startup: %v", err)
+	}
+	defer func() { _ = hugodApp.Close(context.Background()) }()
+
+	reg := RegistryFromApp(hugodApp)
+	if reg == nil {
+		t.Fatalf("RegistryFromApp returned nil")
+	}
+	cat, err := reg.Models(context.Background(), DriverID)
+	if err != nil {
+		t.Fatalf("Models(google): %v", err)
+	}
+	if cat.Status != registry.StatusUnavailable || cat.Reason != registry.ReasonAuthFailed {
+		t.Fatalf("missing ADC status/reason = (%q, %q), want (%q, %q)", cat.Status, cat.Reason, registry.StatusUnavailable, registry.ReasonAuthFailed)
+	}
+}
+
+func TestR1_12_InvalidBackendModeFailsClosedAuthFailed(t *testing.T) {
+	t.Setenv(BackendModeEnvVar, "google_ai_studo")
+	t.Setenv(GeminiAPIKeyEnvVar, "")
+
+	cfg := DefaultEngineConfig(nil)
+	if got := cfg.Settings["google_backend_mode"]; got != "google_ai_studo" {
+		t.Fatalf("DefaultEngineConfig silently coerced invalid mode to %q", got)
+	}
+
+	reg := registry.New()
+	if err := Register(reg); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	if err := reg.LoadConfigs(context.Background(), []registry.EngineConfig{cfg}); err != nil {
+		t.Fatalf("LoadConfigs(invalid mode): %v", err)
+	}
+	cat, err := reg.Models(context.Background(), DriverID)
+	if err != nil {
+		t.Fatalf("Models(google): %v", err)
+	}
+	if cat.Status != registry.StatusUnavailable || cat.Reason != registry.ReasonAuthFailed {
+		t.Fatalf("invalid backend mode status/reason = (%q, %q), want (%q, %q)", cat.Status, cat.Reason, registry.StatusUnavailable, registry.ReasonAuthFailed)
+	}
+}

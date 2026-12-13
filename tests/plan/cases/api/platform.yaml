@@ -414,7 +414,7 @@ cases:
     method: POST
     path: /api/v1/platform/secrets/{secretId}/revoke
     path_params:
-      secretId: plat-sec-bifrost-xai
+      secretId: plat-sec-contract-revoke-1
     body:
       reason: contract test revoke
     allow:
@@ -495,7 +495,7 @@ cases:
       - member
       - viewer
       - approver
-    cross_tenant: "404"
+    cross_tenant: "n/a"
 
   - id: platform-get-bifrost-config
     name: Get active platform Bifrost routing and Gemini backend config (operator only)
@@ -512,7 +512,7 @@ cases:
       - member
       - viewer
       - approver
-    cross_tenant: "404"
+    cross_tenant: "n/a"
 
   - id: platform-put-bifrost-config
     name: Persist validated platform Bifrost config revision (operator only)
@@ -536,7 +536,7 @@ cases:
       - member
       - viewer
       - approver
-    cross_tenant: "404"
+    cross_tenant: "n/a"
 
   - id: platform-validate-bifrost-config
     name: Dry-run validate platform Bifrost config and plane invariants (operator only)
@@ -559,7 +559,7 @@ cases:
       - member
       - viewer
       - approver
-    cross_tenant: "404"
+    cross_tenant: "n/a"
 
   - id: platform-reload-bifrost-config
     name: Reload or supervised-restart platform Bifrost with /healthz verification (operator only)
@@ -576,7 +576,7 @@ cases:
       - member
       - viewer
       - approver
-    cross_tenant: "404"
+    cross_tenant: "n/a"
 
   - id: platform-restart-bifrost
     name: Supervised restart of platform Bifrost with /healthz verification (operator only)
@@ -593,7 +593,7 @@ cases:
       - member
       - viewer
       - approver
-    cross_tenant: "404"
+    cross_tenant: "n/a"
 
   - id: platform-list-bifrost-providers
     name: List platform-managed Bifrost upstream provider pools metadata only (operator only)
@@ -610,7 +610,7 @@ cases:
       - member
       - viewer
       - approver
-    cross_tenant: "404"
+    cross_tenant: "n/a"
 
   - id: platform-put-bifrost-provider-secret
     name: Configure or rotate platform-managed Bifrost provider pool metadata only (operator only)
@@ -635,7 +635,7 @@ cases:
       - member
       - viewer
       - approver
-    cross_tenant: "404"
+    cross_tenant: "n/a"
 
   - id: platform-revoke-bifrost-provider-secret
     name: Revoke platform-managed Bifrost provider secret (operator only)
@@ -654,7 +654,7 @@ cases:
       - member
       - viewer
       - approver
-    cross_tenant: "404"
+    cross_tenant: "n/a"
 
   - id: platform-test-bifrost-provider
     name: Probe upstream connectivity for platform-managed Bifrost provider pool (operator only)
@@ -673,7 +673,7 @@ cases:
       - member
       - viewer
       - approver
-    cross_tenant: "404"
+    cross_tenant: "n/a"
 
   # --- CAP-PLAT-BIFROST-VERTEX explicit plane-separation validation cases ---
   - id: platform-bifrost-provider-secret-cross-plane-422

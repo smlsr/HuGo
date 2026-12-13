@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"sort"
 	"strings"
 	"time"
@@ -361,11 +360,9 @@ func (m *Meter) persist(ctx context.Context, settleCredits bool, reservationMicr
 	}
 
 	// Enforce strict plane separation between tenant BYOK and platform-managed inference.
-	credSource, planeErr := applyCredentialSourceTag(&rec)
-	if planeErr != nil {
+	if _, planeErr := ApplyCredentialSource(&rec); planeErr != nil {
 		return ports.UsageLedgerRecord{}, planeErr
 	}
-	_ = credSource
 
 	// Defensive enforcement of the cloud vs BYOK/local billing separation invariant.
 	if !rec.HostedBy.IsCloudBilled() {
@@ -621,7 +618,10 @@ func (m *Meter) emitUsageTelemetry(ctx context.Context, rec ports.UsageLedgerRec
 	if rec.Duplicate {
 		outcomeAttr = "duplicate"
 	}
-	credSource := resolveCredentialSource(rec.HostedBy)
+	credSource := strings.TrimSpace(rec.Tags["credential_source"])
+	if credSource == "" {
+		credSource = ResolveCredentialSource(rec.HostedBy)
+	}
 
 	if m.instruments != nil {
 		m.instruments.UsageEvents.Add(
@@ -983,35 +983,6 @@ func defaultCallKind(kind ports.UsageKind) ports.CallKind {
 	default:
 		return ports.CallKindTurn
 	}
-}
-
-func resolveCredentialSource(hostedBy ports.HostedBy) string {
-	switch hostedBy {
-	case ports.HostedByBYOK:
-		return "tenant_byok"
-	case ports.HostedByHugoCloud, ports.HostedByPlatformIncluded:
-		return "platform_managed"
-	default:
-		return "platform_none"
-	}
-}
-
-func applyCredentialSourceTag(rec *ports.UsageRecord) (string, error) {
-	expected := resolveCredentialSource(rec.HostedBy)
-	tags := make(map[string]string, len(rec.Tags)+1)
-	maps.Copy(tags, rec.Tags)
-	if existing := strings.TrimSpace(tags["credential_source"]); existing != "" && existing != expected {
-		return "", fmt.Errorf("%w: credential_source %q conflicts with hosted_by %q (expected %q)",
-			ports.ErrInvalidInput, existing, rec.HostedBy, expected)
-	}
-	if rec.HostedBy == ports.HostedByBYOK {
-		if strings.TrimSpace(tags["bifrost_pool"]) != "" || strings.TrimSpace(tags["platform_secret_ref"]) != "" {
-			return "", fmt.Errorf("%w: tenant_byok usage cannot reference platform Bifrost pools or secret refs", ports.ErrInvalidInput)
-		}
-	}
-	tags["credential_source"] = expected
-	rec.Tags = tags
-	return expected, nil
 }
 
 func requireTenant(ctx context.Context) (context.Context, string, error) {

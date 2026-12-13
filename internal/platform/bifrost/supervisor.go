@@ -60,6 +60,10 @@ type SupervisorConfig struct {
 	HealthzInterval time.Duration
 	// OfflineDefaultHealthy controls fallback behavior when HealthzURL is empty in local/in-memory unit environments.
 	OfflineDefaultHealthy bool
+	// AllowNoopRestart indicates the runtime is supervised externally (as with
+	// Compose `restart: unless-stopped`): Restart is a no-op when no restart hook
+	// is configured, while CheckHealthz still verifies HealthzURL.
+	AllowNoopRestart bool
 	// HTTPClient optionally overrides the HTTP client used for supervisor probes.
 	HTTPClient *http.Client
 	// Clock optionally overrides time.Now.
@@ -184,7 +188,7 @@ func (s *HTTPSupervisor) Restart(ctx context.Context, cfg ConfigDocument) error 
 		return nil
 	}
 
-	if s.cfg.OfflineDefaultHealthy && strings.TrimSpace(s.cfg.HealthzURL) == "" {
+	if s.cfg.AllowNoopRestart {
 		return nil
 	}
 
@@ -365,11 +369,29 @@ func NewDefaultVertexVerifier(cfg DefaultVertexVerifierConfig) *DefaultVertexVer
 
 // VerifyVertex checks Vertex AI readiness using ADC / Workload Identity (or offline local parity).
 func (v *DefaultVertexVerifier) VerifyVertex(ctx context.Context, projectID, region string) (VertexStatus, error) {
+	projectID = strings.TrimSpace(projectID)
 	if projectID == "" {
 		projectID = DefaultVertexProjectID
 	}
+	region = strings.TrimSpace(region)
 	if region == "" {
 		region = DefaultVertexRegion
+	}
+	if !gcpProjectIDRe.MatchString(projectID) {
+		return VertexStatus{
+			ProjectID: projectID,
+			Region:    region,
+			AuthMode:  AuthModeADC,
+			Detail:    fmt.Sprintf("invalid GCP project_id %q", projectID),
+		}, fmt.Errorf("%w: invalid GCP project_id %q", ErrInvalidInput, projectID)
+	}
+	if !gcpRegionRe.MatchString(region) {
+		return VertexStatus{
+			ProjectID: projectID,
+			Region:    region,
+			AuthMode:  AuthModeADC,
+			Detail:    fmt.Sprintf("invalid GCP region %q", region),
+		}, fmt.Errorf("%w: invalid GCP region %q", ErrInvalidInput, region)
 	}
 	if v.cfg.CheckFunc != nil {
 		return v.cfg.CheckFunc(ctx, projectID, region)

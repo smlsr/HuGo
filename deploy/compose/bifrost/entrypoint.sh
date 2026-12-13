@@ -75,6 +75,7 @@ sync_config
 BIFROST_PID=""
 SHIM_PID=""
 RELOAD_REQUESTED=0
+RELOAD_IN_FLIGHT=0
 
 start_bifrost() {
   # Launch Bifrost with PORT unset and APP_HOST/APP_PORT forced to loopback so
@@ -90,9 +91,6 @@ start_bifrost() {
 
 request_reload() {
   RELOAD_REQUESTED=1
-  if [ -n "$BIFROST_PID" ]; then
-    kill -TERM "$BIFROST_PID" 2>/dev/null || true
-  fi
 }
 
 shutdown() {
@@ -117,10 +115,24 @@ SHIM_PID=$!
 
 while kill -0 "$SHIM_PID" 2>/dev/null; do
   if [ "$RELOAD_REQUESTED" -eq 1 ]; then
-    RELOAD_REQUESTED=0
+    RELOAD_IN_FLIGHT=1
+    waited=0
     if [ -n "$BIFROST_PID" ]; then
+      kill -TERM "$BIFROST_PID" 2>/dev/null || true
+      while kill -0 "$BIFROST_PID" 2>/dev/null; do
+        kill -0 "$SHIM_PID" 2>/dev/null || break
+        if [ "$waited" -ge "${BIFROST_RELOAD_GRACE_SECONDS:-15}" ]; then
+          kill -KILL "$BIFROST_PID" 2>/dev/null || true
+        fi
+        sleep 1 &
+        wait $! || true
+        waited=$((waited + 1))
+      done
       wait "$BIFROST_PID" 2>/dev/null || true
     fi
+    RELOAD_REQUESTED=0
+    RELOAD_IN_FLIGHT=0
+    kill -0 "$SHIM_PID" 2>/dev/null || break
     sync_config
     start_bifrost
     continue

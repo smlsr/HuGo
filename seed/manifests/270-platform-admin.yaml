@@ -202,6 +202,43 @@ sections:
         created_at: "2026-12-12T00:00:00Z"
         applied_at: "2026-12-12T00:00:00Z"
 
+  - entity: platform_secrets
+    natural_key: [name]
+    records:
+      - id: plat-sec-contract-revoke-1
+        name: contract/platform-revoke/fixture
+        plane: platform_managed
+        provider: contract_fixture
+        service: contract
+        secret_ref: gsm://hugo-517401/contract-platform-revoke-fixture
+        fingerprint: sha256:ref-contract-platform-revoke-v1
+        active_version: 1
+        status: active
+        health: pending_ref
+        ciphertext: null
+        dek_wrapped: null
+        kms_key_version: external-ref
+        rotated_at: null
+        revoked_at: null
+        created_by: seed
+        updated_by: seed
+        created_at: "2026-12-12T00:00:00Z"
+        updated_at: "2026-12-12T00:00:00Z"
+
+  - entity: platform_secret_versions
+    natural_key: [secret_id, version]
+    records:
+      - id: 01JPLATSECVER0000000000101
+        secret_id: plat-sec-contract-revoke-1
+        version: 1
+        secret_ref: gsm://hugo-517401/contract-platform-revoke-fixture
+        fingerprint: sha256:ref-contract-platform-revoke-v1
+        kms_key_version: external-ref
+        status: active
+        created_by: seed
+        created_at: "2026-12-12T00:00:00Z"
+        revoked_at: null
+
   - entity: platform_admin_audit
     natural_key: [id]
     records:

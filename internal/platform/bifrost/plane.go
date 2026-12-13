@@ -2,28 +2,40 @@ package bifrost
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
-	"maps"
 	"regexp"
 	"sort"
 	"strings"
 
+	billingmeter "github.com/hugo-ai/hugo/internal/billing/meter"
 	"github.com/hugo-ai/hugo/pkg/ports"
 	"go.yaml.in/yaml/v4"
 )
 
-var (
-	gcpProjectIDRe = regexp.MustCompile(`^[a-z][a-z0-9-]{4,28}[a-z0-9]$`)
-	gcpRegionRe    = regexp.MustCompile(`^[a-z][a-z0-9-]{2,31}$`)
+const maxWalkDepth = 32
 
-	// Patterns matching accidentally embedded static API keys inside Bifrost config text.
+var (
+	gcpProjectIDRe  = regexp.MustCompile(`^[a-z][a-z0-9-]{4,28}[a-z0-9]$`)
+	gcpRegionRe     = regexp.MustCompile(`^[a-z][a-z0-9-]{2,31}$`)
+	pemPrivateKeyRe = regexp.MustCompile(`-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----`)
+
+	envDotSecretRefRe = regexp.MustCompile(`^env\.[A-Za-z_][A-Za-z0-9_]*$`)
+	uriSecretRefRe    = regexp.MustCompile(`^(env|gsm|vault|k8s|adc):/{0,2}[A-Za-z0-9][A-Za-z0-9_./:@-]*$`)
+
+	vertexADCRefRe = regexp.MustCompile(`^adc://[a-z][a-z0-9-]{4,28}[a-z0-9]/[a-z][a-z0-9-]{2,31}/vertex-ai$`)
+	vertexGSMRefRe = regexp.MustCompile(`^gsm://[a-z][a-z0-9-]{4,28}[a-z0-9]/[A-Za-z0-9_-]{1,255}$`)
+	vertexEnvRefRe = regexp.MustCompile(`^env:[A-Z][A-Z0-9_]{0,127}$`)
+
+	// Patterns matching accidentally embedded static API keys or PEM private keys.
 	// Platform Bifrost configs MUST reference ADC or platform_secrets metadata refs, never raw keys.
-	embeddedSecretPatterns = []*regexp.Regexp{
+	embeddedAPIKeyPatterns = []*regexp.Regexp{
 		regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{16,}\b`),
 		regexp.MustCompile(`\bsk-ant-[A-Za-z0-9_-]{12,}\b`),
 		regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{20,}\b`),
 		regexp.MustCompile(`\bxai-[A-Za-z0-9_-]{16,}\b`),
 	}
+	embeddedSecretPatterns = append(append([]*regexp.Regexp(nil), embeddedAPIKeyPatterns...), pemPrivateKeyRe)
 
 	// Forbidden cross-plane keys rejected on every platform Bifrost config or provider-secret payload.
 	forbiddenCrossPlaneKeys = map[string]bool{
@@ -36,6 +48,23 @@ var (
 		"byok_secret":      true,
 		"tenant_byok":      true,
 		"tenant_secret_id": true,
+	}
+
+	// Sensitive scalar fields in parsed Bifrost config_text that must hold secret references, never inline values.
+	sensitiveConfigSecretKeys = map[string]bool{
+		"api_key":          true,
+		"apikey":           true,
+		"secret":           true,
+		"secret_value":     true,
+		"client_secret":    true,
+		"password":         true,
+		"admin_password":   true,
+		"auth_credentials": true,
+		"private_key":      true,
+		"access_token":     true,
+		"refresh_token":    true,
+		"bearer_token":     true,
+		"token":            true,
 	}
 
 	// Forbidden cross-plane tokens rejected inside platform Bifrost config_text.
@@ -58,6 +87,195 @@ var (
 	}
 )
 
+func containsEmbeddedSecret(s string) bool {
+	for _, rx := range embeddedSecretPatterns {
+		if rx.MatchString(s) {
+			return true
+		}
+	}
+	return false
+}
+
+func isSecretReference(s string) bool {
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" || containsEmbeddedSecret(trimmed) {
+		return false
+	}
+	return envDotSecretRefRe.MatchString(trimmed) || uriSecretRefRe.MatchString(trimmed)
+}
+
+func validateVertexSecretRef(ref string) error {
+	trimmed := strings.TrimSpace(ref)
+	if trimmed == "" {
+		return fmt.Errorf("%w: google_vertex secret_ref must not be empty", ErrInvalidInput)
+	}
+	if containsEmbeddedSecret(trimmed) {
+		return fmt.Errorf("%w: google_vertex secret_ref must not contain raw secret material", ErrInvalidInput)
+	}
+	if vertexADCRefRe.MatchString(trimmed) || vertexGSMRefRe.MatchString(trimmed) || vertexEnvRefRe.MatchString(trimmed) {
+		return nil
+	}
+	return fmt.Errorf("%w: google_vertex secret_ref must match adc://<project>/<region>/vertex-ai, gsm://<project>/<id>, or env:<VAR>", ErrInvalidInput)
+}
+
+func joinJSONPointer(base, segment string) string {
+	escaped := strings.ReplaceAll(strings.ReplaceAll(segment, "~", "~0"), "/", "~1")
+	return base + "/" + escaped
+}
+
+func walkCrossPlane(source, pointer string, v any, depth int) error {
+	if depth > maxWalkDepth {
+		return fmt.Errorf("%w: %s exceeds maximum nesting depth (%d) at %s", ErrInvalidInput, source, maxWalkDepth, pointer)
+	}
+	switch typed := v.(type) {
+	case string:
+		lower := strings.ToLower(strings.TrimSpace(typed))
+		if lower == CredentialSourceTenantBYOK || lower == "user_byok" || strings.HasPrefix(lower, "tenant_byok:") {
+			return fmt.Errorf("%w: %s field %s contains forbidden cross-plane value", ErrCrossPlaneForbidden, source, pointer)
+		}
+	case map[string]any:
+		keys := make([]string, 0, len(typed))
+		for k := range typed {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			ptr := joinJSONPointer(pointer, k)
+			norm := strings.ToLower(strings.TrimSpace(k))
+			if forbiddenCrossPlaneKeys[norm] {
+				return fmt.Errorf("%w: %s contains forbidden cross-plane field %s", ErrCrossPlaneForbidden, source, ptr)
+			}
+			if err := walkCrossPlane(source, ptr, typed[k], depth+1); err != nil {
+				return err
+			}
+		}
+	case map[any]any:
+		keys := make([]string, 0, len(typed))
+		byStr := make(map[string]any, len(typed))
+		for k, val := range typed {
+			ks := fmt.Sprint(k)
+			keys = append(keys, ks)
+			byStr[ks] = val
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			ptr := joinJSONPointer(pointer, k)
+			norm := strings.ToLower(strings.TrimSpace(k))
+			if forbiddenCrossPlaneKeys[norm] {
+				return fmt.Errorf("%w: %s contains forbidden cross-plane field %s", ErrCrossPlaneForbidden, source, ptr)
+			}
+			if err := walkCrossPlane(source, ptr, byStr[k], depth+1); err != nil {
+				return err
+			}
+		}
+	case []any:
+		for i, elem := range typed {
+			elemPtr := fmt.Sprintf("%s/%d", pointer, i)
+			if err := walkCrossPlane(source, elemPtr, elem, depth+1); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func collectInlineSecrets(pointer string, v any, depth int) []string {
+	if depth > maxWalkDepth {
+		return []string{fmt.Sprintf("config_text exceeds maximum nesting depth (%d) at %s", maxWalkDepth, pointer)}
+	}
+	var errs []string
+	checkSecretScalar := func(fieldPtr string, val any) {
+		switch tv := val.(type) {
+		case nil:
+			return
+		case string:
+			if strings.TrimSpace(tv) == "" {
+				return
+			}
+			if !isSecretReference(tv) {
+				errs = append(errs, fmt.Sprintf("config_text field %s must reference a secret (env.NAME, env:, gsm:, vault:, k8s:, adc:)", fieldPtr))
+			}
+		case map[string]any, map[any]any, []any:
+			errs = append(errs, collectInlineSecrets(fieldPtr, tv, depth+1)...)
+		default:
+			errs = append(errs, fmt.Sprintf("config_text field %s must reference a secret (env.NAME, env:, gsm:, vault:, k8s:, adc:)", fieldPtr))
+		}
+	}
+
+	inspectEntries := func(entries map[string]any) {
+		keys := make([]string, 0, len(entries))
+		for k := range entries {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			val := entries[k]
+			ptr := joinJSONPointer(pointer, k)
+			norm := strings.ToLower(strings.TrimSpace(k))
+			if sensitiveConfigSecretKeys[norm] {
+				checkSecretScalar(ptr, val)
+				continue
+			}
+			if norm == "keys" {
+				if arr, ok := val.([]any); ok {
+					for i, item := range arr {
+						itemPtr := fmt.Sprintf("%s/%d", ptr, i)
+						switch m := item.(type) {
+						case map[string]any:
+							mKeys := make([]string, 0, len(m))
+							for mk := range m {
+								mKeys = append(mKeys, mk)
+							}
+							sort.Strings(mKeys)
+							for _, mk := range mKeys {
+								if strings.ToLower(strings.TrimSpace(mk)) == "value" {
+									checkSecretScalar(joinJSONPointer(itemPtr, mk), m[mk])
+								}
+							}
+							errs = append(errs, collectInlineSecrets(itemPtr, m, depth+1)...)
+						case map[any]any:
+							strMap := make(map[string]any, len(m))
+							mKeys := make([]string, 0, len(m))
+							for mk, mv := range m {
+								ks := fmt.Sprint(mk)
+								strMap[ks] = mv
+								mKeys = append(mKeys, ks)
+							}
+							sort.Strings(mKeys)
+							for _, mk := range mKeys {
+								if strings.ToLower(strings.TrimSpace(mk)) == "value" {
+									checkSecretScalar(joinJSONPointer(itemPtr, mk), strMap[mk])
+								}
+							}
+							errs = append(errs, collectInlineSecrets(itemPtr, strMap, depth+1)...)
+						default:
+							errs = append(errs, collectInlineSecrets(itemPtr, item, depth+1)...)
+						}
+					}
+					continue
+				}
+			}
+			errs = append(errs, collectInlineSecrets(ptr, val, depth+1)...)
+		}
+	}
+
+	switch typed := v.(type) {
+	case map[string]any:
+		inspectEntries(typed)
+	case map[any]any:
+		strMap := make(map[string]any, len(typed))
+		for k, val := range typed {
+			strMap[fmt.Sprint(k)] = val
+		}
+		inspectEntries(strMap)
+	case []any:
+		for i, elem := range typed {
+			errs = append(errs, collectInlineSecrets(fmt.Sprintf("%s/%d", pointer, i), elem, depth+1)...)
+		}
+	}
+	return errs
+}
+
 // ValidatePlaneSeparation enforces the strict separation between the platform-managed
 // Inference-as-a-Service plane (`platform_managed`) and tenant/user BYOK (`tenant_byok`).
 func ValidatePlaneSeparation(plane, credentialSource string, extra map[string]any) error {
@@ -67,17 +285,8 @@ func ValidatePlaneSeparation(plane, credentialSource string, extra map[string]an
 	if cs := strings.TrimSpace(credentialSource); cs != "" && cs != CredentialSourcePlatformManaged {
 		return fmt.Errorf("%w: credential_source must be %q (got %q)", ErrCrossPlaneForbidden, CredentialSourcePlatformManaged, cs)
 	}
-	for k, v := range extra {
-		norm := strings.ToLower(strings.TrimSpace(k))
-		if forbiddenCrossPlaneKeys[norm] {
-			return fmt.Errorf("%w: cross-plane field %q is not permitted on platform Bifrost endpoints", ErrCrossPlaneForbidden, k)
-		}
-		if s, ok := v.(string); ok {
-			lower := strings.ToLower(strings.TrimSpace(s))
-			if lower == CredentialSourceTenantBYOK || lower == "user_byok" || strings.HasPrefix(lower, "tenant_byok:") {
-				return fmt.Errorf("%w: cross-plane value in field %q is not permitted on platform Bifrost endpoints", ErrCrossPlaneForbidden, k)
-			}
-		}
+	if len(extra) > 0 {
+		return walkCrossPlane("request", "", extra, 0)
 	}
 	return nil
 }
@@ -124,7 +333,7 @@ func ValidateConfigDocument(in PutConfigInput, fallback ConfigDocument) (ConfigD
 	if projectID == "" {
 		projectID = DefaultVertexProjectID
 	}
-	if mode == GoogleBackendVertex && !gcpProjectIDRe.MatchString(projectID) {
+	if !gcpProjectIDRe.MatchString(projectID) {
 		errs = append(errs, fmt.Sprintf("default_vertex_project_id %q is not a valid GCP project ID", projectID))
 	}
 
@@ -135,7 +344,7 @@ func ValidateConfigDocument(in PutConfigInput, fallback ConfigDocument) (ConfigD
 	if region == "" {
 		region = DefaultVertexRegion
 	}
-	if mode == GoogleBackendVertex && !gcpRegionRe.MatchString(region) {
+	if !gcpRegionRe.MatchString(region) {
 		errs = append(errs, fmt.Sprintf("default_vertex_region %q is not a valid GCP region", region))
 	}
 
@@ -261,7 +470,10 @@ func validateConfigText(raw string) ([]string, error) {
 			return nil, fmt.Errorf("%w: config_text must not reference tenant BYOK token %q", ErrCrossPlaneForbidden, tok)
 		}
 	}
-	for _, rx := range embeddedSecretPatterns {
+	if pemPrivateKeyRe.MatchString(trimmed) {
+		return []string{"config_text must not contain PEM private key material; reference ADC or platform_secrets instead"}, nil
+	}
+	for _, rx := range embeddedAPIKeyPatterns {
 		if rx.MatchString(trimmed) {
 			return []string{"config_text must not contain plaintext API keys; reference platform_secrets or ADC instead"}, nil
 		}
@@ -281,42 +493,16 @@ func validateConfigText(raw string) ([]string, error) {
 	if len(parsed) == 0 {
 		return []string{"config_text must decode to a non-empty JSON/YAML mapping"}, nil
 	}
-	if err := inspectParsedMapForCrossPlane(parsed); err != nil {
-		return nil, err
+	if err := walkCrossPlane("config_text", "", parsed, 0); err != nil {
+		if errors.Is(err, ErrCrossPlaneForbidden) {
+			return nil, err
+		}
+		return []string{err.Error()}, nil
+	}
+	if inlineErrs := collectInlineSecrets("", parsed, 0); len(inlineErrs) > 0 {
+		return inlineErrs, nil
 	}
 	return nil, nil
-}
-
-func inspectParsedMapForCrossPlane(m map[string]any) error {
-	for k, v := range m {
-		norm := strings.ToLower(strings.TrimSpace(k))
-		if forbiddenCrossPlaneKeys[norm] {
-			return fmt.Errorf("%w: config_text contains forbidden cross-plane key %q", ErrCrossPlaneForbidden, k)
-		}
-		if err := inspectAnyForCrossPlane(k, v); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func inspectAnyForCrossPlane(key string, v any) error {
-	switch typed := v.(type) {
-	case string:
-		lower := strings.ToLower(strings.TrimSpace(typed))
-		if lower == CredentialSourceTenantBYOK || lower == "user_byok" || strings.HasPrefix(lower, "tenant_byok:") {
-			return fmt.Errorf("%w: config_text key %q contains forbidden cross-plane value", ErrCrossPlaneForbidden, key)
-		}
-	case map[string]any:
-		return inspectParsedMapForCrossPlane(typed)
-	case []any:
-		for _, elem := range typed {
-			if err := inspectAnyForCrossPlane(key, elem); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
 }
 
 func normalizeRegions(inRegions, fallbackRegions []string, primary string) []string {
@@ -341,61 +527,20 @@ func normalizeRegions(inRegions, fallbackRegions []string, primary string) []str
 	return out
 }
 
-// ResolveCredentialSource maps a usage record's HostedBy mode to the canonical
-// low-cardinality `credential_source` telemetry/ledger attribute:
-//   - HostedByBYOK -> `tenant_byok`
-//   - HostedByHugoCloud / HostedByPlatformIncluded -> `platform_managed`
-//   - HostedByLocal -> `local`
+// ResolveCredentialSource delegates to internal/billing/meter so both packages
+// share one canonical HostedBy -> credential_source mapping.
 func ResolveCredentialSource(hostedBy ports.HostedBy) string {
-	switch hostedBy {
-	case ports.HostedByBYOK:
-		return CredentialSourceTenantBYOK
-	case ports.HostedByHugoCloud, ports.HostedByPlatformIncluded:
-		return CredentialSourcePlatformManaged
-	case ports.HostedByLocal:
-		return CredentialSourcePlatformNone
-	default:
-		return CredentialSourcePlatformNone
-	}
+	return billingmeter.ResolveCredentialSource(hostedBy)
 }
 
-// EnforceUsageAttribution validates strict plane separation on a usage record
-// before metering/recording and stamps canonical `Tags["credential_source"]`.
-//   - BYOK-funded runs (`HostedByBYOK`) always carry `credential_source=tenant_byok`
-//     and are forbidden from carrying `platform_managed` tags or platform Bifrost pool refs.
-//   - Platform-managed runs (`HostedByHugoCloud`) always carry `credential_source=platform_managed`
-//     and are forbidden from carrying `tenant_byok` tags.
+// EnforceUsageAttribution delegates to internal/billing/meter.ApplyCredentialSource
+// and maps plane conflicts to ErrCrossPlaneForbidden and malformed inputs to ErrInvalidInput.
 func EnforceUsageAttribution(rec ports.UsageRecord) (ports.UsageRecord, error) {
-	expected := ResolveCredentialSource(rec.HostedBy)
-	if expected == "" {
-		return ports.UsageRecord{}, fmt.Errorf("%w: unsupported hosted_by %q", ErrInvalidInput, rec.HostedBy)
-	}
-
-	tags := make(map[string]string, len(rec.Tags)+1)
-	maps.Copy(tags, rec.Tags)
-
-	if existing := strings.TrimSpace(tags["credential_source"]); existing != "" && existing != expected {
-		return ports.UsageRecord{}, fmt.Errorf(
-			"%w: hosted_by %q requires credential_source=%q (got %q)",
-			ErrCrossPlaneForbidden, rec.HostedBy, expected, existing,
-		)
-	}
-	if rec.HostedBy == ports.HostedByBYOK {
-		if pool := strings.TrimSpace(tags["bifrost_pool"]); pool != "" {
-			return ports.UsageRecord{}, fmt.Errorf(
-				"%w: tenant_byok run must not consume platform Bifrost pool %q",
-				ErrCrossPlaneForbidden, pool,
-			)
+	if _, err := billingmeter.ApplyCredentialSource(&rec); err != nil {
+		if errors.Is(err, billingmeter.ErrCredentialPlaneConflict) {
+			return ports.UsageRecord{}, fmt.Errorf("%w: %v", ErrCrossPlaneForbidden, err)
 		}
-		if ref := strings.TrimSpace(tags["platform_secret_ref"]); ref != "" {
-			return ports.UsageRecord{}, fmt.Errorf(
-				"%w: tenant_byok run must not reference platform secret %q",
-				ErrCrossPlaneForbidden, ref,
-			)
-		}
+		return ports.UsageRecord{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
 	}
-
-	tags["credential_source"] = expected
-	rec.Tags = tags
 	return rec, nil
 }

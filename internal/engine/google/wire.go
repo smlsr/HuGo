@@ -59,60 +59,40 @@ func DefaultEngineConfig(settings map[string]string) registry.EngineConfig {
 		maps.Copy(merged, settings)
 	}
 
-	mode := strings.ToLower(strings.TrimSpace(merged["google_backend_mode"]))
-	if mode == "" {
-		mode = strings.ToLower(strings.TrimSpace(os.Getenv(BackendModeEnvVar)))
+	raw := strings.ToLower(strings.TrimSpace(merged["google_backend_mode"]))
+	if raw == "" {
+		raw = strings.ToLower(strings.TrimSpace(os.Getenv(BackendModeEnvVar)))
 	}
-	if mode != BackendModeAIStudio {
-		mode = BackendModeVertex
+	if raw == "" {
+		raw = BackendModeVertex
 	}
-	merged["google_backend_mode"] = mode
+	merged["google_backend_mode"] = raw
 
-	if mode == BackendModeVertex {
-		projectID := firstNonEmptyStr(merged["vertex_project_id"], os.Getenv(VertexProjectEnvVar), os.Getenv("GOOGLE_CLOUD_PROJECT"), DefaultVertexProjectID)
-		region := firstNonEmptyStr(merged["vertex_region"], os.Getenv(VertexRegionEnvVar), os.Getenv("GOOGLE_CLOUD_LOCATION"), DefaultVertexRegion)
-		merged["vertex_project_id"] = projectID
-		merged["vertex_region"] = region
-		if strings.TrimSpace(merged["base_url"]) == "" {
-			if raw := strings.TrimSpace(os.Getenv("VERTEX_BASE_URL")); raw != "" {
-				merged["base_url"] = raw
-			} else if fakes := strings.TrimRight(strings.TrimSpace(os.Getenv("HUGO_FAKES_URL")), "/"); fakes != "" {
-				merged["base_url"] = fakes + "/fake/vertex/"
-			}
-		}
-
+	if raw == BackendModeAIStudio {
 		return registry.EngineConfig{
 			ID:          DriverID,
 			DriverName:  DriverID,
 			DisplayName: DisplayName,
 			Kind:        ports.KindAPI,
-			AuthFields: []ports.EngineAuthField{
-				{
-					Name:        "google_backend_mode",
-					Label:       "Gemini Backend Mode",
-					Secret:      false,
-					Required:    false,
-					EnvVar:      BackendModeEnvVar,
-					Description: "google_vertex (ADC, no static API key required) or google_ai_studio (GEMINI_API_KEY).",
-				},
-				{
-					Name:        "vertex_project_id",
-					Label:       "Vertex Project ID",
-					Secret:      false,
-					Required:    false,
-					EnvVar:      VertexProjectEnvVar,
-					Description: "GCP project ID for Vertex AI (default hugo-517401).",
-				},
-				{
-					Name:        "vertex_region",
-					Label:       "Vertex Region",
-					Secret:      false,
-					Required:    false,
-					EnvVar:      VertexRegionEnvVar,
-					Description: "GCP region for Vertex AI (default us-central1).",
-				},
+			AuthFields:  authFieldsForMode(BackendModeAIStudio),
+			SecretRefs: map[string]string{
+				"api_key": DefaultAPIKeyRef,
 			},
 			Settings: merged,
+		}
+	}
+
+	if raw == BackendModeVertex {
+		projectID := firstNonEmptyStr(merged["vertex_project_id"], os.Getenv(VertexProjectEnvVar), os.Getenv("GOOGLE_CLOUD_PROJECT"), DefaultVertexProjectID)
+		region := firstNonEmptyStr(merged["vertex_region"], os.Getenv(VertexRegionEnvVar), os.Getenv("GOOGLE_CLOUD_LOCATION"), DefaultVertexRegion)
+		merged["vertex_project_id"] = projectID
+		merged["vertex_region"] = region
+		if strings.TrimSpace(merged["base_url"]) == "" {
+			if b := strings.TrimSpace(os.Getenv("VERTEX_BASE_URL")); b != "" {
+				merged["base_url"] = b
+			} else if fakes := strings.TrimRight(strings.TrimSpace(os.Getenv("HUGO_FAKES_URL")), "/"); fakes != "" {
+				merged["base_url"] = fakes + "/fake/vertex/"
+			}
 		}
 	}
 
@@ -121,20 +101,8 @@ func DefaultEngineConfig(settings map[string]string) registry.EngineConfig {
 		DriverName:  DriverID,
 		DisplayName: DisplayName,
 		Kind:        ports.KindAPI,
-		AuthFields: []ports.EngineAuthField{
-			{
-				Name:        "api_key",
-				Label:       "Gemini API Key",
-				Secret:      true,
-				Required:    true,
-				EnvVar:      GeminiAPIKeyEnvVar,
-				Description: "API key from Google AI Studio for direct Gemini API access.",
-			},
-		},
-		SecretRefs: map[string]string{
-			"api_key": DefaultAPIKeyRef,
-		},
-		Settings: merged,
+		AuthFields:  authFieldsForMode(BackendModeVertex),
+		Settings:    merged,
 	}
 }
 

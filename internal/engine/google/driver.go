@@ -186,6 +186,11 @@ func New(ctx context.Context, cfg Config) (*Driver, error) {
 
 	client, err := genai.NewClient(ctx, clientCfg)
 	if err != nil {
+		var apiErr genai.APIError
+		if backendMode == BackendModeVertex && !errors.As(err, &apiErr) {
+			return nil, fmt.Errorf("%w: google_vertex ADC unavailable for %s/%s: %s",
+				engine.ErrAuth, vertexProjectID, vertexRegion, sanitizeProviderText(err.Error(), ""))
+		}
 		return nil, mapProviderError(err, 0, apiKey)
 	}
 
@@ -249,29 +254,72 @@ func (d *Driver) Kind() ports.Kind {
 	return ports.KindAPI
 }
 
-// Describe returns static identity, credential fields, and capabilities for the Gemini API driver.
-func (d *Driver) Describe() ports.EngineDescriptor {
-	return ports.EngineDescriptor{
-		ID:          DriverID,
-		DisplayName: "Google Gemini",
-		Kind:        ports.KindAPI,
-		AuthFields: []ports.EngineAuthField{
+func authFieldsForMode(mode string) []ports.EngineAuthField {
+	if strings.EqualFold(strings.TrimSpace(mode), BackendModeVertex) {
+		return []ports.EngineAuthField{
 			{
-				Name:        "api_key",
-				Label:       "Gemini API Key",
-				Secret:      true,
-				Required:    true,
-				EnvVar:      "GEMINI_API_KEY",
-				Description: "API key from Google AI Studio for direct Gemini API access.",
+				Name:        "google_backend_mode",
+				Label:       "Gemini Backend Mode",
+				Secret:      false,
+				Required:    false,
+				EnvVar:      BackendModeEnvVar,
+				Description: "google_vertex (ADC, no static API key required) or google_ai_studio (GEMINI_API_KEY).",
+			},
+			{
+				Name:        "vertex_project_id",
+				Label:       "Vertex Project ID",
+				Secret:      false,
+				Required:    false,
+				EnvVar:      VertexProjectEnvVar,
+				Description: "GCP project ID for Vertex AI (default hugo-517401).",
+			},
+			{
+				Name:        "vertex_region",
+				Label:       "Vertex Region",
+				Secret:      false,
+				Required:    false,
+				EnvVar:      VertexRegionEnvVar,
+				Description: "GCP region for Vertex AI (default us-central1).",
 			},
 			{
 				Name:        "base_url",
 				Label:       "Base URL",
 				Secret:      false,
 				Required:    false,
-				Description: "Optional custom Gemini API base URL.",
+				Description: "Optional custom Vertex AI endpoint base URL.",
 			},
+		}
+	}
+	return []ports.EngineAuthField{
+		{
+			Name:        "api_key",
+			Label:       "Gemini API Key",
+			Secret:      true,
+			Required:    true,
+			EnvVar:      GeminiAPIKeyEnvVar,
+			Description: "API key from Google AI Studio for direct Gemini API access.",
 		},
+		{
+			Name:        "base_url",
+			Label:       "Base URL",
+			Secret:      false,
+			Required:    false,
+			Description: "Optional custom Gemini API base URL.",
+		},
+	}
+}
+
+// Describe returns static identity, credential fields, and capabilities for the Gemini API driver.
+func (d *Driver) Describe() ports.EngineDescriptor {
+	mode := ""
+	if d != nil {
+		mode = d.backendMode
+	}
+	return ports.EngineDescriptor{
+		ID:          DriverID,
+		DisplayName: DisplayName,
+		Kind:        ports.KindAPI,
+		AuthFields:  authFieldsForMode(mode),
 		Capabilities: ports.EngineCapabilities{
 			Streaming:    true,
 			ToolCalls:    true,

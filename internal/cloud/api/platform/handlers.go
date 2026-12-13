@@ -3368,7 +3368,8 @@ func WireApp(a *app.App) {
 			}
 		}
 		if cfg.PlatformBifrost == nil && cfg.PlatformAdmin != nil {
-			if svc, err := platformbifrost.NewFromApp(a, cfg.PlatformAdmin); err == nil {
+			mirrorFn := NewAuditMirrorFunc(cfg.PlatformAdmin.Store(), cfg.Auditor, a.Clock)
+			if svc, err := platformbifrost.NewFromApp(a, cfg.PlatformAdmin, platformbifrost.WithMirrorAudit(mirrorFn)); err == nil {
 				cfg.PlatformBifrost = svc
 				a.Repos.Register(platformbifrost.RepoKeyPlatformBifrostService, svc)
 			}

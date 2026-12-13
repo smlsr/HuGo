@@ -292,6 +292,14 @@ func TestBifrostHandlers_AC2_AIStudioSecretRotationMetadataOnlyAndRevoke(t *test
 	if revoked.Health == nil || *revoked.Health != "revoked" {
 		t.Fatalf("revoked provider health = %v, want revoked", revoked.Health)
 	}
+
+	// Repeat revoke MUST return 409 Conflict (not 404 Not Found; Bugbot R1 #2).
+	rev2Req, rev2Rec := env.do(http.MethodPost, "/api/v1/platform/bifrost/providers/google/revoke", "platform-admin@hugo.test",
+		map[string]string{"Idempotency-Key": "idem-bf-revoke-2"}, nil)
+	if rev2Rec.Code != http.StatusConflict {
+		t.Fatalf("repeat POST bifrost/providers/google/revoke = %d, want 409 Conflict; body=%s", rev2Rec.Code, rev2Rec.Body.String())
+	}
+	env.assertOpenAPIResponse(rev2Req, rev2Rec)
 }
 
 func TestBifrostHandlers_AC3_AuthzEnforcerZeroRoleChecksAndCrossPlaneRejection(t *testing.T) {

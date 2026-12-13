@@ -31,6 +31,7 @@ import (
 	platformapi "github.com/hugo-ai/hugo/internal/cloud/api/platform"
 	"github.com/hugo-ai/hugo/internal/httpx"
 	platformsvc "github.com/hugo-ai/hugo/internal/platform"
+	platformbifrost "github.com/hugo-ai/hugo/internal/platform/bifrost"
 	"github.com/hugo-ai/hugo/internal/seed"
 	"github.com/hugo-ai/hugo/internal/store/approvals"
 	storebilling "github.com/hugo-ai/hugo/internal/store/billing"
@@ -137,6 +138,20 @@ func setupPlatformAdminTestEnv(t *testing.T) *platformAdminTestEnv {
 		t.Fatalf("platformsvc.NewService: %v", err)
 	}
 
+	bfSvc, err := platformbifrost.NewService(platformbifrost.ServiceConfig{
+		PlatformService:        paSvc,
+		MirrorAudit:            platformapi.NewAuditMirrorFunc(paStore, base.auditChain, base.clock),
+		DefaultBackendMode:     platformbifrost.GoogleBackendVertex,
+		DefaultVertexProjectID: platformbifrost.DefaultVertexProjectID,
+		DefaultVertexRegion:    platformbifrost.DefaultVertexRegion,
+		DefaultReloadMode:      platformbifrost.ReloadModeReloadOrRestart,
+		Clock:                  base.clock,
+		Logger:                 base.logger,
+	})
+	if err != nil {
+		t.Fatalf("platformbifrost.NewService: %v", err)
+	}
+
 	handler := platformapi.NewHandler(platformapi.Config{
 		Enforcer:        base.enforcer,
 		Prober:          base.prober,
@@ -148,6 +163,7 @@ func setupPlatformAdminTestEnv(t *testing.T) *platformAdminTestEnv {
 		Commands:        base.commands,
 		Forwarder:       base.forwarder,
 		PlatformAdmin:   paSvc,
+		PlatformBifrost: bfSvc,
 		Logger:          base.logger,
 		Clock:           base.clock,
 	})
@@ -1429,25 +1445,33 @@ func TestBugbotR2_PlatformContractShardsAllFourPass(t *testing.T) {
 				}
 			}
 			for _, sec := range []struct {
-				id       string
-				name     string
-				provider string
+				id            string
+				name          string
+				provider      string
+				service       string
+				secretRef     string
+				kmsKeyVersion string
+				health        string
 			}{
-				{"plat-sec-bifrost-openai", "bifrost/openai/api_key", "openai"},
-				{"plat-sec-bifrost-anthropic", "bifrost/anthropic/api_key", "anthropic"},
-				{"plat-sec-bifrost-xai", "bifrost/xai/api_key", "xai"},
+				{"plat-sec-bifrost-openai", "bifrost/openai/api_key", "openai", "bifrost", "gsm://hugo-517401/plat-sec-bifrost-openai", "local-dev-v1", platformadmin.SecretHealthOK},
+				{"plat-sec-bifrost-anthropic", "bifrost/anthropic/api_key", "anthropic", "bifrost", "gsm://hugo-517401/plat-sec-bifrost-anthropic", "local-dev-v1", platformadmin.SecretHealthOK},
+				{"plat-sec-bifrost-xai", "bifrost/xai/api_key", "xai", "bifrost", "gsm://hugo-517401/plat-sec-bifrost-xai", "local-dev-v1", platformadmin.SecretHealthOK},
+				{"plat-sec-bifrost-gemini-aistudio", "bifrost/google_ai_studio/api_key", "google_ai_studio", "bifrost", "gsm://hugo-517401/platform-bifrost-gemini-api-key", "local-dev-v1", platformadmin.SecretHealthPendingRef},
+				{"plat-sec-bifrost-gemini-vertex", "bifrost/google_vertex/adc_mode", "google_vertex", "bifrost", "adc://hugo-517401/us-central1/vertex-ai", "adc", platformadmin.SecretHealthOK},
+				{"plat-sec-contract-revoke-1", "contract/platform-revoke/fixture", "contract_fixture", "contract", "gsm://hugo-517401/contract-platform-revoke-fixture", "external-ref", platformadmin.SecretHealthPendingRef},
 			} {
 				if _, err := env.paStore.Secrets().Upsert(ctx, platformadmin.PlatformSecret{
 					ID:            sec.id,
 					Name:          sec.name,
 					Plane:         platformadmin.PlanePlatformManaged,
 					Provider:      sec.provider,
-					Service:       "bifrost",
-					SecretRef:     "gsm://hugo-517401/" + sec.id,
+					Service:       sec.service,
+					SecretRef:     sec.secretRef,
 					Fingerprint:   "sha256:seed-" + sec.id,
 					ActiveVersion: 1,
 					Status:        platformadmin.SecretStatusActive,
-					Health:        platformadmin.SecretHealthOK,
+					Health:        sec.health,
+					KMSKeyVersion: sec.kmsKeyVersion,
 					CreatedBy:     "seed",
 					UpdatedBy:     "seed",
 					CreatedAt:     now,
@@ -1519,5 +1543,85 @@ func TestBugbotR2_PlatformContractShardsAllFourPass(t *testing.T) {
 	}
 	if !seenRemoveCatalog || !seenRemovePlatform {
 		t.Fatalf("expected both removePlatformAdmin cases executed across 4 shards (catalog=%v platform=%v total=%d)", seenRemoveCatalog, seenRemovePlatform, totalPlatformCases)
+	}
+}
+
+func TestR1_13_RevokeFixturesSingleOwner(t *testing.T) {
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("runtime.Caller failed")
+	}
+	root := filepath.Clean(filepath.Join(filepath.Dir(file), "..", "..", "..", ".."))
+	casesDir := filepath.Join(root, "tests", "plan", "cases", "api")
+
+	specs, err := harnessapi.LoadCases(casesDir)
+	if err != nil {
+		t.Fatalf("LoadCases: %v", err)
+	}
+
+	providerToSecret := map[string]string{
+		"openai":           "plat-sec-bifrost-openai",
+		"anthropic":        "plat-sec-bifrost-anthropic",
+		"xai":              "plat-sec-bifrost-xai",
+		"google_ai_studio": "plat-sec-bifrost-gemini-aistudio",
+		"google_vertex":    "plat-sec-bifrost-gemini-vertex",
+		"google":           "plat-sec-bifrost-gemini-vertex",
+	}
+
+	resolveTarget := func(c harnessapi.CaseSpec) string {
+		switch c.OperationID {
+		case "revokePlatformSecret", "rotatePlatformSecret":
+			return strings.TrimSpace(c.PathParams["secretId"])
+		case "revokePlatformBifrostProviderSecret", "putPlatformBifrostProviderSecret":
+			pid := strings.ToLower(strings.TrimSpace(c.PathParams["providerId"]))
+			if sid, ok := providerToSecret[pid]; ok {
+				return sid
+			}
+			return "provider:" + pid
+		default:
+			return ""
+		}
+	}
+
+	revokers := make(map[string]string) // canonical secretID -> case label
+	mutators := make(map[string][]string)
+
+	for _, c := range specs {
+		// Ignore negative validation cases (e.g. expected_status >= 400).
+		if c.ExpectedStatus >= 400 {
+			continue
+		}
+		label := c.SourceFile + ":" + c.ID
+		if c.ID == "" {
+			label = c.SourceFile + ":" + c.OperationID
+		}
+
+		// Also assert R1 #14: no /api/v1/platform/bifrost/* matrix case uses cross_tenant: "404".
+		if strings.HasPrefix(c.Path, "/api/v1/platform/bifrost/") && c.CrossTenant == "404" {
+			t.Errorf("case %s uses cross_tenant: 404 on platform-scoped route %s (must be n/a)", label, c.Path)
+		}
+
+		target := resolveTarget(c)
+		if target == "" {
+			continue
+		}
+		switch c.OperationID {
+		case "revokePlatformSecret", "revokePlatformBifrostProviderSecret":
+			if prev, exists := revokers[target]; exists {
+				t.Errorf("secret fixture %q is revoked by BOTH %s and %s (violates single-owner invariant)", target, prev, label)
+			}
+			revokers[target] = label
+		case "rotatePlatformSecret", "putPlatformBifrostProviderSecret":
+			mutators[target] = append(mutators[target], label)
+		}
+	}
+
+	if len(revokers) < 4 {
+		t.Fatalf("expected at least 4 distinct revoke contract fixtures, got %d (%v)", len(revokers), revokers)
+	}
+	for secretID, revoker := range revokers {
+		if others := mutators[secretID]; len(others) > 0 {
+			t.Errorf("secret fixture %q is revoked by %s AND mutated by %v", secretID, revoker, others)
+		}
 	}
 }

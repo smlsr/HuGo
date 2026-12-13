@@ -17,19 +17,31 @@ const RepoKeyPlatformBifrostService = "platform.bifrost_service"
 
 const repoKeyPlatformAdminService = "platform.admin_service"
 
+// Option customizes a *Service constructed via NewFromApp.
+type Option func(*ServiceConfig)
+
+// WithMirrorAudit wires an optional PlatformAdminAudit mirror callback
+// (mirroring Bifrost control-plane audit rows into audit_events atomically).
+func WithMirrorAudit(fn platformsvc.MirrorAuditFunc) Option {
+	return func(cfg *ServiceConfig) {
+		cfg.MirrorAudit = fn
+	}
+}
+
 // NewFromApp builds a *Service configured from a's runtime config and environment.
-func NewFromApp(a *app.App, psvc *platformsvc.Service) (*Service, error) {
+func NewFromApp(a *app.App, psvc *platformsvc.Service, opts ...Option) (*Service, error) {
 	if psvc == nil {
 		return nil, ErrUnavailable
 	}
 
-	env := strings.TrimSpace(os.Getenv("HUGO_ENV"))
+	env := strings.ToLower(strings.TrimSpace(os.Getenv("HUGO_ENV")))
 	if env == "" && a != nil {
-		env = strings.TrimSpace(a.Config.Env)
+		env = strings.ToLower(strings.TrimSpace(a.Config.Env))
 	}
 	if env == "" {
 		env = "local"
 	}
+	localish := env == "local" || env == "test"
 
 	fakesURL := strings.TrimSpace(os.Getenv("HUGO_FAKES_URL"))
 	bifrostBaseURL := strings.TrimRight(strings.TrimSpace(os.Getenv("BIFROST_BASE_URL")), "/")
@@ -54,7 +66,8 @@ func NewFromApp(a *app.App, psvc *platformsvc.Service) (*Service, error) {
 		ReloadURL:             strings.TrimSpace(os.Getenv("BIFROST_RELOAD_URL")),
 		RestartURL:            strings.TrimSpace(os.Getenv("BIFROST_RESTART_URL")),
 		HealthzURL:            healthzURL,
-		OfflineDefaultHealthy: env == "local" || env == "test" || healthzURL == "",
+		OfflineDefaultHealthy: localish,
+		AllowNoopRestart:      localish,
 		Clock:                 clk,
 	})
 
@@ -79,7 +92,7 @@ func NewFromApp(a *app.App, psvc *platformsvc.Service) (*Service, error) {
 		}
 	}
 
-	return NewService(ServiceConfig{
+	svcCfg := ServiceConfig{
 		PlatformService:        psvc,
 		Supervisor:             supervisor,
 		VertexVerifier:         vertex,
@@ -91,7 +104,13 @@ func NewFromApp(a *app.App, psvc *platformsvc.Service) (*Service, error) {
 		DefaultReloadMode:      strings.TrimSpace(os.Getenv("BIFROST_CONFIG_RELOAD_MODE")),
 		Clock:                  clk,
 		Logger:                 logger,
-	})
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&svcCfg)
+		}
+	}
+	return NewService(svcCfg)
 }
 
 // WireCloud constructs and registers *bifrost.Service on hugo-cloud's App

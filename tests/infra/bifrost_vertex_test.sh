@@ -114,13 +114,14 @@ if [ "\${1:-}" = "services" ] && [ "\${2:-}" = "enable" ]; then
 fi
 if [ "\${1:-}" = "projects" ] && [ "\${2:-}" = "get-iam-policy" ]; then
   if [ -f "\${STATE}/iam_ready" ]; then
-    echo '{"bindings":[{"role":"roles/aiplatform.user","members":["serviceAccount:hugo-bifrost@hugo-517401.iam.gserviceaccount.com"]}]}'
+    echo '{"bindings":[{"role":"roles/aiplatform.user","members":["serviceAccount:hugo-dev-bifrost@hugo-517401.iam.gserviceaccount.com"]}]}'
   else
     echo '{"bindings":[]}'
   fi
   exit 0
 fi
 if [ "\${1:-}" = "projects" ] && [ "\${2:-}" = "add-iam-policy-binding" ]; then
+  printf '%s\n' "\$*" >> "\${STATE}/iam_args.log"
   touch "\${STATE}/iam_ready"
   exit 0
 fi
@@ -165,6 +166,9 @@ import json, sys
 doc = json.loads(sys.argv[1])
 assert doc["ok"] is True and doc["api_enabled"] is True and doc["iam_ready"] is True, doc
 PY
+  assert_contains "$(cat "${state_dir}/iam_args.log")" \
+    "serviceAccount:hugo-dev-bifrost@hugo-517401.iam.gserviceaccount.com" \
+    "add-iam-policy-binding default GSA"
 }
 
 test_AC2_google_ai_studio_backend_mode_render_and_secret_ref_indirection() {
@@ -247,6 +251,15 @@ test_AC3_compose_and_helm_plane_separation_and_schema_validation() {
     assert_contains "$compose_txt" "$key" "deploy/compose/services.d/bifrost.yaml"
     assert_contains "$env_txt" "$key" "config/local.env.example"
   done
+
+  # 3. Helm values.schema.json bifrost.reloadMode enum matches Go constants (R1 #19).
+  python3 - "${ROOT}/deploy/helm/hugo/values.schema.json" <<'PY'
+import json, sys
+schema = json.load(open(sys.argv[1], encoding="utf-8"))
+got = schema["properties"]["bifrost"]["properties"]["reloadMode"]["enum"]
+want = ["reload_or_restart", "reload_only", "supervised_restart"]
+assert got == want, f"values.schema.json bifrost.reloadMode enum = {got}, want {want}"
+PY
 }
 
 test_AC4_entrypoint_sighup_supervised_restart_and_healthz_recovery() {
@@ -311,10 +324,104 @@ EOF
   wait "$ep_pid" || fail "entrypoint did not exit 0 on SIGTERM"
 }
 
+test_R1_20_entrypoint_coalesced_sighup_and_shim_exit() {
+  local work="${TMPDIR_BASE}/r1_20"
+  mkdir -p "${work}/data" "${work}/etc" "${work}/bin"
+  local cfg_src="${work}/etc/config.json"
+  local lifecycle_log="${work}/lifecycle.log"
+  local shim_pid_file="${work}/shim.pid"
+
+  printf '{"revision":1}\n' > "$cfg_src"
+
+  # Stub bifrost logs start/stop events and sleeps briefly on SIGTERM to test coalescing & non-overlap.
+  cat > "${work}/bin/fake-bifrost" <<EOF
+#!/bin/sh
+trap 'trap - TERM INT; sleep 0.2; echo "stop:\$\$" >> "${lifecycle_log}"; exit 0' TERM INT
+echo "start:\$\$" >> "${lifecycle_log}"
+while :; do sleep 1 & wait \$! || true; done
+EOF
+  chmod +x "${work}/bin/fake-bifrost"
+
+  cat > "${work}/bin/fake-shim" <<EOF
+#!/bin/sh
+echo "\$\$" > "${shim_pid_file}"
+trap 'exit 0' TERM INT
+while :; do sleep 1; done
+EOF
+  chmod +x "${work}/bin/fake-shim"
+
+  BIFROST_ADMIN_KEY="test-admin-key-r1-20" \
+  BIFROST_RELOAD_GRACE_SECONDS=2 \
+  APP_DIR="${work}/data" \
+  BIFROST_CONFIG_SOURCE="$cfg_src" \
+  BIFROST_ENTRYPOINT="${work}/bin/fake-bifrost" \
+  HUGO_HEALTHSHIM_BIN="${work}/bin/fake-shim" \
+  LISTEN_ADDR=":18082" \
+  sh "$ENTRYPOINT_SCRIPT" &
+  local ep_pid=$!
+  PIDS+=("$ep_pid")
+
+  for _ in $(seq 1 40); do
+    [ -s "$lifecycle_log" ] && [ -s "$shim_pid_file" ] && break
+    sleep 0.1
+  done
+  [ -s "$lifecycle_log" ] || fail "fake-bifrost did not start"
+  [ -s "$shim_pid_file" ] || fail "fake-shim did not start"
+  local shim_pid
+  shim_pid="$(cat "$shim_pid_file")"
+
+  # Fire back-to-back HUP; HUP within 100ms: coalesced, <=2 restarts, zero overlapping lifetimes!
+  printf '{"revision":2}\n' > "$cfg_src"
+  kill -HUP "$ep_pid"
+  sleep 0.05
+  kill -HUP "$ep_pid"
+
+  # Wait until at least one stop + second start have happened, then settle briefly.
+  for _ in $(seq 1 50); do
+    if [ "$(grep -c '^start:' "$lifecycle_log" 2>/dev/null || echo 0)" -ge 2 ]; then
+      break
+    fi
+    sleep 0.1
+  done
+  sleep 0.4
+
+  python3 - "$lifecycle_log" <<'PY'
+import sys
+lines = [l.strip() for l in open(sys.argv[1], encoding="utf-8") if l.strip()]
+starts = 0
+active = None
+for line in lines:
+    kind, pid = line.split(":", 1)
+    if kind == "start":
+        assert active is None, f"overlapping bifrost lifetimes: {lines}"
+        active = pid
+        starts += 1
+    elif kind == "stop":
+        assert active == pid, f"unexpected stop for {pid} while active={active}: {lines}"
+        active = None
+restarts = starts - 1
+assert 1 <= restarts <= 2, f"expected 1..2 restarts after back-to-back HUPs, got {restarts} ({lines})"
+PY
+
+  # Kill the healthshim: entrypoint MUST exit cleanly within 5s (not hang waiting on bifrost).
+  kill -KILL "$shim_pid" 2>/dev/null || true
+  local exited=0
+  for _ in $(seq 1 50); do
+    if ! kill -0 "$ep_pid" 2>/dev/null; then
+      exited=1
+      break
+    fi
+    sleep 0.1
+  done
+  [ "$exited" -eq 1 ] || fail "entrypoint did not exit within 5s after healthshim died"
+  wait "$ep_pid" || true
+}
+
 run_test test_AC1_vertex_provision_local_parity_and_cloud_enablement_iam
 run_test test_AC2_google_ai_studio_backend_mode_render_and_secret_ref_indirection
 run_test test_AC3_compose_and_helm_plane_separation_and_schema_validation
 run_test test_AC4_entrypoint_sighup_supervised_restart_and_healthz_recovery
+run_test test_R1_20_entrypoint_coalesced_sighup_and_shim_exit
 
 if [ "$FAIL" -ne 0 ]; then
   printf 'FAILED (%d passed, %d failed)\n' "$PASS" "$FAIL" >&2

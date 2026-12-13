@@ -1738,7 +1738,7 @@ cases:
   method: POST
   path: /api/v1/platform/bifrost/providers/{providerId}/revoke
   path_params:
-    providerId: xai
+    providerId: google_ai_studio
   allow: *id012
   deny:
   - owner

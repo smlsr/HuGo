@@ -176,7 +176,7 @@ func TestAC1_GoogleVertexModeUsesADCVerifiesIAMWithoutStaticAPIKey(t *testing.T)
 	if err != nil {
 		t.Fatalf("PutProviderSecret(google_vertex): %v", err)
 	}
-	if pool.AuthMode != platformbifrost.AuthModeADC || pool.Fingerprint != platformbifrost.AuthModeADC || pool.AuditID == "" {
+	if pool.AuthMode != platformbifrost.AuthModeADC || pool.SecretID == "" || !strings.HasPrefix(pool.Fingerprint, "sha256:") || pool.AuditID == "" {
 		t.Fatalf("unexpected google_vertex pool metadata: %+v", pool)
 	}
 

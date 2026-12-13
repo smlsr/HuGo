@@ -19,12 +19,15 @@ import (
 	"github.com/hugo-ai/hugo/pkg/ports"
 )
 
+const advisoryLockBifrost = "hugo:platform_bifrost:config"
+
 // ServiceConfig wires dependencies and defaults for the Platform Bifrost service.
 type ServiceConfig struct {
 	PlatformService        *platformsvc.Service
 	Supervisor             RuntimeSupervisor
 	VertexVerifier         VertexVerifier
 	ProviderProber         ProviderProber
+	MirrorAudit            platformsvc.MirrorAuditFunc
 	DefaultBackendMode     string
 	DefaultVertexProjectID string
 	DefaultVertexRegion    string
@@ -50,6 +53,7 @@ type Service struct {
 	supervisor             RuntimeSupervisor
 	vertex                 VertexVerifier
 	prober                 ProviderProber
+	mirrorAudit            platformsvc.MirrorAuditFunc
 	defaultBackendMode     string
 	defaultVertexProjectID string
 	defaultVertexRegion    string
@@ -58,6 +62,7 @@ type Service struct {
 	clock                  ports.Clock
 	logger                 *slog.Logger
 
+	opSem     chan struct{}
 	mu        sync.RWMutex
 	lifecycle lifecycleState
 }
@@ -83,21 +88,31 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 	projectID := strings.TrimSpace(cfg.DefaultVertexProjectID)
 	if projectID == "" {
 		projectID = DefaultVertexProjectID
+	} else if !gcpProjectIDRe.MatchString(projectID) {
+		return nil, fmt.Errorf("%w: invalid default_vertex_project_id %q", ErrInvalidInput, projectID)
 	}
 	region := strings.TrimSpace(cfg.DefaultVertexRegion)
 	if region == "" {
 		region = DefaultVertexRegion
+	} else if !gcpRegionRe.MatchString(region) {
+		return nil, fmt.Errorf("%w: invalid default_vertex_region %q", ErrInvalidInput, region)
 	}
 	reloadMode := strings.TrimSpace(cfg.DefaultReloadMode)
 	if reloadMode != ReloadModeReloadOnly && reloadMode != ReloadModeSupervisedRestart {
 		reloadMode = ReloadModeReloadOrRestart
 	}
 	regions := normalizeRegions(cfg.DefaultVertexRegions, nil, region)
+	for _, r := range regions {
+		if !gcpRegionRe.MatchString(r) {
+			return nil, fmt.Errorf("%w: invalid default_vertex_regions entry %q", ErrInvalidInput, r)
+		}
+	}
 
 	sup := cfg.Supervisor
 	if sup == nil {
 		sup = NewHTTPSupervisor(SupervisorConfig{
 			OfflineDefaultHealthy: true,
+			AllowNoopRestart:      true,
 			Clock:                 clock,
 		})
 	}
@@ -119,6 +134,7 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 		supervisor:             sup,
 		vertex:                 vertex,
 		prober:                 prober,
+		mirrorAudit:            cfg.MirrorAudit,
 		defaultBackendMode:     backendMode,
 		defaultVertexProjectID: projectID,
 		defaultVertexRegion:    region,
@@ -126,11 +142,24 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 		defaultReloadMode:      reloadMode,
 		clock:                  clock,
 		logger:                 logger,
+		opSem:                  make(chan struct{}, 1),
 		lifecycle: lifecycleState{
 			LastAction:        "status",
 			LastActionOutcome: "ok",
 		},
 	}, nil
+}
+
+func (s *Service) acquireOp(ctx context.Context) (func(), error) {
+	select {
+	case s.opSem <- struct{}{}:
+		var once sync.Once
+		return func() {
+			once.Do(func() { <-s.opSem })
+		}, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 // GetConfig returns the active persisted Bifrost configuration revision (or
@@ -200,50 +229,26 @@ func (s *Service) ValidateConfig(ctx context.Context, in PutConfigInput) (Valida
 }
 
 // PutConfig validates and persists a new platform-managed Bifrost configuration
-// revision after writing an immutable audit row BEFORE the side effect.
+// revision atomically with its immutable audit row inside a serialized transaction.
 func (s *Service) PutConfig(ctx context.Context, in PutConfigInput) (ConfigDocument, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	current, err := s.loadActiveConfig(ctx)
-	if err != nil {
-		return ConfigDocument{}, err
-	}
 
-	doc, _, valErr := ValidateConfigDocument(in, current)
-	if valErr != nil {
-		if errors.Is(valErr, ErrCrossPlaneForbidden) {
-			_, _ = s.appendAudit(ctx, in.Actor, "bifrost.config.put", "platform_bifrost", ServiceName, "deny", valErr.Error(), platformadmin.JSONMap{
-				"plane":     PlanePlatformManaged,
-				"violation": "cross_plane_tenant_byok",
-			})
-		}
-		return ConfigDocument{}, valErr
-	}
-
-	actor := sanitizeActor(in.Actor)
-	reason := strings.TrimSpace(in.Reason)
-	if reason == "" {
-		reason = "update platform bifrost config"
-	}
-
-	// Mandatory audit-before-mutation invariant.
-	auditRow, err := s.appendAudit(ctx, actor, "bifrost.config.put", "platform_bifrost", ServiceName, "allow", reason, platformadmin.JSONMap{
-		"plane":                     PlanePlatformManaged,
-		"credential_source":         CredentialSourcePlatformManaged,
-		"google_backend_mode":       doc.GoogleBackendMode,
-		"default_vertex_project_id": doc.DefaultVertexProjectID,
-		"default_vertex_region":     doc.DefaultVertexRegion,
-		"reload_mode":               doc.ReloadMode,
-		"default_provider":          doc.Routing.DefaultProvider,
+	var (
+		persisted ConfigDocument
+		denyErr   error
+	)
+	err := s.store.InSerializedTx(ctx, advisoryLockBifrost, func(txCtx context.Context) error {
+		var txErr error
+		persisted, denyErr, txErr = s.putConfigTx(txCtx, in)
+		return txErr
 	})
 	if err != nil {
 		return ConfigDocument{}, err
 	}
-
-	persisted, err := s.persistConfigRevision(ctx, actor, reason, auditRow.ID, doc)
-	if err != nil {
-		return ConfigDocument{}, err
+	if denyErr != nil {
+		return ConfigDocument{}, denyErr
 	}
 
 	revs, err := s.providerSecretRevisions(ctx, persisted.GoogleBackendMode)
@@ -255,16 +260,66 @@ func (s *Service) PutConfig(ctx context.Context, in PutConfigInput) (ConfigDocum
 	s.mu.Lock()
 	s.lifecycle.LastAction = "config_update"
 	s.lifecycle.LastActionOutcome = "ok"
-	s.lifecycle.LastAuditID = auditRow.ID
+	s.lifecycle.LastAuditID = persisted.AuditID
 	s.mu.Unlock()
 
 	s.logOutcome(ctx, slog.LevelInfo, "bifrost_config_updated",
 		slog.String("revision", persisted.Revision),
 		slog.String("google_backend_mode", persisted.GoogleBackendMode),
 		slog.String("vertex_project_id", persisted.DefaultVertexProjectID),
-		slog.String("audit_id", auditRow.ID),
+		slog.String("audit_id", persisted.AuditID),
 	)
 	return persisted, nil
+}
+
+// putConfigTx executes load -> validate -> audit -> persistConfigRevision inside an active
+// serialized transaction using txCtx exclusively. A cross-plane refusal commits its deny audit
+// row and returns (zero, valErr, nil); any unexpected persistence or mirror error returns a
+// non-nil txErr so the enclosing transaction rolls back atomically.
+func (s *Service) putConfigTx(txCtx context.Context, in PutConfigInput) (ConfigDocument, error, error) {
+	current, err := s.loadActiveConfig(txCtx)
+	if err != nil {
+		return ConfigDocument{}, nil, err
+	}
+
+	doc, _, valErr := ValidateConfigDocument(in, current)
+	if valErr != nil {
+		if errors.Is(valErr, ErrCrossPlaneForbidden) {
+			if _, auditErr := s.appendAudit(txCtx, in.Actor, "bifrost.config.put", "platform_bifrost", ServiceName, "deny", valErr.Error(), platformadmin.JSONMap{
+				"plane":     PlanePlatformManaged,
+				"violation": "cross_plane_tenant_byok",
+			}); auditErr != nil {
+				return ConfigDocument{}, nil, auditErr
+			}
+		}
+		return ConfigDocument{}, valErr, nil
+	}
+
+	actor := sanitizeActor(in.Actor)
+	reason := strings.TrimSpace(in.Reason)
+	if reason == "" {
+		reason = "update platform bifrost config"
+	}
+
+	// Mandatory audit-before-mutation invariant (atomic with revision persist in txCtx).
+	auditRow, err := s.appendAudit(txCtx, actor, "bifrost.config.put", "platform_bifrost", ServiceName, "allow", reason, platformadmin.JSONMap{
+		"plane":                     PlanePlatformManaged,
+		"credential_source":         CredentialSourcePlatformManaged,
+		"google_backend_mode":       doc.GoogleBackendMode,
+		"default_vertex_project_id": doc.DefaultVertexProjectID,
+		"default_vertex_region":     doc.DefaultVertexRegion,
+		"reload_mode":               doc.ReloadMode,
+		"default_provider":          doc.Routing.DefaultProvider,
+	})
+	if err != nil {
+		return ConfigDocument{}, nil, err
+	}
+
+	persisted, err := s.persistConfigRevision(txCtx, actor, reason, auditRow.ID, doc)
+	if err != nil {
+		return ConfigDocument{}, nil, err
+	}
+	return persisted, nil, nil
 }
 
 // Status returns live platform-managed Bifrost status, active provider pools,
@@ -277,6 +332,11 @@ func (s *Service) Status(ctx context.Context) (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
+	healthz, healthzErr := s.supervisor.CheckHealthz(ctx)
+	return s.statusWith(ctx, doc, healthz, healthzErr)
+}
+
+func (s *Service) statusWith(ctx context.Context, doc ConfigDocument, healthz HealthzResult, healthzErr error) (Status, error) {
 	pools, err := s.ListProviders(ctx)
 	if err != nil {
 		return Status{}, err
@@ -294,8 +354,13 @@ func (s *Service) Status(ctx context.Context) (Status, error) {
 	}
 	sort.Strings(activePools)
 
-	healthz, healthzErr := s.supervisor.CheckHealthz(ctx)
-	vertexStatus, vertexErr := s.vertex.VerifyVertex(ctx, doc.DefaultVertexProjectID, doc.DefaultVertexRegion)
+	var (
+		vertexStatus VertexStatus
+		vertexErr    error
+	)
+	if doc.GoogleBackendMode == GoogleBackendVertex {
+		vertexStatus, vertexErr = s.vertex.VerifyVertex(ctx, doc.DefaultVertexProjectID, doc.DefaultVertexRegion)
+	}
 
 	overallHealth := "ok"
 	if healthzErr != nil || !healthz.Healthy {
@@ -304,12 +369,9 @@ func (s *Service) Status(ctx context.Context) (Status, error) {
 	if doc.GoogleBackendMode == GoogleBackendVertex && (vertexErr != nil || !vertexStatus.APIEnabled || !vertexStatus.IAMReady) {
 		overallHealth = "degraded"
 	}
-	if doc.GoogleBackendMode == GoogleBackendAIStudio {
-		// In google_ai_studio mode, reflect provider secret readiness on overall health.
-		for _, p := range pools {
-			if p.ProviderID == ProviderGoogle && p.Health != "ok" {
-				overallHealth = "degraded"
-			}
+	for _, p := range pools {
+		if p.ProviderID == ProviderGoogle && p.Health != "ok" {
+			overallHealth = "degraded"
 		}
 	}
 
@@ -352,10 +414,17 @@ func (s *Service) Status(ctx context.Context) (Status, error) {
 // semantics, automatically falling back to supervised restart when live reload
 // is unsupported or fails (unless reload_mode == reload_only), and ALWAYS
 // requires post-action `/healthz` verification to pass before reporting success.
+// Lifecycle operations are serialized per process via opSem.
 func (s *Service) Reload(ctx context.Context, in LifecycleInput) (Status, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	release, err := s.acquireOp(ctx)
+	if err != nil {
+		return Status{}, err
+	}
+	defer release()
+
 	doc, err := s.loadActiveConfig(ctx)
 	if err != nil {
 		return Status{}, err
@@ -426,24 +495,29 @@ func (s *Service) Reload(ctx context.Context, in LifecycleInput) (Status, error)
 		slog.Int("healthz_status", healthz.StatusCode),
 	)
 
-	st, err := s.Status(ctx)
+	st, err := s.statusWith(ctx, doc, healthz, healthzErr)
 	if err != nil {
 		return Status{}, err
 	}
 	st.LastAction = action
 	st.LastActionOutcome = outcome
-	st.HealthzVerified = true
-	st.HealthzStatusCode = healthz.StatusCode
 	st.AuditID = auditRow.ID
 	return st, nil
 }
 
 // Restart executes a supervised restart of platform Bifrost with immutable
 // audit-before-action and mandatory post-action `/healthz` verification.
+// Lifecycle operations are serialized per process via opSem.
 func (s *Service) Restart(ctx context.Context, in LifecycleInput) (Status, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	release, err := s.acquireOp(ctx)
+	if err != nil {
+		return Status{}, err
+	}
+	defer release()
+
 	doc, err := s.loadActiveConfig(ctx)
 	if err != nil {
 		return Status{}, err
@@ -479,15 +553,13 @@ func (s *Service) Restart(ctx context.Context, in LifecycleInput) (Status, error
 	}
 
 	s.recordLifecycle("supervised_restart", "ok", healthz, auditRow.ID)
-	st, err := s.Status(ctx)
+	st, err := s.statusWith(ctx, doc, healthz, healthzErr)
 	if err != nil {
 		return Status{}, err
 	}
 	st.ReloadMode = ReloadModeSupervisedRestart
 	st.LastAction = "supervised_restart"
 	st.LastActionOutcome = "ok"
-	st.HealthzVerified = true
-	st.HealthzStatusCode = healthz.StatusCode
 	st.AuditID = auditRow.ID
 	return st, nil
 }
@@ -535,156 +607,220 @@ func (s *Service) PutProviderSecret(ctx context.Context, in PutProviderSecretInp
 		return ProviderPool{}, err
 	}
 
-	doc, err := s.loadActiveConfig(ctx)
-	if err != nil {
-		return ProviderPool{}, err
-	}
+	var (
+		outPool       ProviderPool
+		retErr        error
+		configUpdated bool
+		updatedDoc    ConfigDocument
+	)
 
-	targetPool, secretName, secretProvider, err := resolveProviderTarget(in.ProviderID, in.GoogleBackendMode, doc.GoogleBackendMode)
-	if err != nil {
-		return ProviderPool{}, err
-	}
-
-	actor := sanitizeActor(in.Actor)
-	reason := strings.TrimSpace(in.Reason)
-	if reason == "" {
-		reason = fmt.Sprintf("rotate platform bifrost secret for %s", targetPool)
-	}
-
-	// Handle explicit google_vertex ADC binding (requires zero static Gemini API key).
-	if secretProvider == ProviderGoogleVertex {
-		projectID := firstNonEmpty(strings.TrimSpace(in.VertexProjectID), doc.DefaultVertexProjectID, DefaultVertexProjectID)
-		region := firstNonEmpty(strings.TrimSpace(in.VertexRegion), doc.DefaultVertexRegion, DefaultVertexRegion)
-		if !gcpProjectIDRe.MatchString(projectID) {
-			return ProviderPool{}, fmt.Errorf("%w: invalid vertex_project_id %q", ErrInvalidInput, projectID)
-		}
-		if !gcpRegionRe.MatchString(region) {
-			return ProviderPool{}, fmt.Errorf("%w: invalid vertex_region %q", ErrInvalidInput, region)
-		}
-		secretRef := strings.TrimSpace(in.SecretRef)
-		if secretRef == "" {
-			secretRef = fmt.Sprintf("adc://%s/%s/vertex-ai", projectID, region)
-		}
-		if !strings.HasPrefix(secretRef, "adc://") && !strings.HasPrefix(secretRef, "gsm:") && !strings.HasPrefix(secretRef, "env:") {
-			return ProviderPool{}, fmt.Errorf("%w: google_vertex secret_ref must use adc://, gsm:, or env: prefix", ErrInvalidInput)
+	err := s.store.InSerializedTx(ctx, advisoryLockBifrost, func(txCtx context.Context) error {
+		doc, err := s.loadActiveConfig(txCtx)
+		if err != nil {
+			return err
 		}
 
-		// Update active Bifrost config if switching backend mode or Vertex target.
-		var auditID string
-		if doc.GoogleBackendMode != GoogleBackendVertex || doc.DefaultVertexProjectID != projectID || doc.DefaultVertexRegion != region {
-			updated, cfgErr := s.PutConfig(ctx, PutConfigInput{
-				Actor:                  actor,
-				GoogleBackendMode:      GoogleBackendVertex,
-				DefaultVertexProjectID: projectID,
-				DefaultVertexRegion:    region,
-				ConfigText:             DefaultConfigText(GoogleBackendVertex, projectID, region, doc.Routing),
-				Reason:                 reason,
-			})
-			if cfgErr != nil {
-				return ProviderPool{}, cfgErr
+		targetPool, secretName, secretProvider, err := resolveProviderTarget(in.ProviderID, in.GoogleBackendMode, doc.GoogleBackendMode)
+		if err != nil {
+			retErr = err
+			return nil
+		}
+
+		actor := sanitizeActor(in.Actor)
+		reason := strings.TrimSpace(in.Reason)
+		if reason == "" {
+			reason = fmt.Sprintf("rotate platform bifrost secret for %s", targetPool)
+		}
+
+		// Handle explicit google_vertex ADC binding (requires zero static Gemini API key).
+		if secretProvider == ProviderGoogleVertex {
+			if strings.TrimSpace(in.SecretValue) != "" {
+				retErr = fmt.Errorf("%w: google_vertex uses ADC; set google_backend_mode=google_ai_studio to store a Gemini API key", ErrInvalidInput)
+				return nil
 			}
-			doc = updated
-			auditID = updated.AuditID
+			projectID := firstNonEmpty(strings.TrimSpace(in.VertexProjectID), doc.DefaultVertexProjectID, DefaultVertexProjectID)
+			region := firstNonEmpty(strings.TrimSpace(in.VertexRegion), doc.DefaultVertexRegion, DefaultVertexRegion)
+			if !gcpProjectIDRe.MatchString(projectID) {
+				retErr = fmt.Errorf("%w: invalid vertex_project_id %q", ErrInvalidInput, projectID)
+				return nil
+			}
+			if !gcpRegionRe.MatchString(region) {
+				retErr = fmt.Errorf("%w: invalid vertex_region %q", ErrInvalidInput, region)
+				return nil
+			}
+			secretRef := strings.TrimSpace(in.SecretRef)
+			if secretRef == "" {
+				secretRef = fmt.Sprintf("adc://%s/%s/vertex-ai", projectID, region)
+			}
+			if err := validateVertexSecretRef(secretRef); err != nil {
+				retErr = err
+				return nil
+			}
+
+			secByProvider, err := s.bifrostSecretsByProvider(txCtx)
+			if err != nil {
+				return err
+			}
+
+			var metaView platformsvc.SecretMetadataView
+			existing, hasExisting := secByProvider[ProviderGoogleVertex]
+			if hasExisting && existing.ID != "" && existing.Status != platformadmin.SecretStatusRevoked {
+				metaView, err = s.platformSvc.RotateSecret(txCtx, platformsvc.RotateSecretInput{
+					Actor:     actor,
+					SecretID:  existing.ID,
+					Plane:     PlanePlatformManaged,
+					SecretRef: secretRef,
+					Reason:    reason,
+				})
+			} else {
+				metaView, err = s.platformSvc.CreateOrReplaceSecret(txCtx, platformsvc.CreateSecretInput{
+					Actor:     actor,
+					Name:      secretName,
+					Plane:     PlanePlatformManaged,
+					Provider:  ProviderGoogleVertex,
+					Service:   SecretServiceBifrost,
+					SecretRef: secretRef,
+					Reason:    reason,
+				})
+			}
+			if err != nil {
+				if isPlatformRefusalErr(err) {
+					retErr = err
+					return nil
+				}
+				return err
+			}
+
+			// Update active Bifrost config atomically if switching backend mode or Vertex target.
+			if doc.GoogleBackendMode != GoogleBackendVertex || doc.DefaultVertexProjectID != projectID || doc.DefaultVertexRegion != region {
+				updated, denyErr, txErr := s.putConfigTx(txCtx, PutConfigInput{
+					Actor:                  actor,
+					GoogleBackendMode:      GoogleBackendVertex,
+					DefaultVertexProjectID: projectID,
+					DefaultVertexRegion:    region,
+					ConfigText:             reconcileConfigText(doc, GoogleBackendVertex, projectID, region),
+					Reason:                 reason,
+				})
+				if txErr != nil {
+					return txErr
+				}
+				if denyErr != nil {
+					return denyErr
+				}
+				doc = updated
+				updatedDoc = updated
+				configUpdated = true
+			}
+
+			outPool = s.buildGoogleVertexPool(targetPool, doc, metaView.Secret)
+			outPool.AuditID = metaView.AuditID
+			return nil
+		}
+
+		// KMS-backed secret providers (google_ai_studio, openai, anthropic, xai):
+		// delegate creation/rotation to internal/platform.Service so KMS envelope
+		// encryption, AAD=platform_managed, plaintext zeroing, and immutable audit-before-mutation
+		// are enforced identically across all platform secrets.
+		if strings.TrimSpace(in.SecretValue) == "" && strings.TrimSpace(in.SecretRef) == "" {
+			retErr = fmt.Errorf("%w: secret_value or secret_ref is required for %s", ErrInvalidInput, secretProvider)
+			return nil
+		}
+
+		secByProvider, err := s.bifrostSecretsByProvider(txCtx)
+		if err != nil {
+			return err
+		}
+
+		var metaView platformsvc.SecretMetadataView
+		existing, hasExisting := secByProvider[secretProvider]
+		if hasExisting && existing.ID != "" && existing.Status != platformadmin.SecretStatusRevoked {
+			metaView, err = s.platformSvc.RotateSecret(txCtx, platformsvc.RotateSecretInput{
+				Actor:       actor,
+				SecretID:    existing.ID,
+				Plane:       PlanePlatformManaged,
+				SecretValue: in.SecretValue,
+				SecretRef:   strings.TrimSpace(in.SecretRef),
+				Reason:      reason,
+			})
 		} else {
-			auditRow, auditErr := s.appendAudit(ctx, actor, "bifrost.provider_secret.put", "platform_bifrost_provider", targetPool, "allow", reason, platformadmin.JSONMap{
-				"provider":            ProviderGoogleVertex,
-				"google_backend_mode": GoogleBackendVertex,
-				"auth_mode":           AuthModeADC,
-				"secret_ref":          secretRef,
-				"vertex_project_id":   projectID,
-				"vertex_region":       region,
+			metaView, err = s.platformSvc.CreateOrReplaceSecret(txCtx, platformsvc.CreateSecretInput{
+				Actor:       actor,
+				Name:        secretName,
+				Plane:       PlanePlatformManaged,
+				Provider:    secretProvider,
+				Service:     SecretServiceBifrost,
+				SecretValue: in.SecretValue,
+				SecretRef:   strings.TrimSpace(in.SecretRef),
+				Reason:      reason,
 			})
-			if auditErr != nil {
-				return ProviderPool{}, auditErr
+		}
+		if err != nil {
+			if isPlatformRefusalErr(err) {
+				retErr = err
+				return nil
 			}
-			auditID = auditRow.ID
+			return err
 		}
 
-		now := s.clock.Now().UTC()
-		return ProviderPool{
-			ProviderID:        targetPool,
-			Provider:          ProviderGoogleVertex,
-			Plane:             PlanePlatformManaged,
-			CredentialSource:  CredentialSourcePlatformManaged,
-			GoogleBackendMode: GoogleBackendVertex,
-			AuthMode:          AuthModeADC,
-			SecretRef:         secretRef,
-			Version:           AuthModeADC,
-			KMSKeyVersion:     AuthModeADC,
-			Fingerprint:       AuthModeADC,
-			Health:            "ok",
-			CircuitState:      firstNonEmpty(doc.Routing.CircuitBreaker.State, "closed"),
-			VertexProjectID:   projectID,
-			VertexRegion:      region,
-			RotatedAt:         &now,
-			UpdatedAt:         &now,
-			AuditID:           auditID,
-		}, nil
-	}
+		// If targeting google_ai_studio and caller explicitly requested google_ai_studio mode,
+		// ensure active Bifrost config reflects google_ai_studio while preserving custom config_text.
+		if secretProvider == ProviderGoogleAIStudio && (strings.EqualFold(strings.TrimSpace(in.GoogleBackendMode), GoogleBackendAIStudio) || strings.EqualFold(strings.TrimSpace(in.ProviderID), ProviderGoogleAIStudio)) {
+			if doc.GoogleBackendMode != GoogleBackendAIStudio {
+				updated, denyErr, txErr := s.putConfigTx(txCtx, PutConfigInput{
+					Actor:             actor,
+					GoogleBackendMode: GoogleBackendAIStudio,
+					ConfigText:        reconcileConfigText(doc, GoogleBackendAIStudio, doc.DefaultVertexProjectID, doc.DefaultVertexRegion),
+					Reason:            reason,
+				})
+				if txErr != nil {
+					return txErr
+				}
+				if denyErr != nil {
+					return denyErr
+				}
+				doc = updated
+				updatedDoc = updated
+				configUpdated = true
+			}
+		}
 
-	// KMS-backed secret providers (google_ai_studio, openai, anthropic, xai):
-	// delegate creation/rotation to internal/platform.Service so KMS envelope
-	// encryption, AAD=platform_managed, plaintext zeroing, and immutable audit-before-mutation
-	// are enforced identically across all platform secrets.
-	if strings.TrimSpace(in.SecretValue) == "" && strings.TrimSpace(in.SecretRef) == "" {
-		return ProviderPool{}, fmt.Errorf("%w: secret_value or secret_ref is required for %s", ErrInvalidInput, secretProvider)
-	}
-
-	secByProvider, err := s.bifrostSecretsByProvider(ctx)
+		outPool = poolFromSecret(targetPool, secretProvider, metaView.Secret, doc)
+		outPool.AuditID = metaView.AuditID
+		if secretProvider == ProviderGoogleAIStudio {
+			outPool.GoogleBackendMode = GoogleBackendAIStudio
+		}
+		return nil
+	})
 	if err != nil {
 		return ProviderPool{}, err
 	}
+	if retErr != nil {
+		return ProviderPool{}, retErr
+	}
+	if configUpdated {
+		s.mu.Lock()
+		s.lifecycle.LastAction = "config_update"
+		s.lifecycle.LastActionOutcome = "ok"
+		s.lifecycle.LastAuditID = updatedDoc.AuditID
+		s.mu.Unlock()
+	}
+	return outPool, nil
+}
 
-	var metaView platformsvc.SecretMetadataView
-	existing, hasExisting := secByProvider[secretProvider]
-	if hasExisting && existing.ID != "" && existing.Status != platformadmin.SecretStatusRevoked {
-		metaView, err = s.platformSvc.RotateSecret(ctx, platformsvc.RotateSecretInput{
-			Actor:       actor,
-			SecretID:    existing.ID,
-			Plane:       PlanePlatformManaged,
-			SecretValue: in.SecretValue,
-			SecretRef:   strings.TrimSpace(in.SecretRef),
-			Reason:      reason,
-		})
-	} else {
-		metaView, err = s.platformSvc.CreateOrReplaceSecret(ctx, platformsvc.CreateSecretInput{
-			Actor:       actor,
-			Name:        secretName,
-			Plane:       PlanePlatformManaged,
-			Provider:    secretProvider,
-			Service:     SecretServiceBifrost,
-			SecretValue: in.SecretValue,
-			SecretRef:   strings.TrimSpace(in.SecretRef),
-			Reason:      reason,
-		})
-	}
-	if err != nil {
-		return ProviderPool{}, err
-	}
+func isPlatformRefusalErr(err error) bool {
+	var valErr *platformsvc.ValidationError
+	return errors.As(err, &valErr) ||
+		errors.Is(err, platformsvc.ErrCrossPlaneRefused) ||
+		errors.Is(err, platformsvc.ErrAlreadyRevoked)
+}
 
-	// If targeting google_ai_studio and caller explicitly requested google_ai_studio mode,
-	// ensure active Bifrost config reflects google_ai_studio so status reflects updated secret revision (TestAC2).
-	if secretProvider == ProviderGoogleAIStudio && (strings.EqualFold(strings.TrimSpace(in.GoogleBackendMode), GoogleBackendAIStudio) || strings.EqualFold(strings.TrimSpace(in.ProviderID), ProviderGoogleAIStudio)) {
-		if doc.GoogleBackendMode != GoogleBackendAIStudio {
-			updated, cfgErr := s.PutConfig(ctx, PutConfigInput{
-				Actor:             actor,
-				GoogleBackendMode: GoogleBackendAIStudio,
-				ConfigText:        DefaultConfigText(GoogleBackendAIStudio, doc.DefaultVertexProjectID, doc.DefaultVertexRegion, doc.Routing),
-				Reason:            reason,
-			})
-			if cfgErr != nil {
-				return ProviderPool{}, cfgErr
-			}
-			doc = updated
-		}
+func reconcileConfigText(current ConfigDocument, newMode, newProject, newRegion string) string {
+	curText := strings.TrimSpace(current.ConfigText)
+	defaultCur := DefaultConfigText(current.GoogleBackendMode, current.DefaultVertexProjectID, current.DefaultVertexRegion, current.Routing)
+	if curText == "" || curText == defaultCur {
+		return DefaultConfigText(newMode, newProject, newRegion, current.Routing)
 	}
-
-	pool := poolFromSecret(targetPool, secretProvider, metaView.Secret, doc)
-	pool.AuditID = metaView.AuditID
-	if secretProvider == ProviderGoogleAIStudio {
-		pool.GoogleBackendMode = GoogleBackendAIStudio
-	}
-	return pool, nil
+	return current.ConfigText
 }
 
 // RevokeProviderSecret revokes the active platform-managed secret backing a
@@ -864,10 +1000,10 @@ func configDocumentFromRevision(rev platformadmin.PlatformConfigRevision, fallba
 		if v := stringFromMap(rev.Metadata, "google_backend_mode"); v == GoogleBackendVertex || v == GoogleBackendAIStudio {
 			doc.GoogleBackendMode = v
 		}
-		if v := stringFromMap(rev.Metadata, "default_vertex_project_id"); v != "" {
+		if v := stringFromMap(rev.Metadata, "default_vertex_project_id"); v != "" && gcpProjectIDRe.MatchString(v) {
 			doc.DefaultVertexProjectID = v
 		}
-		if v := stringFromMap(rev.Metadata, "default_vertex_region"); v != "" {
+		if v := stringFromMap(rev.Metadata, "default_vertex_region"); v != "" && gcpRegionRe.MatchString(v) {
 			doc.DefaultVertexRegion = v
 		}
 		if v := stringFromMap(rev.Metadata, "reload_mode"); v != "" {
@@ -877,7 +1013,15 @@ func configDocumentFromRevision(rev platformadmin.PlatformConfigRevision, fallba
 			doc.AuditID = v
 		}
 		if regions := stringSliceFromMap(rev.Metadata, "vertex_regions"); len(regions) > 0 {
-			doc.VertexRegions = regions
+			validRegions := make([]string, 0, len(regions))
+			for _, r := range regions {
+				if gcpRegionRe.MatchString(r) {
+					validRegions = append(validRegions, r)
+				}
+			}
+			if len(validRegions) > 0 {
+				doc.VertexRegions = validRegions
+			}
 		}
 		if rawRouting, ok := rev.Metadata["routing"]; ok && rawRouting != nil {
 			if b, err := json.Marshal(rawRouting); err == nil {
@@ -894,10 +1038,28 @@ func configDocumentFromRevision(rev platformadmin.PlatformConfigRevision, fallba
 	return doc
 }
 
+func canonicalSecretName(provider string) string {
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case ProviderOpenAI:
+		return "bifrost/openai/api_key"
+	case ProviderAnthropic:
+		return "bifrost/anthropic/api_key"
+	case ProviderXAI:
+		return "bifrost/xai/api_key"
+	case ProviderGoogleAIStudio:
+		return "bifrost/google_ai_studio/api_key"
+	case ProviderGoogleVertex:
+		return "bifrost/google_vertex/adc_mode"
+	default:
+		return ""
+	}
+}
+
 func (s *Service) bifrostSecretsByProvider(ctx context.Context) (map[string]platformadmin.PlatformSecret, error) {
 	list, err := s.platformSvc.ListSecrets(ctx, platformadmin.PlatformSecretListFilter{
-		Service: SecretServiceBifrost,
-		Limit:   100,
+		Service:        SecretServiceBifrost,
+		IncludeRevoked: true,
+		Limit:          100,
 	})
 	if err != nil {
 		return nil, err
@@ -908,9 +1070,11 @@ func (s *Service) bifrostSecretsByProvider(ctx context.Context) (map[string]plat
 			continue
 		}
 		prov := strings.ToLower(strings.TrimSpace(sec.Provider))
-		if prov != "" {
-			out[prov] = sec
+		wantName := canonicalSecretName(prov)
+		if wantName == "" || sec.Name != wantName {
+			continue
 		}
+		out[prov] = sec
 	}
 	return out, nil
 }
@@ -963,12 +1127,7 @@ func (s *Service) buildGoogleVertexPool(providerID string, doc ConfigDocument, s
 	if sec.Status == platformadmin.SecretStatusRevoked {
 		health = "revoked"
 	}
-	version := AuthModeADC
-	if sec.Status == platformadmin.SecretStatusRevoked {
-		version = "revoked"
-	} else if sec.ActiveVersion > 0 {
-		version = AuthModeADC
-	}
+	version := secretVersionLabel(sec, AuthModeADC)
 	fp := strings.TrimSpace(sec.Fingerprint)
 	if fp == "" {
 		fp = AuthModeADC
@@ -1118,17 +1277,41 @@ func (s *Service) appendAudit(
 	actor, action, resourceType, resourceID, outcome, reason string,
 	meta platformadmin.JSONMap,
 ) (platformadmin.PlatformAdminAudit, error) {
-	return s.store.Audit().Append(ctx, platformadmin.PlatformAdminAudit{
-		ID:           platformadmin.NewULID(s.clock),
-		At:           s.clock.Now().UTC(),
-		Actor:        sanitizeActor(actor),
-		Action:       action,
-		ResourceType: resourceType,
-		ResourceID:   resourceID,
-		Outcome:      outcome,
-		Reason:       reason,
-		Metadata:     meta,
-	})
+	var stored platformadmin.PlatformAdminAudit
+	run := func(txCtx context.Context) error {
+		var err error
+		stored, err = s.store.Audit().Append(txCtx, platformadmin.PlatformAdminAudit{
+			ID:           platformadmin.NewULID(s.clock),
+			At:           s.clock.Now().UTC(),
+			Actor:        sanitizeActor(actor),
+			Action:       action,
+			ResourceType: resourceType,
+			ResourceID:   resourceID,
+			Outcome:      outcome,
+			Reason:       reason,
+			Metadata:     meta,
+		})
+		if err != nil {
+			return err
+		}
+		if s.mirrorAudit != nil {
+			if mErr := s.mirrorAudit(txCtx, stored); mErr != nil {
+				return mErr
+			}
+		}
+		return nil
+	}
+
+	if s.store.InActiveTx(ctx) {
+		if err := run(ctx); err != nil {
+			return platformadmin.PlatformAdminAudit{}, err
+		}
+		return stored, nil
+	}
+	if err := s.store.InSerializedTx(ctx, advisoryLockBifrost, run); err != nil {
+		return platformadmin.PlatformAdminAudit{}, err
+	}
+	return stored, nil
 }
 
 func (s *Service) recordLifecycle(action, outcome string, healthz HealthzResult, auditID string) {

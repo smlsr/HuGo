@@ -95,7 +95,7 @@ case "$BACKEND_MODE" in
 esac
 
 if [ -z "$SERVICE_ACCOUNT" ]; then
-  SERVICE_ACCOUNT="hugo-bifrost@${PROJECT_ID}.iam.gserviceaccount.com"
+  SERVICE_ACCOUNT="hugo-${TARGET_ENV}-bifrost@${PROJECT_ID}.iam.gserviceaccount.com"
 fi
 
 emit_result() {
@@ -200,7 +200,7 @@ check_iam_role() {
   if [ -z "$policy_json" ]; then
     return 1
   fi
-  python3 - "$member" <<'PY' <<<"$policy_json"
+  python3 -c '
 import json, sys
 member = sys.argv[1]
 try:
@@ -211,7 +211,7 @@ for b in doc.get("bindings") or []:
     if b.get("role") == "roles/aiplatform.user" and member in (b.get("members") or []):
         sys.exit(0)
 sys.exit(1)
-PY
+' "$member" <<<"$policy_json"
 }
 
 if check_iam_role; then
