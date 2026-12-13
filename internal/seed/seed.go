@@ -165,6 +165,22 @@ type Store interface {
 type RunOptions struct {
 	// Reset wipes seeded entities in reverse dependency order before applying manifests.
 	Reset bool
+
+	// Env is the effective HUGO_ENV (`local`, `test`, `dev`, `staging`, `prod`).
+	// Empty defaults to `local` for backwards compatibility with existing callers.
+	Env string
+
+	// BaseURL is the canonical public HUGO_BASE_URL (used to build cloud OIDC redirect_uris).
+	BaseURL string
+
+	// GCPProject is the optional HUGO_GCP_PROJECT for GSM secret references.
+	GCPProject string
+
+	// LookupEnv reads process/dotenv variables for cloud OIDC and bootstrap admin seeding.
+	LookupEnv func(string) (string, bool)
+
+	// Secrets optionally resolves `gsm:` secrets during cloud seeding.
+	Secrets ports.Secrets
 }
 
 // Option configures a Runner.
@@ -460,6 +476,7 @@ func (r *Runner) Run(ctx context.Context, opts RunOptions) (Report, error) {
 	}
 
 	err = r.store.InTx(ctx, func(txCtx context.Context) error {
+		txCtx = withRunOptions(txCtx, opts)
 		resetByEntity := make(map[string]int)
 		if opts.Reset {
 			// Populate tenant scopes on stores that track known accounts (e.g.
@@ -509,6 +526,9 @@ func (r *Runner) Run(ctx context.Context, opts RunOptions) (Report, error) {
 
 		attributedReset := make(map[string]bool)
 		for _, m := range manifests {
+			if ShouldSkipManifestForEnv(opts.Env, m.Name) {
+				continue
+			}
 			secs := m.NormalizedSections()
 			mr := ManifestReport{
 				Manifest: m.Name,
@@ -522,7 +542,8 @@ func (r *Runner) Run(ctx context.Context, opts RunOptions) (Report, error) {
 					attributedReset[sec.Entity] = true
 				}
 				for ri, rec := range sec.Records {
-					changed, upsertErr := r.store.Upsert(txCtx, sec, rec)
+					effectiveRec := TransformRecordForEnv(txCtx, sec, rec, opts)
+					changed, upsertErr := r.store.Upsert(txCtx, sec, effectiveRec)
 					if upsertErr != nil {
 						return fmt.Errorf("seed: %s (%s record %d): %w", m.File, sec.Entity, ri, upsertErr)
 					}

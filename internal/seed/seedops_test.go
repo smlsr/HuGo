@@ -93,6 +93,7 @@ const (
 	seedOpsGoogleOIDCRecords           = 2
 	seedOpsUserProfileRecords          = 4
 	seedOpsNotificationRecords         = 16
+	seedOpsPasswordCredentialRecords   = 4
 	seedOpsShowcaseRecords             = 73
 	seedOpsPromptOverrideRecords       = 11
 	seedOpsBoardsRecords               = 53
@@ -106,7 +107,7 @@ const (
 	// existing rows rather than adding net-new rows on --reset.
 	seedOpsVerbatimRepeatRecords = 10
 	seedOpsPartialUpdateRecords  = 12
-	seedOpsFullTotal             = seedCoreExpectedTotalRecords + seedOpsXAIRecords + seedBotsExpectedRecords + seedOpsExpectedRecords + seedOpsKnowledgeRecords + seedOpsStorageRecords + seedOpsVersionPolicyRecords + seedOpsResearchRecords + seedOpsModelProfileRecords + seedOpsPlatformAdminRecords + seedOpsPlatformSecretRecs + seedOpsPlatformOtelRecords + seedOpsTokenPolicyRecords + seedOpsGoogleOIDCRecords + seedOpsUserProfileRecords + seedOpsNotificationRecords + seedOpsShowcaseRecords + seedOpsPromptOverrideRecords + seedOpsBoardsRecords + seedOpsDmsPeerRecords + seedOpsKVCalendarRecords + seedOpsAttachmentsTransfersRecords
+	seedOpsFullTotal             = seedCoreExpectedTotalRecords + seedOpsXAIRecords + seedBotsExpectedRecords + seedOpsExpectedRecords + seedOpsKnowledgeRecords + seedOpsStorageRecords + seedOpsVersionPolicyRecords + seedOpsResearchRecords + seedOpsModelProfileRecords + seedOpsPlatformAdminRecords + seedOpsPlatformSecretRecs + seedOpsPlatformOtelRecords + seedOpsTokenPolicyRecords + seedOpsGoogleOIDCRecords + seedOpsUserProfileRecords + seedOpsNotificationRecords + seedOpsPasswordCredentialRecords + seedOpsShowcaseRecords + seedOpsPromptOverrideRecords + seedOpsBoardsRecords + seedOpsDmsPeerRecords + seedOpsKVCalendarRecords + seedOpsAttachmentsTransfersRecords
 	seedOpsFullChanged           = seedOpsFullTotal - seedOpsVerbatimRepeatRecords
 	seedOpsFullDistinctRows      = seedOpsFullChanged - seedOpsPartialUpdateRecords
 )
@@ -953,6 +954,17 @@ func openSeedOpsSQLite(t *testing.T) (*corestore.Store, *seedOpsSQLiteStore, *fa
 			created_at DATETIME NOT NULL,
 			UNIQUE (override_id, version)
 		)`,
+		`CREATE TABLE IF NOT EXISTS user_password_credentials (
+			user_id text PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+			username text,
+			password_hash text NOT NULL,
+			must_change_password integer NOT NULL DEFAULT 0,
+			created_at DATETIME NOT NULL,
+			updated_at DATETIME NOT NULL
+		)`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS uq_user_password_credentials_username
+			ON user_password_credentials (LOWER(username))
+			WHERE username IS NOT NULL`,
 		`PRAGMA foreign_keys = ON`,
 	}
 	for _, stmt := range cloudDDL {

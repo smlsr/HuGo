@@ -174,6 +174,39 @@ func WithLogger(logger *slog.Logger) Option {
 	}
 }
 
+// WithEnv sets the runtime environment (e.g. "local", "test", "dev", "prod")
+// used to apply cloud OIDC provider hygiene in ListPublicProviders.
+func WithEnv(env string) Option {
+	return func(s *Store) {
+		s.env = strings.TrimSpace(env)
+	}
+}
+
+// WithSecrets attaches ports.Secrets for cloud OIDC secret_ref readiness checks
+// and GSM-backed Google OIDC client_id reconciliation.
+func WithSecrets(secrets ports.Secrets) Option {
+	return func(s *Store) {
+		if secrets != nil {
+			s.secrets = secrets
+		}
+	}
+}
+
+// WithBaseURL sets the canonical public site base URL (e.g. "https://hugoai.smldev.net")
+// used when reconciling cloud Google OIDC redirect_uris.
+func WithBaseURL(baseURL string) Option {
+	return func(s *Store) {
+		s.baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	}
+}
+
+// WithGCPProject sets the GCP project ID used for canonical Secret Manager refs.
+func WithGCPProject(project string) Option {
+	return func(s *Store) {
+		s.gcpProject = strings.TrimSpace(project)
+	}
+}
+
 // Store persists Google JIT OIDC provider metadata, external identities, and
 // atomic JIT user/account/membership/grant/Casbin records.
 type Store struct {
@@ -182,6 +215,13 @@ type Store struct {
 	grantSyncer *grants.Syncer
 	clock       ports.Clock
 	logger      *slog.Logger
+	env         string
+	secrets     ports.Secrets
+	baseURL     string
+	gcpProject  string
+
+	reconcileMu   sync.Mutex
+	lastReconcile time.Time
 
 	// sqliteMu serializes SQLite write transactions for deterministic concurrency tests.
 	sqliteMu sync.Mutex
@@ -306,11 +346,28 @@ func (s *Store) GetEnabledProvider(ctx context.Context, idp string) (ProviderCon
 }
 
 // ListPublicProviders returns the sanitized list of enabled OIDC sign-in
-// providers without ever reading or returning secrets, secret_ref, or client_id.
-// When accountSlug is non-empty, only providers configured for that account
-// slug are returned (returning an empty list if the slug does not exist so
-// tenant existence is never leaked).
+// providers without ever reading or returning secrets, secret_ref, or client_id
+// in the returned DTOs. When accountSlug is non-empty, only providers configured
+// for that account slug are returned (returning an empty list if the slug does
+// not exist so tenant existence is never leaked).
 func (s *Store) ListPublicProviders(ctx context.Context, accountSlug string) ([]PublicProvider, error) {
+	if s == nil {
+		return nil, ErrNilDB
+	}
+	return s.ListPublicProvidersForEnv(ctx, accountSlug, s.env, s.secrets)
+}
+
+// ListPublicProvidersForEnv returns enabled public login providers applying
+// CR-022 cloud OIDC provider hygiene when env is neither local nor test:
+//   - excludes fake / hugo-fakes / .localtest.me providers;
+//   - excludes providers with empty or placeholder client_id;
+//   - excludes Google or confidential providers whose secret_ref cannot resolve
+//     to a non-empty, non-placeholder secret via secrets.
+func (s *Store) ListPublicProvidersForEnv(
+	ctx context.Context,
+	accountSlug, env string,
+	secrets ports.Secrets,
+) ([]PublicProvider, error) {
 	if s == nil || s.db == nil {
 		return nil, ErrNilDB
 	}
@@ -318,15 +375,23 @@ func (s *Store) ListPublicProviders(ctx context.Context, accountSlug string) ([]
 		ctx = context.Background()
 	}
 
+	enforceCloudHygiene := !IsLocalOrTestEnv(env)
+	if enforceCloudHygiene {
+		s.maybeReconcileCloudGoogle(ctx, env, secrets)
+	}
+
 	type publicRow struct {
-		IDP            string `gorm:"column:idp"`
-		ProviderPreset string `gorm:"column:provider_preset"`
-		JITProvision   bool   `gorm:"column:jit_provision"`
+		IDP            string  `gorm:"column:idp"`
+		ProviderPreset string  `gorm:"column:provider_preset"`
+		JITProvision   bool    `gorm:"column:jit_provision"`
+		Issuer         string  `gorm:"column:issuer"`
+		ClientID       string  `gorm:"column:client_id"`
+		SecretRef      *string `gorm:"column:secret_ref"`
 	}
 
 	query := s.db.WithContext(ctx).
 		Table("oidc_providers").
-		Select("oidc_providers.idp, oidc_providers.provider_preset, oidc_providers.jit_provision").
+		Select("oidc_providers.idp, oidc_providers.provider_preset, oidc_providers.jit_provision, oidc_providers.issuer, oidc_providers.client_id, oidc_providers.secret_ref").
 		Where("oidc_providers.enabled = ?", true)
 
 	trimmedSlug := strings.ToLower(strings.TrimSpace(accountSlug))
@@ -349,6 +414,28 @@ func (s *Store) ListPublicProviders(ctx context.Context, accountSlug string) ([]
 			continue
 		}
 		preset := NormalizePreset(r.ProviderPreset)
+		if enforceCloudHygiene {
+			if IsLocalOrFakeProvider(idp, preset, r.Issuer) {
+				continue
+			}
+			if IsPlaceholderClientID(r.ClientID) {
+				continue
+			}
+			secretRef := ""
+			if r.SecretRef != nil {
+				secretRef = strings.TrimSpace(*r.SecretRef)
+			}
+			requiresSecret := preset == PresetGoogle || strings.EqualFold(idp, PresetGoogle) || secretRef != ""
+			if requiresSecret {
+				if secretRef == "" {
+					continue
+				}
+				resolved, err := ResolveProviderSecret(ctx, secrets, secretRef)
+				if err != nil || IsPlaceholderSecret(resolved) {
+					continue
+				}
+			}
+		}
 		cand := PublicProvider{
 			IDP:            idp,
 			DisplayName:    DisplayNameForProvider(idp, preset),

@@ -53,10 +53,24 @@ func WireApp(a *app.App) {
 		googlejitstore.WithGrantSyncer(syncer),
 		googlejitstore.WithClock(a.Clock),
 		googlejitstore.WithLogger(a.Logger),
+		googlejitstore.WithEnv(a.Config.Env),
+		googlejitstore.WithSecrets(a.Secrets),
+		googlejitstore.WithBaseURL(a.Config.BaseURL),
+		googlejitstore.WithGCPProject(a.Config.GCPProject),
 	)
 	if err != nil {
 		logWireError(a.Logger, "wire_store_failed")
 		return
+	}
+	if !googlejitstore.IsLocalOrTestEnv(a.Config.Env) {
+		_, _ = store.ReconcileCloudGoogleProvider(
+			context.Background(),
+			a.Config.Env,
+			a.Config.BaseURL,
+			a.Config.GCPProject,
+			nil,
+			a.Secrets,
+		)
 	}
 	a.Repos.Register(RepoKeyStore, store)
 

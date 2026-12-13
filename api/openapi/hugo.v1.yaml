@@ -68,6 +68,8 @@ paths:
     $ref: paths/auth.yaml#/~1api~1v1~1auth~1sso~1callback
   /api/v1/auth/login:
     $ref: paths/auth.yaml#/~1api~1v1~1auth~1login
+  /api/v1/auth/password/login:
+    $ref: paths/auth.yaml#/~1api~1v1~1auth~1password~1login
   /api/v1/auth/choose-account:
     $ref: paths/auth.yaml#/~1api~1v1~1auth~1choose-account
   /api/v1/auth/refresh:
@@ -94,6 +96,8 @@ paths:
     $ref: paths/me.yaml#/~1api~1v1~1me~1permissions
   /api/v1/me/profile:
     $ref: paths/me.yaml#/~1api~1v1~1me~1profile
+  /api/v1/me/password:
+    $ref: paths/me.yaml#/~1api~1v1~1me~1password
   /api/v1/me/auth-methods:
     $ref: paths/me.yaml#/~1api~1v1~1me~1auth-methods
   /api/v1/me/tokens:
@@ -1251,6 +1255,59 @@ components:
         token:
           type: string
           description: Test session JWT minted by `hugo dev token` (required when `auth_type` is `test`; accepted in `local`, `ci`, and `dev` only).
+    PasswordLoginRequest:
+      type: object
+      description: Request payload for `POST /api/v1/auth/password/login` (CR-022). Accepts a case-insensitive username or email identifier plus a plaintext password verified in constant time against Argon2id credentials.
+      required:
+        - identifier
+        - password
+      properties:
+        identifier:
+          type: string
+          minLength: 1
+          maxLength: 320
+          description: Case-insensitive username (e.g. `admin`) or email address (e.g. `owner@acme.test`).
+        password:
+          type: string
+          format: password
+          minLength: 1
+          maxLength: 128
+          description: Account password verified against Argon2id hash (never logged).
+    ChangeMyPasswordRequest:
+      type: object
+      description: Request payload for `PUT /api/v1/me/password` (CR-022). Sets or rotates the authenticated user's first-party password credential.
+      required:
+        - new_password
+      properties:
+        current_password:
+          type: string
+          format: password
+          maxLength: 128
+          description: Required when the authenticated user already has an active password credential; verified in constant time before rotating.
+        new_password:
+          type: string
+          format: password
+          minLength: 12
+          maxLength: 128
+          description: Replacement password (12 to 128 characters; hashed with Argon2id and never logged).
+    PasswordUpdated:
+      type: object
+      description: Confirmation returned by `PUT /api/v1/me/password` (CR-022).
+      required:
+        - updated
+        - must_change_password
+        - updated_at
+      properties:
+        updated:
+          type: boolean
+          description: Always `true` when the password credential was created or rotated.
+        must_change_password:
+          type: boolean
+          description: Always `false` after self-service rotation clears any bootstrap password-change flag.
+        updated_at:
+          type: string
+          format: date-time
+          description: UTC RFC 3339 timestamp when the password credential was last updated.
     ChooseAccountRequest:
       type: object
       description: Request payload for `POST /api/v1/auth/choose-account`. Consumes a signed 5-minute chooser ticket and issues a session for the selected account.

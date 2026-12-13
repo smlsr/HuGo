@@ -573,12 +573,19 @@ func (m *Middleware) Handler(next http.Handler) http.Handler {
 			httpx.ErrorContext(w, r.Context(), http.StatusInternalServerError, httpx.CodeInternal, errors.New("authorization error"))
 			return
 		} else if hasTarget && !m.sameTenant(r.Context(), principal, targetRaw) {
-			// Allow platform-scoped callers ONLY when Casbin explicitly permits
-			// `(sub, "*", obj, act)` — no role checks in code.
-			platformAllowed, pErr := m.enforcer.Enforce(r.Context(), principal.Subject, PlatformDomain, op.Obj, op.Act)
-			if pErr != nil {
-				httpx.ErrorContext(w, r.Context(), http.StatusInternalServerError, httpx.CodeInternal, errors.New("authorization error"))
-				return
+			// User-scoped objects (`self`, `profile`) are NEVER cross-tenant
+			// platform resources: reject with 404 + cross_tenant refusal audit
+			// even if the caller holds wildcard platform `role:operator` rules.
+			platformAllowed := false
+			if !isUserScopedObject(op.Obj) {
+				// Allow platform-scoped callers ONLY when Casbin explicitly permits
+				// `(sub, "*", obj, act)` — no role checks in code.
+				var pErr error
+				platformAllowed, pErr = m.enforcer.Enforce(r.Context(), principal.Subject, PlatformDomain, op.Obj, op.Act)
+				if pErr != nil {
+					httpx.ErrorContext(w, r.Context(), http.StatusInternalServerError, httpx.CodeInternal, errors.New("authorization error"))
+					return
+				}
 			}
 			if !platformAllowed {
 				m.recordRefusalAudit(r.Context(), principal, op, "cross_tenant", http.StatusNotFound)
@@ -600,7 +607,8 @@ func (m *Middleware) Handler(next http.Handler) http.Handler {
 			httpx.ErrorContext(w, r.Context(), http.StatusInternalServerError, httpx.CodeInternal, errors.New("authorization error"))
 			return
 		}
-		if !allowed && op.Obj == "platform" && principal.Domain() != PlatformDomain {
+		if !allowed && principal.Domain() != PlatformDomain &&
+			(op.Obj == "platform" || (isUserScopedObject(op.Obj) && (strings.TrimSpace(principal.AccountID) == "" || strings.EqualFold(strings.TrimSpace(principal.AccountSlug), "platform")))) {
 			allowed, err = m.enforcer.Enforce(r.Context(), principal.Subject, PlatformDomain, op.Obj, op.Act)
 			if err != nil {
 				httpx.ErrorContext(w, r.Context(), http.StatusInternalServerError, httpx.CodeInternal, errors.New("authorization error"))
@@ -670,6 +678,10 @@ func RejectCrossTenant(
 		)
 	}
 	httpx.ErrorContext(w, ctx, http.StatusNotFound, httpx.CodeNotFound, errors.New("resource not found"))
+}
+
+func isUserScopedObject(obj string) bool {
+	return obj == "self" || obj == "profile"
 }
 
 func (m *Middleware) sameTenant(ctx context.Context, principal Principal, targetRaw string) bool {
