@@ -18,6 +18,8 @@ import 'package:hugo_api/src/model/channel.dart';
 import 'package:hugo_api/src/model/channel_member.dart';
 import 'package:hugo_api/src/model/chooser_account.dart';
 import 'package:hugo_api/src/model/chooser_challenge.dart';
+import 'package:hugo_api/src/model/client_platform.dart';
+import 'package:hugo_api/src/model/client_version_policy.dart';
 import 'package:hugo_api/src/model/computer.dart';
 import 'package:hugo_api/src/model/computer_browser_restart_response.dart';
 import 'package:hugo_api/src/model/computer_control.dart';
@@ -30,8 +32,12 @@ import 'package:hugo_api/src/model/conversation.dart';
 import 'package:hugo_api/src/model/create_api_key_request.dart';
 import 'package:hugo_api/src/model/create_assignment_request.dart';
 import 'package:hugo_api/src/model/create_credential_request.dart';
+import 'package:hugo_api/src/model/create_platform_admin_request.dart';
+import 'package:hugo_api/src/model/create_platform_secret_request.dart';
 import 'package:hugo_api/src/model/credential.dart';
+import 'package:hugo_api/src/model/credential_kind.dart';
 import 'package:hugo_api/src/model/credential_list.dart';
+import 'package:hugo_api/src/model/credential_scope.dart';
 import 'package:hugo_api/src/model/device.dart';
 import 'package:hugo_api/src/model/device_link_approve_request.dart';
 import 'package:hugo_api/src/model/device_link_approve_response.dart';
@@ -45,6 +51,7 @@ import 'package:hugo_api/src/model/fleet_report.dart';
 import 'package:hugo_api/src/model/fleet_service_row.dart';
 import 'package:hugo_api/src/model/health_info.dart';
 import 'package:hugo_api/src/model/kill_computer_process_request.dart';
+import 'package:hugo_api/src/model/known_directory_entry.dart';
 import 'package:hugo_api/src/model/list_approvals200_response.dart';
 import 'package:hugo_api/src/model/list_audit_events200_response.dart';
 import 'package:hugo_api/src/model/list_bots200_response.dart';
@@ -56,14 +63,12 @@ import 'package:hugo_api/src/model/list_conversations200_response.dart';
 import 'package:hugo_api/src/model/list_devices200_response.dart';
 import 'package:hugo_api/src/model/list_inference_models200_response.dart';
 import 'package:hugo_api/src/model/list_installed_plugins200_response.dart';
-import 'package:hugo_api/src/model/list_mfa_site_policies200_response.dart';
 import 'package:hugo_api/src/model/list_mcp_servers200_response.dart';
 import 'package:hugo_api/src/model/list_members200_response.dart';
 import 'package:hugo_api/src/model/list_memory_files200_response.dart';
+import 'package:hugo_api/src/model/list_mfa_site_policies200_response.dart';
 import 'package:hugo_api/src/model/list_plans200_response.dart';
-import 'package:hugo_api/src/model/list_platform_admins200_response.dart';
 import 'package:hugo_api/src/model/list_platform_bifrost_providers200_response.dart';
-import 'package:hugo_api/src/model/list_platform_secrets200_response.dart';
 import 'package:hugo_api/src/model/list_policy_rules200_response.dart';
 import 'package:hugo_api/src/model/list_routines200_response.dart';
 import 'package:hugo_api/src/model/list_sign_in_requests200_response.dart';
@@ -71,12 +76,12 @@ import 'package:hugo_api/src/model/list_skill_files200_response.dart';
 import 'package:hugo_api/src/model/list_skill_revisions200_response.dart';
 import 'package:hugo_api/src/model/list_skills200_response.dart';
 import 'package:hugo_api/src/model/list_usage200_response.dart';
-import 'package:hugo_api/src/model/mfa_site_policy.dart';
-import 'package:hugo_api/src/model/mfa_site_policy_input.dart';
 import 'package:hugo_api/src/model/mcp_server.dart';
 import 'package:hugo_api/src/model/me.dart';
 import 'package:hugo_api/src/model/member_allocation.dart';
 import 'package:hugo_api/src/model/memory_file.dart';
+import 'package:hugo_api/src/model/mfa_site_policy.dart';
+import 'package:hugo_api/src/model/mfa_site_policy_input.dart';
 import 'package:hugo_api/src/model/my_permissions.dart';
 import 'package:hugo_api/src/model/oidc_provider.dart';
 import 'package:hugo_api/src/model/oidc_provider_create_request.dart';
@@ -85,6 +90,7 @@ import 'package:hugo_api/src/model/oidc_provider_test_result.dart';
 import 'package:hugo_api/src/model/oidc_provider_update_request.dart';
 import 'package:hugo_api/src/model/permission_pair.dart';
 import 'package:hugo_api/src/model/plan.dart';
+import 'package:hugo_api/src/model/platform_admin_list_response.dart';
 import 'package:hugo_api/src/model/platform_admin_record.dart';
 import 'package:hugo_api/src/model/platform_bifrost_config.dart';
 import 'package:hugo_api/src/model/platform_bifrost_provider.dart';
@@ -93,6 +99,7 @@ import 'package:hugo_api/src/model/platform_config_validation_result.dart';
 import 'package:hugo_api/src/model/platform_maintenance_state.dart';
 import 'package:hugo_api/src/model/platform_otel_config.dart';
 import 'package:hugo_api/src/model/platform_otel_status.dart';
+import 'package:hugo_api/src/model/platform_secret_list_response.dart';
 import 'package:hugo_api/src/model/platform_secret_metadata.dart';
 import 'package:hugo_api/src/model/plugin_install.dart';
 import 'package:hugo_api/src/model/policy_rule.dart';
@@ -102,15 +109,23 @@ import 'package:hugo_api/src/model/policy_rules_put_result.dart';
 import 'package:hugo_api/src/model/policy_test_action.dart';
 import 'package:hugo_api/src/model/policy_test_input.dart';
 import 'package:hugo_api/src/model/policy_test_result.dart';
+import 'package:hugo_api/src/model/price_list_entry.dart';
 import 'package:hugo_api/src/model/problem.dart';
 import 'package:hugo_api/src/model/push_token.dart';
+import 'package:hugo_api/src/model/put_client_version_policy_request.dart';
 import 'package:hugo_api/src/model/put_credential_grants_request.dart';
 import 'package:hugo_api/src/model/put_entitlement_overrides_request.dart';
+import 'package:hugo_api/src/model/put_known_directory_entry_request.dart';
+import 'package:hugo_api/src/model/put_plan_request.dart';
+import 'package:hugo_api/src/model/put_platform_maintenance_request.dart';
+import 'package:hugo_api/src/model/put_price_list_entry_request.dart';
 import 'package:hugo_api/src/model/refresh_session_request.dart';
 import 'package:hugo_api/src/model/register_push_token_request.dart';
 import 'package:hugo_api/src/model/registry_plugin.dart';
 import 'package:hugo_api/src/model/restart_computer_browser_request.dart';
+import 'package:hugo_api/src/model/revoke_platform_secret_request.dart';
 import 'package:hugo_api/src/model/rotate_credential_request.dart';
+import 'package:hugo_api/src/model/rotate_platform_secret_request.dart';
 import 'package:hugo_api/src/model/routine.dart';
 import 'package:hugo_api/src/model/run.dart';
 import 'package:hugo_api/src/model/run_usage_bucket.dart';
@@ -145,6 +160,7 @@ import 'package:hugo_api/src/model/skill_test_response.dart';
 import 'package:hugo_api/src/model/skill_test_script_status.dart';
 import 'package:hugo_api/src/model/teach_session.dart';
 import 'package:hugo_api/src/model/update_credential_request.dart';
+import 'package:hugo_api/src/model/update_platform_admin_request.dart';
 import 'package:hugo_api/src/model/usage_token_counts.dart';
 import 'package:hugo_api/src/model/webhook_endpoint.dart';
 import 'package:hugo_api/src/model/write_computer_file_request.dart';
@@ -219,6 +235,17 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return ChooserAccount.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ChooserChallenge':
           return ChooserChallenge.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ClientPlatform':
+          if (value is ClientPlatform) {
+            return value as ReturnType;
+          }
+          final raw = '$value';
+          return ClientPlatform.values.firstWhere(
+            (e) => e.value == raw || e.name == raw,
+            orElse: () => throw FormatException('Unknown ClientPlatform value: $value'),
+          ) as ReturnType;
+        case 'ClientVersionPolicy':
+          return ClientVersionPolicy.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Computer':
           return Computer.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ComputerBrowserRestartResponse':
@@ -243,16 +270,32 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return CreateAssignmentRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'CreateCredentialRequest':
           return CreateCredentialRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'CreatePlatformAdminRequest':
+          return CreatePlatformAdminRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'CreatePlatformSecretRequest':
+          return CreatePlatformSecretRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Credential':
           return Credential.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'CredentialKind':
-          
-          
+          if (value is CredentialKind) {
+            return value as ReturnType;
+          }
+          final raw = '$value';
+          return CredentialKind.values.firstWhere(
+            (e) => e.value == raw || e.name == raw,
+            orElse: () => throw FormatException('Unknown CredentialKind value: $value'),
+          ) as ReturnType;
         case 'CredentialList':
           return CredentialList.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'CredentialScope':
-          
-          
+          if (value is CredentialScope) {
+            return value as ReturnType;
+          }
+          final raw = '$value';
+          return CredentialScope.values.firstWhere(
+            (e) => e.value == raw || e.name == raw,
+            orElse: () => throw FormatException('Unknown CredentialScope value: $value'),
+          ) as ReturnType;
         case 'Device':
           return Device.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'DeviceLinkApproveRequest':
@@ -279,6 +322,8 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return HealthInfo.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'KillComputerProcessRequest':
           return KillComputerProcessRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'KnownDirectoryEntry':
+          return KnownDirectoryEntry.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ListApprovals200Response':
           return ListApprovals200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ListAuditEvents200Response':
@@ -311,12 +356,8 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return ListMemoryFiles200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ListPlans200Response':
           return ListPlans200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
-        case 'ListPlatformAdmins200Response':
-          return ListPlatformAdmins200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ListPlatformBifrostProviders200Response':
           return ListPlatformBifrostProviders200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
-        case 'ListPlatformSecrets200Response':
-          return ListPlatformSecrets200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ListPolicyRules200Response':
           return ListPolicyRules200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ListRoutines200Response':
@@ -359,6 +400,8 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return PermissionPair.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Plan':
           return Plan.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PlatformAdminListResponse':
+          return PlatformAdminListResponse.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PlatformAdminRecord':
           return PlatformAdminRecord.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PlatformBifrostConfig':
@@ -375,6 +418,8 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return PlatformOtelConfig.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PlatformOtelStatus':
           return PlatformOtelStatus.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PlatformSecretListResponse':
+          return PlatformSecretListResponse.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PlatformSecretMetadata':
           return PlatformSecretMetadata.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PluginInstall':
@@ -393,14 +438,26 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return PolicyTestInput.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PolicyTestResult':
           return PolicyTestResult.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PriceListEntry':
+          return PriceListEntry.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Problem':
           return Problem.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PushToken':
           return PushToken.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PutClientVersionPolicyRequest':
+          return PutClientVersionPolicyRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PutCredentialGrantsRequest':
           return PutCredentialGrantsRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PutEntitlementOverridesRequest':
           return PutEntitlementOverridesRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PutKnownDirectoryEntryRequest':
+          return PutKnownDirectoryEntryRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PutPlanRequest':
+          return PutPlanRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PutPlatformMaintenanceRequest':
+          return PutPlatformMaintenanceRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PutPriceListEntryRequest':
+          return PutPriceListEntryRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'RefreshSessionRequest':
           return RefreshSessionRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'RegisterPushTokenRequest':
@@ -409,8 +466,12 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return RegistryPlugin.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'RestartComputerBrowserRequest':
           return RestartComputerBrowserRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'RevokePlatformSecretRequest':
+          return RevokePlatformSecretRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'RotateCredentialRequest':
           return RotateCredentialRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'RotatePlatformSecretRequest':
+          return RotatePlatformSecretRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Routine':
           return Routine.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Run':
@@ -479,6 +540,8 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return TeachSession.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'UpdateCredentialRequest':
           return UpdateCredentialRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'UpdatePlatformAdminRequest':
+          return UpdatePlatformAdminRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'UsageTokenCounts':
           return UsageTokenCounts.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'WebhookEndpoint':

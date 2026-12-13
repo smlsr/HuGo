@@ -236,7 +236,7 @@ var (
 	// and tests/plan/cases/api/operations.yaml so catalog cases never emit unresolved placeholders.
 	builtinPathParams = map[string]string{
 		"accountId":      "acme",
-		"adminId":        "plat-admin-1",
+		"adminId":        "plat-admin-2",
 		"approvalId":     "appr-seed-1",
 		"botId":          "atlas",
 		"channelId":      "ops",
@@ -245,11 +245,13 @@ var (
 		"credentialId":   "01J00000000000000000000031",
 		"deviceId":       "dev-seed-1",
 		"endpointId":     "endpoint-seed-1",
+		"entryId":        "dir-github-mcp",
 		"id":             "seed-1",
 		"keyId":          "key-seed-1",
 		"name":           "notes.md",
 		"pid":            "1",
 		"planId":         "pro",
+		"platform":       "web",
 		"providerId":     "fake",
 		"publisherId":    "acme",
 		"requestId":      "signin-seed-1",

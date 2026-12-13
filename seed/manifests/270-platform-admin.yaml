@@ -1,0 +1,203 @@
+# CR-014 Platform Admin personas, grants, maintenance state, config revisions,
+# and immutable audit chain fixtures (`CAP-PLAT-ADMIN-STORE-API`, D-075, D-076).
+#
+# Seeds `platform-admin@hugo.test` as the user-facing Platform Admin alias over
+# the canonical `operator` grant (`*`) while preserving `operator@hugo.test` as
+# the compatibility verification persona.
+version: 1
+name: 270-platform-admin
+sections:
+  - entity: users
+    natural_key: [email]
+    records:
+      - id: 7NK72YPNBKGVYH14XZYFNHH5J0
+        email: operator@hugo.test
+        display_name: Hugo Platform Operator
+        auth_type: oidc
+        idp: fake
+        idp_subject: fake-sub-operator-hugo
+        status: active
+        created_at: "2026-12-12T00:00:00Z"
+      - id: 6KRQXBQ7PR79HJ0E2MT76VY48Q
+        email: platform-admin@hugo.test
+        display_name: Hugo Platform Admin
+        auth_type: oidc
+        idp: fake
+        idp_subject: fake-sub-platform-admin-hugo
+        status: active
+        created_at: "2026-12-12T00:00:00Z"
+      - id: 2856EJR08JS322846NB0DV64BN
+        email: ops-removable-1@hugo.test
+        display_name: Hugo Removable Platform Admin 1
+        auth_type: oidc
+        idp: fake
+        idp_subject: fake-sub-ops-removable-1-hugo
+        status: active
+        created_at: "2026-12-12T00:00:00Z"
+      - id: 7WXY1QJK5DWF18QXG1QRBQ6QC4
+        email: ops-removable-2@hugo.test
+        display_name: Hugo Removable Platform Admin 2
+        auth_type: oidc
+        idp: fake
+        idp_subject: fake-sub-ops-removable-2-hugo
+        status: active
+        created_at: "2026-12-12T00:00:00Z"
+
+  - entity: casbin_rule
+    natural_key: [ptype, v0, v1, v2, v3, v4, v5]
+    records:
+      - ptype: g
+        v0: user:7NK72YPNBKGVYH14XZYFNHH5J0
+        v1: role:operator
+        v2: "*"
+        v3: null
+        v4: null
+        v5: null
+      - ptype: g
+        v0: user:6KRQXBQ7PR79HJ0E2MT76VY48Q
+        v1: role:operator
+        v2: "*"
+        v3: null
+        v4: null
+        v5: null
+      - ptype: g
+        v0: user:2856EJR08JS322846NB0DV64BN
+        v1: role:operator
+        v2: "*"
+        v3: null
+        v4: null
+        v5: null
+      - ptype: g
+        v0: user:7WXY1QJK5DWF18QXG1QRBQ6QC4
+        v1: role:operator
+        v2: "*"
+        v3: null
+        v4: null
+        v5: null
+
+  - entity: platform_admins
+    natural_key: [email]
+    records:
+      - id: plat-admin-1
+        user_id: 7NK72YPNBKGVYH14XZYFNHH5J0
+        email: operator@hugo.test
+        canonical_role: operator
+        role_label: Platform Admin
+        alias_of: ""
+        status: active
+        note: Compatibility verification persona for canonical operator grant (D-075)
+        last_active_at: "2026-12-12T00:00:00Z"
+        created_by: seed
+        created_at: "2026-12-12T00:00:00Z"
+        updated_by: seed
+        updated_at: "2026-12-12T00:00:00Z"
+        revoked_at: null
+        revoked_by: null
+      - id: plat-admin-2
+        user_id: 6KRQXBQ7PR79HJ0E2MT76VY48Q
+        email: platform-admin@hugo.test
+        canonical_role: operator
+        role_label: Platform Admin
+        alias_of: operator@hugo.test
+        status: active
+        note: User-facing Platform Admin alias over canonical operator grant (D-075)
+        last_active_at: "2026-12-12T00:00:00Z"
+        created_by: seed
+        created_at: "2026-12-12T00:00:00Z"
+        updated_by: seed
+        updated_at: "2026-12-12T00:00:00Z"
+        revoked_at: null
+        revoked_by: null
+      - id: plat-admin-3
+        user_id: 2856EJR08JS322846NB0DV64BN
+        email: ops-removable-1@hugo.test
+        canonical_role: operator
+        role_label: Platform Admin
+        alias_of: ""
+        status: active
+        note: Dedicated removable Platform Admin fixture for catalog contract verification
+        last_active_at: "2026-12-12T00:00:00Z"
+        created_by: seed
+        created_at: "2026-12-12T00:00:00Z"
+        updated_by: seed
+        updated_at: "2026-12-12T00:00:00Z"
+        revoked_at: null
+        revoked_by: null
+      - id: plat-admin-4
+        user_id: 7WXY1QJK5DWF18QXG1QRBQ6QC4
+        email: ops-removable-2@hugo.test
+        canonical_role: operator
+        role_label: Platform Admin
+        alias_of: ""
+        status: active
+        note: Dedicated removable Platform Admin fixture for platform area contract verification
+        last_active_at: "2026-12-12T00:00:00Z"
+        created_by: seed
+        created_at: "2026-12-12T00:00:00Z"
+        updated_by: seed
+        updated_at: "2026-12-12T00:00:00Z"
+        revoked_at: null
+        revoked_by: null
+
+  - entity: platform_maintenance
+    natural_key: [id]
+    records:
+      - id: default
+        maintenance_mode: false
+        drain_state: idle
+        cache_state: warm
+        fleet_version: 0.1.0.0.dev
+        fleet_health: ok
+        reason: Initial healthy platform state
+        updated_by: seed
+        updated_at: "2026-12-12T00:00:00Z"
+        version: 1
+
+  - entity: platform_config_revisions
+    natural_key: [component, revision]
+    records:
+      - id: 01JPLATCFGREV0000000000001
+        component: maintenance
+        revision: 1
+        digest: sha256:0000000000000000000000000000000000000000000000000000000000000001
+        storage_ref: platform_maintenance/default@v1
+        summary: Initial platform maintenance baseline
+        status: active
+        metadata:
+          maintenance_mode: false
+          drain_state: idle
+          cache_state: warm
+        created_by: seed
+        created_at: "2026-12-12T00:00:00Z"
+        applied_at: "2026-12-12T00:00:00Z"
+
+  - entity: platform_admin_audit
+    natural_key: [id]
+    records:
+      - id: 01JPLATADMNAUDIT0000000001
+        at: "2026-12-12T00:00:00Z"
+        actor: seed
+        action: platform_admin.seed_bootstrap
+        resource_type: platform_admin
+        resource_id: plat-admin-1
+        outcome: allow
+        reason: initial platform operator bootstrap
+        metadata:
+          canonical_role: operator
+          email: operator@hugo.test
+        hash_prev: "0000000000000000000000000000000000000000000000000000000000000000"
+        hash: b7de5dc098fc40ccb1626654598c4a437161f97038a4f10d45ea2827451afac2
+      - id: 01JPLATADMNAUDIT0000000002
+        at: "2026-12-12T00:00:01Z"
+        actor: seed
+        action: platform_admin.seed_alias
+        resource_type: platform_admin
+        resource_id: plat-admin-2
+        outcome: allow
+        reason: user-facing platform-admin alias over canonical operator grant
+        metadata:
+          alias_of: operator@hugo.test
+          canonical_role: operator
+          email: platform-admin@hugo.test
+        hash_prev: b7de5dc098fc40ccb1626654598c4a437161f97038a4f10d45ea2827451afac2
+        hash: af45073e1a3ef385b4b81567d2481805dc5e0a02e006df655c702a810883fc98

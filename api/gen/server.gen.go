@@ -273,6 +273,39 @@ func (e ChannelMemberMemberKind) Valid() bool {
 	}
 }
 
+// Defines values for ClientPlatform.
+const (
+	ClientPlatformAndroid ClientPlatform = "android"
+	ClientPlatformHugod   ClientPlatform = "hugod"
+	ClientPlatformIos     ClientPlatform = "ios"
+	ClientPlatformLinux   ClientPlatform = "linux"
+	ClientPlatformMacos   ClientPlatform = "macos"
+	ClientPlatformWeb     ClientPlatform = "web"
+	ClientPlatformWindows ClientPlatform = "windows"
+)
+
+// Valid indicates whether the value is a known member of the ClientPlatform enum.
+func (e ClientPlatform) Valid() bool {
+	switch e {
+	case ClientPlatformAndroid:
+		return true
+	case ClientPlatformHugod:
+		return true
+	case ClientPlatformIos:
+		return true
+	case ClientPlatformLinux:
+		return true
+	case ClientPlatformMacos:
+		return true
+	case ClientPlatformWeb:
+		return true
+	case ClientPlatformWindows:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ComputerFileContentEncoding.
 const (
 	ComputerFileContentEncodingBase64 ComputerFileContentEncoding = "base64"
@@ -501,21 +534,183 @@ func (e KillComputerProcessRequestSignal) Valid() bool {
 	}
 }
 
+// Defines values for KnownDirectoryEntryAuthMethod.
+const (
+	KnownDirectoryEntryAuthMethodApiKey  KnownDirectoryEntryAuthMethod = "api_key"
+	KnownDirectoryEntryAuthMethodNone    KnownDirectoryEntryAuthMethod = "none"
+	KnownDirectoryEntryAuthMethodOauth21 KnownDirectoryEntryAuthMethod = "oauth21"
+	KnownDirectoryEntryAuthMethodOidc    KnownDirectoryEntryAuthMethod = "oidc"
+)
+
+// Valid indicates whether the value is a known member of the KnownDirectoryEntryAuthMethod enum.
+func (e KnownDirectoryEntryAuthMethod) Valid() bool {
+	switch e {
+	case KnownDirectoryEntryAuthMethodApiKey:
+		return true
+	case KnownDirectoryEntryAuthMethodNone:
+		return true
+	case KnownDirectoryEntryAuthMethodOauth21:
+		return true
+	case KnownDirectoryEntryAuthMethodOidc:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for KnownDirectoryEntryConnectorKind.
+const (
+	A2a     KnownDirectoryEntryConnectorKind = "a2a"
+	Mcp     KnownDirectoryEntryConnectorKind = "mcp"
+	Openapi KnownDirectoryEntryConnectorKind = "openapi"
+	Top20   KnownDirectoryEntryConnectorKind = "top20"
+)
+
+// Valid indicates whether the value is a known member of the KnownDirectoryEntryConnectorKind enum.
+func (e KnownDirectoryEntryConnectorKind) Valid() bool {
+	switch e {
+	case A2a:
+		return true
+	case Mcp:
+		return true
+	case Openapi:
+		return true
+	case Top20:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for KnownDirectoryEntryTransport.
+const (
+	Sse            KnownDirectoryEntryTransport = "sse"
+	Stdio          KnownDirectoryEntryTransport = "stdio"
+	StreamableHttp KnownDirectoryEntryTransport = "streamable_http"
+)
+
+// Valid indicates whether the value is a known member of the KnownDirectoryEntryTransport enum.
+func (e KnownDirectoryEntryTransport) Valid() bool {
+	switch e {
+	case Sse:
+		return true
+	case Stdio:
+		return true
+	case StreamableHttp:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for KnownDirectoryEntryTrustTier.
+const (
+	Community          KnownDirectoryEntryTrustTier = "community"
+	VerifiedFirstParty KnownDirectoryEntryTrustTier = "verified_first_party"
+	VerifiedVendor     KnownDirectoryEntryTrustTier = "verified_vendor"
+)
+
+// Valid indicates whether the value is a known member of the KnownDirectoryEntryTrustTier enum.
+func (e KnownDirectoryEntryTrustTier) Valid() bool {
+	switch e {
+	case Community:
+		return true
+	case VerifiedFirstParty:
+		return true
+	case VerifiedVendor:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PriceListEntrySkuKind.
+const (
+	PriceListEntrySkuKindBrowser    PriceListEntrySkuKind = "browser"
+	PriceListEntrySkuKindComputer   PriceListEntrySkuKind = "computer"
+	PriceListEntrySkuKindEmbedding  PriceListEntrySkuKind = "embedding"
+	PriceListEntrySkuKindLlm        PriceListEntrySkuKind = "llm"
+	PriceListEntrySkuKindMcp        PriceListEntrySkuKind = "mcp"
+	PriceListEntrySkuKindMultimodal PriceListEntrySkuKind = "multimodal"
+	PriceListEntrySkuKindRouter     PriceListEntrySkuKind = "router"
+	PriceListEntrySkuKindRoutine    PriceListEntrySkuKind = "routine"
+	PriceListEntrySkuKindStorage    PriceListEntrySkuKind = "storage"
+)
+
+// Valid indicates whether the value is a known member of the PriceListEntrySkuKind enum.
+func (e PriceListEntrySkuKind) Valid() bool {
+	switch e {
+	case PriceListEntrySkuKindBrowser:
+		return true
+	case PriceListEntrySkuKindComputer:
+		return true
+	case PriceListEntrySkuKindEmbedding:
+		return true
+	case PriceListEntrySkuKindLlm:
+		return true
+	case PriceListEntrySkuKindMcp:
+		return true
+	case PriceListEntrySkuKindMultimodal:
+		return true
+	case PriceListEntrySkuKindRouter:
+		return true
+	case PriceListEntrySkuKindRoutine:
+		return true
+	case PriceListEntrySkuKindStorage:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PriceListEntryUnitKind.
+const (
+	Execution PriceListEntryUnitKind = "execution"
+	GbEgress  PriceListEntryUnitKind = "gb_egress"
+	GbMonth   PriceListEntryUnitKind = "gb_month"
+	Image     PriceListEntryUnitKind = "image"
+	Minute    PriceListEntryUnitKind = "minute"
+	Second    PriceListEntryUnitKind = "second"
+	Token     PriceListEntryUnitKind = "token"
+)
+
+// Valid indicates whether the value is a known member of the PriceListEntryUnitKind enum.
+func (e PriceListEntryUnitKind) Valid() bool {
+	switch e {
+	case Execution:
+		return true
+	case GbEgress:
+		return true
+	case GbMonth:
+		return true
+	case Image:
+		return true
+	case Minute:
+		return true
+	case Second:
+		return true
+	case Token:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for PushTokenPlatform.
 const (
-	Apns PushTokenPlatform = "apns"
-	Fcm  PushTokenPlatform = "fcm"
-	Web  PushTokenPlatform = "web"
+	PushTokenPlatformApns PushTokenPlatform = "apns"
+	PushTokenPlatformFcm  PushTokenPlatform = "fcm"
+	PushTokenPlatformWeb  PushTokenPlatform = "web"
 )
 
 // Valid indicates whether the value is a known member of the PushTokenPlatform enum.
 func (e PushTokenPlatform) Valid() bool {
 	switch e {
-	case Apns:
+	case PushTokenPlatformApns:
 		return true
-	case Fcm:
+	case PushTokenPlatformFcm:
 		return true
-	case Web:
+	case PushTokenPlatformWeb:
 		return true
 	default:
 		return false
@@ -1269,6 +1464,24 @@ type ChooserChallenge struct {
 	ExpiresIn int64 `json:"expires_in"`
 }
 
+// ClientPlatform HuGo client or runtime platform governed by `client_version_policies` (`D-051`).
+type ClientPlatform string
+
+// ClientVersionPolicy Runtime per-platform client version policy returned by `GET /api/v1/client/version-policy` and `PUT /api/v1/admin/client-version-policies/{platform}`.
+type ClientVersionPolicy struct {
+	ForceUpdate         bool    `json:"force_update"`
+	Message             *string `json:"message,omitempty"`
+	MinSupportedVersion string  `json:"min_supported_version"`
+
+	// Platform HuGo client or runtime platform governed by `client_version_policies` (`D-051`).
+	Platform           ClientPlatform `json:"platform"`
+	RecommendedVersion string         `json:"recommended_version"`
+	ReleaseNotesUrl    *string        `json:"release_notes_url,omitempty"`
+	UpdateUrl          string         `json:"update_url"`
+	UpdatedAt          time.Time      `json:"updated_at"`
+	UpdatedBy          *string        `json:"updated_by,omitempty"`
+}
+
 // Computer Projection of table `computers` (secret and tenant columns never returned).
 type Computer struct {
 	AlwaysOn     *bool      `json:"always_on,omitempty"`
@@ -1495,6 +1708,38 @@ type CreateCredentialRequest struct {
 	Scope        *CredentialScope `json:"scope,omitempty"`
 	SitePatterns *[]string        `json:"site_patterns,omitempty"`
 	UsernameHint *string          `json:"username_hint,omitempty"`
+}
+
+// CreatePlatformAdminRequest Request payload to create or promote a Platform Admin (canonical `operator` grant in domain `*`).
+type CreatePlatformAdminRequest struct {
+	DisplayName *string              `json:"display_name,omitempty"`
+	Email       *openapi_types.Email `json:"email,omitempty"`
+
+	// Mode Provisioning mode (`promote` or `create`; defaults to `promote`).
+	Mode                 *string        `json:"mode,omitempty"`
+	Note                 *string        `json:"note,omitempty"`
+	Reason               *string        `json:"reason,omitempty"`
+	RoleLabel            *string        `json:"role_label,omitempty"`
+	UserId               *string        `json:"user_id,omitempty"`
+	AdditionalProperties map[string]any `json:"-"`
+}
+
+// CreatePlatformSecretRequest Write-only request payload to create or replace a `platform_managed` secret or reference. Plaintext `secret_value` is envelope-encrypted immediately via KMS and never echoed, logged, or stored in audit metadata.
+type CreatePlatformSecretRequest struct {
+	Name *string `json:"name,omitempty"`
+
+	// Plane Must be `platform_managed` (defaults to `platform_managed`). Tenant BYOK values are rejected with 422.
+	Plane    *string `json:"plane,omitempty"`
+	Provider *string `json:"provider,omitempty"`
+	Reason   *string `json:"reason,omitempty"`
+
+	// SecretRef Optional external GSM/env secret reference (`gsm:...` or `env:...`).
+	SecretRef *string `json:"secret_ref,omitempty"`
+
+	// SecretValue Write-only plaintext secret sealed immediately with a fresh AES-256-GCM DEK wrapped by KMS (`KMS_KEY_DATA`) under platform AAD.
+	SecretValue          *string        `json:"secret_value,omitempty"`
+	Service              *string        `json:"service,omitempty"`
+	AdditionalProperties map[string]any `json:"-"`
 }
 
 // Credential Metadata-only projection of table `credentials` (secret payload, ciphertext, wrapped DEK, and tenant columns are never returned).
@@ -1818,6 +2063,33 @@ type KillComputerProcessRequest struct {
 // KillComputerProcessRequestSignal POSIX signal to send (`TERM` by default).
 type KillComputerProcessRequestSignal string
 
+// KnownDirectoryEntry Curated entry in the global signed Known Connectors Directory (`known_connector_directory`).
+type KnownDirectoryEntry struct {
+	AuthMethod    KnownDirectoryEntryAuthMethod    `json:"auth_method"`
+	Capabilities  []string                         `json:"capabilities"`
+	ConnectorKind KnownDirectoryEntryConnectorKind `json:"connector_kind"`
+	DomainPattern string                           `json:"domain_pattern"`
+	EndpointUrl   string                           `json:"endpoint_url"`
+	Id            string                           `json:"id"`
+	Signature     string                           `json:"signature"`
+	Transport     KnownDirectoryEntryTransport     `json:"transport"`
+	TrustTier     KnownDirectoryEntryTrustTier     `json:"trust_tier"`
+	UpdatedAt     time.Time                        `json:"updated_at"`
+	VendorName    string                           `json:"vendor_name"`
+}
+
+// KnownDirectoryEntryAuthMethod defines model for KnownDirectoryEntry.AuthMethod.
+type KnownDirectoryEntryAuthMethod string
+
+// KnownDirectoryEntryConnectorKind defines model for KnownDirectoryEntry.ConnectorKind.
+type KnownDirectoryEntryConnectorKind string
+
+// KnownDirectoryEntryTransport defines model for KnownDirectoryEntry.Transport.
+type KnownDirectoryEntryTransport string
+
+// KnownDirectoryEntryTrustTier defines model for KnownDirectoryEntry.TrustTier.
+type KnownDirectoryEntryTrustTier string
+
 // MFASitePolicy Projection of table `mfa_site_policies` (CR-009, D-056). Never returns plaintext TOTP secrets or tenant columns.
 type MFASitePolicy struct {
 	AllowMailOtpMatch      bool      `json:"allow_mail_otp_match"`
@@ -2068,18 +2340,48 @@ type PermissionPair struct {
 
 // Plan Projection of table `plans` (secret and tenant columns never returned).
 type Plan struct {
-	Entitlements any     `json:"entitlements,omitempty"`
-	Id           *string `json:"id,omitempty"`
-	Name         *string `json:"name,omitempty"`
+	Entitlements map[string]any `json:"entitlements"`
+	Id           string         `json:"id"`
+	Name         string         `json:"name"`
 }
 
-// PlatformAdminRecord defines model for PlatformAdminRecord.
+// PlatformAdminListResponse defines model for PlatformAdminListResponse.
+type PlatformAdminListResponse struct {
+	// ActiveCount Total active Platform Admins in the platform control plane.
+	ActiveCount *int                   `json:"active_count,omitempty"`
+	Items       *[]PlatformAdminRecord `json:"items,omitempty"`
+	NextCursor  *string                `json:"next_cursor,omitempty"`
+}
+
+// PlatformAdminRecord Platform Admin control-plane record backed by canonical `operator` grant in domain `*`.
 type PlatformAdminRecord struct {
-	Email             *openapi_types.Email `json:"email,omitempty"`
-	Id                *string              `json:"id,omitempty"`
-	IsLastActiveAdmin *bool                `json:"is_last_active_admin,omitempty"`
-	LastActiveAt      *time.Time           `json:"last_active_at,omitempty"`
-	RoleLabel         *string              `json:"role_label,omitempty"`
+	// AliasOf Optional compatibility persona email this record aliases (e.g. `operator@hugo.test`).
+	AliasOf *string `json:"alias_of,omitempty"`
+
+	// AuditId Immutable platform admin audit row identifier for the latest mutation.
+	AuditId *string `json:"audit_id,omitempty"`
+
+	// CanonicalRole Canonical Casbin role name (`operator`).
+	CanonicalRole *string              `json:"canonical_role,omitempty"`
+	CreatedAt     *time.Time           `json:"created_at,omitempty"`
+	Email         *openapi_types.Email `json:"email,omitempty"`
+	Id            *string              `json:"id,omitempty"`
+
+	// IsLastActiveAdmin True when this record is the sole active Platform Admin protected against removal.
+	IsLastActiveAdmin *bool      `json:"is_last_active_admin,omitempty"`
+	LastActiveAt      *time.Time `json:"last_active_at,omitempty"`
+	Note              *string    `json:"note,omitempty"`
+	RevokedAt         *time.Time `json:"revoked_at,omitempty"`
+
+	// RoleLabel User-facing product label (`Platform Admin` when active, `revoked` when removed).
+	RoleLabel *string `json:"role_label,omitempty"`
+
+	// Status Lifecycle status (`active` or `revoked`).
+	Status    *string    `json:"status,omitempty"`
+	UpdatedAt *time.Time `json:"updated_at,omitempty"`
+
+	// UserId Canonical `users.id` bound to the platform `operator` grant.
+	UserId *string `json:"user_id,omitempty"`
 }
 
 // PlatformBifrostConfig defines model for PlatformBifrostConfig.
@@ -2116,14 +2418,31 @@ type PlatformConfigValidationResult struct {
 	Ok       *bool     `json:"ok,omitempty"`
 }
 
-// PlatformMaintenanceState defines model for PlatformMaintenanceState.
+// PlatformMaintenanceState Global platform maintenance, drain, and cache control-plane state (`platform_maintenance`).
 type PlatformMaintenanceState struct {
-	CacheState      *string    `json:"cache_state,omitempty"`
-	DrainState      *string    `json:"drain_state,omitempty"`
-	FleetHealth     *string    `json:"fleet_health,omitempty"`
-	FleetVersion    *string    `json:"fleet_version,omitempty"`
-	MaintenanceMode *bool      `json:"maintenance_mode,omitempty"`
-	UpdatedAt       *time.Time `json:"updated_at,omitempty"`
+	// AuditId Immutable platform admin audit row identifier recorded prior to the state change.
+	AuditId *string `json:"audit_id,omitempty"`
+
+	// CacheState Fleet cache state (`warm`, `reconciling`, `cold`).
+	CacheState *string `json:"cache_state,omitempty"`
+
+	// DrainState Drain workflow state (`idle`, `draining`, `drained`).
+	DrainState *string `json:"drain_state,omitempty"`
+
+	// FleetHealth Fleet health summary (`ok`, `degraded`, `maintenance`).
+	FleetHealth     *string `json:"fleet_health,omitempty"`
+	FleetVersion    *string `json:"fleet_version,omitempty"`
+	MaintenanceMode *bool   `json:"maintenance_mode,omitempty"`
+
+	// Reason Optional operator reason for the latest maintenance state transition.
+	Reason    *string    `json:"reason,omitempty"`
+	UpdatedAt *time.Time `json:"updated_at,omitempty"`
+
+	// UpdatedBy Actor subject who last updated platform maintenance state.
+	UpdatedBy *string `json:"updated_by,omitempty"`
+
+	// Version Monotonically increasing optimistic concurrency version.
+	Version *int64 `json:"version,omitempty"`
 }
 
 // PlatformOtelConfig defines model for PlatformOtelConfig.
@@ -2143,16 +2462,44 @@ type PlatformOtelStatus struct {
 	Service      *string `json:"service,omitempty"`
 }
 
-// PlatformSecretMetadata defines model for PlatformSecretMetadata.
+// PlatformSecretListResponse defines model for PlatformSecretListResponse.
+type PlatformSecretListResponse struct {
+	Items      *[]PlatformSecretMetadata `json:"items,omitempty"`
+	NextCursor *string                   `json:"next_cursor,omitempty"`
+}
+
+// PlatformSecretMetadata Metadata-only view of a platform-managed secret (`platform_secrets`). Plaintext secret material, ciphertext, and wrapped DEKs are never returned.
 type PlatformSecretMetadata struct {
-	Fingerprint *string    `json:"fingerprint,omitempty"`
-	Health      *string    `json:"health,omitempty"`
-	Id          *string    `json:"id,omitempty"`
-	Name        *string    `json:"name,omitempty"`
-	Plane       *string    `json:"plane,omitempty"`
-	Provider    *string    `json:"provider,omitempty"`
-	RotatedAt   *time.Time `json:"rotated_at,omitempty"`
-	Version     *string    `json:"version,omitempty"`
+	// AuditId Immutable platform admin audit row identifier for the latest mutation.
+	AuditId   *string    `json:"audit_id,omitempty"`
+	CreatedAt *time.Time `json:"created_at,omitempty"`
+
+	// Fingerprint One-way SHA-256 metadata fingerprint (`sha256:<hex>`).
+	Fingerprint *string `json:"fingerprint,omitempty"`
+
+	// Health Secret readiness status (`ok`, `pending_ref`, `revoked`).
+	Health *string `json:"health,omitempty"`
+	Id     *string `json:"id,omitempty"`
+
+	// KmsKeyVersion KMS KEK version that wrapped the per-secret DEK.
+	KmsKeyVersion *string `json:"kms_key_version,omitempty"`
+	Name          *string `json:"name,omitempty"`
+
+	// Plane Always `platform_managed`; tenant/user BYOK keys live exclusively in tenant-scoped `credentials`.
+	Plane     *string    `json:"plane,omitempty"`
+	Provider  *string    `json:"provider,omitempty"`
+	RevokedAt *time.Time `json:"revoked_at,omitempty"`
+	RotatedAt *time.Time `json:"rotated_at,omitempty"`
+
+	// SecretRef Non-sensitive external secret manager reference when reference-backed (never plaintext).
+	SecretRef *string `json:"secret_ref,omitempty"`
+
+	// Service Target platform service consumer (e.g. `bifrost`, `otel-collector`, `hugo-cloud`).
+	Service   *string    `json:"service,omitempty"`
+	UpdatedAt *time.Time `json:"updated_at,omitempty"`
+
+	// Version Active monotonic version number string or `revoked`.
+	Version *string `json:"version,omitempty"`
 }
 
 // PluginInstall Projection of table `plugins_installed` (secret and tenant columns never returned).
@@ -2389,6 +2736,39 @@ type PolicyTestResult struct {
 	WhenCel *string `json:"when_cel,omitempty"`
 }
 
+// PriceListEntry Versioned global SKU rate-card entry in `price_list` (`0008_billing` + `0017_usage_metering_tags`, `CR-012`).
+type PriceListEntry struct {
+	ArchivedModelKey        *string                `json:"archived_model_key,omitempty"`
+	AudioInPerMinMicros     int64                  `json:"audio_in_per_min_micros"`
+	AudioOutPerMinMicros    int64                  `json:"audio_out_per_min_micros"`
+	CacheReadPerMtokMicros  int64                  `json:"cache_read_per_mtok_micros"`
+	CacheWritePerMtokMicros int64                  `json:"cache_write_per_mtok_micros"`
+	EffectiveFrom           time.Time              `json:"effective_from"`
+	EffectiveTo             *time.Time             `json:"effective_to,omitempty"`
+	EmbeddingPerMtokMicros  int64                  `json:"embedding_per_mtok_micros"`
+	Enabled                 bool                   `json:"enabled"`
+	ImagePerUnitMicros      int64                  `json:"image_per_unit_micros"`
+	InputPerMtokMicros      int64                  `json:"input_per_mtok_micros"`
+	MarkupBps               int                    `json:"markup_bps"`
+	Model                   string                 `json:"model"`
+	OutputPerMtokMicros     int64                  `json:"output_per_mtok_micros"`
+	PreviousEffectiveTo     *time.Time             `json:"previous_effective_to,omitempty"`
+	PreviousRateCardVersion *string                `json:"previous_rate_card_version,omitempty"`
+	Provider                string                 `json:"provider"`
+	RateCardVersion         string                 `json:"rate_card_version"`
+	ReasoningPerMtokMicros  int64                  `json:"reasoning_per_mtok_micros"`
+	SkuKind                 PriceListEntrySkuKind  `json:"sku_kind"`
+	UnitKind                PriceListEntryUnitKind `json:"unit_kind"`
+	UnitPriceMicros         int64                  `json:"unit_price_micros"`
+	UpstreamModel           string                 `json:"upstream_model"`
+}
+
+// PriceListEntrySkuKind defines model for PriceListEntry.SkuKind.
+type PriceListEntrySkuKind string
+
+// PriceListEntryUnitKind defines model for PriceListEntry.UnitKind.
+type PriceListEntryUnitKind string
+
 // Problem defines model for Problem.
 type Problem struct {
 	Code    string  `json:"code"`
@@ -2418,6 +2798,16 @@ type PushToken struct {
 // PushTokenPlatform Push notification transport platform (`apns`, `fcm`, or `web`).
 type PushTokenPlatform string
 
+// PutClientVersionPolicyRequest Request payload for updating a client version policy (`PUT /api/v1/admin/client-version-policies/{platform}`).
+type PutClientVersionPolicyRequest struct {
+	ForceUpdate         *bool   `json:"force_update,omitempty"`
+	Message             *string `json:"message,omitempty"`
+	MinSupportedVersion *string `json:"min_supported_version,omitempty"`
+	RecommendedVersion  *string `json:"recommended_version,omitempty"`
+	ReleaseNotesUrl     *string `json:"release_notes_url,omitempty"`
+	UpdateUrl           *string `json:"update_url,omitempty"`
+}
+
 // PutCredentialGrantsRequest Atomically replaces the set of bot IDs authorized to resolve a vault credential during daemon-side dispatch.
 type PutCredentialGrantsRequest struct {
 	AllowedBotIds []string `json:"allowed_bot_ids"`
@@ -2437,6 +2827,74 @@ type PutEntitlementOverridesRequest struct {
 	// Reason Mandatory non-empty audit reason explaining why the operator is changing this account's overrides.
 	Reason               *string        `json:"reason,omitempty"`
 	AdditionalProperties map[string]any `json:"-"`
+}
+
+// PutKnownDirectoryEntryRequest Request payload for creating or updating a signed Known Connectors Directory entry (`PUT /api/v1/admin/integrations/directory/{entryId}`).
+type PutKnownDirectoryEntryRequest struct {
+	AuthMethod    *string   `json:"auth_method,omitempty"`
+	Capabilities  *[]string `json:"capabilities,omitempty"`
+	ConnectorKind *string   `json:"connector_kind,omitempty"`
+	DomainPattern *string   `json:"domain_pattern,omitempty"`
+	EndpointUrl   *string   `json:"endpoint_url,omitempty"`
+	Signature     *string   `json:"signature,omitempty"`
+	Transport     *string   `json:"transport,omitempty"`
+	TrustTier     *string   `json:"trust_tier,omitempty"`
+	VendorName    *string   `json:"vendor_name,omitempty"`
+}
+
+// PutPlanRequest Request payload for creating or updating a subscription plan (`PUT /api/v1/admin/plans/{planId}`).
+type PutPlanRequest struct {
+	Entitlements         *map[string]any `json:"entitlements,omitempty"`
+	Name                 *string         `json:"name,omitempty"`
+	AdditionalProperties map[string]any  `json:"-"`
+}
+
+// PutPlatformMaintenanceRequest Request payload for updating platform maintenance, drain, and cache state.
+type PutPlatformMaintenanceRequest struct {
+	// CacheAction Optional cache action (`reconcile`, `warm`, `invalidate`).
+	CacheAction *string `json:"cache_action,omitempty"`
+
+	// CacheState Optional explicit cache state (`warm`, `reconciling`, `cold`).
+	CacheState *string `json:"cache_state,omitempty"`
+
+	// DrainAction Optional drain transition action (`start`, `stop`, `reset`, `complete`).
+	DrainAction *string `json:"drain_action,omitempty"`
+
+	// DrainState Optional explicit drain state (`idle`, `draining`, `drained`).
+	DrainState *string `json:"drain_state,omitempty"`
+
+	// ExpectedVersion Optional optimistic concurrency check; returns 409 Conflict on version mismatch.
+	ExpectedVersion *int64 `json:"expected_version,omitempty"`
+
+	// FleetHealth Optional fleet health override (`ok`, `degraded`, `maintenance`).
+	FleetHealth          *string        `json:"fleet_health,omitempty"`
+	MaintenanceMode      *bool          `json:"maintenance_mode,omitempty"`
+	Reason               *string        `json:"reason,omitempty"`
+	AdditionalProperties map[string]any `json:"-"`
+}
+
+// PutPriceListEntryRequest Request payload for publishing a new versioned SKU rate-card window (`PUT /api/v1/operator/price-list`).
+type PutPriceListEntryRequest struct {
+	AudioInPerMinMicros     *int64     `json:"audio_in_per_min_micros,omitempty"`
+	AudioOutPerMinMicros    *int64     `json:"audio_out_per_min_micros,omitempty"`
+	CacheReadPerMtokMicros  *int64     `json:"cache_read_per_mtok_micros,omitempty"`
+	CacheWritePerMtokMicros *int64     `json:"cache_write_per_mtok_micros,omitempty"`
+	EffectiveFrom           *time.Time `json:"effective_from,omitempty"`
+	EffectiveTo             *time.Time `json:"effective_to,omitempty"`
+	EmbeddingPerMtokMicros  *int64     `json:"embedding_per_mtok_micros,omitempty"`
+	Enabled                 *bool      `json:"enabled,omitempty"`
+	ImagePerUnitMicros      *int64     `json:"image_per_unit_micros,omitempty"`
+	InputPerMtokMicros      *int64     `json:"input_per_mtok_micros,omitempty"`
+	MarkupBps               *int       `json:"markup_bps,omitempty"`
+	Model                   *string    `json:"model,omitempty"`
+	OutputPerMtokMicros     *int64     `json:"output_per_mtok_micros,omitempty"`
+	Provider                *string    `json:"provider,omitempty"`
+	RateCardVersion         *string    `json:"rate_card_version,omitempty"`
+	ReasoningPerMtokMicros  *int64     `json:"reasoning_per_mtok_micros,omitempty"`
+	SkuKind                 *string    `json:"sku_kind,omitempty"`
+	UnitKind                *string    `json:"unit_kind,omitempty"`
+	UnitPriceMicros         *int64     `json:"unit_price_micros,omitempty"`
+	UpstreamModel           *string    `json:"upstream_model,omitempty"`
 }
 
 // RefreshSessionRequest Request payload for `POST /api/v1/auth/refresh`. When `refresh_token` is omitted, the server falls back to the `hugo_refresh` HttpOnly cookie.
@@ -2480,6 +2938,16 @@ type RestartComputerBrowserRequest struct {
 	Reason *string `json:"reason,omitempty"`
 }
 
+// RevokePlatformSecretRequest Optional request payload to revoke a `platform_managed` secret with an audit reason and optional plane guard.
+type RevokePlatformSecretRequest struct {
+	// Plane Optional guard; if provided must be `platform_managed`.
+	Plane *string `json:"plane,omitempty"`
+
+	// Reason Optional audit reason for revoking the secret.
+	Reason               *string        `json:"reason,omitempty"`
+	AdditionalProperties map[string]any `json:"-"`
+}
+
 // RotateCredentialRequest Rotate a credential's secret payload (fresh DEK + ciphertext) or re-wrap its existing DEK under the active KEK under optimistic concurrency.
 type RotateCredentialRequest struct {
 	AllowedTools    *[]string `json:"allowed_tools,omitempty"`
@@ -2489,6 +2957,16 @@ type RotateCredentialRequest struct {
 	Payload      *map[string]string `json:"payload,omitempty"`
 	SitePatterns *[]string          `json:"site_patterns,omitempty"`
 	UsernameHint *string            `json:"username_hint,omitempty"`
+}
+
+// RotatePlatformSecretRequest Write-only request payload to rotate a `platform_managed` secret with a fresh per-version KMS-wrapped DEK.
+type RotatePlatformSecretRequest struct {
+	// Plane Optional guard; if provided must be `platform_managed`.
+	Plane                *string        `json:"plane,omitempty"`
+	Reason               *string        `json:"reason,omitempty"`
+	SecretRef            *string        `json:"secret_ref,omitempty"`
+	SecretValue          *string        `json:"secret_value,omitempty"`
+	AdditionalProperties map[string]any `json:"-"`
 }
 
 // Routine Projection of table `routines` (secret and tenant columns never returned).
@@ -3036,6 +3514,17 @@ type UpdateCredentialRequest struct {
 	UsernameHint    *string   `json:"username_hint,omitempty"`
 }
 
+// UpdatePlatformAdminRequest Request payload to update Platform Admin metadata.
+type UpdatePlatformAdminRequest struct {
+	Note      *string `json:"note,omitempty"`
+	Reason    *string `json:"reason,omitempty"`
+	RoleLabel *string `json:"role_label,omitempty"`
+
+	// Status Optional lifecycle status transition (`active` or `revoked`; revoking the last active admin fails with 409).
+	Status               *string        `json:"status,omitempty"`
+	AdditionalProperties map[string]any `json:"-"`
+}
+
 // UsageTokenCounts Granular normalized token usage buckets for inference, router, and embedding calls (CR-012).
 type UsageTokenCounts struct {
 	CacheReadTokens     int64  `json:"cache_read_tokens"`
@@ -3155,14 +3644,21 @@ type PutEntitlementOverridesParams struct {
 	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
 }
 
+// PutClientVersionPolicyParams defines parameters for PutClientVersionPolicy.
+type PutClientVersionPolicyParams struct {
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+}
+
+// PutKnownDirectoryEntryParams defines parameters for PutKnownDirectoryEntry.
+type PutKnownDirectoryEntryParams struct {
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+}
+
 // ListPlansParams defines parameters for ListPlans.
 type ListPlansParams struct {
 	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
 	Limit  *Limit  `form:"limit,omitempty" json:"limit,omitempty"`
 }
-
-// PutPlanJSONBody defines body for PutPlan for application/json ContentType.
-type PutPlanJSONBody map[string]any
 
 // PutPlanParams defines parameters for PutPlan.
 type PutPlanParams struct {
@@ -3603,6 +4099,12 @@ type SendChannelMessageParams struct {
 	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
 }
 
+// GetClientVersionPolicyParams defines parameters for GetClientVersionPolicy.
+type GetClientVersionPolicyParams struct {
+	// Platform Client or daemon platform identifier.
+	Platform ClientPlatform `form:"platform" json:"platform"`
+}
+
 // ListComputersParams defines parameters for ListComputers.
 type ListComputersParams struct {
 	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
@@ -3994,23 +4496,75 @@ type TestOidcProviderParams struct {
 	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
 }
 
-// CreatePlatformAdminJSONBody defines body for CreatePlatformAdmin for application/json ContentType.
-type CreatePlatformAdminJSONBody map[string]any
+// PutPriceListEntryParams defines parameters for PutPriceListEntry.
+type PutPriceListEntryParams struct {
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+}
 
-// UpdatePlatformAdminJSONBody defines body for UpdatePlatformAdmin for application/json ContentType.
-type UpdatePlatformAdminJSONBody map[string]any
+// ListPlatformAdminsParams defines parameters for ListPlatformAdmins.
+type ListPlatformAdminsParams struct {
+	// IncludeRevoked When true, include revoked Platform Admin records alongside active admins.
+	IncludeRevoked *bool   `form:"include_revoked,omitempty" json:"include_revoked,omitempty"`
+	Limit          *Limit  `form:"limit,omitempty" json:"limit,omitempty"`
+	Cursor         *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
+}
+
+// CreatePlatformAdminParams defines parameters for CreatePlatformAdmin.
+type CreatePlatformAdminParams struct {
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+}
+
+// RemovePlatformAdminParams defines parameters for RemovePlatformAdmin.
+type RemovePlatformAdminParams struct {
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+}
+
+// UpdatePlatformAdminParams defines parameters for UpdatePlatformAdmin.
+type UpdatePlatformAdminParams struct {
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+}
 
 // PutPlatformBifrostProviderSecretJSONBody defines body for PutPlatformBifrostProviderSecret for application/json ContentType.
 type PutPlatformBifrostProviderSecretJSONBody map[string]any
 
-// PutPlatformMaintenanceJSONBody defines body for PutPlatformMaintenance for application/json ContentType.
-type PutPlatformMaintenanceJSONBody map[string]any
+// PutPlatformMaintenanceParams defines parameters for PutPlatformMaintenance.
+type PutPlatformMaintenanceParams struct {
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+}
 
-// CreatePlatformSecretJSONBody defines body for CreatePlatformSecret for application/json ContentType.
-type CreatePlatformSecretJSONBody map[string]any
+// ListPlatformSecretsParams defines parameters for ListPlatformSecrets.
+type ListPlatformSecretsParams struct {
+	// Provider Optional provider filter (e.g. `google_ai_studio`, `vertex_ai`, `openai`, `otel`).
+	Provider *string `form:"provider,omitempty" json:"provider,omitempty"`
 
-// RotatePlatformSecretJSONBody defines body for RotatePlatformSecret for application/json ContentType.
-type RotatePlatformSecretJSONBody map[string]any
+	// Service Optional service filter (e.g. `bifrost`, `otel-collector`).
+	Service *string `form:"service,omitempty" json:"service,omitempty"`
+
+	// IncludeRevoked When true, include revoked platform secrets.
+	IncludeRevoked *bool   `form:"include_revoked,omitempty" json:"include_revoked,omitempty"`
+	Limit          *Limit  `form:"limit,omitempty" json:"limit,omitempty"`
+	Cursor         *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
+}
+
+// CreatePlatformSecretParams defines parameters for CreatePlatformSecret.
+type CreatePlatformSecretParams struct {
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+}
+
+// RevokePlatformSecretParams defines parameters for RevokePlatformSecret.
+type RevokePlatformSecretParams struct {
+	// Reason Optional audit reason for revoking the secret.
+	Reason *string `form:"reason,omitempty" json:"reason,omitempty"`
+
+	// Plane Optional plane isolation guard; if provided must be `platform_managed`.
+	Plane          *string         `form:"plane,omitempty" json:"plane,omitempty"`
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+}
+
+// RotatePlatformSecretParams defines parameters for RotatePlatformSecret.
+type RotatePlatformSecretParams struct {
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+}
 
 // ListInstalledPluginsParams defines parameters for ListInstalledPlugins.
 type ListInstalledPluginsParams struct {
@@ -4380,8 +4934,14 @@ type UpdateMemberRoleJSONRequestBody UpdateMemberRoleJSONBody
 // PutEntitlementOverridesJSONRequestBody defines body for PutEntitlementOverrides for application/json ContentType.
 type PutEntitlementOverridesJSONRequestBody = PutEntitlementOverridesRequest
 
+// PutClientVersionPolicyJSONRequestBody defines body for PutClientVersionPolicy for application/json ContentType.
+type PutClientVersionPolicyJSONRequestBody = PutClientVersionPolicyRequest
+
+// PutKnownDirectoryEntryJSONRequestBody defines body for PutKnownDirectoryEntry for application/json ContentType.
+type PutKnownDirectoryEntryJSONRequestBody = PutKnownDirectoryEntryRequest
+
 // PutPlanJSONRequestBody defines body for PutPlan for application/json ContentType.
-type PutPlanJSONRequestBody PutPlanJSONBody
+type PutPlanJSONRequestBody = PutPlanRequest
 
 // CreateApiKeyJSONRequestBody defines body for CreateApiKey for application/json ContentType.
 type CreateApiKeyJSONRequestBody = CreateApiKeyRequest
@@ -4563,11 +5123,14 @@ type UpdateOidcProviderJSONRequestBody = OidcProviderUpdateRequest
 // TestOidcProviderJSONRequestBody defines body for TestOidcProvider for application/json ContentType.
 type TestOidcProviderJSONRequestBody = OidcProviderTestRequest
 
+// PutPriceListEntryJSONRequestBody defines body for PutPriceListEntry for application/json ContentType.
+type PutPriceListEntryJSONRequestBody = PutPriceListEntryRequest
+
 // CreatePlatformAdminJSONRequestBody defines body for CreatePlatformAdmin for application/json ContentType.
-type CreatePlatformAdminJSONRequestBody CreatePlatformAdminJSONBody
+type CreatePlatformAdminJSONRequestBody = CreatePlatformAdminRequest
 
 // UpdatePlatformAdminJSONRequestBody defines body for UpdatePlatformAdmin for application/json ContentType.
-type UpdatePlatformAdminJSONRequestBody UpdatePlatformAdminJSONBody
+type UpdatePlatformAdminJSONRequestBody = UpdatePlatformAdminRequest
 
 // PutPlatformBifrostConfigJSONRequestBody defines body for PutPlatformBifrostConfig for application/json ContentType.
 type PutPlatformBifrostConfigJSONRequestBody = PlatformBifrostConfig
@@ -4579,7 +5142,7 @@ type PutPlatformBifrostProviderSecretJSONRequestBody PutPlatformBifrostProviderS
 type ValidatePlatformBifrostConfigJSONRequestBody = PlatformBifrostConfig
 
 // PutPlatformMaintenanceJSONRequestBody defines body for PutPlatformMaintenance for application/json ContentType.
-type PutPlatformMaintenanceJSONRequestBody PutPlatformMaintenanceJSONBody
+type PutPlatformMaintenanceJSONRequestBody = PutPlatformMaintenanceRequest
 
 // PutPlatformOtelConfigJSONRequestBody defines body for PutPlatformOtelConfig for application/json ContentType.
 type PutPlatformOtelConfigJSONRequestBody = PlatformOtelConfig
@@ -4588,10 +5151,13 @@ type PutPlatformOtelConfigJSONRequestBody = PlatformOtelConfig
 type ValidatePlatformOtelConfigJSONRequestBody = PlatformOtelConfig
 
 // CreatePlatformSecretJSONRequestBody defines body for CreatePlatformSecret for application/json ContentType.
-type CreatePlatformSecretJSONRequestBody CreatePlatformSecretJSONBody
+type CreatePlatformSecretJSONRequestBody = CreatePlatformSecretRequest
+
+// RevokePlatformSecretJSONRequestBody defines body for RevokePlatformSecret for application/json ContentType.
+type RevokePlatformSecretJSONRequestBody = RevokePlatformSecretRequest
 
 // RotatePlatformSecretJSONRequestBody defines body for RotatePlatformSecret for application/json ContentType.
-type RotatePlatformSecretJSONRequestBody RotatePlatformSecretJSONBody
+type RotatePlatformSecretJSONRequestBody = RotatePlatformSecretRequest
 
 // InstallPluginJSONRequestBody defines body for InstallPlugin for application/json ContentType.
 type InstallPluginJSONRequestBody InstallPluginJSONBody
@@ -4754,6 +5320,322 @@ func (a CreateApiKeyRequest) MarshalJSON() ([]byte, error) {
 		object["scopes"], err = runtime.JSONMarshal(a.Scopes)
 		if err != nil {
 			return nil, fmt.Errorf("error marshaling 'scopes': %w", err)
+		}
+	}
+
+	for fieldName, field := range a.AdditionalProperties {
+		object[fieldName], err = runtime.JSONMarshal(field)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling '%s': %w", fieldName, err)
+		}
+	}
+	return runtime.JSONMarshal(object)
+}
+
+// Getter for additional properties for CreatePlatformAdminRequest. Returns the specified
+// element and whether it was found
+func (a CreatePlatformAdminRequest) Get(fieldName string) (value any, found bool) {
+	if a.AdditionalProperties != nil {
+		value, found = a.AdditionalProperties[fieldName]
+	}
+	return
+}
+
+// Setter for additional properties for CreatePlatformAdminRequest
+func (a *CreatePlatformAdminRequest) Set(fieldName string, value any) {
+	if a.AdditionalProperties == nil {
+		a.AdditionalProperties = make(map[string]any)
+	}
+	a.AdditionalProperties[fieldName] = value
+}
+
+// Override default JSON handling for CreatePlatformAdminRequest to handle AdditionalProperties
+func (a *CreatePlatformAdminRequest) UnmarshalJSON(b []byte) error {
+	object := make(map[string]json.RawMessage)
+	err := runtime.JSONUnmarshal(b, &object)
+	if err != nil {
+		return err
+	}
+
+	if raw, found := object["display_name"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.DisplayName)
+		if err != nil {
+			return fmt.Errorf("error reading 'display_name': %w", err)
+		}
+		delete(object, "display_name")
+	}
+
+	if raw, found := object["email"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.Email)
+		if err != nil {
+			return fmt.Errorf("error reading 'email': %w", err)
+		}
+		delete(object, "email")
+	}
+
+	if raw, found := object["mode"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.Mode)
+		if err != nil {
+			return fmt.Errorf("error reading 'mode': %w", err)
+		}
+		delete(object, "mode")
+	}
+
+	if raw, found := object["note"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.Note)
+		if err != nil {
+			return fmt.Errorf("error reading 'note': %w", err)
+		}
+		delete(object, "note")
+	}
+
+	if raw, found := object["reason"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.Reason)
+		if err != nil {
+			return fmt.Errorf("error reading 'reason': %w", err)
+		}
+		delete(object, "reason")
+	}
+
+	if raw, found := object["role_label"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.RoleLabel)
+		if err != nil {
+			return fmt.Errorf("error reading 'role_label': %w", err)
+		}
+		delete(object, "role_label")
+	}
+
+	if raw, found := object["user_id"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.UserId)
+		if err != nil {
+			return fmt.Errorf("error reading 'user_id': %w", err)
+		}
+		delete(object, "user_id")
+	}
+
+	if len(object) != 0 {
+		a.AdditionalProperties = make(map[string]any)
+		for fieldName, fieldBuf := range object {
+			var fieldVal any
+			err := runtime.JSONUnmarshal(fieldBuf, &fieldVal)
+			if err != nil {
+				return fmt.Errorf("error unmarshaling field %s: %w", fieldName, err)
+			}
+			a.AdditionalProperties[fieldName] = fieldVal
+		}
+	}
+	return nil
+}
+
+// Override default JSON handling for CreatePlatformAdminRequest to handle AdditionalProperties
+func (a CreatePlatformAdminRequest) MarshalJSON() ([]byte, error) {
+	var err error
+	object := make(map[string]json.RawMessage)
+
+	if a.DisplayName != nil {
+		object["display_name"], err = runtime.JSONMarshal(a.DisplayName)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'display_name': %w", err)
+		}
+	}
+
+	if a.Email != nil {
+		object["email"], err = runtime.JSONMarshal(a.Email)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'email': %w", err)
+		}
+	}
+
+	if a.Mode != nil {
+		object["mode"], err = runtime.JSONMarshal(a.Mode)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'mode': %w", err)
+		}
+	}
+
+	if a.Note != nil {
+		object["note"], err = runtime.JSONMarshal(a.Note)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'note': %w", err)
+		}
+	}
+
+	if a.Reason != nil {
+		object["reason"], err = runtime.JSONMarshal(a.Reason)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'reason': %w", err)
+		}
+	}
+
+	if a.RoleLabel != nil {
+		object["role_label"], err = runtime.JSONMarshal(a.RoleLabel)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'role_label': %w", err)
+		}
+	}
+
+	if a.UserId != nil {
+		object["user_id"], err = runtime.JSONMarshal(a.UserId)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'user_id': %w", err)
+		}
+	}
+
+	for fieldName, field := range a.AdditionalProperties {
+		object[fieldName], err = runtime.JSONMarshal(field)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling '%s': %w", fieldName, err)
+		}
+	}
+	return runtime.JSONMarshal(object)
+}
+
+// Getter for additional properties for CreatePlatformSecretRequest. Returns the specified
+// element and whether it was found
+func (a CreatePlatformSecretRequest) Get(fieldName string) (value any, found bool) {
+	if a.AdditionalProperties != nil {
+		value, found = a.AdditionalProperties[fieldName]
+	}
+	return
+}
+
+// Setter for additional properties for CreatePlatformSecretRequest
+func (a *CreatePlatformSecretRequest) Set(fieldName string, value any) {
+	if a.AdditionalProperties == nil {
+		a.AdditionalProperties = make(map[string]any)
+	}
+	a.AdditionalProperties[fieldName] = value
+}
+
+// Override default JSON handling for CreatePlatformSecretRequest to handle AdditionalProperties
+func (a *CreatePlatformSecretRequest) UnmarshalJSON(b []byte) error {
+	object := make(map[string]json.RawMessage)
+	err := runtime.JSONUnmarshal(b, &object)
+	if err != nil {
+		return err
+	}
+
+	if raw, found := object["name"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.Name)
+		if err != nil {
+			return fmt.Errorf("error reading 'name': %w", err)
+		}
+		delete(object, "name")
+	}
+
+	if raw, found := object["plane"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.Plane)
+		if err != nil {
+			return fmt.Errorf("error reading 'plane': %w", err)
+		}
+		delete(object, "plane")
+	}
+
+	if raw, found := object["provider"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.Provider)
+		if err != nil {
+			return fmt.Errorf("error reading 'provider': %w", err)
+		}
+		delete(object, "provider")
+	}
+
+	if raw, found := object["reason"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.Reason)
+		if err != nil {
+			return fmt.Errorf("error reading 'reason': %w", err)
+		}
+		delete(object, "reason")
+	}
+
+	if raw, found := object["secret_ref"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.SecretRef)
+		if err != nil {
+			return fmt.Errorf("error reading 'secret_ref': %w", err)
+		}
+		delete(object, "secret_ref")
+	}
+
+	if raw, found := object["secret_value"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.SecretValue)
+		if err != nil {
+			return fmt.Errorf("error reading 'secret_value': %w", err)
+		}
+		delete(object, "secret_value")
+	}
+
+	if raw, found := object["service"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.Service)
+		if err != nil {
+			return fmt.Errorf("error reading 'service': %w", err)
+		}
+		delete(object, "service")
+	}
+
+	if len(object) != 0 {
+		a.AdditionalProperties = make(map[string]any)
+		for fieldName, fieldBuf := range object {
+			var fieldVal any
+			err := runtime.JSONUnmarshal(fieldBuf, &fieldVal)
+			if err != nil {
+				return fmt.Errorf("error unmarshaling field %s: %w", fieldName, err)
+			}
+			a.AdditionalProperties[fieldName] = fieldVal
+		}
+	}
+	return nil
+}
+
+// Override default JSON handling for CreatePlatformSecretRequest to handle AdditionalProperties
+func (a CreatePlatformSecretRequest) MarshalJSON() ([]byte, error) {
+	var err error
+	object := make(map[string]json.RawMessage)
+
+	if a.Name != nil {
+		object["name"], err = runtime.JSONMarshal(a.Name)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'name': %w", err)
+		}
+	}
+
+	if a.Plane != nil {
+		object["plane"], err = runtime.JSONMarshal(a.Plane)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'plane': %w", err)
+		}
+	}
+
+	if a.Provider != nil {
+		object["provider"], err = runtime.JSONMarshal(a.Provider)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'provider': %w", err)
+		}
+	}
+
+	if a.Reason != nil {
+		object["reason"], err = runtime.JSONMarshal(a.Reason)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'reason': %w", err)
+		}
+	}
+
+	if a.SecretRef != nil {
+		object["secret_ref"], err = runtime.JSONMarshal(a.SecretRef)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'secret_ref': %w", err)
+		}
+	}
+
+	if a.SecretValue != nil {
+		object["secret_value"], err = runtime.JSONMarshal(a.SecretValue)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'secret_value': %w", err)
+		}
+	}
+
+	if a.Service != nil {
+		object["service"], err = runtime.JSONMarshal(a.Service)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'service': %w", err)
 		}
 	}
 
@@ -5654,6 +6536,262 @@ func (a PutEntitlementOverridesRequest) MarshalJSON() ([]byte, error) {
 	return runtime.JSONMarshal(object)
 }
 
+// Getter for additional properties for PutPlanRequest. Returns the specified
+// element and whether it was found
+func (a PutPlanRequest) Get(fieldName string) (value any, found bool) {
+	if a.AdditionalProperties != nil {
+		value, found = a.AdditionalProperties[fieldName]
+	}
+	return
+}
+
+// Setter for additional properties for PutPlanRequest
+func (a *PutPlanRequest) Set(fieldName string, value any) {
+	if a.AdditionalProperties == nil {
+		a.AdditionalProperties = make(map[string]any)
+	}
+	a.AdditionalProperties[fieldName] = value
+}
+
+// Override default JSON handling for PutPlanRequest to handle AdditionalProperties
+func (a *PutPlanRequest) UnmarshalJSON(b []byte) error {
+	object := make(map[string]json.RawMessage)
+	err := runtime.JSONUnmarshal(b, &object)
+	if err != nil {
+		return err
+	}
+
+	if raw, found := object["entitlements"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.Entitlements)
+		if err != nil {
+			return fmt.Errorf("error reading 'entitlements': %w", err)
+		}
+		delete(object, "entitlements")
+	}
+
+	if raw, found := object["name"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.Name)
+		if err != nil {
+			return fmt.Errorf("error reading 'name': %w", err)
+		}
+		delete(object, "name")
+	}
+
+	if len(object) != 0 {
+		a.AdditionalProperties = make(map[string]any)
+		for fieldName, fieldBuf := range object {
+			var fieldVal any
+			err := runtime.JSONUnmarshal(fieldBuf, &fieldVal)
+			if err != nil {
+				return fmt.Errorf("error unmarshaling field %s: %w", fieldName, err)
+			}
+			a.AdditionalProperties[fieldName] = fieldVal
+		}
+	}
+	return nil
+}
+
+// Override default JSON handling for PutPlanRequest to handle AdditionalProperties
+func (a PutPlanRequest) MarshalJSON() ([]byte, error) {
+	var err error
+	object := make(map[string]json.RawMessage)
+
+	if a.Entitlements != nil {
+		object["entitlements"], err = runtime.JSONMarshal(a.Entitlements)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'entitlements': %w", err)
+		}
+	}
+
+	if a.Name != nil {
+		object["name"], err = runtime.JSONMarshal(a.Name)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'name': %w", err)
+		}
+	}
+
+	for fieldName, field := range a.AdditionalProperties {
+		object[fieldName], err = runtime.JSONMarshal(field)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling '%s': %w", fieldName, err)
+		}
+	}
+	return runtime.JSONMarshal(object)
+}
+
+// Getter for additional properties for PutPlatformMaintenanceRequest. Returns the specified
+// element and whether it was found
+func (a PutPlatformMaintenanceRequest) Get(fieldName string) (value any, found bool) {
+	if a.AdditionalProperties != nil {
+		value, found = a.AdditionalProperties[fieldName]
+	}
+	return
+}
+
+// Setter for additional properties for PutPlatformMaintenanceRequest
+func (a *PutPlatformMaintenanceRequest) Set(fieldName string, value any) {
+	if a.AdditionalProperties == nil {
+		a.AdditionalProperties = make(map[string]any)
+	}
+	a.AdditionalProperties[fieldName] = value
+}
+
+// Override default JSON handling for PutPlatformMaintenanceRequest to handle AdditionalProperties
+func (a *PutPlatformMaintenanceRequest) UnmarshalJSON(b []byte) error {
+	object := make(map[string]json.RawMessage)
+	err := runtime.JSONUnmarshal(b, &object)
+	if err != nil {
+		return err
+	}
+
+	if raw, found := object["cache_action"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.CacheAction)
+		if err != nil {
+			return fmt.Errorf("error reading 'cache_action': %w", err)
+		}
+		delete(object, "cache_action")
+	}
+
+	if raw, found := object["cache_state"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.CacheState)
+		if err != nil {
+			return fmt.Errorf("error reading 'cache_state': %w", err)
+		}
+		delete(object, "cache_state")
+	}
+
+	if raw, found := object["drain_action"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.DrainAction)
+		if err != nil {
+			return fmt.Errorf("error reading 'drain_action': %w", err)
+		}
+		delete(object, "drain_action")
+	}
+
+	if raw, found := object["drain_state"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.DrainState)
+		if err != nil {
+			return fmt.Errorf("error reading 'drain_state': %w", err)
+		}
+		delete(object, "drain_state")
+	}
+
+	if raw, found := object["expected_version"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.ExpectedVersion)
+		if err != nil {
+			return fmt.Errorf("error reading 'expected_version': %w", err)
+		}
+		delete(object, "expected_version")
+	}
+
+	if raw, found := object["fleet_health"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.FleetHealth)
+		if err != nil {
+			return fmt.Errorf("error reading 'fleet_health': %w", err)
+		}
+		delete(object, "fleet_health")
+	}
+
+	if raw, found := object["maintenance_mode"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.MaintenanceMode)
+		if err != nil {
+			return fmt.Errorf("error reading 'maintenance_mode': %w", err)
+		}
+		delete(object, "maintenance_mode")
+	}
+
+	if raw, found := object["reason"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.Reason)
+		if err != nil {
+			return fmt.Errorf("error reading 'reason': %w", err)
+		}
+		delete(object, "reason")
+	}
+
+	if len(object) != 0 {
+		a.AdditionalProperties = make(map[string]any)
+		for fieldName, fieldBuf := range object {
+			var fieldVal any
+			err := runtime.JSONUnmarshal(fieldBuf, &fieldVal)
+			if err != nil {
+				return fmt.Errorf("error unmarshaling field %s: %w", fieldName, err)
+			}
+			a.AdditionalProperties[fieldName] = fieldVal
+		}
+	}
+	return nil
+}
+
+// Override default JSON handling for PutPlatformMaintenanceRequest to handle AdditionalProperties
+func (a PutPlatformMaintenanceRequest) MarshalJSON() ([]byte, error) {
+	var err error
+	object := make(map[string]json.RawMessage)
+
+	if a.CacheAction != nil {
+		object["cache_action"], err = runtime.JSONMarshal(a.CacheAction)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'cache_action': %w", err)
+		}
+	}
+
+	if a.CacheState != nil {
+		object["cache_state"], err = runtime.JSONMarshal(a.CacheState)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'cache_state': %w", err)
+		}
+	}
+
+	if a.DrainAction != nil {
+		object["drain_action"], err = runtime.JSONMarshal(a.DrainAction)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'drain_action': %w", err)
+		}
+	}
+
+	if a.DrainState != nil {
+		object["drain_state"], err = runtime.JSONMarshal(a.DrainState)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'drain_state': %w", err)
+		}
+	}
+
+	if a.ExpectedVersion != nil {
+		object["expected_version"], err = runtime.JSONMarshal(a.ExpectedVersion)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'expected_version': %w", err)
+		}
+	}
+
+	if a.FleetHealth != nil {
+		object["fleet_health"], err = runtime.JSONMarshal(a.FleetHealth)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'fleet_health': %w", err)
+		}
+	}
+
+	if a.MaintenanceMode != nil {
+		object["maintenance_mode"], err = runtime.JSONMarshal(a.MaintenanceMode)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'maintenance_mode': %w", err)
+		}
+	}
+
+	if a.Reason != nil {
+		object["reason"], err = runtime.JSONMarshal(a.Reason)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'reason': %w", err)
+		}
+	}
+
+	for fieldName, field := range a.AdditionalProperties {
+		object[fieldName], err = runtime.JSONMarshal(field)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling '%s': %w", fieldName, err)
+		}
+	}
+	return runtime.JSONMarshal(object)
+}
+
 // Getter for additional properties for RefreshSessionRequest. Returns the specified
 // element and whether it was found
 func (a RefreshSessionRequest) Get(fieldName string) (value any, found bool) {
@@ -5808,6 +6946,202 @@ func (a RegisterPushTokenRequest) MarshalJSON() ([]byte, error) {
 		object["token"], err = runtime.JSONMarshal(a.Token)
 		if err != nil {
 			return nil, fmt.Errorf("error marshaling 'token': %w", err)
+		}
+	}
+
+	for fieldName, field := range a.AdditionalProperties {
+		object[fieldName], err = runtime.JSONMarshal(field)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling '%s': %w", fieldName, err)
+		}
+	}
+	return runtime.JSONMarshal(object)
+}
+
+// Getter for additional properties for RevokePlatformSecretRequest. Returns the specified
+// element and whether it was found
+func (a RevokePlatformSecretRequest) Get(fieldName string) (value any, found bool) {
+	if a.AdditionalProperties != nil {
+		value, found = a.AdditionalProperties[fieldName]
+	}
+	return
+}
+
+// Setter for additional properties for RevokePlatformSecretRequest
+func (a *RevokePlatformSecretRequest) Set(fieldName string, value any) {
+	if a.AdditionalProperties == nil {
+		a.AdditionalProperties = make(map[string]any)
+	}
+	a.AdditionalProperties[fieldName] = value
+}
+
+// Override default JSON handling for RevokePlatformSecretRequest to handle AdditionalProperties
+func (a *RevokePlatformSecretRequest) UnmarshalJSON(b []byte) error {
+	object := make(map[string]json.RawMessage)
+	err := runtime.JSONUnmarshal(b, &object)
+	if err != nil {
+		return err
+	}
+
+	if raw, found := object["plane"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.Plane)
+		if err != nil {
+			return fmt.Errorf("error reading 'plane': %w", err)
+		}
+		delete(object, "plane")
+	}
+
+	if raw, found := object["reason"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.Reason)
+		if err != nil {
+			return fmt.Errorf("error reading 'reason': %w", err)
+		}
+		delete(object, "reason")
+	}
+
+	if len(object) != 0 {
+		a.AdditionalProperties = make(map[string]any)
+		for fieldName, fieldBuf := range object {
+			var fieldVal any
+			err := runtime.JSONUnmarshal(fieldBuf, &fieldVal)
+			if err != nil {
+				return fmt.Errorf("error unmarshaling field %s: %w", fieldName, err)
+			}
+			a.AdditionalProperties[fieldName] = fieldVal
+		}
+	}
+	return nil
+}
+
+// Override default JSON handling for RevokePlatformSecretRequest to handle AdditionalProperties
+func (a RevokePlatformSecretRequest) MarshalJSON() ([]byte, error) {
+	var err error
+	object := make(map[string]json.RawMessage)
+
+	if a.Plane != nil {
+		object["plane"], err = runtime.JSONMarshal(a.Plane)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'plane': %w", err)
+		}
+	}
+
+	if a.Reason != nil {
+		object["reason"], err = runtime.JSONMarshal(a.Reason)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'reason': %w", err)
+		}
+	}
+
+	for fieldName, field := range a.AdditionalProperties {
+		object[fieldName], err = runtime.JSONMarshal(field)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling '%s': %w", fieldName, err)
+		}
+	}
+	return runtime.JSONMarshal(object)
+}
+
+// Getter for additional properties for RotatePlatformSecretRequest. Returns the specified
+// element and whether it was found
+func (a RotatePlatformSecretRequest) Get(fieldName string) (value any, found bool) {
+	if a.AdditionalProperties != nil {
+		value, found = a.AdditionalProperties[fieldName]
+	}
+	return
+}
+
+// Setter for additional properties for RotatePlatformSecretRequest
+func (a *RotatePlatformSecretRequest) Set(fieldName string, value any) {
+	if a.AdditionalProperties == nil {
+		a.AdditionalProperties = make(map[string]any)
+	}
+	a.AdditionalProperties[fieldName] = value
+}
+
+// Override default JSON handling for RotatePlatformSecretRequest to handle AdditionalProperties
+func (a *RotatePlatformSecretRequest) UnmarshalJSON(b []byte) error {
+	object := make(map[string]json.RawMessage)
+	err := runtime.JSONUnmarshal(b, &object)
+	if err != nil {
+		return err
+	}
+
+	if raw, found := object["plane"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.Plane)
+		if err != nil {
+			return fmt.Errorf("error reading 'plane': %w", err)
+		}
+		delete(object, "plane")
+	}
+
+	if raw, found := object["reason"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.Reason)
+		if err != nil {
+			return fmt.Errorf("error reading 'reason': %w", err)
+		}
+		delete(object, "reason")
+	}
+
+	if raw, found := object["secret_ref"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.SecretRef)
+		if err != nil {
+			return fmt.Errorf("error reading 'secret_ref': %w", err)
+		}
+		delete(object, "secret_ref")
+	}
+
+	if raw, found := object["secret_value"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.SecretValue)
+		if err != nil {
+			return fmt.Errorf("error reading 'secret_value': %w", err)
+		}
+		delete(object, "secret_value")
+	}
+
+	if len(object) != 0 {
+		a.AdditionalProperties = make(map[string]any)
+		for fieldName, fieldBuf := range object {
+			var fieldVal any
+			err := runtime.JSONUnmarshal(fieldBuf, &fieldVal)
+			if err != nil {
+				return fmt.Errorf("error unmarshaling field %s: %w", fieldName, err)
+			}
+			a.AdditionalProperties[fieldName] = fieldVal
+		}
+	}
+	return nil
+}
+
+// Override default JSON handling for RotatePlatformSecretRequest to handle AdditionalProperties
+func (a RotatePlatformSecretRequest) MarshalJSON() ([]byte, error) {
+	var err error
+	object := make(map[string]json.RawMessage)
+
+	if a.Plane != nil {
+		object["plane"], err = runtime.JSONMarshal(a.Plane)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'plane': %w", err)
+		}
+	}
+
+	if a.Reason != nil {
+		object["reason"], err = runtime.JSONMarshal(a.Reason)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'reason': %w", err)
+		}
+	}
+
+	if a.SecretRef != nil {
+		object["secret_ref"], err = runtime.JSONMarshal(a.SecretRef)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'secret_ref': %w", err)
+		}
+	}
+
+	if a.SecretValue != nil {
+		object["secret_value"], err = runtime.JSONMarshal(a.SecretValue)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'secret_value': %w", err)
 		}
 	}
 
@@ -7092,6 +8426,119 @@ func (a SkillTestRequest) MarshalJSON() ([]byte, error) {
 	return runtime.JSONMarshal(object)
 }
 
+// Getter for additional properties for UpdatePlatformAdminRequest. Returns the specified
+// element and whether it was found
+func (a UpdatePlatformAdminRequest) Get(fieldName string) (value any, found bool) {
+	if a.AdditionalProperties != nil {
+		value, found = a.AdditionalProperties[fieldName]
+	}
+	return
+}
+
+// Setter for additional properties for UpdatePlatformAdminRequest
+func (a *UpdatePlatformAdminRequest) Set(fieldName string, value any) {
+	if a.AdditionalProperties == nil {
+		a.AdditionalProperties = make(map[string]any)
+	}
+	a.AdditionalProperties[fieldName] = value
+}
+
+// Override default JSON handling for UpdatePlatformAdminRequest to handle AdditionalProperties
+func (a *UpdatePlatformAdminRequest) UnmarshalJSON(b []byte) error {
+	object := make(map[string]json.RawMessage)
+	err := runtime.JSONUnmarshal(b, &object)
+	if err != nil {
+		return err
+	}
+
+	if raw, found := object["note"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.Note)
+		if err != nil {
+			return fmt.Errorf("error reading 'note': %w", err)
+		}
+		delete(object, "note")
+	}
+
+	if raw, found := object["reason"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.Reason)
+		if err != nil {
+			return fmt.Errorf("error reading 'reason': %w", err)
+		}
+		delete(object, "reason")
+	}
+
+	if raw, found := object["role_label"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.RoleLabel)
+		if err != nil {
+			return fmt.Errorf("error reading 'role_label': %w", err)
+		}
+		delete(object, "role_label")
+	}
+
+	if raw, found := object["status"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.Status)
+		if err != nil {
+			return fmt.Errorf("error reading 'status': %w", err)
+		}
+		delete(object, "status")
+	}
+
+	if len(object) != 0 {
+		a.AdditionalProperties = make(map[string]any)
+		for fieldName, fieldBuf := range object {
+			var fieldVal any
+			err := runtime.JSONUnmarshal(fieldBuf, &fieldVal)
+			if err != nil {
+				return fmt.Errorf("error unmarshaling field %s: %w", fieldName, err)
+			}
+			a.AdditionalProperties[fieldName] = fieldVal
+		}
+	}
+	return nil
+}
+
+// Override default JSON handling for UpdatePlatformAdminRequest to handle AdditionalProperties
+func (a UpdatePlatformAdminRequest) MarshalJSON() ([]byte, error) {
+	var err error
+	object := make(map[string]json.RawMessage)
+
+	if a.Note != nil {
+		object["note"], err = runtime.JSONMarshal(a.Note)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'note': %w", err)
+		}
+	}
+
+	if a.Reason != nil {
+		object["reason"], err = runtime.JSONMarshal(a.Reason)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'reason': %w", err)
+		}
+	}
+
+	if a.RoleLabel != nil {
+		object["role_label"], err = runtime.JSONMarshal(a.RoleLabel)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'role_label': %w", err)
+		}
+	}
+
+	if a.Status != nil {
+		object["status"], err = runtime.JSONMarshal(a.Status)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'status': %w", err)
+		}
+	}
+
+	for fieldName, field := range a.AdditionalProperties {
+		object[fieldName], err = runtime.JSONMarshal(field)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling '%s': %w", fieldName, err)
+		}
+	}
+	return runtime.JSONMarshal(object)
+}
+
 // RequestEditorFn is the function signature for the RequestEditor callback function
 type RequestEditorFn func(ctx context.Context, req *http.Request) error
 
@@ -7277,17 +8724,92 @@ type ClientInterface interface {
 	// Corresponds with PUT /api/v1/admin/accounts/{accountId}/entitlement-overrides (the `PutEntitlementOverrides` operationId).
 	PutEntitlementOverrides(ctx context.Context, accountId string, params *PutEntitlementOverridesParams, body PutEntitlementOverridesJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// PutClientVersionPolicyWithBody Put client version policy
+	//
+	// Creates or updates the global force-update version policy for a client or
+	// daemon platform (`client_version_policies`) without rebuilding binaries,
+	// and writes a hash-chained `audit_events` row (`VERSIONING.md#V11`, `D-051`).
+	//
+	// - Enforced by Casbin (`x-authz: {obj: platform, act: admin}`).
+	// - Supports `Idempotency-Key` header deduplication.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with PUT /api/v1/admin/client-version-policies/{platform} (the `PutClientVersionPolicy` operationId).
+	PutClientVersionPolicyWithBody(ctx context.Context, platform ClientPlatform, params *PutClientVersionPolicyParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// PutClientVersionPolicy Put client version policy
+	//
+	// Creates or updates the global force-update version policy for a client or
+	// daemon platform (`client_version_policies`) without rebuilding binaries,
+	// and writes a hash-chained `audit_events` row (`VERSIONING.md#V11`, `D-051`).
+	//
+	// - Enforced by Casbin (`x-authz: {obj: platform, act: admin}`).
+	// - Supports `Idempotency-Key` header deduplication.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with PUT /api/v1/admin/client-version-policies/{platform} (the `PutClientVersionPolicy` operationId).
+	PutClientVersionPolicy(ctx context.Context, platform ClientPlatform, params *PutClientVersionPolicyParams, body PutClientVersionPolicyJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// GetFleetDetail Get fleet detail
+	//
+	// Returns the full unredacted fleet health, build identity, schema version,
+	// heartbeat agents (`runnerd`), and version-parity report across all
+	// configured fleet services for platform operators.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: platform, act: read}`).
+	// - Unlike public `GET /api/v1/healthz`, internal service details and error
+	//   messages are never redacted for authorized platform operators.
 	//
 	// Corresponds with GET /api/v1/admin/fleet (the `GetFleetDetail` operationId).
 	GetFleetDetail(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// PutKnownDirectoryEntryWithBody Put known connector directory entry
+	//
+	// Creates or updates a curated entry in the global signed Known Connectors
+	// Directory (`known_connector_directory`) used by the multi-protocol
+	// integration discovery engine (`CR-009`, `D-058`).
+	//
+	// - Enforced by Casbin (`x-authz: {obj: platform, act: admin}`).
+	// - Writes a hash-chained `audit_events` row and supports `Idempotency-Key`.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with PUT /api/v1/admin/integrations/directory/{entryId} (the `PutKnownDirectoryEntry` operationId).
+	PutKnownDirectoryEntryWithBody(ctx context.Context, entryId string, params *PutKnownDirectoryEntryParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// PutKnownDirectoryEntry Put known connector directory entry
+	//
+	// Creates or updates a curated entry in the global signed Known Connectors
+	// Directory (`known_connector_directory`) used by the multi-protocol
+	// integration discovery engine (`CR-009`, `D-058`).
+	//
+	// - Enforced by Casbin (`x-authz: {obj: platform, act: admin}`).
+	// - Writes a hash-chained `audit_events` row and supports `Idempotency-Key`.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with PUT /api/v1/admin/integrations/directory/{entryId} (the `PutKnownDirectoryEntry` operationId).
+	PutKnownDirectoryEntry(ctx context.Context, entryId string, params *PutKnownDirectoryEntryParams, body PutKnownDirectoryEntryJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// ListPlans List plans
+	//
+	// Returns a cursor-paginated list of global subscription plans and their
+	// entitlement definitions ordered deterministically by `id`.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: platform, act: read}`).
 	//
 	// Corresponds with GET /api/v1/admin/plans (the `ListPlans` operationId).
 	ListPlans(ctx context.Context, params *ListPlansParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// PutPlanWithBody Put plan
+	//
+	// Creates or updates a global subscription plan (`plans`) with its display
+	// name and entitlement map, recording a hash-chained `audit_events` row.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: platform, act: admin}`).
+	// - Supports `Idempotency-Key` header deduplication and conflict detection.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -7295,6 +8817,12 @@ type ClientInterface interface {
 	PutPlanWithBody(ctx context.Context, planId string, params *PutPlanParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// PutPlan Put plan
+	//
+	// Creates or updates a global subscription plan (`plans`) with its display
+	// name and entitlement map, recording a hash-chained `audit_events` row.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: platform, act: admin}`).
+	// - Supports `Idempotency-Key` header deduplication and conflict detection.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -8084,6 +9612,20 @@ type ClientInterface interface {
 	//
 	// Corresponds with POST /api/v1/channels/{channelId}/messages (the `SendChannelMessage` operationId).
 	SendChannelMessage(ctx context.Context, channelId string, params *SendChannelMessageParams, body SendChannelMessageJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GetClientVersionPolicy Get client version policy
+	//
+	// Returns the active runtime client version policy for the requested
+	// platform (`macos`, `windows`, `linux`, `ios`, `android`, `web`, `hugod`)
+	// including `min_supported_version`, `recommended_version`, `force_update`,
+	// and upgrade URLs (`VERSIONING.md#V11`, `D-051`).
+	//
+	// - Intentionally public (`security: []`) so clients can inspect upgrade
+	//   requirements before authentication or after receiving `426 Upgrade Required`.
+	// - Always returns `Cache-Control: no-store`.
+	//
+	// Corresponds with GET /api/v1/client/version-policy (the `GetClientVersionPolicy` operationId).
+	GetClientVersionPolicy(ctx context.Context, params *GetClientVersionPolicyParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ListComputers List computers
 	//
@@ -9104,43 +10646,118 @@ type ClientInterface interface {
 	// Corresponds with POST /api/v1/oidc-providers/{providerId}:test (the `TestOidcProvider` operationId).
 	TestOidcProvider(ctx context.Context, providerId string, params *TestOidcProviderParams, body TestOidcProviderJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// PutPriceListEntryWithBody Put versioned SKU price list entry
+	//
+	// Publishes a new versioned rate-card window in `price_list` for an LLM
+	// model or non-LLM SKU (`CR-012`, `D-074`). When an active row already
+	// exists for `model`, the prior rate-card window is archived with its
+	// `effective_to` closed at the new `effective_from` timestamp, and the new
+	// active row is stored with per-bucket micro-dollar rates and `markup_bps`
+	// without mutating any historical `usage_ledger` rows.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: platform, act: admin}`).
+	// - Writes a hash-chained `audit_events` row and supports `Idempotency-Key`.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with PUT /api/v1/operator/price-list (the `PutPriceListEntry` operationId).
+	PutPriceListEntryWithBody(ctx context.Context, params *PutPriceListEntryParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// PutPriceListEntry Put versioned SKU price list entry
+	//
+	// Publishes a new versioned rate-card window in `price_list` for an LLM
+	// model or non-LLM SKU (`CR-012`, `D-074`). When an active row already
+	// exists for `model`, the prior rate-card window is archived with its
+	// `effective_to` closed at the new `effective_from` timestamp, and the new
+	// active row is stored with per-bucket micro-dollar rates and `markup_bps`
+	// without mutating any historical `usage_ledger` rows.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: platform, act: admin}`).
+	// - Writes a hash-chained `audit_events` row and supports `Idempotency-Key`.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with PUT /api/v1/operator/price-list (the `PutPriceListEntry` operationId).
+	PutPriceListEntry(ctx context.Context, params *PutPriceListEntryParams, body PutPriceListEntryJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// ListPlatformAdmins List Platform Admins
 	//
+	// Lists Platform Admin records backed by canonical `operator` grants in the
+	// wildcard Casbin domain `*`, computing `is_last_active_admin` dynamically.
+	//
+	// - Enforced strictly by Casbin (`x-authz: {obj: platform_admin, act: read}`).
+	//
 	// Corresponds with GET /api/v1/platform/admins (the `ListPlatformAdmins` operationId).
-	ListPlatformAdmins(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+	ListPlatformAdmins(ctx context.Context, params *ListPlatformAdminsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// CreatePlatformAdminWithBody Create or promote a Platform Admin
 	//
+	// Creates or promotes a Platform Admin backed by the canonical `operator`
+	// grant in Casbin domain `*`, recording an immutable platform admin audit
+	// row BEFORE applying the grant and reloading Casbin policy post-commit.
+	//
+	// - Enforced strictly by Casbin (`x-authz: {obj: platform_admin, act: write}`).
+	// - Supports optional `Idempotency-Key` header deduplication.
+	//
 	// Takes any type of body and a specified content type.
 	//
 	// Corresponds with POST /api/v1/platform/admins (the `CreatePlatformAdmin` operationId).
-	CreatePlatformAdminWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+	CreatePlatformAdminWithBody(ctx context.Context, params *CreatePlatformAdminParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// CreatePlatformAdmin Create or promote a Platform Admin
 	//
+	// Creates or promotes a Platform Admin backed by the canonical `operator`
+	// grant in Casbin domain `*`, recording an immutable platform admin audit
+	// row BEFORE applying the grant and reloading Casbin policy post-commit.
+	//
+	// - Enforced strictly by Casbin (`x-authz: {obj: platform_admin, act: write}`).
+	// - Supports optional `Idempotency-Key` header deduplication.
+	//
 	// Takes a body of the `application/json` content type.
 	//
 	// Corresponds with POST /api/v1/platform/admins (the `CreatePlatformAdmin` operationId).
-	CreatePlatformAdmin(ctx context.Context, body CreatePlatformAdminJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+	CreatePlatformAdmin(ctx context.Context, params *CreatePlatformAdminParams, body CreatePlatformAdminJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// RemovePlatformAdmin Remove a Platform Admin
 	//
+	// Revokes a Platform Admin grant and its canonical Casbin `role:operator`
+	// binding in domain `*`, writing an immutable audit row BEFORE revoking.
+	//
+	// - Enforced strictly by Casbin (`x-authz: {obj: platform_admin, act: admin}`).
+	// - Last-active-Platform-Admin protection: refuses with `409 Conflict` and
+	//   persists an immutable audit refusal row if removing `adminId` would leave
+	//   zero active Platform Admins.
+	//
 	// Corresponds with DELETE /api/v1/platform/admins/{adminId} (the `RemovePlatformAdmin` operationId).
-	RemovePlatformAdmin(ctx context.Context, adminId string, reqEditors ...RequestEditorFn) (*http.Response, error)
+	RemovePlatformAdmin(ctx context.Context, adminId string, params *RemovePlatformAdminParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// UpdatePlatformAdminWithBody Update Platform Admin metadata
+	//
+	// Updates metadata (`note`, `role_label`, optional status transition) for a
+	// Platform Admin record, recording an immutable platform admin audit row
+	// BEFORE the mutation. Enforces last-active-Platform-Admin protection (`409`)
+	// if a status transition would disable the last active admin.
+	//
+	// - Enforced strictly by Casbin (`x-authz: {obj: platform_admin, act: write}`).
 	//
 	// Takes any type of body and a specified content type.
 	//
 	// Corresponds with PATCH /api/v1/platform/admins/{adminId} (the `UpdatePlatformAdmin` operationId).
-	UpdatePlatformAdminWithBody(ctx context.Context, adminId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+	UpdatePlatformAdminWithBody(ctx context.Context, adminId string, params *UpdatePlatformAdminParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// UpdatePlatformAdmin Update Platform Admin metadata
+	//
+	// Updates metadata (`note`, `role_label`, optional status transition) for a
+	// Platform Admin record, recording an immutable platform admin audit row
+	// BEFORE the mutation. Enforces last-active-Platform-Admin protection (`409`)
+	// if a status transition would disable the last active admin.
+	//
+	// - Enforced strictly by Casbin (`x-authz: {obj: platform_admin, act: write}`).
 	//
 	// Takes a body of the `application/json` content type.
 	//
 	// Corresponds with PATCH /api/v1/platform/admins/{adminId} (the `UpdatePlatformAdmin` operationId).
-	UpdatePlatformAdmin(ctx context.Context, adminId string, body UpdatePlatformAdminJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+	UpdatePlatformAdmin(ctx context.Context, adminId string, params *UpdatePlatformAdminParams, body UpdatePlatformAdminJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// GetPlatformBifrostConfig Get Platform Bifrost config
 	//
@@ -9221,22 +10838,42 @@ type ClientInterface interface {
 
 	// GetPlatformMaintenance Get Platform maintenance state
 	//
+	// Returns the current platform maintenance, drain, and cache control-plane
+	// state (`platform_maintenance`) along with live fleet build version.
+	//
+	// - Enforced strictly by Casbin (`x-authz: {obj: platform_maintenance, act: read}`).
+	// - Cross-tenant target selectors return `404`; tenant callers receive `403`.
+	//
 	// Corresponds with GET /api/v1/platform/maintenance (the `GetPlatformMaintenance` operationId).
 	GetPlatformMaintenance(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// PutPlatformMaintenanceWithBody Update Platform maintenance state
 	//
+	// Updates platform maintenance mode, drain workflow state, and cache state
+	// inside a single transaction, recording an immutable platform admin audit
+	// row BEFORE the mutation and appending a `maintenance` config revision.
+	//
+	// - Enforced strictly by Casbin (`x-authz: {obj: platform_maintenance, act: write}`).
+	// - Supports optional `Idempotency-Key` header deduplication and optimistic `expected_version` CAS (`409`).
+	//
 	// Takes any type of body and a specified content type.
 	//
 	// Corresponds with PUT /api/v1/platform/maintenance (the `PutPlatformMaintenance` operationId).
-	PutPlatformMaintenanceWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+	PutPlatformMaintenanceWithBody(ctx context.Context, params *PutPlatformMaintenanceParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// PutPlatformMaintenance Update Platform maintenance state
+	//
+	// Updates platform maintenance mode, drain workflow state, and cache state
+	// inside a single transaction, recording an immutable platform admin audit
+	// row BEFORE the mutation and appending a `maintenance` config revision.
+	//
+	// - Enforced strictly by Casbin (`x-authz: {obj: platform_maintenance, act: write}`).
+	// - Supports optional `Idempotency-Key` header deduplication and optimistic `expected_version` CAS (`409`).
 	//
 	// Takes a body of the `application/json` content type.
 	//
 	// Corresponds with PUT /api/v1/platform/maintenance (the `PutPlatformMaintenance` operationId).
-	PutPlatformMaintenance(ctx context.Context, body PutPlatformMaintenanceJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+	PutPlatformMaintenance(ctx context.Context, params *PutPlatformMaintenanceParams, body PutPlatformMaintenanceJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// GetPlatformOtelConfig Get Platform OTel Collector config
 	//
@@ -9288,41 +10925,101 @@ type ClientInterface interface {
 
 	// ListPlatformSecrets List Platform secret metadata
 	//
+	// Lists metadata-only records for `platform_managed` secrets (`platform_secrets`).
+	// Never returns plaintext secret values, ciphertext, wrapped DEKs, or tenant BYOK credentials.
+	//
+	// - Enforced strictly by Casbin (`x-authz: {obj: platform_secret, act: read}`).
+	//
 	// Corresponds with GET /api/v1/platform/secrets (the `ListPlatformSecrets` operationId).
-	ListPlatformSecrets(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+	ListPlatformSecrets(ctx context.Context, params *ListPlatformSecretsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// CreatePlatformSecretWithBody Create or replace a Platform secret ref
 	//
+	// Creates or replaces a `platform_managed` secret in `platform_secrets` and
+	// appends a `platform_secret_versions` row, sealing write-only `secret_value`
+	// with a fresh per-version AES-256-GCM DEK wrapped by KMS (`KMS_KEY_DATA`)
+	// under platform-only AAD. Records an immutable platform admin audit row
+	// BEFORE persistence and returns metadata/fingerprint/version/timestamps only.
+	//
+	// - Enforced strictly by Casbin (`x-authz: {obj: platform_secret, act: write}`).
+	// - Rejects tenant/user BYOK plane values (`tenant_byok`, tenant credential references) with `422`.
+	//
 	// Takes any type of body and a specified content type.
 	//
 	// Corresponds with POST /api/v1/platform/secrets (the `CreatePlatformSecret` operationId).
-	CreatePlatformSecretWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+	CreatePlatformSecretWithBody(ctx context.Context, params *CreatePlatformSecretParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// CreatePlatformSecret Create or replace a Platform secret ref
 	//
+	// Creates or replaces a `platform_managed` secret in `platform_secrets` and
+	// appends a `platform_secret_versions` row, sealing write-only `secret_value`
+	// with a fresh per-version AES-256-GCM DEK wrapped by KMS (`KMS_KEY_DATA`)
+	// under platform-only AAD. Records an immutable platform admin audit row
+	// BEFORE persistence and returns metadata/fingerprint/version/timestamps only.
+	//
+	// - Enforced strictly by Casbin (`x-authz: {obj: platform_secret, act: write}`).
+	// - Rejects tenant/user BYOK plane values (`tenant_byok`, tenant credential references) with `422`.
+	//
 	// Takes a body of the `application/json` content type.
 	//
 	// Corresponds with POST /api/v1/platform/secrets (the `CreatePlatformSecret` operationId).
-	CreatePlatformSecret(ctx context.Context, body CreatePlatformSecretJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+	CreatePlatformSecret(ctx context.Context, params *CreatePlatformSecretParams, body CreatePlatformSecretJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// RevokePlatformSecretWithBody Revoke a Platform secret
+	//
+	// Revokes a `platform_managed` secret, scrubbing encrypted ciphertext and
+	// wrapped DEK blobs at rest after recording an immutable platform admin
+	// audit row BEFORE the side effect.
+	//
+	// - Enforced strictly by Casbin (`x-authz: {obj: platform_secret, act: admin}`).
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /api/v1/platform/secrets/{secretId}/revoke (the `RevokePlatformSecret` operationId).
+	RevokePlatformSecretWithBody(ctx context.Context, secretId string, params *RevokePlatformSecretParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// RevokePlatformSecret Revoke a Platform secret
 	//
+	// Revokes a `platform_managed` secret, scrubbing encrypted ciphertext and
+	// wrapped DEK blobs at rest after recording an immutable platform admin
+	// audit row BEFORE the side effect.
+	//
+	// - Enforced strictly by Casbin (`x-authz: {obj: platform_secret, act: admin}`).
+	//
+	// Takes a body of the `application/json` content type.
+	//
 	// Corresponds with POST /api/v1/platform/secrets/{secretId}/revoke (the `RevokePlatformSecret` operationId).
-	RevokePlatformSecret(ctx context.Context, secretId string, reqEditors ...RequestEditorFn) (*http.Response, error)
+	RevokePlatformSecret(ctx context.Context, secretId string, params *RevokePlatformSecretParams, body RevokePlatformSecretJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// RotatePlatformSecretWithBody Rotate a Platform secret
+	//
+	// Rotates a `platform_managed` secret with a fresh per-version KMS-wrapped
+	// DEK, appending a new `platform_secret_versions` row and writing an
+	// immutable audit row BEFORE mutation. Returns metadata/fingerprint/version/
+	// timestamps only and never echoes plaintext secret material.
+	//
+	// - Enforced strictly by Casbin (`x-authz: {obj: platform_secret, act: write}`).
+	// - Unknown or non-platform secret IDs return `404`; revoked secrets return `409`.
 	//
 	// Takes any type of body and a specified content type.
 	//
 	// Corresponds with POST /api/v1/platform/secrets/{secretId}/rotate (the `RotatePlatformSecret` operationId).
-	RotatePlatformSecretWithBody(ctx context.Context, secretId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+	RotatePlatformSecretWithBody(ctx context.Context, secretId string, params *RotatePlatformSecretParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// RotatePlatformSecret Rotate a Platform secret
+	//
+	// Rotates a `platform_managed` secret with a fresh per-version KMS-wrapped
+	// DEK, appending a new `platform_secret_versions` row and writing an
+	// immutable audit row BEFORE mutation. Returns metadata/fingerprint/version/
+	// timestamps only and never echoes plaintext secret material.
+	//
+	// - Enforced strictly by Casbin (`x-authz: {obj: platform_secret, act: write}`).
+	// - Unknown or non-platform secret IDs return `404`; revoked secrets return `409`.
 	//
 	// Takes a body of the `application/json` content type.
 	//
 	// Corresponds with POST /api/v1/platform/secrets/{secretId}/rotate (the `RotatePlatformSecret` operationId).
-	RotatePlatformSecret(ctx context.Context, secretId string, body RotatePlatformSecretJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+	RotatePlatformSecret(ctx context.Context, secretId string, params *RotatePlatformSecretParams, body RotatePlatformSecretJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ListInstalledPlugins List installed plugins
 	//
@@ -10341,7 +12038,63 @@ func (c *Client) PutEntitlementOverrides(ctx context.Context, accountId string, 
 	return c.Client.Do(req)
 }
 
+// PutClientVersionPolicyWithBody Put client version policy
+//
+// Creates or updates the global force-update version policy for a client or
+// daemon platform (`client_version_policies`) without rebuilding binaries,
+// and writes a hash-chained `audit_events` row (`VERSIONING.md#V11`, `D-051`).
+//
+// - Enforced by Casbin (`x-authz: {obj: platform, act: admin}`).
+// - Supports `Idempotency-Key` header deduplication.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with PUT /api/v1/admin/client-version-policies/{platform} (the `PutClientVersionPolicy` operationId).
+func (c *Client) PutClientVersionPolicyWithBody(ctx context.Context, platform ClientPlatform, params *PutClientVersionPolicyParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPutClientVersionPolicyRequestWithBody(c.Server, platform, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// PutClientVersionPolicy Put client version policy
+//
+// Creates or updates the global force-update version policy for a client or
+// daemon platform (`client_version_policies`) without rebuilding binaries,
+// and writes a hash-chained `audit_events` row (`VERSIONING.md#V11`, `D-051`).
+//
+// - Enforced by Casbin (`x-authz: {obj: platform, act: admin}`).
+// - Supports `Idempotency-Key` header deduplication.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with PUT /api/v1/admin/client-version-policies/{platform} (the `PutClientVersionPolicy` operationId).
+func (c *Client) PutClientVersionPolicy(ctx context.Context, platform ClientPlatform, params *PutClientVersionPolicyParams, body PutClientVersionPolicyJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPutClientVersionPolicyRequest(c.Server, platform, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 // GetFleetDetail Get fleet detail
+//
+// Returns the full unredacted fleet health, build identity, schema version,
+// heartbeat agents (`runnerd`), and version-parity report across all
+// configured fleet services for platform operators.
+//
+//   - Enforced by Casbin (`x-authz: {obj: platform, act: read}`).
+//   - Unlike public `GET /api/v1/healthz`, internal service details and error
+//     messages are never redacted for authorized platform operators.
 //
 // Corresponds with GET /api/v1/admin/fleet (the `GetFleetDetail` operationId).
 func (c *Client) GetFleetDetail(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -10356,7 +12109,60 @@ func (c *Client) GetFleetDetail(ctx context.Context, reqEditors ...RequestEditor
 	return c.Client.Do(req)
 }
 
+// PutKnownDirectoryEntryWithBody Put known connector directory entry
+//
+// Creates or updates a curated entry in the global signed Known Connectors
+// Directory (`known_connector_directory`) used by the multi-protocol
+// integration discovery engine (`CR-009`, `D-058`).
+//
+// - Enforced by Casbin (`x-authz: {obj: platform, act: admin}`).
+// - Writes a hash-chained `audit_events` row and supports `Idempotency-Key`.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with PUT /api/v1/admin/integrations/directory/{entryId} (the `PutKnownDirectoryEntry` operationId).
+func (c *Client) PutKnownDirectoryEntryWithBody(ctx context.Context, entryId string, params *PutKnownDirectoryEntryParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPutKnownDirectoryEntryRequestWithBody(c.Server, entryId, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// PutKnownDirectoryEntry Put known connector directory entry
+//
+// Creates or updates a curated entry in the global signed Known Connectors
+// Directory (`known_connector_directory`) used by the multi-protocol
+// integration discovery engine (`CR-009`, `D-058`).
+//
+// - Enforced by Casbin (`x-authz: {obj: platform, act: admin}`).
+// - Writes a hash-chained `audit_events` row and supports `Idempotency-Key`.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with PUT /api/v1/admin/integrations/directory/{entryId} (the `PutKnownDirectoryEntry` operationId).
+func (c *Client) PutKnownDirectoryEntry(ctx context.Context, entryId string, params *PutKnownDirectoryEntryParams, body PutKnownDirectoryEntryJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPutKnownDirectoryEntryRequest(c.Server, entryId, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 // ListPlans List plans
+//
+// Returns a cursor-paginated list of global subscription plans and their
+// entitlement definitions ordered deterministically by `id`.
+//
+// - Enforced by Casbin (`x-authz: {obj: platform, act: read}`).
 //
 // Corresponds with GET /api/v1/admin/plans (the `ListPlans` operationId).
 func (c *Client) ListPlans(ctx context.Context, params *ListPlansParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -10372,6 +12178,12 @@ func (c *Client) ListPlans(ctx context.Context, params *ListPlansParams, reqEdit
 }
 
 // PutPlanWithBody Put plan
+//
+// Creates or updates a global subscription plan (`plans`) with its display
+// name and entitlement map, recording a hash-chained `audit_events` row.
+//
+// - Enforced by Casbin (`x-authz: {obj: platform, act: admin}`).
+// - Supports `Idempotency-Key` header deduplication and conflict detection.
 //
 // Takes any type of body and a specified content type.
 //
@@ -10389,6 +12201,12 @@ func (c *Client) PutPlanWithBody(ctx context.Context, planId string, params *Put
 }
 
 // PutPlan Put plan
+//
+// Creates or updates a global subscription plan (`plans`) with its display
+// name and entitlement map, recording a hash-chained `audit_events` row.
+//
+// - Enforced by Casbin (`x-authz: {obj: platform, act: admin}`).
+// - Supports `Idempotency-Key` header deduplication and conflict detection.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -11979,6 +13797,30 @@ func (c *Client) SendChannelMessageWithBody(ctx context.Context, channelId strin
 // Corresponds with POST /api/v1/channels/{channelId}/messages (the `SendChannelMessage` operationId).
 func (c *Client) SendChannelMessage(ctx context.Context, channelId string, params *SendChannelMessageParams, body SendChannelMessageJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewSendChannelMessageRequest(c.Server, channelId, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// GetClientVersionPolicy Get client version policy
+//
+// Returns the active runtime client version policy for the requested
+// platform (`macos`, `windows`, `linux`, `ios`, `android`, `web`, `hugod`)
+// including `min_supported_version`, `recommended_version`, `force_update`,
+// and upgrade URLs (`VERSIONING.md#V11`, `D-051`).
+//
+//   - Intentionally public (`security: []`) so clients can inspect upgrade
+//     requirements before authentication or after receiving `426 Upgrade Required`.
+//   - Always returns `Cache-Control: no-store`.
+//
+// Corresponds with GET /api/v1/client/version-policy (the `GetClientVersionPolicy` operationId).
+func (c *Client) GetClientVersionPolicy(ctx context.Context, params *GetClientVersionPolicyParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetClientVersionPolicyRequest(c.Server, params)
 	if err != nil {
 		return nil, err
 	}
@@ -13958,11 +15800,70 @@ func (c *Client) TestOidcProvider(ctx context.Context, providerId string, params
 	return c.Client.Do(req)
 }
 
+// PutPriceListEntryWithBody Put versioned SKU price list entry
+//
+// Publishes a new versioned rate-card window in `price_list` for an LLM
+// model or non-LLM SKU (`CR-012`, `D-074`). When an active row already
+// exists for `model`, the prior rate-card window is archived with its
+// `effective_to` closed at the new `effective_from` timestamp, and the new
+// active row is stored with per-bucket micro-dollar rates and `markup_bps`
+// without mutating any historical `usage_ledger` rows.
+//
+// - Enforced by Casbin (`x-authz: {obj: platform, act: admin}`).
+// - Writes a hash-chained `audit_events` row and supports `Idempotency-Key`.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with PUT /api/v1/operator/price-list (the `PutPriceListEntry` operationId).
+func (c *Client) PutPriceListEntryWithBody(ctx context.Context, params *PutPriceListEntryParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPutPriceListEntryRequestWithBody(c.Server, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// PutPriceListEntry Put versioned SKU price list entry
+//
+// Publishes a new versioned rate-card window in `price_list` for an LLM
+// model or non-LLM SKU (`CR-012`, `D-074`). When an active row already
+// exists for `model`, the prior rate-card window is archived with its
+// `effective_to` closed at the new `effective_from` timestamp, and the new
+// active row is stored with per-bucket micro-dollar rates and `markup_bps`
+// without mutating any historical `usage_ledger` rows.
+//
+// - Enforced by Casbin (`x-authz: {obj: platform, act: admin}`).
+// - Writes a hash-chained `audit_events` row and supports `Idempotency-Key`.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with PUT /api/v1/operator/price-list (the `PutPriceListEntry` operationId).
+func (c *Client) PutPriceListEntry(ctx context.Context, params *PutPriceListEntryParams, body PutPriceListEntryJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPutPriceListEntryRequest(c.Server, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 // ListPlatformAdmins List Platform Admins
 //
+// Lists Platform Admin records backed by canonical `operator` grants in the
+// wildcard Casbin domain `*`, computing `is_last_active_admin` dynamically.
+//
+// - Enforced strictly by Casbin (`x-authz: {obj: platform_admin, act: read}`).
+//
 // Corresponds with GET /api/v1/platform/admins (the `ListPlatformAdmins` operationId).
-func (c *Client) ListPlatformAdmins(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewListPlatformAdminsRequest(c.Server)
+func (c *Client) ListPlatformAdmins(ctx context.Context, params *ListPlatformAdminsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListPlatformAdminsRequest(c.Server, params)
 	if err != nil {
 		return nil, err
 	}
@@ -13975,11 +15876,18 @@ func (c *Client) ListPlatformAdmins(ctx context.Context, reqEditors ...RequestEd
 
 // CreatePlatformAdminWithBody Create or promote a Platform Admin
 //
+// Creates or promotes a Platform Admin backed by the canonical `operator`
+// grant in Casbin domain `*`, recording an immutable platform admin audit
+// row BEFORE applying the grant and reloading Casbin policy post-commit.
+//
+// - Enforced strictly by Casbin (`x-authz: {obj: platform_admin, act: write}`).
+// - Supports optional `Idempotency-Key` header deduplication.
+//
 // Takes any type of body and a specified content type.
 //
 // Corresponds with POST /api/v1/platform/admins (the `CreatePlatformAdmin` operationId).
-func (c *Client) CreatePlatformAdminWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewCreatePlatformAdminRequestWithBody(c.Server, contentType, body)
+func (c *Client) CreatePlatformAdminWithBody(ctx context.Context, params *CreatePlatformAdminParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreatePlatformAdminRequestWithBody(c.Server, params, contentType, body)
 	if err != nil {
 		return nil, err
 	}
@@ -13992,11 +15900,18 @@ func (c *Client) CreatePlatformAdminWithBody(ctx context.Context, contentType st
 
 // CreatePlatformAdmin Create or promote a Platform Admin
 //
+// Creates or promotes a Platform Admin backed by the canonical `operator`
+// grant in Casbin domain `*`, recording an immutable platform admin audit
+// row BEFORE applying the grant and reloading Casbin policy post-commit.
+//
+// - Enforced strictly by Casbin (`x-authz: {obj: platform_admin, act: write}`).
+// - Supports optional `Idempotency-Key` header deduplication.
+//
 // Takes a body of the `application/json` content type.
 //
 // Corresponds with POST /api/v1/platform/admins (the `CreatePlatformAdmin` operationId).
-func (c *Client) CreatePlatformAdmin(ctx context.Context, body CreatePlatformAdminJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewCreatePlatformAdminRequest(c.Server, body)
+func (c *Client) CreatePlatformAdmin(ctx context.Context, params *CreatePlatformAdminParams, body CreatePlatformAdminJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreatePlatformAdminRequest(c.Server, params, body)
 	if err != nil {
 		return nil, err
 	}
@@ -14009,9 +15924,17 @@ func (c *Client) CreatePlatformAdmin(ctx context.Context, body CreatePlatformAdm
 
 // RemovePlatformAdmin Remove a Platform Admin
 //
+// Revokes a Platform Admin grant and its canonical Casbin `role:operator`
+// binding in domain `*`, writing an immutable audit row BEFORE revoking.
+//
+//   - Enforced strictly by Casbin (`x-authz: {obj: platform_admin, act: admin}`).
+//   - Last-active-Platform-Admin protection: refuses with `409 Conflict` and
+//     persists an immutable audit refusal row if removing `adminId` would leave
+//     zero active Platform Admins.
+//
 // Corresponds with DELETE /api/v1/platform/admins/{adminId} (the `RemovePlatformAdmin` operationId).
-func (c *Client) RemovePlatformAdmin(ctx context.Context, adminId string, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewRemovePlatformAdminRequest(c.Server, adminId)
+func (c *Client) RemovePlatformAdmin(ctx context.Context, adminId string, params *RemovePlatformAdminParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewRemovePlatformAdminRequest(c.Server, adminId, params)
 	if err != nil {
 		return nil, err
 	}
@@ -14024,11 +15947,18 @@ func (c *Client) RemovePlatformAdmin(ctx context.Context, adminId string, reqEdi
 
 // UpdatePlatformAdminWithBody Update Platform Admin metadata
 //
+// Updates metadata (`note`, `role_label`, optional status transition) for a
+// Platform Admin record, recording an immutable platform admin audit row
+// BEFORE the mutation. Enforces last-active-Platform-Admin protection (`409`)
+// if a status transition would disable the last active admin.
+//
+// - Enforced strictly by Casbin (`x-authz: {obj: platform_admin, act: write}`).
+//
 // Takes any type of body and a specified content type.
 //
 // Corresponds with PATCH /api/v1/platform/admins/{adminId} (the `UpdatePlatformAdmin` operationId).
-func (c *Client) UpdatePlatformAdminWithBody(ctx context.Context, adminId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewUpdatePlatformAdminRequestWithBody(c.Server, adminId, contentType, body)
+func (c *Client) UpdatePlatformAdminWithBody(ctx context.Context, adminId string, params *UpdatePlatformAdminParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUpdatePlatformAdminRequestWithBody(c.Server, adminId, params, contentType, body)
 	if err != nil {
 		return nil, err
 	}
@@ -14041,11 +15971,18 @@ func (c *Client) UpdatePlatformAdminWithBody(ctx context.Context, adminId string
 
 // UpdatePlatformAdmin Update Platform Admin metadata
 //
+// Updates metadata (`note`, `role_label`, optional status transition) for a
+// Platform Admin record, recording an immutable platform admin audit row
+// BEFORE the mutation. Enforces last-active-Platform-Admin protection (`409`)
+// if a status transition would disable the last active admin.
+//
+// - Enforced strictly by Casbin (`x-authz: {obj: platform_admin, act: write}`).
+//
 // Takes a body of the `application/json` content type.
 //
 // Corresponds with PATCH /api/v1/platform/admins/{adminId} (the `UpdatePlatformAdmin` operationId).
-func (c *Client) UpdatePlatformAdmin(ctx context.Context, adminId string, body UpdatePlatformAdminJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewUpdatePlatformAdminRequest(c.Server, adminId, body)
+func (c *Client) UpdatePlatformAdmin(ctx context.Context, adminId string, params *UpdatePlatformAdminParams, body UpdatePlatformAdminJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUpdatePlatformAdminRequest(c.Server, adminId, params, body)
 	if err != nil {
 		return nil, err
 	}
@@ -14265,6 +16202,12 @@ func (c *Client) ValidatePlatformBifrostConfig(ctx context.Context, body Validat
 
 // GetPlatformMaintenance Get Platform maintenance state
 //
+// Returns the current platform maintenance, drain, and cache control-plane
+// state (`platform_maintenance`) along with live fleet build version.
+//
+// - Enforced strictly by Casbin (`x-authz: {obj: platform_maintenance, act: read}`).
+// - Cross-tenant target selectors return `404`; tenant callers receive `403`.
+//
 // Corresponds with GET /api/v1/platform/maintenance (the `GetPlatformMaintenance` operationId).
 func (c *Client) GetPlatformMaintenance(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewGetPlatformMaintenanceRequest(c.Server)
@@ -14280,11 +16223,18 @@ func (c *Client) GetPlatformMaintenance(ctx context.Context, reqEditors ...Reque
 
 // PutPlatformMaintenanceWithBody Update Platform maintenance state
 //
+// Updates platform maintenance mode, drain workflow state, and cache state
+// inside a single transaction, recording an immutable platform admin audit
+// row BEFORE the mutation and appending a `maintenance` config revision.
+//
+// - Enforced strictly by Casbin (`x-authz: {obj: platform_maintenance, act: write}`).
+// - Supports optional `Idempotency-Key` header deduplication and optimistic `expected_version` CAS (`409`).
+//
 // Takes any type of body and a specified content type.
 //
 // Corresponds with PUT /api/v1/platform/maintenance (the `PutPlatformMaintenance` operationId).
-func (c *Client) PutPlatformMaintenanceWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewPutPlatformMaintenanceRequestWithBody(c.Server, contentType, body)
+func (c *Client) PutPlatformMaintenanceWithBody(ctx context.Context, params *PutPlatformMaintenanceParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPutPlatformMaintenanceRequestWithBody(c.Server, params, contentType, body)
 	if err != nil {
 		return nil, err
 	}
@@ -14297,11 +16247,18 @@ func (c *Client) PutPlatformMaintenanceWithBody(ctx context.Context, contentType
 
 // PutPlatformMaintenance Update Platform maintenance state
 //
+// Updates platform maintenance mode, drain workflow state, and cache state
+// inside a single transaction, recording an immutable platform admin audit
+// row BEFORE the mutation and appending a `maintenance` config revision.
+//
+// - Enforced strictly by Casbin (`x-authz: {obj: platform_maintenance, act: write}`).
+// - Supports optional `Idempotency-Key` header deduplication and optimistic `expected_version` CAS (`409`).
+//
 // Takes a body of the `application/json` content type.
 //
 // Corresponds with PUT /api/v1/platform/maintenance (the `PutPlatformMaintenance` operationId).
-func (c *Client) PutPlatformMaintenance(ctx context.Context, body PutPlatformMaintenanceJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewPutPlatformMaintenanceRequest(c.Server, body)
+func (c *Client) PutPlatformMaintenance(ctx context.Context, params *PutPlatformMaintenanceParams, body PutPlatformMaintenanceJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPutPlatformMaintenanceRequest(c.Server, params, body)
 	if err != nil {
 		return nil, err
 	}
@@ -14442,9 +16399,14 @@ func (c *Client) ValidatePlatformOtelConfig(ctx context.Context, body ValidatePl
 
 // ListPlatformSecrets List Platform secret metadata
 //
+// Lists metadata-only records for `platform_managed` secrets (`platform_secrets`).
+// Never returns plaintext secret values, ciphertext, wrapped DEKs, or tenant BYOK credentials.
+//
+// - Enforced strictly by Casbin (`x-authz: {obj: platform_secret, act: read}`).
+//
 // Corresponds with GET /api/v1/platform/secrets (the `ListPlatformSecrets` operationId).
-func (c *Client) ListPlatformSecrets(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewListPlatformSecretsRequest(c.Server)
+func (c *Client) ListPlatformSecrets(ctx context.Context, params *ListPlatformSecretsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListPlatformSecretsRequest(c.Server, params)
 	if err != nil {
 		return nil, err
 	}
@@ -14457,11 +16419,20 @@ func (c *Client) ListPlatformSecrets(ctx context.Context, reqEditors ...RequestE
 
 // CreatePlatformSecretWithBody Create or replace a Platform secret ref
 //
+// Creates or replaces a `platform_managed` secret in `platform_secrets` and
+// appends a `platform_secret_versions` row, sealing write-only `secret_value`
+// with a fresh per-version AES-256-GCM DEK wrapped by KMS (`KMS_KEY_DATA`)
+// under platform-only AAD. Records an immutable platform admin audit row
+// BEFORE persistence and returns metadata/fingerprint/version/timestamps only.
+//
+// - Enforced strictly by Casbin (`x-authz: {obj: platform_secret, act: write}`).
+// - Rejects tenant/user BYOK plane values (`tenant_byok`, tenant credential references) with `422`.
+//
 // Takes any type of body and a specified content type.
 //
 // Corresponds with POST /api/v1/platform/secrets (the `CreatePlatformSecret` operationId).
-func (c *Client) CreatePlatformSecretWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewCreatePlatformSecretRequestWithBody(c.Server, contentType, body)
+func (c *Client) CreatePlatformSecretWithBody(ctx context.Context, params *CreatePlatformSecretParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreatePlatformSecretRequestWithBody(c.Server, params, contentType, body)
 	if err != nil {
 		return nil, err
 	}
@@ -14474,11 +16445,43 @@ func (c *Client) CreatePlatformSecretWithBody(ctx context.Context, contentType s
 
 // CreatePlatformSecret Create or replace a Platform secret ref
 //
+// Creates or replaces a `platform_managed` secret in `platform_secrets` and
+// appends a `platform_secret_versions` row, sealing write-only `secret_value`
+// with a fresh per-version AES-256-GCM DEK wrapped by KMS (`KMS_KEY_DATA`)
+// under platform-only AAD. Records an immutable platform admin audit row
+// BEFORE persistence and returns metadata/fingerprint/version/timestamps only.
+//
+// - Enforced strictly by Casbin (`x-authz: {obj: platform_secret, act: write}`).
+// - Rejects tenant/user BYOK plane values (`tenant_byok`, tenant credential references) with `422`.
+//
 // Takes a body of the `application/json` content type.
 //
 // Corresponds with POST /api/v1/platform/secrets (the `CreatePlatformSecret` operationId).
-func (c *Client) CreatePlatformSecret(ctx context.Context, body CreatePlatformSecretJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewCreatePlatformSecretRequest(c.Server, body)
+func (c *Client) CreatePlatformSecret(ctx context.Context, params *CreatePlatformSecretParams, body CreatePlatformSecretJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreatePlatformSecretRequest(c.Server, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// RevokePlatformSecretWithBody Revoke a Platform secret
+//
+// Revokes a `platform_managed` secret, scrubbing encrypted ciphertext and
+// wrapped DEK blobs at rest after recording an immutable platform admin
+// audit row BEFORE the side effect.
+//
+// - Enforced strictly by Casbin (`x-authz: {obj: platform_secret, act: admin}`).
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /api/v1/platform/secrets/{secretId}/revoke (the `RevokePlatformSecret` operationId).
+func (c *Client) RevokePlatformSecretWithBody(ctx context.Context, secretId string, params *RevokePlatformSecretParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewRevokePlatformSecretRequestWithBody(c.Server, secretId, params, contentType, body)
 	if err != nil {
 		return nil, err
 	}
@@ -14491,9 +16494,17 @@ func (c *Client) CreatePlatformSecret(ctx context.Context, body CreatePlatformSe
 
 // RevokePlatformSecret Revoke a Platform secret
 //
+// Revokes a `platform_managed` secret, scrubbing encrypted ciphertext and
+// wrapped DEK blobs at rest after recording an immutable platform admin
+// audit row BEFORE the side effect.
+//
+// - Enforced strictly by Casbin (`x-authz: {obj: platform_secret, act: admin}`).
+//
+// Takes a body of the `application/json` content type.
+//
 // Corresponds with POST /api/v1/platform/secrets/{secretId}/revoke (the `RevokePlatformSecret` operationId).
-func (c *Client) RevokePlatformSecret(ctx context.Context, secretId string, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewRevokePlatformSecretRequest(c.Server, secretId)
+func (c *Client) RevokePlatformSecret(ctx context.Context, secretId string, params *RevokePlatformSecretParams, body RevokePlatformSecretJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewRevokePlatformSecretRequest(c.Server, secretId, params, body)
 	if err != nil {
 		return nil, err
 	}
@@ -14506,11 +16517,19 @@ func (c *Client) RevokePlatformSecret(ctx context.Context, secretId string, reqE
 
 // RotatePlatformSecretWithBody Rotate a Platform secret
 //
+// Rotates a `platform_managed` secret with a fresh per-version KMS-wrapped
+// DEK, appending a new `platform_secret_versions` row and writing an
+// immutable audit row BEFORE mutation. Returns metadata/fingerprint/version/
+// timestamps only and never echoes plaintext secret material.
+//
+// - Enforced strictly by Casbin (`x-authz: {obj: platform_secret, act: write}`).
+// - Unknown or non-platform secret IDs return `404`; revoked secrets return `409`.
+//
 // Takes any type of body and a specified content type.
 //
 // Corresponds with POST /api/v1/platform/secrets/{secretId}/rotate (the `RotatePlatformSecret` operationId).
-func (c *Client) RotatePlatformSecretWithBody(ctx context.Context, secretId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewRotatePlatformSecretRequestWithBody(c.Server, secretId, contentType, body)
+func (c *Client) RotatePlatformSecretWithBody(ctx context.Context, secretId string, params *RotatePlatformSecretParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewRotatePlatformSecretRequestWithBody(c.Server, secretId, params, contentType, body)
 	if err != nil {
 		return nil, err
 	}
@@ -14523,11 +16542,19 @@ func (c *Client) RotatePlatformSecretWithBody(ctx context.Context, secretId stri
 
 // RotatePlatformSecret Rotate a Platform secret
 //
+// Rotates a `platform_managed` secret with a fresh per-version KMS-wrapped
+// DEK, appending a new `platform_secret_versions` row and writing an
+// immutable audit row BEFORE mutation. Returns metadata/fingerprint/version/
+// timestamps only and never echoes plaintext secret material.
+//
+// - Enforced strictly by Casbin (`x-authz: {obj: platform_secret, act: write}`).
+// - Unknown or non-platform secret IDs return `404`; revoked secrets return `409`.
+//
 // Takes a body of the `application/json` content type.
 //
 // Corresponds with POST /api/v1/platform/secrets/{secretId}/rotate (the `RotatePlatformSecret` operationId).
-func (c *Client) RotatePlatformSecret(ctx context.Context, secretId string, body RotatePlatformSecretJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewRotatePlatformSecretRequest(c.Server, secretId, body)
+func (c *Client) RotatePlatformSecret(ctx context.Context, secretId string, params *RotatePlatformSecretParams, body RotatePlatformSecretJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewRotatePlatformSecretRequest(c.Server, secretId, params, body)
 	if err != nil {
 		return nil, err
 	}
@@ -16671,6 +18698,68 @@ func NewPutEntitlementOverridesRequestWithBody(server string, accountId string, 
 	return req, nil
 }
 
+// NewPutClientVersionPolicyRequest calls the generic PutClientVersionPolicy builder with application/json body
+func NewPutClientVersionPolicyRequest(server string, platform ClientPlatform, params *PutClientVersionPolicyParams, body PutClientVersionPolicyJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewPutClientVersionPolicyRequestWithBody(server, platform, params, "application/json", bodyReader)
+}
+
+// NewPutClientVersionPolicyRequestWithBody constructs an http.Request for the PutClientVersionPolicy method, with any body, and a specified content type
+func NewPutClientVersionPolicyRequestWithBody(server string, platform ClientPlatform, params *PutClientVersionPolicyParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "platform", platform, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/admin/client-version-policies/" + pathParam0
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPut, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		if params.IdempotencyKey != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "Idempotency-Key", *params.IdempotencyKey, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("Idempotency-Key", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
 // NewGetFleetDetailRequest constructs an http.Request for the GetFleetDetail method
 func NewGetFleetDetailRequest(server string) (*http.Request, error) {
 	var err error
@@ -16693,6 +18782,68 @@ func NewGetFleetDetailRequest(server string) (*http.Request, error) {
 	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
 	if err != nil {
 		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewPutKnownDirectoryEntryRequest calls the generic PutKnownDirectoryEntry builder with application/json body
+func NewPutKnownDirectoryEntryRequest(server string, entryId string, params *PutKnownDirectoryEntryParams, body PutKnownDirectoryEntryJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewPutKnownDirectoryEntryRequestWithBody(server, entryId, params, "application/json", bodyReader)
+}
+
+// NewPutKnownDirectoryEntryRequestWithBody constructs an http.Request for the PutKnownDirectoryEntry method, with any body, and a specified content type
+func NewPutKnownDirectoryEntryRequestWithBody(server string, entryId string, params *PutKnownDirectoryEntryParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "entryId", entryId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/admin/integrations/directory/" + pathParam0
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPut, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		if params.IdempotencyKey != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "Idempotency-Key", *params.IdempotencyKey, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("Idempotency-Key", headerParam0)
+		}
+
 	}
 
 	return req, nil
@@ -20239,6 +22390,56 @@ func NewSendChannelMessageRequestWithBody(server string, channelId string, param
 			req.Header.Set("Idempotency-Key", headerParam0)
 		}
 
+	}
+
+	return req, nil
+}
+
+// NewGetClientVersionPolicyRequest constructs an http.Request for the GetClientVersionPolicy method
+func NewGetClientVersionPolicyRequest(server string, params *GetClientVersionPolicyParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/client/version-policy"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if queryFrag, err := runtime.StyleParamWithOptions("form", true, "platform", params.Platform, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+			return nil, err
+		} else {
+			for _, qp := range strings.Split(queryFrag, "&") {
+				rawQueryFragments = append(rawQueryFragments, qp)
+			}
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
 	}
 
 	return req, nil
@@ -23885,8 +26086,63 @@ func NewTestOidcProviderRequestWithBody(server string, providerId string, params
 	return req, nil
 }
 
+// NewPutPriceListEntryRequest calls the generic PutPriceListEntry builder with application/json body
+func NewPutPriceListEntryRequest(server string, params *PutPriceListEntryParams, body PutPriceListEntryJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewPutPriceListEntryRequestWithBody(server, params, "application/json", bodyReader)
+}
+
+// NewPutPriceListEntryRequestWithBody constructs an http.Request for the PutPriceListEntry method, with any body, and a specified content type
+func NewPutPriceListEntryRequestWithBody(server string, params *PutPriceListEntryParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/operator/price-list"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPut, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		if params.IdempotencyKey != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "Idempotency-Key", *params.IdempotencyKey, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("Idempotency-Key", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
 // NewListPlatformAdminsRequest constructs an http.Request for the ListPlatformAdmins method
-func NewListPlatformAdminsRequest(server string) (*http.Request, error) {
+func NewListPlatformAdminsRequest(server string, params *ListPlatformAdminsParams) (*http.Request, error) {
 	var err error
 
 	serverURL, err := url.Parse(server)
@@ -23904,6 +26160,57 @@ func NewListPlatformAdminsRequest(server string) (*http.Request, error) {
 		return nil, err
 	}
 
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.IncludeRevoked != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "include_revoked", *params.IncludeRevoked, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "boolean", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Limit != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "limit", *params.Limit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Cursor != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "cursor", *params.Cursor, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
 	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
 	if err != nil {
 		return nil, err
@@ -23913,18 +26220,18 @@ func NewListPlatformAdminsRequest(server string) (*http.Request, error) {
 }
 
 // NewCreatePlatformAdminRequest calls the generic CreatePlatformAdmin builder with application/json body
-func NewCreatePlatformAdminRequest(server string, body CreatePlatformAdminJSONRequestBody) (*http.Request, error) {
+func NewCreatePlatformAdminRequest(server string, params *CreatePlatformAdminParams, body CreatePlatformAdminJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
 	buf, err := runtime.JSONMarshal(body)
 	if err != nil {
 		return nil, err
 	}
 	bodyReader = bytes.NewReader(buf)
-	return NewCreatePlatformAdminRequestWithBody(server, "application/json", bodyReader)
+	return NewCreatePlatformAdminRequestWithBody(server, params, "application/json", bodyReader)
 }
 
 // NewCreatePlatformAdminRequestWithBody constructs an http.Request for the CreatePlatformAdmin method, with any body, and a specified content type
-func NewCreatePlatformAdminRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
+func NewCreatePlatformAdminRequestWithBody(server string, params *CreatePlatformAdminParams, contentType string, body io.Reader) (*http.Request, error) {
 	var err error
 
 	serverURL, err := url.Parse(server)
@@ -23949,11 +26256,26 @@ func NewCreatePlatformAdminRequestWithBody(server string, contentType string, bo
 
 	req.Header.Add("Content-Type", contentType)
 
+	if params != nil {
+
+		if params.IdempotencyKey != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "Idempotency-Key", *params.IdempotencyKey, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("Idempotency-Key", headerParam0)
+		}
+
+	}
+
 	return req, nil
 }
 
 // NewRemovePlatformAdminRequest constructs an http.Request for the RemovePlatformAdmin method
-func NewRemovePlatformAdminRequest(server string, adminId string) (*http.Request, error) {
+func NewRemovePlatformAdminRequest(server string, adminId string, params *RemovePlatformAdminParams) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -23983,22 +26305,37 @@ func NewRemovePlatformAdminRequest(server string, adminId string) (*http.Request
 		return nil, err
 	}
 
+	if params != nil {
+
+		if params.IdempotencyKey != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "Idempotency-Key", *params.IdempotencyKey, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("Idempotency-Key", headerParam0)
+		}
+
+	}
+
 	return req, nil
 }
 
 // NewUpdatePlatformAdminRequest calls the generic UpdatePlatformAdmin builder with application/json body
-func NewUpdatePlatformAdminRequest(server string, adminId string, body UpdatePlatformAdminJSONRequestBody) (*http.Request, error) {
+func NewUpdatePlatformAdminRequest(server string, adminId string, params *UpdatePlatformAdminParams, body UpdatePlatformAdminJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
 	buf, err := runtime.JSONMarshal(body)
 	if err != nil {
 		return nil, err
 	}
 	bodyReader = bytes.NewReader(buf)
-	return NewUpdatePlatformAdminRequestWithBody(server, adminId, "application/json", bodyReader)
+	return NewUpdatePlatformAdminRequestWithBody(server, adminId, params, "application/json", bodyReader)
 }
 
 // NewUpdatePlatformAdminRequestWithBody constructs an http.Request for the UpdatePlatformAdmin method, with any body, and a specified content type
-func NewUpdatePlatformAdminRequestWithBody(server string, adminId string, contentType string, body io.Reader) (*http.Request, error) {
+func NewUpdatePlatformAdminRequestWithBody(server string, adminId string, params *UpdatePlatformAdminParams, contentType string, body io.Reader) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -24029,6 +26366,21 @@ func NewUpdatePlatformAdminRequestWithBody(server string, adminId string, conten
 	}
 
 	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		if params.IdempotencyKey != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "Idempotency-Key", *params.IdempotencyKey, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("Idempotency-Key", headerParam0)
+		}
+
+	}
 
 	return req, nil
 }
@@ -24391,18 +26743,18 @@ func NewGetPlatformMaintenanceRequest(server string) (*http.Request, error) {
 }
 
 // NewPutPlatformMaintenanceRequest calls the generic PutPlatformMaintenance builder with application/json body
-func NewPutPlatformMaintenanceRequest(server string, body PutPlatformMaintenanceJSONRequestBody) (*http.Request, error) {
+func NewPutPlatformMaintenanceRequest(server string, params *PutPlatformMaintenanceParams, body PutPlatformMaintenanceJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
 	buf, err := runtime.JSONMarshal(body)
 	if err != nil {
 		return nil, err
 	}
 	bodyReader = bytes.NewReader(buf)
-	return NewPutPlatformMaintenanceRequestWithBody(server, "application/json", bodyReader)
+	return NewPutPlatformMaintenanceRequestWithBody(server, params, "application/json", bodyReader)
 }
 
 // NewPutPlatformMaintenanceRequestWithBody constructs an http.Request for the PutPlatformMaintenance method, with any body, and a specified content type
-func NewPutPlatformMaintenanceRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
+func NewPutPlatformMaintenanceRequestWithBody(server string, params *PutPlatformMaintenanceParams, contentType string, body io.Reader) (*http.Request, error) {
 	var err error
 
 	serverURL, err := url.Parse(server)
@@ -24426,6 +26778,21 @@ func NewPutPlatformMaintenanceRequestWithBody(server string, contentType string,
 	}
 
 	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		if params.IdempotencyKey != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "Idempotency-Key", *params.IdempotencyKey, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("Idempotency-Key", headerParam0)
+		}
+
+	}
 
 	return req, nil
 }
@@ -24619,7 +26986,7 @@ func NewValidatePlatformOtelConfigRequestWithBody(server string, contentType str
 }
 
 // NewListPlatformSecretsRequest constructs an http.Request for the ListPlatformSecrets method
-func NewListPlatformSecretsRequest(server string) (*http.Request, error) {
+func NewListPlatformSecretsRequest(server string, params *ListPlatformSecretsParams) (*http.Request, error) {
 	var err error
 
 	serverURL, err := url.Parse(server)
@@ -24637,6 +27004,81 @@ func NewListPlatformSecretsRequest(server string) (*http.Request, error) {
 		return nil, err
 	}
 
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Provider != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "provider", *params.Provider, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Service != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "service", *params.Service, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.IncludeRevoked != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "include_revoked", *params.IncludeRevoked, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "boolean", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Limit != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "limit", *params.Limit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Cursor != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "cursor", *params.Cursor, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
 	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
 	if err != nil {
 		return nil, err
@@ -24646,18 +27088,18 @@ func NewListPlatformSecretsRequest(server string) (*http.Request, error) {
 }
 
 // NewCreatePlatformSecretRequest calls the generic CreatePlatformSecret builder with application/json body
-func NewCreatePlatformSecretRequest(server string, body CreatePlatformSecretJSONRequestBody) (*http.Request, error) {
+func NewCreatePlatformSecretRequest(server string, params *CreatePlatformSecretParams, body CreatePlatformSecretJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
 	buf, err := runtime.JSONMarshal(body)
 	if err != nil {
 		return nil, err
 	}
 	bodyReader = bytes.NewReader(buf)
-	return NewCreatePlatformSecretRequestWithBody(server, "application/json", bodyReader)
+	return NewCreatePlatformSecretRequestWithBody(server, params, "application/json", bodyReader)
 }
 
 // NewCreatePlatformSecretRequestWithBody constructs an http.Request for the CreatePlatformSecret method, with any body, and a specified content type
-func NewCreatePlatformSecretRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
+func NewCreatePlatformSecretRequestWithBody(server string, params *CreatePlatformSecretParams, contentType string, body io.Reader) (*http.Request, error) {
 	var err error
 
 	serverURL, err := url.Parse(server)
@@ -24682,11 +27124,37 @@ func NewCreatePlatformSecretRequestWithBody(server string, contentType string, b
 
 	req.Header.Add("Content-Type", contentType)
 
+	if params != nil {
+
+		if params.IdempotencyKey != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "Idempotency-Key", *params.IdempotencyKey, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("Idempotency-Key", headerParam0)
+		}
+
+	}
+
 	return req, nil
 }
 
-// NewRevokePlatformSecretRequest constructs an http.Request for the RevokePlatformSecret method
-func NewRevokePlatformSecretRequest(server string, secretId string) (*http.Request, error) {
+// NewRevokePlatformSecretRequest calls the generic RevokePlatformSecret builder with application/json body
+func NewRevokePlatformSecretRequest(server string, secretId string, params *RevokePlatformSecretParams, body RevokePlatformSecretJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewRevokePlatformSecretRequestWithBody(server, secretId, params, "application/json", bodyReader)
+}
+
+// NewRevokePlatformSecretRequestWithBody constructs an http.Request for the RevokePlatformSecret method, with any body, and a specified content type
+func NewRevokePlatformSecretRequestWithBody(server string, secretId string, params *RevokePlatformSecretParams, contentType string, body io.Reader) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -24711,27 +27179,83 @@ func NewRevokePlatformSecretRequest(server string, secretId string) (*http.Reque
 		return nil, err
 	}
 
-	req, err := http.NewRequest(http.MethodPost, queryURL.String(), nil)
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Reason != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "reason", *params.Reason, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Plane != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "plane", *params.Plane, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
 	if err != nil {
 		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		if params.IdempotencyKey != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "Idempotency-Key", *params.IdempotencyKey, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("Idempotency-Key", headerParam0)
+		}
+
 	}
 
 	return req, nil
 }
 
 // NewRotatePlatformSecretRequest calls the generic RotatePlatformSecret builder with application/json body
-func NewRotatePlatformSecretRequest(server string, secretId string, body RotatePlatformSecretJSONRequestBody) (*http.Request, error) {
+func NewRotatePlatformSecretRequest(server string, secretId string, params *RotatePlatformSecretParams, body RotatePlatformSecretJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
 	buf, err := runtime.JSONMarshal(body)
 	if err != nil {
 		return nil, err
 	}
 	bodyReader = bytes.NewReader(buf)
-	return NewRotatePlatformSecretRequestWithBody(server, secretId, "application/json", bodyReader)
+	return NewRotatePlatformSecretRequestWithBody(server, secretId, params, "application/json", bodyReader)
 }
 
 // NewRotatePlatformSecretRequestWithBody constructs an http.Request for the RotatePlatformSecret method, with any body, and a specified content type
-func NewRotatePlatformSecretRequestWithBody(server string, secretId string, contentType string, body io.Reader) (*http.Request, error) {
+func NewRotatePlatformSecretRequestWithBody(server string, secretId string, params *RotatePlatformSecretParams, contentType string, body io.Reader) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -24762,6 +27286,21 @@ func NewRotatePlatformSecretRequestWithBody(server string, secretId string, cont
 	}
 
 	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		if params.IdempotencyKey != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "Idempotency-Key", *params.IdempotencyKey, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("Idempotency-Key", headerParam0)
+		}
+
+	}
 
 	return req, nil
 }
@@ -28546,14 +31085,83 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with PUT /api/v1/admin/accounts/{accountId}/entitlement-overrides (the `PutEntitlementOverrides` operationId).
 	PutEntitlementOverridesWithResponse(ctx context.Context, accountId string, params *PutEntitlementOverridesParams, body PutEntitlementOverridesJSONRequestBody, reqEditors ...RequestEditorFn) (*PutEntitlementOverridesResponse, error)
 
+	// PutClientVersionPolicyWithBodyWithResponse Put client version policy
+	//
+	// Creates or updates the global force-update version policy for a client or
+	// daemon platform (`client_version_policies`) without rebuilding binaries,
+	// and writes a hash-chained `audit_events` row (`VERSIONING.md#V11`, `D-051`).
+	//
+	// - Enforced by Casbin (`x-authz: {obj: platform, act: admin}`).
+	// - Supports `Idempotency-Key` header deduplication.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /api/v1/admin/client-version-policies/{platform} (the `PutClientVersionPolicy` operationId).
+	PutClientVersionPolicyWithBodyWithResponse(ctx context.Context, platform ClientPlatform, params *PutClientVersionPolicyParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PutClientVersionPolicyResponse, error)
+
+	// PutClientVersionPolicyWithResponse Put client version policy
+	//
+	// Creates or updates the global force-update version policy for a client or
+	// daemon platform (`client_version_policies`) without rebuilding binaries,
+	// and writes a hash-chained `audit_events` row (`VERSIONING.md#V11`, `D-051`).
+	//
+	// - Enforced by Casbin (`x-authz: {obj: platform, act: admin}`).
+	// - Supports `Idempotency-Key` header deduplication.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /api/v1/admin/client-version-policies/{platform} (the `PutClientVersionPolicy` operationId).
+	PutClientVersionPolicyWithResponse(ctx context.Context, platform ClientPlatform, params *PutClientVersionPolicyParams, body PutClientVersionPolicyJSONRequestBody, reqEditors ...RequestEditorFn) (*PutClientVersionPolicyResponse, error)
+
 	// GetFleetDetailWithResponse Get fleet detail
+	//
+	// Returns the full unredacted fleet health, build identity, schema version,
+	// heartbeat agents (`runnerd`), and version-parity report across all
+	// configured fleet services for platform operators.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: platform, act: read}`).
+	// - Unlike public `GET /api/v1/healthz`, internal service details and error
+	//   messages are never redacted for authorized platform operators.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with GET /api/v1/admin/fleet (the `GetFleetDetail` operationId).
 	GetFleetDetailWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetFleetDetailResponse, error)
 
+	// PutKnownDirectoryEntryWithBodyWithResponse Put known connector directory entry
+	//
+	// Creates or updates a curated entry in the global signed Known Connectors
+	// Directory (`known_connector_directory`) used by the multi-protocol
+	// integration discovery engine (`CR-009`, `D-058`).
+	//
+	// - Enforced by Casbin (`x-authz: {obj: platform, act: admin}`).
+	// - Writes a hash-chained `audit_events` row and supports `Idempotency-Key`.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /api/v1/admin/integrations/directory/{entryId} (the `PutKnownDirectoryEntry` operationId).
+	PutKnownDirectoryEntryWithBodyWithResponse(ctx context.Context, entryId string, params *PutKnownDirectoryEntryParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PutKnownDirectoryEntryResponse, error)
+
+	// PutKnownDirectoryEntryWithResponse Put known connector directory entry
+	//
+	// Creates or updates a curated entry in the global signed Known Connectors
+	// Directory (`known_connector_directory`) used by the multi-protocol
+	// integration discovery engine (`CR-009`, `D-058`).
+	//
+	// - Enforced by Casbin (`x-authz: {obj: platform, act: admin}`).
+	// - Writes a hash-chained `audit_events` row and supports `Idempotency-Key`.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /api/v1/admin/integrations/directory/{entryId} (the `PutKnownDirectoryEntry` operationId).
+	PutKnownDirectoryEntryWithResponse(ctx context.Context, entryId string, params *PutKnownDirectoryEntryParams, body PutKnownDirectoryEntryJSONRequestBody, reqEditors ...RequestEditorFn) (*PutKnownDirectoryEntryResponse, error)
+
 	// ListPlansWithResponse List plans
+	//
+	// Returns a cursor-paginated list of global subscription plans and their
+	// entitlement definitions ordered deterministically by `id`.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: platform, act: read}`).
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -28562,12 +31170,24 @@ type ClientWithResponsesInterface interface {
 
 	// PutPlanWithBodyWithResponse Put plan
 	//
+	// Creates or updates a global subscription plan (`plans`) with its display
+	// name and entitlement map, recording a hash-chained `audit_events` row.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: platform, act: admin}`).
+	// - Supports `Idempotency-Key` header deduplication and conflict detection.
+	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with PUT /api/v1/admin/plans/{planId} (the `PutPlan` operationId).
 	PutPlanWithBodyWithResponse(ctx context.Context, planId string, params *PutPlanParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PutPlanResponse, error)
 
 	// PutPlanWithResponse Put plan
+	//
+	// Creates or updates a global subscription plan (`plans`) with its display
+	// name and entitlement map, recording a hash-chained `audit_events` row.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: platform, act: admin}`).
+	// - Supports `Idempotency-Key` header deduplication and conflict detection.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -29409,6 +32029,22 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with POST /api/v1/channels/{channelId}/messages (the `SendChannelMessage` operationId).
 	SendChannelMessageWithResponse(ctx context.Context, channelId string, params *SendChannelMessageParams, body SendChannelMessageJSONRequestBody, reqEditors ...RequestEditorFn) (*SendChannelMessageResponse, error)
+
+	// GetClientVersionPolicyWithResponse Get client version policy
+	//
+	// Returns the active runtime client version policy for the requested
+	// platform (`macos`, `windows`, `linux`, `ios`, `android`, `web`, `hugod`)
+	// including `min_supported_version`, `recommended_version`, `force_update`,
+	// and upgrade URLs (`VERSIONING.md#V11`, `D-051`).
+	//
+	// - Intentionally public (`security: []`) so clients can inspect upgrade
+	//   requirements before authentication or after receiving `426 Upgrade Required`.
+	// - Always returns `Cache-Control: no-store`.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /api/v1/client/version-policy (the `GetClientVersionPolicy` operationId).
+	GetClientVersionPolicyWithResponse(ctx context.Context, params *GetClientVersionPolicyParams, reqEditors ...RequestEditorFn) (*GetClientVersionPolicyResponse, error)
 
 	// ListComputersWithResponse List computers
 	//
@@ -30487,47 +33123,122 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with POST /api/v1/oidc-providers/{providerId}:test (the `TestOidcProvider` operationId).
 	TestOidcProviderWithResponse(ctx context.Context, providerId string, params *TestOidcProviderParams, body TestOidcProviderJSONRequestBody, reqEditors ...RequestEditorFn) (*TestOidcProviderResponse, error)
 
+	// PutPriceListEntryWithBodyWithResponse Put versioned SKU price list entry
+	//
+	// Publishes a new versioned rate-card window in `price_list` for an LLM
+	// model or non-LLM SKU (`CR-012`, `D-074`). When an active row already
+	// exists for `model`, the prior rate-card window is archived with its
+	// `effective_to` closed at the new `effective_from` timestamp, and the new
+	// active row is stored with per-bucket micro-dollar rates and `markup_bps`
+	// without mutating any historical `usage_ledger` rows.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: platform, act: admin}`).
+	// - Writes a hash-chained `audit_events` row and supports `Idempotency-Key`.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /api/v1/operator/price-list (the `PutPriceListEntry` operationId).
+	PutPriceListEntryWithBodyWithResponse(ctx context.Context, params *PutPriceListEntryParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PutPriceListEntryResponse, error)
+
+	// PutPriceListEntryWithResponse Put versioned SKU price list entry
+	//
+	// Publishes a new versioned rate-card window in `price_list` for an LLM
+	// model or non-LLM SKU (`CR-012`, `D-074`). When an active row already
+	// exists for `model`, the prior rate-card window is archived with its
+	// `effective_to` closed at the new `effective_from` timestamp, and the new
+	// active row is stored with per-bucket micro-dollar rates and `markup_bps`
+	// without mutating any historical `usage_ledger` rows.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: platform, act: admin}`).
+	// - Writes a hash-chained `audit_events` row and supports `Idempotency-Key`.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /api/v1/operator/price-list (the `PutPriceListEntry` operationId).
+	PutPriceListEntryWithResponse(ctx context.Context, params *PutPriceListEntryParams, body PutPriceListEntryJSONRequestBody, reqEditors ...RequestEditorFn) (*PutPriceListEntryResponse, error)
+
 	// ListPlatformAdminsWithResponse List Platform Admins
+	//
+	// Lists Platform Admin records backed by canonical `operator` grants in the
+	// wildcard Casbin domain `*`, computing `is_last_active_admin` dynamically.
+	//
+	// - Enforced strictly by Casbin (`x-authz: {obj: platform_admin, act: read}`).
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with GET /api/v1/platform/admins (the `ListPlatformAdmins` operationId).
-	ListPlatformAdminsWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*ListPlatformAdminsResponse, error)
+	ListPlatformAdminsWithResponse(ctx context.Context, params *ListPlatformAdminsParams, reqEditors ...RequestEditorFn) (*ListPlatformAdminsResponse, error)
 
 	// CreatePlatformAdminWithBodyWithResponse Create or promote a Platform Admin
+	//
+	// Creates or promotes a Platform Admin backed by the canonical `operator`
+	// grant in Casbin domain `*`, recording an immutable platform admin audit
+	// row BEFORE applying the grant and reloading Casbin policy post-commit.
+	//
+	// - Enforced strictly by Casbin (`x-authz: {obj: platform_admin, act: write}`).
+	// - Supports optional `Idempotency-Key` header deduplication.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /api/v1/platform/admins (the `CreatePlatformAdmin` operationId).
-	CreatePlatformAdminWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreatePlatformAdminResponse, error)
+	CreatePlatformAdminWithBodyWithResponse(ctx context.Context, params *CreatePlatformAdminParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreatePlatformAdminResponse, error)
 
 	// CreatePlatformAdminWithResponse Create or promote a Platform Admin
+	//
+	// Creates or promotes a Platform Admin backed by the canonical `operator`
+	// grant in Casbin domain `*`, recording an immutable platform admin audit
+	// row BEFORE applying the grant and reloading Casbin policy post-commit.
+	//
+	// - Enforced strictly by Casbin (`x-authz: {obj: platform_admin, act: write}`).
+	// - Supports optional `Idempotency-Key` header deduplication.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /api/v1/platform/admins (the `CreatePlatformAdmin` operationId).
-	CreatePlatformAdminWithResponse(ctx context.Context, body CreatePlatformAdminJSONRequestBody, reqEditors ...RequestEditorFn) (*CreatePlatformAdminResponse, error)
+	CreatePlatformAdminWithResponse(ctx context.Context, params *CreatePlatformAdminParams, body CreatePlatformAdminJSONRequestBody, reqEditors ...RequestEditorFn) (*CreatePlatformAdminResponse, error)
 
 	// RemovePlatformAdminWithResponse Remove a Platform Admin
+	//
+	// Revokes a Platform Admin grant and its canonical Casbin `role:operator`
+	// binding in domain `*`, writing an immutable audit row BEFORE revoking.
+	//
+	// - Enforced strictly by Casbin (`x-authz: {obj: platform_admin, act: admin}`).
+	// - Last-active-Platform-Admin protection: refuses with `409 Conflict` and
+	//   persists an immutable audit refusal row if removing `adminId` would leave
+	//   zero active Platform Admins.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with DELETE /api/v1/platform/admins/{adminId} (the `RemovePlatformAdmin` operationId).
-	RemovePlatformAdminWithResponse(ctx context.Context, adminId string, reqEditors ...RequestEditorFn) (*RemovePlatformAdminResponse, error)
+	RemovePlatformAdminWithResponse(ctx context.Context, adminId string, params *RemovePlatformAdminParams, reqEditors ...RequestEditorFn) (*RemovePlatformAdminResponse, error)
 
 	// UpdatePlatformAdminWithBodyWithResponse Update Platform Admin metadata
+	//
+	// Updates metadata (`note`, `role_label`, optional status transition) for a
+	// Platform Admin record, recording an immutable platform admin audit row
+	// BEFORE the mutation. Enforces last-active-Platform-Admin protection (`409`)
+	// if a status transition would disable the last active admin.
+	//
+	// - Enforced strictly by Casbin (`x-authz: {obj: platform_admin, act: write}`).
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with PATCH /api/v1/platform/admins/{adminId} (the `UpdatePlatformAdmin` operationId).
-	UpdatePlatformAdminWithBodyWithResponse(ctx context.Context, adminId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UpdatePlatformAdminResponse, error)
+	UpdatePlatformAdminWithBodyWithResponse(ctx context.Context, adminId string, params *UpdatePlatformAdminParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UpdatePlatformAdminResponse, error)
 
 	// UpdatePlatformAdminWithResponse Update Platform Admin metadata
+	//
+	// Updates metadata (`note`, `role_label`, optional status transition) for a
+	// Platform Admin record, recording an immutable platform admin audit row
+	// BEFORE the mutation. Enforces last-active-Platform-Admin protection (`409`)
+	// if a status transition would disable the last active admin.
+	//
+	// - Enforced strictly by Casbin (`x-authz: {obj: platform_admin, act: write}`).
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with PATCH /api/v1/platform/admins/{adminId} (the `UpdatePlatformAdmin` operationId).
-	UpdatePlatformAdminWithResponse(ctx context.Context, adminId string, body UpdatePlatformAdminJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdatePlatformAdminResponse, error)
+	UpdatePlatformAdminWithResponse(ctx context.Context, adminId string, params *UpdatePlatformAdminParams, body UpdatePlatformAdminJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdatePlatformAdminResponse, error)
 
 	// GetPlatformBifrostConfigWithResponse Get Platform Bifrost config
 	//
@@ -30622,6 +33333,12 @@ type ClientWithResponsesInterface interface {
 
 	// GetPlatformMaintenanceWithResponse Get Platform maintenance state
 	//
+	// Returns the current platform maintenance, drain, and cache control-plane
+	// state (`platform_maintenance`) along with live fleet build version.
+	//
+	// - Enforced strictly by Casbin (`x-authz: {obj: platform_maintenance, act: read}`).
+	// - Cross-tenant target selectors return `404`; tenant callers receive `403`.
+	//
 	// Returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with GET /api/v1/platform/maintenance (the `GetPlatformMaintenance` operationId).
@@ -30629,17 +33346,31 @@ type ClientWithResponsesInterface interface {
 
 	// PutPlatformMaintenanceWithBodyWithResponse Update Platform maintenance state
 	//
+	// Updates platform maintenance mode, drain workflow state, and cache state
+	// inside a single transaction, recording an immutable platform admin audit
+	// row BEFORE the mutation and appending a `maintenance` config revision.
+	//
+	// - Enforced strictly by Casbin (`x-authz: {obj: platform_maintenance, act: write}`).
+	// - Supports optional `Idempotency-Key` header deduplication and optimistic `expected_version` CAS (`409`).
+	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with PUT /api/v1/platform/maintenance (the `PutPlatformMaintenance` operationId).
-	PutPlatformMaintenanceWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PutPlatformMaintenanceResponse, error)
+	PutPlatformMaintenanceWithBodyWithResponse(ctx context.Context, params *PutPlatformMaintenanceParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PutPlatformMaintenanceResponse, error)
 
 	// PutPlatformMaintenanceWithResponse Update Platform maintenance state
+	//
+	// Updates platform maintenance mode, drain workflow state, and cache state
+	// inside a single transaction, recording an immutable platform admin audit
+	// row BEFORE the mutation and appending a `maintenance` config revision.
+	//
+	// - Enforced strictly by Casbin (`x-authz: {obj: platform_maintenance, act: write}`).
+	// - Supports optional `Idempotency-Key` header deduplication and optimistic `expected_version` CAS (`409`).
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with PUT /api/v1/platform/maintenance (the `PutPlatformMaintenance` operationId).
-	PutPlatformMaintenanceWithResponse(ctx context.Context, body PutPlatformMaintenanceJSONRequestBody, reqEditors ...RequestEditorFn) (*PutPlatformMaintenanceResponse, error)
+	PutPlatformMaintenanceWithResponse(ctx context.Context, params *PutPlatformMaintenanceParams, body PutPlatformMaintenanceJSONRequestBody, reqEditors ...RequestEditorFn) (*PutPlatformMaintenanceResponse, error)
 
 	// GetPlatformOtelConfigWithResponse Get Platform OTel Collector config
 	//
@@ -30699,45 +33430,103 @@ type ClientWithResponsesInterface interface {
 
 	// ListPlatformSecretsWithResponse List Platform secret metadata
 	//
+	// Lists metadata-only records for `platform_managed` secrets (`platform_secrets`).
+	// Never returns plaintext secret values, ciphertext, wrapped DEKs, or tenant BYOK credentials.
+	//
+	// - Enforced strictly by Casbin (`x-authz: {obj: platform_secret, act: read}`).
+	//
 	// Returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with GET /api/v1/platform/secrets (the `ListPlatformSecrets` operationId).
-	ListPlatformSecretsWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*ListPlatformSecretsResponse, error)
+	ListPlatformSecretsWithResponse(ctx context.Context, params *ListPlatformSecretsParams, reqEditors ...RequestEditorFn) (*ListPlatformSecretsResponse, error)
 
 	// CreatePlatformSecretWithBodyWithResponse Create or replace a Platform secret ref
 	//
+	// Creates or replaces a `platform_managed` secret in `platform_secrets` and
+	// appends a `platform_secret_versions` row, sealing write-only `secret_value`
+	// with a fresh per-version AES-256-GCM DEK wrapped by KMS (`KMS_KEY_DATA`)
+	// under platform-only AAD. Records an immutable platform admin audit row
+	// BEFORE persistence and returns metadata/fingerprint/version/timestamps only.
+	//
+	// - Enforced strictly by Casbin (`x-authz: {obj: platform_secret, act: write}`).
+	// - Rejects tenant/user BYOK plane values (`tenant_byok`, tenant credential references) with `422`.
+	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /api/v1/platform/secrets (the `CreatePlatformSecret` operationId).
-	CreatePlatformSecretWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreatePlatformSecretResponse, error)
+	CreatePlatformSecretWithBodyWithResponse(ctx context.Context, params *CreatePlatformSecretParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreatePlatformSecretResponse, error)
 
 	// CreatePlatformSecretWithResponse Create or replace a Platform secret ref
 	//
+	// Creates or replaces a `platform_managed` secret in `platform_secrets` and
+	// appends a `platform_secret_versions` row, sealing write-only `secret_value`
+	// with a fresh per-version AES-256-GCM DEK wrapped by KMS (`KMS_KEY_DATA`)
+	// under platform-only AAD. Records an immutable platform admin audit row
+	// BEFORE persistence and returns metadata/fingerprint/version/timestamps only.
+	//
+	// - Enforced strictly by Casbin (`x-authz: {obj: platform_secret, act: write}`).
+	// - Rejects tenant/user BYOK plane values (`tenant_byok`, tenant credential references) with `422`.
+	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /api/v1/platform/secrets (the `CreatePlatformSecret` operationId).
-	CreatePlatformSecretWithResponse(ctx context.Context, body CreatePlatformSecretJSONRequestBody, reqEditors ...RequestEditorFn) (*CreatePlatformSecretResponse, error)
+	CreatePlatformSecretWithResponse(ctx context.Context, params *CreatePlatformSecretParams, body CreatePlatformSecretJSONRequestBody, reqEditors ...RequestEditorFn) (*CreatePlatformSecretResponse, error)
+
+	// RevokePlatformSecretWithBodyWithResponse Revoke a Platform secret
+	//
+	// Revokes a `platform_managed` secret, scrubbing encrypted ciphertext and
+	// wrapped DEK blobs at rest after recording an immutable platform admin
+	// audit row BEFORE the side effect.
+	//
+	// - Enforced strictly by Casbin (`x-authz: {obj: platform_secret, act: admin}`).
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/platform/secrets/{secretId}/revoke (the `RevokePlatformSecret` operationId).
+	RevokePlatformSecretWithBodyWithResponse(ctx context.Context, secretId string, params *RevokePlatformSecretParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*RevokePlatformSecretResponse, error)
 
 	// RevokePlatformSecretWithResponse Revoke a Platform secret
 	//
-	// Returns a wrapper object for the known response body format(s).
+	// Revokes a `platform_managed` secret, scrubbing encrypted ciphertext and
+	// wrapped DEK blobs at rest after recording an immutable platform admin
+	// audit row BEFORE the side effect.
+	//
+	// - Enforced strictly by Casbin (`x-authz: {obj: platform_secret, act: admin}`).
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /api/v1/platform/secrets/{secretId}/revoke (the `RevokePlatformSecret` operationId).
-	RevokePlatformSecretWithResponse(ctx context.Context, secretId string, reqEditors ...RequestEditorFn) (*RevokePlatformSecretResponse, error)
+	RevokePlatformSecretWithResponse(ctx context.Context, secretId string, params *RevokePlatformSecretParams, body RevokePlatformSecretJSONRequestBody, reqEditors ...RequestEditorFn) (*RevokePlatformSecretResponse, error)
 
 	// RotatePlatformSecretWithBodyWithResponse Rotate a Platform secret
+	//
+	// Rotates a `platform_managed` secret with a fresh per-version KMS-wrapped
+	// DEK, appending a new `platform_secret_versions` row and writing an
+	// immutable audit row BEFORE mutation. Returns metadata/fingerprint/version/
+	// timestamps only and never echoes plaintext secret material.
+	//
+	// - Enforced strictly by Casbin (`x-authz: {obj: platform_secret, act: write}`).
+	// - Unknown or non-platform secret IDs return `404`; revoked secrets return `409`.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /api/v1/platform/secrets/{secretId}/rotate (the `RotatePlatformSecret` operationId).
-	RotatePlatformSecretWithBodyWithResponse(ctx context.Context, secretId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*RotatePlatformSecretResponse, error)
+	RotatePlatformSecretWithBodyWithResponse(ctx context.Context, secretId string, params *RotatePlatformSecretParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*RotatePlatformSecretResponse, error)
 
 	// RotatePlatformSecretWithResponse Rotate a Platform secret
+	//
+	// Rotates a `platform_managed` secret with a fresh per-version KMS-wrapped
+	// DEK, appending a new `platform_secret_versions` row and writing an
+	// immutable audit row BEFORE mutation. Returns metadata/fingerprint/version/
+	// timestamps only and never echoes plaintext secret material.
+	//
+	// - Enforced strictly by Casbin (`x-authz: {obj: platform_secret, act: write}`).
+	// - Unknown or non-platform secret IDs return `404`; revoked secrets return `409`.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /api/v1/platform/secrets/{secretId}/rotate (the `RotatePlatformSecret` operationId).
-	RotatePlatformSecretWithResponse(ctx context.Context, secretId string, body RotatePlatformSecretJSONRequestBody, reqEditors ...RequestEditorFn) (*RotatePlatformSecretResponse, error)
+	RotatePlatformSecretWithResponse(ctx context.Context, secretId string, params *RotatePlatformSecretParams, body RotatePlatformSecretJSONRequestBody, reqEditors ...RequestEditorFn) (*RotatePlatformSecretResponse, error)
 
 	// ListInstalledPluginsWithResponse List installed plugins
 	//
@@ -32384,8 +35173,124 @@ func (r PutEntitlementOverridesResponse) ContentType() string {
 	return ""
 }
 
+// PutClientVersionPolicyResponse200Headers the declared response headers of an HTTP 200 response for PutClientVersionPolicy
+type PutClientVersionPolicyResponse200Headers struct {
+	CacheControl        *string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type PutClientVersionPolicyResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *ClientVersionPolicy
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Validation
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Unavailable
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *PutClientVersionPolicyResponse200Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r PutClientVersionPolicyResponse) GetJSON200() *ClientVersionPolicy {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r PutClientVersionPolicyResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r PutClientVersionPolicyResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r PutClientVersionPolicyResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r PutClientVersionPolicyResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r PutClientVersionPolicyResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r PutClientVersionPolicyResponse) GetApplicationproblemJSON422() *Validation {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r PutClientVersionPolicyResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r PutClientVersionPolicyResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r PutClientVersionPolicyResponse) GetApplicationproblemJSON503() *Unavailable {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r PutClientVersionPolicyResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r PutClientVersionPolicyResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r PutClientVersionPolicyResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r PutClientVersionPolicyResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 // GetFleetDetailResponse200Headers the declared response headers of an HTTP 200 response for GetFleetDetail
 type GetFleetDetailResponse200Headers struct {
+	CacheControl        *string
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -32394,7 +35299,7 @@ type GetFleetDetailResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
-	JSON200 *Plan
+	JSON200 *FleetReport
 	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
 	ApplicationproblemJSON400 *BadRequest
 	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
@@ -32418,7 +35323,7 @@ type GetFleetDetailResponse struct {
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
-func (r GetFleetDetailResponse) GetJSON200() *Plan {
+func (r GetFleetDetailResponse) GetJSON200() *FleetReport {
 	return r.JSON200
 }
 
@@ -32496,8 +35401,125 @@ func (r GetFleetDetailResponse) ContentType() string {
 	return ""
 }
 
+// PutKnownDirectoryEntryResponse200Headers the declared response headers of an HTTP 200 response for PutKnownDirectoryEntry
+type PutKnownDirectoryEntryResponse200Headers struct {
+	CacheControl        *string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type PutKnownDirectoryEntryResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *KnownDirectoryEntry
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Validation
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Unavailable
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *PutKnownDirectoryEntryResponse200Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r PutKnownDirectoryEntryResponse) GetJSON200() *KnownDirectoryEntry {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r PutKnownDirectoryEntryResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r PutKnownDirectoryEntryResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r PutKnownDirectoryEntryResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r PutKnownDirectoryEntryResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r PutKnownDirectoryEntryResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r PutKnownDirectoryEntryResponse) GetApplicationproblemJSON422() *Validation {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r PutKnownDirectoryEntryResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r PutKnownDirectoryEntryResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r PutKnownDirectoryEntryResponse) GetApplicationproblemJSON503() *Unavailable {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r PutKnownDirectoryEntryResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r PutKnownDirectoryEntryResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r PutKnownDirectoryEntryResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r PutKnownDirectoryEntryResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 // ListPlansResponse200Headers the declared response headers of an HTTP 200 response for ListPlans
 type ListPlansResponse200Headers struct {
+	CacheControl        *string
+	Link                *string
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -32616,6 +35638,8 @@ func (r ListPlansResponse) ContentType() string {
 
 // PutPlanResponse200Headers the declared response headers of an HTTP 200 response for PutPlan
 type PutPlanResponse200Headers struct {
+	CacheControl        *string
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -38739,6 +41763,99 @@ func (r SendChannelMessageResponse) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r SendChannelMessageResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// GetClientVersionPolicyResponse200Headers the declared response headers of an HTTP 200 response for GetClientVersionPolicy
+type GetClientVersionPolicyResponse200Headers struct {
+	CacheControl        *string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type GetClientVersionPolicyResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *ClientVersionPolicy
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Validation
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Unavailable
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *GetClientVersionPolicyResponse200Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r GetClientVersionPolicyResponse) GetJSON200() *ClientVersionPolicy {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r GetClientVersionPolicyResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r GetClientVersionPolicyResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r GetClientVersionPolicyResponse) GetApplicationproblemJSON422() *Validation {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r GetClientVersionPolicyResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r GetClientVersionPolicyResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r GetClientVersionPolicyResponse) GetApplicationproblemJSON503() *Unavailable {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r GetClientVersionPolicyResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r GetClientVersionPolicyResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetClientVersionPolicyResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r GetClientVersionPolicyResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -45732,26 +48849,159 @@ func (r TestOidcProviderResponse) ContentType() string {
 	return ""
 }
 
-type ListPlatformAdminsResponse struct {
+// PutPriceListEntryResponse200Headers the declared response headers of an HTTP 200 response for PutPriceListEntry
+type PutPriceListEntryResponse200Headers struct {
+	CacheControl        *string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type PutPriceListEntryResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
-	JSON200 *struct {
-		Items *[]PlatformAdminRecord `json:"items,omitempty"`
-	}
+	JSON200 *PriceListEntry
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
 	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
 	ApplicationproblemJSON401 *Unauthorized
 	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
 	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Validation
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
 	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
 	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Unavailable
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *PutPriceListEntryResponse200Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
-func (r ListPlatformAdminsResponse) GetJSON200() *struct {
-	Items *[]PlatformAdminRecord `json:"items,omitempty"`
-} {
+func (r PutPriceListEntryResponse) GetJSON200() *PriceListEntry {
 	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r PutPriceListEntryResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r PutPriceListEntryResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r PutPriceListEntryResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r PutPriceListEntryResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r PutPriceListEntryResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r PutPriceListEntryResponse) GetApplicationproblemJSON422() *Validation {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r PutPriceListEntryResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r PutPriceListEntryResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r PutPriceListEntryResponse) GetApplicationproblemJSON503() *Unavailable {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r PutPriceListEntryResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r PutPriceListEntryResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r PutPriceListEntryResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r PutPriceListEntryResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// ListPlatformAdminsResponse200Headers the declared response headers of an HTTP 200 response for ListPlatformAdmins
+type ListPlatformAdminsResponse200Headers struct {
+	CacheControl        *string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type ListPlatformAdminsResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *PlatformAdminListResponse
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Unavailable
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *ListPlatformAdminsResponse200Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r ListPlatformAdminsResponse) GetJSON200() *PlatformAdminListResponse {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r ListPlatformAdminsResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
 }
 
 // GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
@@ -45764,9 +49014,24 @@ func (r ListPlatformAdminsResponse) GetApplicationproblemJSON403() *Forbidden {
 	return r.ApplicationproblemJSON403
 }
 
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r ListPlatformAdminsResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r ListPlatformAdminsResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
 // GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
 func (r ListPlatformAdminsResponse) GetApplicationproblemJSON500() *Internal {
 	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r ListPlatformAdminsResponse) GetApplicationproblemJSON503() *Unavailable {
+	return r.ApplicationproblemJSON503
 }
 
 // GetBody returns the raw response body bytes
@@ -45798,24 +49063,49 @@ func (r ListPlatformAdminsResponse) ContentType() string {
 	return ""
 }
 
+// CreatePlatformAdminResponse200Headers the declared response headers of an HTTP 200 response for CreatePlatformAdmin
+type CreatePlatformAdminResponse200Headers struct {
+	CacheControl        *string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
 type CreatePlatformAdminResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *PlatformAdminRecord
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
 	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
 	ApplicationproblemJSON401 *Unauthorized
 	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
 	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
 	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
 	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Validation
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
 	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
 	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Unavailable
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *CreatePlatformAdminResponse200Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r CreatePlatformAdminResponse) GetJSON200() *PlatformAdminRecord {
 	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r CreatePlatformAdminResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
 }
 
 // GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
@@ -45828,14 +49118,34 @@ func (r CreatePlatformAdminResponse) GetApplicationproblemJSON403() *Forbidden {
 	return r.ApplicationproblemJSON403
 }
 
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r CreatePlatformAdminResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
 // GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
 func (r CreatePlatformAdminResponse) GetApplicationproblemJSON409() *Conflict {
 	return r.ApplicationproblemJSON409
 }
 
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r CreatePlatformAdminResponse) GetApplicationproblemJSON422() *Validation {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r CreatePlatformAdminResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
 // GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
 func (r CreatePlatformAdminResponse) GetApplicationproblemJSON500() *Internal {
 	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r CreatePlatformAdminResponse) GetApplicationproblemJSON503() *Unavailable {
+	return r.ApplicationproblemJSON503
 }
 
 // GetBody returns the raw response body bytes
@@ -45867,24 +49177,47 @@ func (r CreatePlatformAdminResponse) ContentType() string {
 	return ""
 }
 
+// RemovePlatformAdminResponse200Headers the declared response headers of an HTTP 200 response for RemovePlatformAdmin
+type RemovePlatformAdminResponse200Headers struct {
+	CacheControl        *string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
 type RemovePlatformAdminResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *PlatformAdminRecord
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
 	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
 	ApplicationproblemJSON401 *Unauthorized
 	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
 	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
 	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
 	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
 	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
 	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Unavailable
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *RemovePlatformAdminResponse200Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r RemovePlatformAdminResponse) GetJSON200() *PlatformAdminRecord {
 	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r RemovePlatformAdminResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
 }
 
 // GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
@@ -45897,14 +49230,29 @@ func (r RemovePlatformAdminResponse) GetApplicationproblemJSON403() *Forbidden {
 	return r.ApplicationproblemJSON403
 }
 
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r RemovePlatformAdminResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
 // GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
 func (r RemovePlatformAdminResponse) GetApplicationproblemJSON409() *Conflict {
 	return r.ApplicationproblemJSON409
 }
 
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r RemovePlatformAdminResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
 // GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
 func (r RemovePlatformAdminResponse) GetApplicationproblemJSON500() *Internal {
 	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r RemovePlatformAdminResponse) GetApplicationproblemJSON503() *Unavailable {
+	return r.ApplicationproblemJSON503
 }
 
 // GetBody returns the raw response body bytes
@@ -45936,22 +49284,49 @@ func (r RemovePlatformAdminResponse) ContentType() string {
 	return ""
 }
 
+// UpdatePlatformAdminResponse200Headers the declared response headers of an HTTP 200 response for UpdatePlatformAdmin
+type UpdatePlatformAdminResponse200Headers struct {
+	CacheControl        *string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
 type UpdatePlatformAdminResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *PlatformAdminRecord
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
 	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
 	ApplicationproblemJSON401 *Unauthorized
 	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
 	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Validation
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
 	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
 	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Unavailable
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *UpdatePlatformAdminResponse200Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r UpdatePlatformAdminResponse) GetJSON200() *PlatformAdminRecord {
 	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r UpdatePlatformAdminResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
 }
 
 // GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
@@ -45964,9 +49339,34 @@ func (r UpdatePlatformAdminResponse) GetApplicationproblemJSON403() *Forbidden {
 	return r.ApplicationproblemJSON403
 }
 
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r UpdatePlatformAdminResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r UpdatePlatformAdminResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r UpdatePlatformAdminResponse) GetApplicationproblemJSON422() *Validation {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r UpdatePlatformAdminResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
 // GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
 func (r UpdatePlatformAdminResponse) GetApplicationproblemJSON500() *Internal {
 	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r UpdatePlatformAdminResponse) GetApplicationproblemJSON503() *Unavailable {
+	return r.ApplicationproblemJSON503
 }
 
 // GetBody returns the raw response body bytes
@@ -46622,22 +50022,45 @@ func (r ValidatePlatformBifrostConfigResponse) ContentType() string {
 	return ""
 }
 
+// GetPlatformMaintenanceResponse200Headers the declared response headers of an HTTP 200 response for GetPlatformMaintenance
+type GetPlatformMaintenanceResponse200Headers struct {
+	CacheControl        *string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
 type GetPlatformMaintenanceResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *PlatformMaintenanceState
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
 	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
 	ApplicationproblemJSON401 *Unauthorized
 	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
 	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
 	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
 	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Unavailable
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *GetPlatformMaintenanceResponse200Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r GetPlatformMaintenanceResponse) GetJSON200() *PlatformMaintenanceState {
 	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r GetPlatformMaintenanceResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
 }
 
 // GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
@@ -46650,9 +50073,24 @@ func (r GetPlatformMaintenanceResponse) GetApplicationproblemJSON403() *Forbidde
 	return r.ApplicationproblemJSON403
 }
 
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r GetPlatformMaintenanceResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r GetPlatformMaintenanceResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
 // GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
 func (r GetPlatformMaintenanceResponse) GetApplicationproblemJSON500() *Internal {
 	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r GetPlatformMaintenanceResponse) GetApplicationproblemJSON503() *Unavailable {
+	return r.ApplicationproblemJSON503
 }
 
 // GetBody returns the raw response body bytes
@@ -46684,24 +50122,49 @@ func (r GetPlatformMaintenanceResponse) ContentType() string {
 	return ""
 }
 
+// PutPlatformMaintenanceResponse200Headers the declared response headers of an HTTP 200 response for PutPlatformMaintenance
+type PutPlatformMaintenanceResponse200Headers struct {
+	CacheControl        *string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
 type PutPlatformMaintenanceResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *PlatformMaintenanceState
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
 	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
 	ApplicationproblemJSON401 *Unauthorized
 	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
 	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
 	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
 	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Validation
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
 	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
 	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Unavailable
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *PutPlatformMaintenanceResponse200Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r PutPlatformMaintenanceResponse) GetJSON200() *PlatformMaintenanceState {
 	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r PutPlatformMaintenanceResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
 }
 
 // GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
@@ -46714,14 +50177,34 @@ func (r PutPlatformMaintenanceResponse) GetApplicationproblemJSON403() *Forbidde
 	return r.ApplicationproblemJSON403
 }
 
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r PutPlatformMaintenanceResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
 // GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
 func (r PutPlatformMaintenanceResponse) GetApplicationproblemJSON409() *Conflict {
 	return r.ApplicationproblemJSON409
 }
 
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r PutPlatformMaintenanceResponse) GetApplicationproblemJSON422() *Validation {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r PutPlatformMaintenanceResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
 // GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
 func (r PutPlatformMaintenanceResponse) GetApplicationproblemJSON500() *Internal {
 	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r PutPlatformMaintenanceResponse) GetApplicationproblemJSON503() *Unavailable {
+	return r.ApplicationproblemJSON503
 }
 
 // GetBody returns the raw response body bytes
@@ -47125,26 +50608,45 @@ func (r ValidatePlatformOtelConfigResponse) ContentType() string {
 	return ""
 }
 
+// ListPlatformSecretsResponse200Headers the declared response headers of an HTTP 200 response for ListPlatformSecrets
+type ListPlatformSecretsResponse200Headers struct {
+	CacheControl        *string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
 type ListPlatformSecretsResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
-	JSON200 *struct {
-		Items *[]PlatformSecretMetadata `json:"items,omitempty"`
-	}
+	JSON200 *PlatformSecretListResponse
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
 	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
 	ApplicationproblemJSON401 *Unauthorized
 	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
 	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
 	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
 	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Unavailable
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *ListPlatformSecretsResponse200Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
-func (r ListPlatformSecretsResponse) GetJSON200() *struct {
-	Items *[]PlatformSecretMetadata `json:"items,omitempty"`
-} {
+func (r ListPlatformSecretsResponse) GetJSON200() *PlatformSecretListResponse {
 	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r ListPlatformSecretsResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
 }
 
 // GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
@@ -47157,9 +50659,24 @@ func (r ListPlatformSecretsResponse) GetApplicationproblemJSON403() *Forbidden {
 	return r.ApplicationproblemJSON403
 }
 
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r ListPlatformSecretsResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r ListPlatformSecretsResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
 // GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
 func (r ListPlatformSecretsResponse) GetApplicationproblemJSON500() *Internal {
 	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r ListPlatformSecretsResponse) GetApplicationproblemJSON503() *Unavailable {
+	return r.ApplicationproblemJSON503
 }
 
 // GetBody returns the raw response body bytes
@@ -47191,22 +50708,49 @@ func (r ListPlatformSecretsResponse) ContentType() string {
 	return ""
 }
 
+// CreatePlatformSecretResponse200Headers the declared response headers of an HTTP 200 response for CreatePlatformSecret
+type CreatePlatformSecretResponse200Headers struct {
+	CacheControl        *string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
 type CreatePlatformSecretResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *PlatformSecretMetadata
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
 	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
 	ApplicationproblemJSON401 *Unauthorized
 	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
 	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Validation
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
 	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
 	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Unavailable
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *CreatePlatformSecretResponse200Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r CreatePlatformSecretResponse) GetJSON200() *PlatformSecretMetadata {
 	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r CreatePlatformSecretResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
 }
 
 // GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
@@ -47219,9 +50763,34 @@ func (r CreatePlatformSecretResponse) GetApplicationproblemJSON403() *Forbidden 
 	return r.ApplicationproblemJSON403
 }
 
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r CreatePlatformSecretResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r CreatePlatformSecretResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r CreatePlatformSecretResponse) GetApplicationproblemJSON422() *Validation {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r CreatePlatformSecretResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
 // GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
 func (r CreatePlatformSecretResponse) GetApplicationproblemJSON500() *Internal {
 	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r CreatePlatformSecretResponse) GetApplicationproblemJSON503() *Unavailable {
+	return r.ApplicationproblemJSON503
 }
 
 // GetBody returns the raw response body bytes
@@ -47253,22 +50822,49 @@ func (r CreatePlatformSecretResponse) ContentType() string {
 	return ""
 }
 
+// RevokePlatformSecretResponse200Headers the declared response headers of an HTTP 200 response for RevokePlatformSecret
+type RevokePlatformSecretResponse200Headers struct {
+	CacheControl        *string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
 type RevokePlatformSecretResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *PlatformSecretMetadata
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
 	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
 	ApplicationproblemJSON401 *Unauthorized
 	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
 	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Validation
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
 	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
 	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Unavailable
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *RevokePlatformSecretResponse200Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r RevokePlatformSecretResponse) GetJSON200() *PlatformSecretMetadata {
 	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r RevokePlatformSecretResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
 }
 
 // GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
@@ -47281,9 +50877,34 @@ func (r RevokePlatformSecretResponse) GetApplicationproblemJSON403() *Forbidden 
 	return r.ApplicationproblemJSON403
 }
 
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r RevokePlatformSecretResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r RevokePlatformSecretResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r RevokePlatformSecretResponse) GetApplicationproblemJSON422() *Validation {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r RevokePlatformSecretResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
 // GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
 func (r RevokePlatformSecretResponse) GetApplicationproblemJSON500() *Internal {
 	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r RevokePlatformSecretResponse) GetApplicationproblemJSON503() *Unavailable {
+	return r.ApplicationproblemJSON503
 }
 
 // GetBody returns the raw response body bytes
@@ -47315,22 +50936,49 @@ func (r RevokePlatformSecretResponse) ContentType() string {
 	return ""
 }
 
+// RotatePlatformSecretResponse200Headers the declared response headers of an HTTP 200 response for RotatePlatformSecret
+type RotatePlatformSecretResponse200Headers struct {
+	CacheControl        *string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
 type RotatePlatformSecretResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *PlatformSecretMetadata
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
 	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
 	ApplicationproblemJSON401 *Unauthorized
 	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
 	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Validation
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
 	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
 	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Unavailable
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *RotatePlatformSecretResponse200Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r RotatePlatformSecretResponse) GetJSON200() *PlatformSecretMetadata {
 	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r RotatePlatformSecretResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
 }
 
 // GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
@@ -47343,9 +50991,34 @@ func (r RotatePlatformSecretResponse) GetApplicationproblemJSON403() *Forbidden 
 	return r.ApplicationproblemJSON403
 }
 
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r RotatePlatformSecretResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r RotatePlatformSecretResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r RotatePlatformSecretResponse) GetApplicationproblemJSON422() *Validation {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r RotatePlatformSecretResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
 // GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
 func (r RotatePlatformSecretResponse) GetApplicationproblemJSON500() *Internal {
 	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r RotatePlatformSecretResponse) GetApplicationproblemJSON503() *Unavailable {
+	return r.ApplicationproblemJSON503
 }
 
 // GetBody returns the raw response body bytes
@@ -54501,7 +58174,55 @@ func (c *ClientWithResponses) PutEntitlementOverridesWithResponse(ctx context.Co
 	return ParsePutEntitlementOverridesResponse(rsp)
 }
 
+// PutClientVersionPolicyWithBodyWithResponse Put client version policy
+//
+// Creates or updates the global force-update version policy for a client or
+// daemon platform (`client_version_policies`) without rebuilding binaries,
+// and writes a hash-chained `audit_events` row (`VERSIONING.md#V11`, `D-051`).
+//
+// - Enforced by Casbin (`x-authz: {obj: platform, act: admin}`).
+// - Supports `Idempotency-Key` header deduplication.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /api/v1/admin/client-version-policies/{platform} (the `PutClientVersionPolicy` operationId).
+func (c *ClientWithResponses) PutClientVersionPolicyWithBodyWithResponse(ctx context.Context, platform ClientPlatform, params *PutClientVersionPolicyParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PutClientVersionPolicyResponse, error) {
+	rsp, err := c.PutClientVersionPolicyWithBody(ctx, platform, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePutClientVersionPolicyResponse(rsp)
+}
+
+// PutClientVersionPolicyWithResponse Put client version policy
+//
+// Creates or updates the global force-update version policy for a client or
+// daemon platform (`client_version_policies`) without rebuilding binaries,
+// and writes a hash-chained `audit_events` row (`VERSIONING.md#V11`, `D-051`).
+//
+// - Enforced by Casbin (`x-authz: {obj: platform, act: admin}`).
+// - Supports `Idempotency-Key` header deduplication.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /api/v1/admin/client-version-policies/{platform} (the `PutClientVersionPolicy` operationId).
+func (c *ClientWithResponses) PutClientVersionPolicyWithResponse(ctx context.Context, platform ClientPlatform, params *PutClientVersionPolicyParams, body PutClientVersionPolicyJSONRequestBody, reqEditors ...RequestEditorFn) (*PutClientVersionPolicyResponse, error) {
+	rsp, err := c.PutClientVersionPolicy(ctx, platform, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePutClientVersionPolicyResponse(rsp)
+}
+
 // GetFleetDetailWithResponse Get fleet detail
+//
+// Returns the full unredacted fleet health, build identity, schema version,
+// heartbeat agents (`runnerd`), and version-parity report across all
+// configured fleet services for platform operators.
+//
+//   - Enforced by Casbin (`x-authz: {obj: platform, act: read}`).
+//   - Unlike public `GET /api/v1/healthz`, internal service details and error
+//     messages are never redacted for authorized platform operators.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -54514,7 +58235,52 @@ func (c *ClientWithResponses) GetFleetDetailWithResponse(ctx context.Context, re
 	return ParseGetFleetDetailResponse(rsp)
 }
 
+// PutKnownDirectoryEntryWithBodyWithResponse Put known connector directory entry
+//
+// Creates or updates a curated entry in the global signed Known Connectors
+// Directory (`known_connector_directory`) used by the multi-protocol
+// integration discovery engine (`CR-009`, `D-058`).
+//
+// - Enforced by Casbin (`x-authz: {obj: platform, act: admin}`).
+// - Writes a hash-chained `audit_events` row and supports `Idempotency-Key`.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /api/v1/admin/integrations/directory/{entryId} (the `PutKnownDirectoryEntry` operationId).
+func (c *ClientWithResponses) PutKnownDirectoryEntryWithBodyWithResponse(ctx context.Context, entryId string, params *PutKnownDirectoryEntryParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PutKnownDirectoryEntryResponse, error) {
+	rsp, err := c.PutKnownDirectoryEntryWithBody(ctx, entryId, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePutKnownDirectoryEntryResponse(rsp)
+}
+
+// PutKnownDirectoryEntryWithResponse Put known connector directory entry
+//
+// Creates or updates a curated entry in the global signed Known Connectors
+// Directory (`known_connector_directory`) used by the multi-protocol
+// integration discovery engine (`CR-009`, `D-058`).
+//
+// - Enforced by Casbin (`x-authz: {obj: platform, act: admin}`).
+// - Writes a hash-chained `audit_events` row and supports `Idempotency-Key`.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /api/v1/admin/integrations/directory/{entryId} (the `PutKnownDirectoryEntry` operationId).
+func (c *ClientWithResponses) PutKnownDirectoryEntryWithResponse(ctx context.Context, entryId string, params *PutKnownDirectoryEntryParams, body PutKnownDirectoryEntryJSONRequestBody, reqEditors ...RequestEditorFn) (*PutKnownDirectoryEntryResponse, error) {
+	rsp, err := c.PutKnownDirectoryEntry(ctx, entryId, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePutKnownDirectoryEntryResponse(rsp)
+}
+
 // ListPlansWithResponse List plans
+//
+// Returns a cursor-paginated list of global subscription plans and their
+// entitlement definitions ordered deterministically by `id`.
+//
+// - Enforced by Casbin (`x-authz: {obj: platform, act: read}`).
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -54529,6 +58295,12 @@ func (c *ClientWithResponses) ListPlansWithResponse(ctx context.Context, params 
 
 // PutPlanWithBodyWithResponse Put plan
 //
+// Creates or updates a global subscription plan (`plans`) with its display
+// name and entitlement map, recording a hash-chained `audit_events` row.
+//
+// - Enforced by Casbin (`x-authz: {obj: platform, act: admin}`).
+// - Supports `Idempotency-Key` header deduplication and conflict detection.
+//
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with PUT /api/v1/admin/plans/{planId} (the `PutPlan` operationId).
@@ -54541,6 +58313,12 @@ func (c *ClientWithResponses) PutPlanWithBodyWithResponse(ctx context.Context, p
 }
 
 // PutPlanWithResponse Put plan
+//
+// Creates or updates a global subscription plan (`plans`) with its display
+// name and entitlement map, recording a hash-chained `audit_events` row.
+//
+// - Enforced by Casbin (`x-authz: {obj: platform, act: admin}`).
+// - Supports `Idempotency-Key` header deduplication and conflict detection.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -55867,6 +59645,28 @@ func (c *ClientWithResponses) SendChannelMessageWithResponse(ctx context.Context
 		return nil, err
 	}
 	return ParseSendChannelMessageResponse(rsp)
+}
+
+// GetClientVersionPolicyWithResponse Get client version policy
+//
+// Returns the active runtime client version policy for the requested
+// platform (`macos`, `windows`, `linux`, `ios`, `android`, `web`, `hugod`)
+// including `min_supported_version`, `recommended_version`, `force_update`,
+// and upgrade URLs (`VERSIONING.md#V11`, `D-051`).
+//
+//   - Intentionally public (`security: []`) so clients can inspect upgrade
+//     requirements before authentication or after receiving `426 Upgrade Required`.
+//   - Always returns `Cache-Control: no-store`.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /api/v1/client/version-policy (the `GetClientVersionPolicy` operationId).
+func (c *ClientWithResponses) GetClientVersionPolicyWithResponse(ctx context.Context, params *GetClientVersionPolicyParams, reqEditors ...RequestEditorFn) (*GetClientVersionPolicyResponse, error) {
+	rsp, err := c.GetClientVersionPolicy(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetClientVersionPolicyResponse(rsp)
 }
 
 // ListComputersWithResponse List computers
@@ -57516,13 +61316,64 @@ func (c *ClientWithResponses) TestOidcProviderWithResponse(ctx context.Context, 
 	return ParseTestOidcProviderResponse(rsp)
 }
 
+// PutPriceListEntryWithBodyWithResponse Put versioned SKU price list entry
+//
+// Publishes a new versioned rate-card window in `price_list` for an LLM
+// model or non-LLM SKU (`CR-012`, `D-074`). When an active row already
+// exists for `model`, the prior rate-card window is archived with its
+// `effective_to` closed at the new `effective_from` timestamp, and the new
+// active row is stored with per-bucket micro-dollar rates and `markup_bps`
+// without mutating any historical `usage_ledger` rows.
+//
+// - Enforced by Casbin (`x-authz: {obj: platform, act: admin}`).
+// - Writes a hash-chained `audit_events` row and supports `Idempotency-Key`.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /api/v1/operator/price-list (the `PutPriceListEntry` operationId).
+func (c *ClientWithResponses) PutPriceListEntryWithBodyWithResponse(ctx context.Context, params *PutPriceListEntryParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PutPriceListEntryResponse, error) {
+	rsp, err := c.PutPriceListEntryWithBody(ctx, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePutPriceListEntryResponse(rsp)
+}
+
+// PutPriceListEntryWithResponse Put versioned SKU price list entry
+//
+// Publishes a new versioned rate-card window in `price_list` for an LLM
+// model or non-LLM SKU (`CR-012`, `D-074`). When an active row already
+// exists for `model`, the prior rate-card window is archived with its
+// `effective_to` closed at the new `effective_from` timestamp, and the new
+// active row is stored with per-bucket micro-dollar rates and `markup_bps`
+// without mutating any historical `usage_ledger` rows.
+//
+// - Enforced by Casbin (`x-authz: {obj: platform, act: admin}`).
+// - Writes a hash-chained `audit_events` row and supports `Idempotency-Key`.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /api/v1/operator/price-list (the `PutPriceListEntry` operationId).
+func (c *ClientWithResponses) PutPriceListEntryWithResponse(ctx context.Context, params *PutPriceListEntryParams, body PutPriceListEntryJSONRequestBody, reqEditors ...RequestEditorFn) (*PutPriceListEntryResponse, error) {
+	rsp, err := c.PutPriceListEntry(ctx, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePutPriceListEntryResponse(rsp)
+}
+
 // ListPlatformAdminsWithResponse List Platform Admins
+//
+// Lists Platform Admin records backed by canonical `operator` grants in the
+// wildcard Casbin domain `*`, computing `is_last_active_admin` dynamically.
+//
+// - Enforced strictly by Casbin (`x-authz: {obj: platform_admin, act: read}`).
 //
 // Returns a wrapper object for the known response body format(s).
 //
 // Corresponds with GET /api/v1/platform/admins (the `ListPlatformAdmins` operationId).
-func (c *ClientWithResponses) ListPlatformAdminsWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*ListPlatformAdminsResponse, error) {
-	rsp, err := c.ListPlatformAdmins(ctx, reqEditors...)
+func (c *ClientWithResponses) ListPlatformAdminsWithResponse(ctx context.Context, params *ListPlatformAdminsParams, reqEditors ...RequestEditorFn) (*ListPlatformAdminsResponse, error) {
+	rsp, err := c.ListPlatformAdmins(ctx, params, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
@@ -57531,11 +61382,18 @@ func (c *ClientWithResponses) ListPlatformAdminsWithResponse(ctx context.Context
 
 // CreatePlatformAdminWithBodyWithResponse Create or promote a Platform Admin
 //
+// Creates or promotes a Platform Admin backed by the canonical `operator`
+// grant in Casbin domain `*`, recording an immutable platform admin audit
+// row BEFORE applying the grant and reloading Casbin policy post-commit.
+//
+// - Enforced strictly by Casbin (`x-authz: {obj: platform_admin, act: write}`).
+// - Supports optional `Idempotency-Key` header deduplication.
+//
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with POST /api/v1/platform/admins (the `CreatePlatformAdmin` operationId).
-func (c *ClientWithResponses) CreatePlatformAdminWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreatePlatformAdminResponse, error) {
-	rsp, err := c.CreatePlatformAdminWithBody(ctx, contentType, body, reqEditors...)
+func (c *ClientWithResponses) CreatePlatformAdminWithBodyWithResponse(ctx context.Context, params *CreatePlatformAdminParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreatePlatformAdminResponse, error) {
+	rsp, err := c.CreatePlatformAdminWithBody(ctx, params, contentType, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
@@ -57544,11 +61402,18 @@ func (c *ClientWithResponses) CreatePlatformAdminWithBodyWithResponse(ctx contex
 
 // CreatePlatformAdminWithResponse Create or promote a Platform Admin
 //
+// Creates or promotes a Platform Admin backed by the canonical `operator`
+// grant in Casbin domain `*`, recording an immutable platform admin audit
+// row BEFORE applying the grant and reloading Casbin policy post-commit.
+//
+// - Enforced strictly by Casbin (`x-authz: {obj: platform_admin, act: write}`).
+// - Supports optional `Idempotency-Key` header deduplication.
+//
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with POST /api/v1/platform/admins (the `CreatePlatformAdmin` operationId).
-func (c *ClientWithResponses) CreatePlatformAdminWithResponse(ctx context.Context, body CreatePlatformAdminJSONRequestBody, reqEditors ...RequestEditorFn) (*CreatePlatformAdminResponse, error) {
-	rsp, err := c.CreatePlatformAdmin(ctx, body, reqEditors...)
+func (c *ClientWithResponses) CreatePlatformAdminWithResponse(ctx context.Context, params *CreatePlatformAdminParams, body CreatePlatformAdminJSONRequestBody, reqEditors ...RequestEditorFn) (*CreatePlatformAdminResponse, error) {
+	rsp, err := c.CreatePlatformAdmin(ctx, params, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
@@ -57557,11 +61422,19 @@ func (c *ClientWithResponses) CreatePlatformAdminWithResponse(ctx context.Contex
 
 // RemovePlatformAdminWithResponse Remove a Platform Admin
 //
+// Revokes a Platform Admin grant and its canonical Casbin `role:operator`
+// binding in domain `*`, writing an immutable audit row BEFORE revoking.
+//
+//   - Enforced strictly by Casbin (`x-authz: {obj: platform_admin, act: admin}`).
+//   - Last-active-Platform-Admin protection: refuses with `409 Conflict` and
+//     persists an immutable audit refusal row if removing `adminId` would leave
+//     zero active Platform Admins.
+//
 // Returns a wrapper object for the known response body format(s).
 //
 // Corresponds with DELETE /api/v1/platform/admins/{adminId} (the `RemovePlatformAdmin` operationId).
-func (c *ClientWithResponses) RemovePlatformAdminWithResponse(ctx context.Context, adminId string, reqEditors ...RequestEditorFn) (*RemovePlatformAdminResponse, error) {
-	rsp, err := c.RemovePlatformAdmin(ctx, adminId, reqEditors...)
+func (c *ClientWithResponses) RemovePlatformAdminWithResponse(ctx context.Context, adminId string, params *RemovePlatformAdminParams, reqEditors ...RequestEditorFn) (*RemovePlatformAdminResponse, error) {
+	rsp, err := c.RemovePlatformAdmin(ctx, adminId, params, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
@@ -57570,11 +61443,18 @@ func (c *ClientWithResponses) RemovePlatformAdminWithResponse(ctx context.Contex
 
 // UpdatePlatformAdminWithBodyWithResponse Update Platform Admin metadata
 //
+// Updates metadata (`note`, `role_label`, optional status transition) for a
+// Platform Admin record, recording an immutable platform admin audit row
+// BEFORE the mutation. Enforces last-active-Platform-Admin protection (`409`)
+// if a status transition would disable the last active admin.
+//
+// - Enforced strictly by Casbin (`x-authz: {obj: platform_admin, act: write}`).
+//
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with PATCH /api/v1/platform/admins/{adminId} (the `UpdatePlatformAdmin` operationId).
-func (c *ClientWithResponses) UpdatePlatformAdminWithBodyWithResponse(ctx context.Context, adminId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UpdatePlatformAdminResponse, error) {
-	rsp, err := c.UpdatePlatformAdminWithBody(ctx, adminId, contentType, body, reqEditors...)
+func (c *ClientWithResponses) UpdatePlatformAdminWithBodyWithResponse(ctx context.Context, adminId string, params *UpdatePlatformAdminParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UpdatePlatformAdminResponse, error) {
+	rsp, err := c.UpdatePlatformAdminWithBody(ctx, adminId, params, contentType, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
@@ -57583,11 +61463,18 @@ func (c *ClientWithResponses) UpdatePlatformAdminWithBodyWithResponse(ctx contex
 
 // UpdatePlatformAdminWithResponse Update Platform Admin metadata
 //
+// Updates metadata (`note`, `role_label`, optional status transition) for a
+// Platform Admin record, recording an immutable platform admin audit row
+// BEFORE the mutation. Enforces last-active-Platform-Admin protection (`409`)
+// if a status transition would disable the last active admin.
+//
+// - Enforced strictly by Casbin (`x-authz: {obj: platform_admin, act: write}`).
+//
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with PATCH /api/v1/platform/admins/{adminId} (the `UpdatePlatformAdmin` operationId).
-func (c *ClientWithResponses) UpdatePlatformAdminWithResponse(ctx context.Context, adminId string, body UpdatePlatformAdminJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdatePlatformAdminResponse, error) {
-	rsp, err := c.UpdatePlatformAdmin(ctx, adminId, body, reqEditors...)
+func (c *ClientWithResponses) UpdatePlatformAdminWithResponse(ctx context.Context, adminId string, params *UpdatePlatformAdminParams, body UpdatePlatformAdminJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdatePlatformAdminResponse, error) {
+	rsp, err := c.UpdatePlatformAdmin(ctx, adminId, params, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
@@ -57765,6 +61652,12 @@ func (c *ClientWithResponses) ValidatePlatformBifrostConfigWithResponse(ctx cont
 
 // GetPlatformMaintenanceWithResponse Get Platform maintenance state
 //
+// Returns the current platform maintenance, drain, and cache control-plane
+// state (`platform_maintenance`) along with live fleet build version.
+//
+// - Enforced strictly by Casbin (`x-authz: {obj: platform_maintenance, act: read}`).
+// - Cross-tenant target selectors return `404`; tenant callers receive `403`.
+//
 // Returns a wrapper object for the known response body format(s).
 //
 // Corresponds with GET /api/v1/platform/maintenance (the `GetPlatformMaintenance` operationId).
@@ -57778,11 +61671,18 @@ func (c *ClientWithResponses) GetPlatformMaintenanceWithResponse(ctx context.Con
 
 // PutPlatformMaintenanceWithBodyWithResponse Update Platform maintenance state
 //
+// Updates platform maintenance mode, drain workflow state, and cache state
+// inside a single transaction, recording an immutable platform admin audit
+// row BEFORE the mutation and appending a `maintenance` config revision.
+//
+// - Enforced strictly by Casbin (`x-authz: {obj: platform_maintenance, act: write}`).
+// - Supports optional `Idempotency-Key` header deduplication and optimistic `expected_version` CAS (`409`).
+//
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with PUT /api/v1/platform/maintenance (the `PutPlatformMaintenance` operationId).
-func (c *ClientWithResponses) PutPlatformMaintenanceWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PutPlatformMaintenanceResponse, error) {
-	rsp, err := c.PutPlatformMaintenanceWithBody(ctx, contentType, body, reqEditors...)
+func (c *ClientWithResponses) PutPlatformMaintenanceWithBodyWithResponse(ctx context.Context, params *PutPlatformMaintenanceParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PutPlatformMaintenanceResponse, error) {
+	rsp, err := c.PutPlatformMaintenanceWithBody(ctx, params, contentType, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
@@ -57791,11 +61691,18 @@ func (c *ClientWithResponses) PutPlatformMaintenanceWithBodyWithResponse(ctx con
 
 // PutPlatformMaintenanceWithResponse Update Platform maintenance state
 //
+// Updates platform maintenance mode, drain workflow state, and cache state
+// inside a single transaction, recording an immutable platform admin audit
+// row BEFORE the mutation and appending a `maintenance` config revision.
+//
+// - Enforced strictly by Casbin (`x-authz: {obj: platform_maintenance, act: write}`).
+// - Supports optional `Idempotency-Key` header deduplication and optimistic `expected_version` CAS (`409`).
+//
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with PUT /api/v1/platform/maintenance (the `PutPlatformMaintenance` operationId).
-func (c *ClientWithResponses) PutPlatformMaintenanceWithResponse(ctx context.Context, body PutPlatformMaintenanceJSONRequestBody, reqEditors ...RequestEditorFn) (*PutPlatformMaintenanceResponse, error) {
-	rsp, err := c.PutPlatformMaintenance(ctx, body, reqEditors...)
+func (c *ClientWithResponses) PutPlatformMaintenanceWithResponse(ctx context.Context, params *PutPlatformMaintenanceParams, body PutPlatformMaintenanceJSONRequestBody, reqEditors ...RequestEditorFn) (*PutPlatformMaintenanceResponse, error) {
+	rsp, err := c.PutPlatformMaintenance(ctx, params, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
@@ -57908,11 +61815,16 @@ func (c *ClientWithResponses) ValidatePlatformOtelConfigWithResponse(ctx context
 
 // ListPlatformSecretsWithResponse List Platform secret metadata
 //
+// Lists metadata-only records for `platform_managed` secrets (`platform_secrets`).
+// Never returns plaintext secret values, ciphertext, wrapped DEKs, or tenant BYOK credentials.
+//
+// - Enforced strictly by Casbin (`x-authz: {obj: platform_secret, act: read}`).
+//
 // Returns a wrapper object for the known response body format(s).
 //
 // Corresponds with GET /api/v1/platform/secrets (the `ListPlatformSecrets` operationId).
-func (c *ClientWithResponses) ListPlatformSecretsWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*ListPlatformSecretsResponse, error) {
-	rsp, err := c.ListPlatformSecrets(ctx, reqEditors...)
+func (c *ClientWithResponses) ListPlatformSecretsWithResponse(ctx context.Context, params *ListPlatformSecretsParams, reqEditors ...RequestEditorFn) (*ListPlatformSecretsResponse, error) {
+	rsp, err := c.ListPlatformSecrets(ctx, params, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
@@ -57921,11 +61833,20 @@ func (c *ClientWithResponses) ListPlatformSecretsWithResponse(ctx context.Contex
 
 // CreatePlatformSecretWithBodyWithResponse Create or replace a Platform secret ref
 //
+// Creates or replaces a `platform_managed` secret in `platform_secrets` and
+// appends a `platform_secret_versions` row, sealing write-only `secret_value`
+// with a fresh per-version AES-256-GCM DEK wrapped by KMS (`KMS_KEY_DATA`)
+// under platform-only AAD. Records an immutable platform admin audit row
+// BEFORE persistence and returns metadata/fingerprint/version/timestamps only.
+//
+// - Enforced strictly by Casbin (`x-authz: {obj: platform_secret, act: write}`).
+// - Rejects tenant/user BYOK plane values (`tenant_byok`, tenant credential references) with `422`.
+//
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with POST /api/v1/platform/secrets (the `CreatePlatformSecret` operationId).
-func (c *ClientWithResponses) CreatePlatformSecretWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreatePlatformSecretResponse, error) {
-	rsp, err := c.CreatePlatformSecretWithBody(ctx, contentType, body, reqEditors...)
+func (c *ClientWithResponses) CreatePlatformSecretWithBodyWithResponse(ctx context.Context, params *CreatePlatformSecretParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreatePlatformSecretResponse, error) {
+	rsp, err := c.CreatePlatformSecretWithBody(ctx, params, contentType, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
@@ -57934,24 +61855,58 @@ func (c *ClientWithResponses) CreatePlatformSecretWithBodyWithResponse(ctx conte
 
 // CreatePlatformSecretWithResponse Create or replace a Platform secret ref
 //
+// Creates or replaces a `platform_managed` secret in `platform_secrets` and
+// appends a `platform_secret_versions` row, sealing write-only `secret_value`
+// with a fresh per-version AES-256-GCM DEK wrapped by KMS (`KMS_KEY_DATA`)
+// under platform-only AAD. Records an immutable platform admin audit row
+// BEFORE persistence and returns metadata/fingerprint/version/timestamps only.
+//
+// - Enforced strictly by Casbin (`x-authz: {obj: platform_secret, act: write}`).
+// - Rejects tenant/user BYOK plane values (`tenant_byok`, tenant credential references) with `422`.
+//
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with POST /api/v1/platform/secrets (the `CreatePlatformSecret` operationId).
-func (c *ClientWithResponses) CreatePlatformSecretWithResponse(ctx context.Context, body CreatePlatformSecretJSONRequestBody, reqEditors ...RequestEditorFn) (*CreatePlatformSecretResponse, error) {
-	rsp, err := c.CreatePlatformSecret(ctx, body, reqEditors...)
+func (c *ClientWithResponses) CreatePlatformSecretWithResponse(ctx context.Context, params *CreatePlatformSecretParams, body CreatePlatformSecretJSONRequestBody, reqEditors ...RequestEditorFn) (*CreatePlatformSecretResponse, error) {
+	rsp, err := c.CreatePlatformSecret(ctx, params, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
 	return ParseCreatePlatformSecretResponse(rsp)
 }
 
-// RevokePlatformSecretWithResponse Revoke a Platform secret
+// RevokePlatformSecretWithBodyWithResponse Revoke a Platform secret
 //
-// Returns a wrapper object for the known response body format(s).
+// Revokes a `platform_managed` secret, scrubbing encrypted ciphertext and
+// wrapped DEK blobs at rest after recording an immutable platform admin
+// audit row BEFORE the side effect.
+//
+// - Enforced strictly by Casbin (`x-authz: {obj: platform_secret, act: admin}`).
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with POST /api/v1/platform/secrets/{secretId}/revoke (the `RevokePlatformSecret` operationId).
-func (c *ClientWithResponses) RevokePlatformSecretWithResponse(ctx context.Context, secretId string, reqEditors ...RequestEditorFn) (*RevokePlatformSecretResponse, error) {
-	rsp, err := c.RevokePlatformSecret(ctx, secretId, reqEditors...)
+func (c *ClientWithResponses) RevokePlatformSecretWithBodyWithResponse(ctx context.Context, secretId string, params *RevokePlatformSecretParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*RevokePlatformSecretResponse, error) {
+	rsp, err := c.RevokePlatformSecretWithBody(ctx, secretId, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseRevokePlatformSecretResponse(rsp)
+}
+
+// RevokePlatformSecretWithResponse Revoke a Platform secret
+//
+// Revokes a `platform_managed` secret, scrubbing encrypted ciphertext and
+// wrapped DEK blobs at rest after recording an immutable platform admin
+// audit row BEFORE the side effect.
+//
+// - Enforced strictly by Casbin (`x-authz: {obj: platform_secret, act: admin}`).
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/platform/secrets/{secretId}/revoke (the `RevokePlatformSecret` operationId).
+func (c *ClientWithResponses) RevokePlatformSecretWithResponse(ctx context.Context, secretId string, params *RevokePlatformSecretParams, body RevokePlatformSecretJSONRequestBody, reqEditors ...RequestEditorFn) (*RevokePlatformSecretResponse, error) {
+	rsp, err := c.RevokePlatformSecret(ctx, secretId, params, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
@@ -57960,11 +61915,19 @@ func (c *ClientWithResponses) RevokePlatformSecretWithResponse(ctx context.Conte
 
 // RotatePlatformSecretWithBodyWithResponse Rotate a Platform secret
 //
+// Rotates a `platform_managed` secret with a fresh per-version KMS-wrapped
+// DEK, appending a new `platform_secret_versions` row and writing an
+// immutable audit row BEFORE mutation. Returns metadata/fingerprint/version/
+// timestamps only and never echoes plaintext secret material.
+//
+// - Enforced strictly by Casbin (`x-authz: {obj: platform_secret, act: write}`).
+// - Unknown or non-platform secret IDs return `404`; revoked secrets return `409`.
+//
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with POST /api/v1/platform/secrets/{secretId}/rotate (the `RotatePlatformSecret` operationId).
-func (c *ClientWithResponses) RotatePlatformSecretWithBodyWithResponse(ctx context.Context, secretId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*RotatePlatformSecretResponse, error) {
-	rsp, err := c.RotatePlatformSecretWithBody(ctx, secretId, contentType, body, reqEditors...)
+func (c *ClientWithResponses) RotatePlatformSecretWithBodyWithResponse(ctx context.Context, secretId string, params *RotatePlatformSecretParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*RotatePlatformSecretResponse, error) {
+	rsp, err := c.RotatePlatformSecretWithBody(ctx, secretId, params, contentType, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
@@ -57973,11 +61936,19 @@ func (c *ClientWithResponses) RotatePlatformSecretWithBodyWithResponse(ctx conte
 
 // RotatePlatformSecretWithResponse Rotate a Platform secret
 //
+// Rotates a `platform_managed` secret with a fresh per-version KMS-wrapped
+// DEK, appending a new `platform_secret_versions` row and writing an
+// immutable audit row BEFORE mutation. Returns metadata/fingerprint/version/
+// timestamps only and never echoes plaintext secret material.
+//
+// - Enforced strictly by Casbin (`x-authz: {obj: platform_secret, act: write}`).
+// - Unknown or non-platform secret IDs return `404`; revoked secrets return `409`.
+//
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with POST /api/v1/platform/secrets/{secretId}/rotate (the `RotatePlatformSecret` operationId).
-func (c *ClientWithResponses) RotatePlatformSecretWithResponse(ctx context.Context, secretId string, body RotatePlatformSecretJSONRequestBody, reqEditors ...RequestEditorFn) (*RotatePlatformSecretResponse, error) {
-	rsp, err := c.RotatePlatformSecret(ctx, secretId, body, reqEditors...)
+func (c *ClientWithResponses) RotatePlatformSecretWithResponse(ctx context.Context, secretId string, params *RotatePlatformSecretParams, body RotatePlatformSecretJSONRequestBody, reqEditors ...RequestEditorFn) (*RotatePlatformSecretResponse, error) {
+	rsp, err := c.RotatePlatformSecret(ctx, secretId, params, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
@@ -60171,6 +64142,129 @@ func ParsePutEntitlementOverridesResponse(rsp *http.Response) (*PutEntitlementOv
 	return response, nil
 }
 
+// ParsePutClientVersionPolicyResponse parses an HTTP response from a PutClientVersionPolicyWithResponse call
+func ParsePutClientVersionPolicyResponse(rsp *http.Response) (*PutClientVersionPolicyResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &PutClientVersionPolicyResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest ClientVersionPolicy
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Validation
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers PutClientVersionPolicyResponse200Headers
+		if values := rsp.Header.Values("Cache-Control"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Cache-Control", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.CacheControl = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers200 = &headers
+	}
+
+	return response, nil
+}
+
 // ParseGetFleetDetailResponse parses an HTTP response from a GetFleetDetailWithResponse call
 func ParseGetFleetDetailResponse(rsp *http.Response) (*GetFleetDetailResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -60186,7 +64280,7 @@ func ParseGetFleetDetailResponse(rsp *http.Response) (*GetFleetDetailResponse, e
 
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
-		var dest Plan
+		var dest FleetReport
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
@@ -60260,6 +64354,143 @@ func ParseGetFleetDetailResponse(rsp *http.Response) (*GetFleetDetailResponse, e
 	switch {
 	case rsp.StatusCode == 200:
 		var headers GetFleetDetailResponse200Headers
+		if values := rsp.Header.Values("Cache-Control"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Cache-Control", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.CacheControl = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers200 = &headers
+	}
+
+	return response, nil
+}
+
+// ParsePutKnownDirectoryEntryResponse parses an HTTP response from a PutKnownDirectoryEntryWithResponse call
+func ParsePutKnownDirectoryEntryResponse(rsp *http.Response) (*PutKnownDirectoryEntryResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &PutKnownDirectoryEntryResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest KnownDirectoryEntry
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Validation
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers PutKnownDirectoryEntryResponse200Headers
+		if values := rsp.Header.Values("Cache-Control"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Cache-Control", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.CacheControl = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
 		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
 			var value string
 			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
@@ -60372,6 +64603,27 @@ func ParseListPlansResponse(rsp *http.Response) (*ListPlansResponse, error) {
 	switch {
 	case rsp.StatusCode == 200:
 		var headers ListPlansResponse200Headers
+		if values := rsp.Header.Values("Cache-Control"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Cache-Control", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.CacheControl = &value
+		}
+		if values := rsp.Header.Values("Link"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Link", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.Link = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
 		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
 			var value string
 			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
@@ -60481,6 +64733,20 @@ func ParsePutPlanResponse(rsp *http.Response) (*PutPlanResponse, error) {
 	switch {
 	case rsp.StatusCode == 200:
 		var headers PutPlanResponse200Headers
+		if values := rsp.Header.Values("Cache-Control"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Cache-Control", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.CacheControl = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
 		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
 			var value string
 			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
@@ -66563,6 +70829,108 @@ func ParseSendChannelMessageResponse(rsp *http.Response) (*SendChannelMessageRes
 			headers.XRateLimitRemaining = &value
 		}
 		response.Headers202 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseGetClientVersionPolicyResponse parses an HTTP response from a GetClientVersionPolicyWithResponse call
+func ParseGetClientVersionPolicyResponse(rsp *http.Response) (*GetClientVersionPolicyResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetClientVersionPolicyResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest ClientVersionPolicy
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Validation
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers GetClientVersionPolicyResponse200Headers
+		if values := rsp.Header.Values("Cache-Control"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Cache-Control", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.CacheControl = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers200 = &headers
 	}
 
 	return response, nil
@@ -73654,28 +78022,33 @@ func ParseTestOidcProviderResponse(rsp *http.Response) (*TestOidcProviderRespons
 	return response, nil
 }
 
-// ParseListPlatformAdminsResponse parses an HTTP response from a ListPlatformAdminsWithResponse call
-func ParseListPlatformAdminsResponse(rsp *http.Response) (*ListPlatformAdminsResponse, error) {
+// ParsePutPriceListEntryResponse parses an HTTP response from a PutPriceListEntryWithResponse call
+func ParsePutPriceListEntryResponse(rsp *http.Response) (*PutPriceListEntryResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
 	defer func() { _ = rsp.Body.Close() }()
 	if err != nil {
 		return nil, err
 	}
 
-	response := &ListPlatformAdminsResponse{
+	response := &PutPriceListEntryResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}
 
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
-		var dest struct {
-			Items *[]PlatformAdminRecord `json:"items,omitempty"`
-		}
+		var dest PriceListEntry
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
 		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
 		var dest Unauthorized
@@ -73691,6 +78064,34 @@ func ParseListPlatformAdminsResponse(rsp *http.Response) (*ListPlatformAdminsRes
 		}
 		response.ApplicationproblemJSON403 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Validation
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
 		var dest Internal
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
@@ -73698,6 +78099,156 @@ func ParseListPlatformAdminsResponse(rsp *http.Response) (*ListPlatformAdminsRes
 		}
 		response.ApplicationproblemJSON500 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers PutPriceListEntryResponse200Headers
+		if values := rsp.Header.Values("Cache-Control"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Cache-Control", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.CacheControl = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers200 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseListPlatformAdminsResponse parses an HTTP response from a ListPlatformAdminsWithResponse call
+func ParseListPlatformAdminsResponse(rsp *http.Response) (*ListPlatformAdminsResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ListPlatformAdminsResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest PlatformAdminListResponse
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers ListPlatformAdminsResponse200Headers
+		if values := rsp.Header.Values("Cache-Control"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Cache-Control", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.CacheControl = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers200 = &headers
 	}
 
 	return response, nil
@@ -73724,6 +78275,13 @@ func ParseCreatePlatformAdminResponse(rsp *http.Response) (*CreatePlatformAdminR
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
 		var dest Unauthorized
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
@@ -73738,12 +78296,33 @@ func ParseCreatePlatformAdminResponse(rsp *http.Response) (*CreatePlatformAdminR
 		}
 		response.ApplicationproblemJSON403 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
 		var dest Conflict
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
 		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Validation
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
 		var dest Internal
@@ -73752,6 +78331,47 @@ func ParseCreatePlatformAdminResponse(rsp *http.Response) (*CreatePlatformAdminR
 		}
 		response.ApplicationproblemJSON500 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers CreatePlatformAdminResponse200Headers
+		if values := rsp.Header.Values("Cache-Control"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Cache-Control", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.CacheControl = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers200 = &headers
 	}
 
 	return response, nil
@@ -73778,6 +78398,13 @@ func ParseRemovePlatformAdminResponse(rsp *http.Response) (*RemovePlatformAdminR
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
 		var dest Unauthorized
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
@@ -73792,12 +78419,26 @@ func ParseRemovePlatformAdminResponse(rsp *http.Response) (*RemovePlatformAdminR
 		}
 		response.ApplicationproblemJSON403 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
 		var dest Conflict
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
 		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
 		var dest Internal
@@ -73806,6 +78447,47 @@ func ParseRemovePlatformAdminResponse(rsp *http.Response) (*RemovePlatformAdminR
 		}
 		response.ApplicationproblemJSON500 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers RemovePlatformAdminResponse200Headers
+		if values := rsp.Header.Values("Cache-Control"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Cache-Control", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.CacheControl = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers200 = &headers
 	}
 
 	return response, nil
@@ -73832,6 +78514,13 @@ func ParseUpdatePlatformAdminResponse(rsp *http.Response) (*UpdatePlatformAdminR
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
 		var dest Unauthorized
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
@@ -73846,6 +78535,34 @@ func ParseUpdatePlatformAdminResponse(rsp *http.Response) (*UpdatePlatformAdminR
 		}
 		response.ApplicationproblemJSON403 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Validation
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
 		var dest Internal
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
@@ -73853,6 +78570,47 @@ func ParseUpdatePlatformAdminResponse(rsp *http.Response) (*UpdatePlatformAdminR
 		}
 		response.ApplicationproblemJSON500 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers UpdatePlatformAdminResponse200Headers
+		if values := rsp.Header.Values("Cache-Control"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Cache-Control", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.CacheControl = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers200 = &headers
 	}
 
 	return response, nil
@@ -74351,6 +79109,13 @@ func ParseGetPlatformMaintenanceResponse(rsp *http.Response) (*GetPlatformMainte
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
 		var dest Unauthorized
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
@@ -74365,6 +79130,20 @@ func ParseGetPlatformMaintenanceResponse(rsp *http.Response) (*GetPlatformMainte
 		}
 		response.ApplicationproblemJSON403 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
 		var dest Internal
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
@@ -74372,6 +79151,47 @@ func ParseGetPlatformMaintenanceResponse(rsp *http.Response) (*GetPlatformMainte
 		}
 		response.ApplicationproblemJSON500 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers GetPlatformMaintenanceResponse200Headers
+		if values := rsp.Header.Values("Cache-Control"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Cache-Control", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.CacheControl = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers200 = &headers
 	}
 
 	return response, nil
@@ -74398,6 +79218,13 @@ func ParsePutPlatformMaintenanceResponse(rsp *http.Response) (*PutPlatformMainte
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
 		var dest Unauthorized
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
@@ -74412,12 +79239,33 @@ func ParsePutPlatformMaintenanceResponse(rsp *http.Response) (*PutPlatformMainte
 		}
 		response.ApplicationproblemJSON403 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
 		var dest Conflict
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
 		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Validation
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
 		var dest Internal
@@ -74426,6 +79274,47 @@ func ParsePutPlatformMaintenanceResponse(rsp *http.Response) (*PutPlatformMainte
 		}
 		response.ApplicationproblemJSON500 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers PutPlatformMaintenanceResponse200Headers
+		if values := rsp.Header.Values("Cache-Control"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Cache-Control", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.CacheControl = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers200 = &headers
 	}
 
 	return response, nil
@@ -74728,13 +79617,18 @@ func ParseListPlatformSecretsResponse(rsp *http.Response) (*ListPlatformSecretsR
 
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
-		var dest struct {
-			Items *[]PlatformSecretMetadata `json:"items,omitempty"`
-		}
+		var dest PlatformSecretListResponse
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
 		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
 		var dest Unauthorized
@@ -74750,6 +79644,20 @@ func ParseListPlatformSecretsResponse(rsp *http.Response) (*ListPlatformSecretsR
 		}
 		response.ApplicationproblemJSON403 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
 		var dest Internal
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
@@ -74757,6 +79665,47 @@ func ParseListPlatformSecretsResponse(rsp *http.Response) (*ListPlatformSecretsR
 		}
 		response.ApplicationproblemJSON500 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers ListPlatformSecretsResponse200Headers
+		if values := rsp.Header.Values("Cache-Control"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Cache-Control", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.CacheControl = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers200 = &headers
 	}
 
 	return response, nil
@@ -74783,6 +79732,13 @@ func ParseCreatePlatformSecretResponse(rsp *http.Response) (*CreatePlatformSecre
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
 		var dest Unauthorized
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
@@ -74797,6 +79753,34 @@ func ParseCreatePlatformSecretResponse(rsp *http.Response) (*CreatePlatformSecre
 		}
 		response.ApplicationproblemJSON403 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Validation
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
 		var dest Internal
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
@@ -74804,6 +79788,47 @@ func ParseCreatePlatformSecretResponse(rsp *http.Response) (*CreatePlatformSecre
 		}
 		response.ApplicationproblemJSON500 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers CreatePlatformSecretResponse200Headers
+		if values := rsp.Header.Values("Cache-Control"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Cache-Control", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.CacheControl = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers200 = &headers
 	}
 
 	return response, nil
@@ -74830,6 +79855,13 @@ func ParseRevokePlatformSecretResponse(rsp *http.Response) (*RevokePlatformSecre
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
 		var dest Unauthorized
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
@@ -74844,6 +79876,34 @@ func ParseRevokePlatformSecretResponse(rsp *http.Response) (*RevokePlatformSecre
 		}
 		response.ApplicationproblemJSON403 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Validation
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
 		var dest Internal
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
@@ -74851,6 +79911,47 @@ func ParseRevokePlatformSecretResponse(rsp *http.Response) (*RevokePlatformSecre
 		}
 		response.ApplicationproblemJSON500 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers RevokePlatformSecretResponse200Headers
+		if values := rsp.Header.Values("Cache-Control"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Cache-Control", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.CacheControl = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers200 = &headers
 	}
 
 	return response, nil
@@ -74877,6 +79978,13 @@ func ParseRotatePlatformSecretResponse(rsp *http.Response) (*RotatePlatformSecre
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
 		var dest Unauthorized
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
@@ -74891,6 +79999,34 @@ func ParseRotatePlatformSecretResponse(rsp *http.Response) (*RotatePlatformSecre
 		}
 		response.ApplicationproblemJSON403 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Validation
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
 		var dest Internal
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
@@ -74898,6 +80034,47 @@ func ParseRotatePlatformSecretResponse(rsp *http.Response) (*RotatePlatformSecre
 		}
 		response.ApplicationproblemJSON500 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers RotatePlatformSecretResponse200Headers
+		if values := rsp.Header.Values("Cache-Control"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Cache-Control", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.CacheControl = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers200 = &headers
 	}
 
 	return response, nil
@@ -81700,9 +86877,15 @@ type ServerInterface interface {
 	// PutEntitlementOverrides Put entitlement overrides
 	// (PUT /api/v1/admin/accounts/{accountId}/entitlement-overrides)
 	PutEntitlementOverrides(w http.ResponseWriter, r *http.Request, accountId string, params PutEntitlementOverridesParams)
+	// PutClientVersionPolicy Put client version policy
+	// (PUT /api/v1/admin/client-version-policies/{platform})
+	PutClientVersionPolicy(w http.ResponseWriter, r *http.Request, platform ClientPlatform, params PutClientVersionPolicyParams)
 	// GetFleetDetail Get fleet detail
 	// (GET /api/v1/admin/fleet)
 	GetFleetDetail(w http.ResponseWriter, r *http.Request)
+	// PutKnownDirectoryEntry Put known connector directory entry
+	// (PUT /api/v1/admin/integrations/directory/{entryId})
+	PutKnownDirectoryEntry(w http.ResponseWriter, r *http.Request, entryId string, params PutKnownDirectoryEntryParams)
 	// ListPlans List plans
 	// (GET /api/v1/admin/plans)
 	ListPlans(w http.ResponseWriter, r *http.Request, params ListPlansParams)
@@ -81868,6 +87051,9 @@ type ServerInterface interface {
 	// SendChannelMessage Send channel message
 	// (POST /api/v1/channels/{channelId}/messages)
 	SendChannelMessage(w http.ResponseWriter, r *http.Request, channelId string, params SendChannelMessageParams)
+	// GetClientVersionPolicy Get client version policy
+	// (GET /api/v1/client/version-policy)
+	GetClientVersionPolicy(w http.ResponseWriter, r *http.Request, params GetClientVersionPolicyParams)
 	// ListComputers List computers
 	// (GET /api/v1/computers)
 	ListComputers(w http.ResponseWriter, r *http.Request, params ListComputersParams)
@@ -82054,18 +87240,21 @@ type ServerInterface interface {
 	// TestOidcProvider Test oidc provider
 	// (POST /api/v1/oidc-providers/{providerId}:test)
 	TestOidcProvider(w http.ResponseWriter, r *http.Request, providerId string, params TestOidcProviderParams)
+	// PutPriceListEntry Put versioned SKU price list entry
+	// (PUT /api/v1/operator/price-list)
+	PutPriceListEntry(w http.ResponseWriter, r *http.Request, params PutPriceListEntryParams)
 	// ListPlatformAdmins List Platform Admins
 	// (GET /api/v1/platform/admins)
-	ListPlatformAdmins(w http.ResponseWriter, r *http.Request)
+	ListPlatformAdmins(w http.ResponseWriter, r *http.Request, params ListPlatformAdminsParams)
 	// CreatePlatformAdmin Create or promote a Platform Admin
 	// (POST /api/v1/platform/admins)
-	CreatePlatformAdmin(w http.ResponseWriter, r *http.Request)
+	CreatePlatformAdmin(w http.ResponseWriter, r *http.Request, params CreatePlatformAdminParams)
 	// RemovePlatformAdmin Remove a Platform Admin
 	// (DELETE /api/v1/platform/admins/{adminId})
-	RemovePlatformAdmin(w http.ResponseWriter, r *http.Request, adminId string)
+	RemovePlatformAdmin(w http.ResponseWriter, r *http.Request, adminId string, params RemovePlatformAdminParams)
 	// UpdatePlatformAdmin Update Platform Admin metadata
 	// (PATCH /api/v1/platform/admins/{adminId})
-	UpdatePlatformAdmin(w http.ResponseWriter, r *http.Request, adminId string)
+	UpdatePlatformAdmin(w http.ResponseWriter, r *http.Request, adminId string, params UpdatePlatformAdminParams)
 	// GetPlatformBifrostConfig Get Platform Bifrost config
 	// (GET /api/v1/platform/bifrost/config)
 	GetPlatformBifrostConfig(w http.ResponseWriter, r *http.Request)
@@ -82101,7 +87290,7 @@ type ServerInterface interface {
 	GetPlatformMaintenance(w http.ResponseWriter, r *http.Request)
 	// PutPlatformMaintenance Update Platform maintenance state
 	// (PUT /api/v1/platform/maintenance)
-	PutPlatformMaintenance(w http.ResponseWriter, r *http.Request)
+	PutPlatformMaintenance(w http.ResponseWriter, r *http.Request, params PutPlatformMaintenanceParams)
 	// GetPlatformOtelConfig Get Platform OTel Collector config
 	// (GET /api/v1/platform/otel/config)
 	GetPlatformOtelConfig(w http.ResponseWriter, r *http.Request)
@@ -82122,16 +87311,16 @@ type ServerInterface interface {
 	ValidatePlatformOtelConfig(w http.ResponseWriter, r *http.Request)
 	// ListPlatformSecrets List Platform secret metadata
 	// (GET /api/v1/platform/secrets)
-	ListPlatformSecrets(w http.ResponseWriter, r *http.Request)
+	ListPlatformSecrets(w http.ResponseWriter, r *http.Request, params ListPlatformSecretsParams)
 	// CreatePlatformSecret Create or replace a Platform secret ref
 	// (POST /api/v1/platform/secrets)
-	CreatePlatformSecret(w http.ResponseWriter, r *http.Request)
+	CreatePlatformSecret(w http.ResponseWriter, r *http.Request, params CreatePlatformSecretParams)
 	// RevokePlatformSecret Revoke a Platform secret
 	// (POST /api/v1/platform/secrets/{secretId}/revoke)
-	RevokePlatformSecret(w http.ResponseWriter, r *http.Request, secretId string)
+	RevokePlatformSecret(w http.ResponseWriter, r *http.Request, secretId string, params RevokePlatformSecretParams)
 	// RotatePlatformSecret Rotate a Platform secret
 	// (POST /api/v1/platform/secrets/{secretId}/rotate)
-	RotatePlatformSecret(w http.ResponseWriter, r *http.Request, secretId string)
+	RotatePlatformSecret(w http.ResponseWriter, r *http.Request, secretId string, params RotatePlatformSecretParams)
 	// ListInstalledPlugins List installed plugins
 	// (GET /api/v1/plugins)
 	ListInstalledPlugins(w http.ResponseWriter, r *http.Request, params ListInstalledPluginsParams)
@@ -82365,9 +87554,21 @@ func (_ Unimplemented) PutEntitlementOverrides(w http.ResponseWriter, r *http.Re
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
+// PutClientVersionPolicy Put client version policy
+// (PUT /api/v1/admin/client-version-policies/{platform})
+func (_ Unimplemented) PutClientVersionPolicy(w http.ResponseWriter, r *http.Request, platform ClientPlatform, params PutClientVersionPolicyParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
 // GetFleetDetail Get fleet detail
 // (GET /api/v1/admin/fleet)
 func (_ Unimplemented) GetFleetDetail(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// PutKnownDirectoryEntry Put known connector directory entry
+// (PUT /api/v1/admin/integrations/directory/{entryId})
+func (_ Unimplemented) PutKnownDirectoryEntry(w http.ResponseWriter, r *http.Request, entryId string, params PutKnownDirectoryEntryParams) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -82698,6 +87899,12 @@ func (_ Unimplemented) PutChannelMembers(w http.ResponseWriter, r *http.Request,
 // SendChannelMessage Send channel message
 // (POST /api/v1/channels/{channelId}/messages)
 func (_ Unimplemented) SendChannelMessage(w http.ResponseWriter, r *http.Request, channelId string, params SendChannelMessageParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// GetClientVersionPolicy Get client version policy
+// (GET /api/v1/client/version-policy)
+func (_ Unimplemented) GetClientVersionPolicy(w http.ResponseWriter, r *http.Request, params GetClientVersionPolicyParams) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -83073,27 +88280,33 @@ func (_ Unimplemented) TestOidcProvider(w http.ResponseWriter, r *http.Request, 
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
+// PutPriceListEntry Put versioned SKU price list entry
+// (PUT /api/v1/operator/price-list)
+func (_ Unimplemented) PutPriceListEntry(w http.ResponseWriter, r *http.Request, params PutPriceListEntryParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
 // ListPlatformAdmins List Platform Admins
 // (GET /api/v1/platform/admins)
-func (_ Unimplemented) ListPlatformAdmins(w http.ResponseWriter, r *http.Request) {
+func (_ Unimplemented) ListPlatformAdmins(w http.ResponseWriter, r *http.Request, params ListPlatformAdminsParams) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
 // CreatePlatformAdmin Create or promote a Platform Admin
 // (POST /api/v1/platform/admins)
-func (_ Unimplemented) CreatePlatformAdmin(w http.ResponseWriter, r *http.Request) {
+func (_ Unimplemented) CreatePlatformAdmin(w http.ResponseWriter, r *http.Request, params CreatePlatformAdminParams) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
 // RemovePlatformAdmin Remove a Platform Admin
 // (DELETE /api/v1/platform/admins/{adminId})
-func (_ Unimplemented) RemovePlatformAdmin(w http.ResponseWriter, r *http.Request, adminId string) {
+func (_ Unimplemented) RemovePlatformAdmin(w http.ResponseWriter, r *http.Request, adminId string, params RemovePlatformAdminParams) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
 // UpdatePlatformAdmin Update Platform Admin metadata
 // (PATCH /api/v1/platform/admins/{adminId})
-func (_ Unimplemented) UpdatePlatformAdmin(w http.ResponseWriter, r *http.Request, adminId string) {
+func (_ Unimplemented) UpdatePlatformAdmin(w http.ResponseWriter, r *http.Request, adminId string, params UpdatePlatformAdminParams) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -83165,7 +88378,7 @@ func (_ Unimplemented) GetPlatformMaintenance(w http.ResponseWriter, r *http.Req
 
 // PutPlatformMaintenance Update Platform maintenance state
 // (PUT /api/v1/platform/maintenance)
-func (_ Unimplemented) PutPlatformMaintenance(w http.ResponseWriter, r *http.Request) {
+func (_ Unimplemented) PutPlatformMaintenance(w http.ResponseWriter, r *http.Request, params PutPlatformMaintenanceParams) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -83207,25 +88420,25 @@ func (_ Unimplemented) ValidatePlatformOtelConfig(w http.ResponseWriter, r *http
 
 // ListPlatformSecrets List Platform secret metadata
 // (GET /api/v1/platform/secrets)
-func (_ Unimplemented) ListPlatformSecrets(w http.ResponseWriter, r *http.Request) {
+func (_ Unimplemented) ListPlatformSecrets(w http.ResponseWriter, r *http.Request, params ListPlatformSecretsParams) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
 // CreatePlatformSecret Create or replace a Platform secret ref
 // (POST /api/v1/platform/secrets)
-func (_ Unimplemented) CreatePlatformSecret(w http.ResponseWriter, r *http.Request) {
+func (_ Unimplemented) CreatePlatformSecret(w http.ResponseWriter, r *http.Request, params CreatePlatformSecretParams) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
 // RevokePlatformSecret Revoke a Platform secret
 // (POST /api/v1/platform/secrets/{secretId}/revoke)
-func (_ Unimplemented) RevokePlatformSecret(w http.ResponseWriter, r *http.Request, secretId string) {
+func (_ Unimplemented) RevokePlatformSecret(w http.ResponseWriter, r *http.Request, secretId string, params RevokePlatformSecretParams) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
 // RotatePlatformSecret Rotate a Platform secret
 // (POST /api/v1/platform/secrets/{secretId}/rotate)
-func (_ Unimplemented) RotatePlatformSecret(w http.ResponseWriter, r *http.Request, secretId string) {
+func (_ Unimplemented) RotatePlatformSecret(w http.ResponseWriter, r *http.Request, secretId string, params RotatePlatformSecretParams) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -83959,11 +89172,111 @@ func (siw *ServerInterfaceWrapper) PutEntitlementOverrides(w http.ResponseWriter
 	handler.ServeHTTP(w, r)
 }
 
+// PutClientVersionPolicy operation middleware
+func (siw *ServerInterfaceWrapper) PutClientVersionPolicy(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "platform" -------------
+	var platform ClientPlatform
+
+	err = runtime.BindStyledParameterWithOptions("simple", "platform", chi.URLParam(r, "platform"), &platform, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "platform", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params PutClientVersionPolicyParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PutClientVersionPolicy(w, r, platform, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // GetFleetDetail operation middleware
 func (siw *ServerInterfaceWrapper) GetFleetDetail(w http.ResponseWriter, r *http.Request) {
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.GetFleetDetail(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PutKnownDirectoryEntry operation middleware
+func (siw *ServerInterfaceWrapper) PutKnownDirectoryEntry(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "entryId" -------------
+	var entryId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "entryId", chi.URLParam(r, "entryId"), &entryId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "entryId", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params PutKnownDirectoryEntryParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PutKnownDirectoryEntry(w, r, entryId, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -86838,6 +92151,39 @@ func (siw *ServerInterfaceWrapper) SendChannelMessage(w http.ResponseWriter, r *
 	handler.ServeHTTP(w, r)
 }
 
+// GetClientVersionPolicy operation middleware
+func (siw *ServerInterfaceWrapper) GetClientVersionPolicy(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params GetClientVersionPolicyParams
+
+	// ------------- Required query parameter "platform" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "platform", r.URL.Query(), &params.Platform, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "platform"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "platform", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetClientVersionPolicy(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // ListComputers operation middleware
 func (siw *ServerInterfaceWrapper) ListComputers(w http.ResponseWriter, r *http.Request) {
 
@@ -89670,11 +95016,97 @@ func (siw *ServerInterfaceWrapper) TestOidcProvider(w http.ResponseWriter, r *ht
 	handler.ServeHTTP(w, r)
 }
 
+// PutPriceListEntry operation middleware
+func (siw *ServerInterfaceWrapper) PutPriceListEntry(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params PutPriceListEntryParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PutPriceListEntry(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // ListPlatformAdmins operation middleware
 func (siw *ServerInterfaceWrapper) ListPlatformAdmins(w http.ResponseWriter, r *http.Request) {
 
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListPlatformAdminsParams
+
+	// ------------- Optional query parameter "include_revoked" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "include_revoked", r.URL.Query(), &params.IncludeRevoked, runtime.BindQueryParameterOptions{Type: "boolean", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "include_revoked"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "include_revoked", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "cursor" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "cursor", r.URL.Query(), &params.Cursor, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "cursor"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cursor", Err: err})
+		}
+		return
+	}
+
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		siw.Handler.ListPlatformAdmins(w, r)
+		siw.Handler.ListPlatformAdmins(w, r, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -89687,8 +95119,35 @@ func (siw *ServerInterfaceWrapper) ListPlatformAdmins(w http.ResponseWriter, r *
 // CreatePlatformAdmin operation middleware
 func (siw *ServerInterfaceWrapper) CreatePlatformAdmin(w http.ResponseWriter, r *http.Request) {
 
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params CreatePlatformAdminParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		siw.Handler.CreatePlatformAdmin(w, r)
+		siw.Handler.CreatePlatformAdmin(w, r, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -89713,8 +95172,32 @@ func (siw *ServerInterfaceWrapper) RemovePlatformAdmin(w http.ResponseWriter, r 
 		return
 	}
 
+	// Parameter object where we will unmarshal all parameters from the context
+	var params RemovePlatformAdminParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		siw.Handler.RemovePlatformAdmin(w, r, adminId)
+		siw.Handler.RemovePlatformAdmin(w, r, adminId, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -89739,8 +95222,32 @@ func (siw *ServerInterfaceWrapper) UpdatePlatformAdmin(w http.ResponseWriter, r 
 		return
 	}
 
+	// Parameter object where we will unmarshal all parameters from the context
+	var params UpdatePlatformAdminParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		siw.Handler.UpdatePlatformAdmin(w, r, adminId)
+		siw.Handler.UpdatePlatformAdmin(w, r, adminId, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -89943,8 +95450,35 @@ func (siw *ServerInterfaceWrapper) GetPlatformMaintenance(w http.ResponseWriter,
 // PutPlatformMaintenance operation middleware
 func (siw *ServerInterfaceWrapper) PutPlatformMaintenance(w http.ResponseWriter, r *http.Request) {
 
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params PutPlatformMaintenanceParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		siw.Handler.PutPlatformMaintenance(w, r)
+		siw.Handler.PutPlatformMaintenance(w, r, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -90041,8 +95575,79 @@ func (siw *ServerInterfaceWrapper) ValidatePlatformOtelConfig(w http.ResponseWri
 // ListPlatformSecrets operation middleware
 func (siw *ServerInterfaceWrapper) ListPlatformSecrets(w http.ResponseWriter, r *http.Request) {
 
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListPlatformSecretsParams
+
+	// ------------- Optional query parameter "provider" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "provider", r.URL.Query(), &params.Provider, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "provider"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "provider", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "service" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "service", r.URL.Query(), &params.Service, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "service"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "service", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "include_revoked" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "include_revoked", r.URL.Query(), &params.IncludeRevoked, runtime.BindQueryParameterOptions{Type: "boolean", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "include_revoked"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "include_revoked", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "cursor" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "cursor", r.URL.Query(), &params.Cursor, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "cursor"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cursor", Err: err})
+		}
+		return
+	}
+
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		siw.Handler.ListPlatformSecrets(w, r)
+		siw.Handler.ListPlatformSecrets(w, r, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -90055,8 +95660,35 @@ func (siw *ServerInterfaceWrapper) ListPlatformSecrets(w http.ResponseWriter, r 
 // CreatePlatformSecret operation middleware
 func (siw *ServerInterfaceWrapper) CreatePlatformSecret(w http.ResponseWriter, r *http.Request) {
 
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params CreatePlatformSecretParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		siw.Handler.CreatePlatformSecret(w, r)
+		siw.Handler.CreatePlatformSecret(w, r, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -90081,8 +95713,58 @@ func (siw *ServerInterfaceWrapper) RevokePlatformSecret(w http.ResponseWriter, r
 		return
 	}
 
+	// Parameter object where we will unmarshal all parameters from the context
+	var params RevokePlatformSecretParams
+
+	// ------------- Optional query parameter "reason" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "reason", r.URL.Query(), &params.Reason, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "reason"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "reason", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "plane" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "plane", r.URL.Query(), &params.Plane, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "plane"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "plane", Err: err})
+		}
+		return
+	}
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		siw.Handler.RevokePlatformSecret(w, r, secretId)
+		siw.Handler.RevokePlatformSecret(w, r, secretId, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -90107,8 +95789,32 @@ func (siw *ServerInterfaceWrapper) RotatePlatformSecret(w http.ResponseWriter, r
 		return
 	}
 
+	// Parameter object where we will unmarshal all parameters from the context
+	var params RotatePlatformSecretParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		siw.Handler.RotatePlatformSecret(w, r, secretId)
+		siw.Handler.RotatePlatformSecret(w, r, secretId, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -93684,6 +99390,18 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 		r.Put(options.BaseURL+"/api/v1/admin/plans/{planId}", wrapper.PutPlan)
 	})
 	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/api/v1/client/version-policy", wrapper.GetClientVersionPolicy)
+	})
+	r.Group(func(r chi.Router) {
+		r.Put(options.BaseURL+"/api/v1/admin/client-version-policies/{platform}", wrapper.PutClientVersionPolicy)
+	})
+	r.Group(func(r chi.Router) {
+		r.Put(options.BaseURL+"/api/v1/admin/integrations/directory/{entryId}", wrapper.PutKnownDirectoryEntry)
+	})
+	r.Group(func(r chi.Router) {
+		r.Put(options.BaseURL+"/api/v1/operator/price-list", wrapper.PutPriceListEntry)
+	})
+	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/api/v1/platform/maintenance", wrapper.GetPlatformMaintenance)
 	})
 	r.Group(func(r chi.Router) {
@@ -95186,6 +100904,220 @@ func (response PutEntitlementOverrides503ApplicationProblemPlusJSONResponse) Vis
 	return err
 }
 
+type PutClientVersionPolicyRequestObject struct {
+	Platform ClientPlatform `json:"platform"`
+	Params   PutClientVersionPolicyParams
+	Body     *PutClientVersionPolicyJSONRequestBody
+}
+
+type PutClientVersionPolicyResponseObject interface {
+	VisitPutClientVersionPolicyResponse(w http.ResponseWriter) error
+}
+
+type PutClientVersionPolicy200ResponseHeaders struct {
+	CacheControl        *string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type PutClientVersionPolicy200JSONResponse struct {
+	Body    ClientVersionPolicy
+	Headers PutClientVersionPolicy200ResponseHeaders
+}
+
+func (response PutClientVersionPolicy200JSONResponse) VisitPutClientVersionPolicyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutClientVersionPolicy400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response PutClientVersionPolicy400ApplicationProblemPlusJSONResponse) VisitPutClientVersionPolicyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutClientVersionPolicy401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response PutClientVersionPolicy401ApplicationProblemPlusJSONResponse) VisitPutClientVersionPolicyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutClientVersionPolicy403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response PutClientVersionPolicy403ApplicationProblemPlusJSONResponse) VisitPutClientVersionPolicyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutClientVersionPolicy404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response PutClientVersionPolicy404ApplicationProblemPlusJSONResponse) VisitPutClientVersionPolicyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutClientVersionPolicy409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response PutClientVersionPolicy409ApplicationProblemPlusJSONResponse) VisitPutClientVersionPolicyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutClientVersionPolicy422ApplicationProblemPlusJSONResponse struct {
+	ValidationApplicationProblemPlusJSONResponse
+}
+
+func (response PutClientVersionPolicy422ApplicationProblemPlusJSONResponse) VisitPutClientVersionPolicyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutClientVersionPolicy429ApplicationProblemPlusJSONResponse struct {
+	RateLimitedApplicationProblemPlusJSONResponse
+}
+
+func (response PutClientVersionPolicy429ApplicationProblemPlusJSONResponse) VisitPutClientVersionPolicyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.RateLimitedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutClientVersionPolicy500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response PutClientVersionPolicy500ApplicationProblemPlusJSONResponse) VisitPutClientVersionPolicyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutClientVersionPolicy503ApplicationProblemPlusJSONResponse struct {
+	UnavailableApplicationProblemPlusJSONResponse
+}
+
+func (response PutClientVersionPolicy503ApplicationProblemPlusJSONResponse) VisitPutClientVersionPolicyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type GetFleetDetailRequestObject struct {
 }
 
@@ -95194,12 +101126,14 @@ type GetFleetDetailResponseObject interface {
 }
 
 type GetFleetDetail200ResponseHeaders struct {
+	CacheControl        *string
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
 
 type GetFleetDetail200JSONResponse struct {
-	Body    Plan
+	Body    FleetReport
 	Headers GetFleetDetail200ResponseHeaders
 }
 
@@ -95210,6 +101144,24 @@ func (response GetFleetDetail200JSONResponse) VisitGetFleetDetailResponse(w http
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
 	if response.Headers.XHugoVersion != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -95377,6 +101329,220 @@ func (response GetFleetDetail503ApplicationProblemPlusJSONResponse) VisitGetFlee
 	return err
 }
 
+type PutKnownDirectoryEntryRequestObject struct {
+	EntryId string `json:"entryId"`
+	Params  PutKnownDirectoryEntryParams
+	Body    *PutKnownDirectoryEntryJSONRequestBody
+}
+
+type PutKnownDirectoryEntryResponseObject interface {
+	VisitPutKnownDirectoryEntryResponse(w http.ResponseWriter) error
+}
+
+type PutKnownDirectoryEntry200ResponseHeaders struct {
+	CacheControl        *string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type PutKnownDirectoryEntry200JSONResponse struct {
+	Body    KnownDirectoryEntry
+	Headers PutKnownDirectoryEntry200ResponseHeaders
+}
+
+func (response PutKnownDirectoryEntry200JSONResponse) VisitPutKnownDirectoryEntryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutKnownDirectoryEntry400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response PutKnownDirectoryEntry400ApplicationProblemPlusJSONResponse) VisitPutKnownDirectoryEntryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutKnownDirectoryEntry401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response PutKnownDirectoryEntry401ApplicationProblemPlusJSONResponse) VisitPutKnownDirectoryEntryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutKnownDirectoryEntry403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response PutKnownDirectoryEntry403ApplicationProblemPlusJSONResponse) VisitPutKnownDirectoryEntryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutKnownDirectoryEntry404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response PutKnownDirectoryEntry404ApplicationProblemPlusJSONResponse) VisitPutKnownDirectoryEntryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutKnownDirectoryEntry409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response PutKnownDirectoryEntry409ApplicationProblemPlusJSONResponse) VisitPutKnownDirectoryEntryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutKnownDirectoryEntry422ApplicationProblemPlusJSONResponse struct {
+	ValidationApplicationProblemPlusJSONResponse
+}
+
+func (response PutKnownDirectoryEntry422ApplicationProblemPlusJSONResponse) VisitPutKnownDirectoryEntryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutKnownDirectoryEntry429ApplicationProblemPlusJSONResponse struct {
+	RateLimitedApplicationProblemPlusJSONResponse
+}
+
+func (response PutKnownDirectoryEntry429ApplicationProblemPlusJSONResponse) VisitPutKnownDirectoryEntryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.RateLimitedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutKnownDirectoryEntry500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response PutKnownDirectoryEntry500ApplicationProblemPlusJSONResponse) VisitPutKnownDirectoryEntryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutKnownDirectoryEntry503ApplicationProblemPlusJSONResponse struct {
+	UnavailableApplicationProblemPlusJSONResponse
+}
+
+func (response PutKnownDirectoryEntry503ApplicationProblemPlusJSONResponse) VisitPutKnownDirectoryEntryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type ListPlansRequestObject struct {
 	Params ListPlansParams
 }
@@ -95386,6 +101552,9 @@ type ListPlansResponseObject interface {
 }
 
 type ListPlans200ResponseHeaders struct {
+	CacheControl        *string
+	Link                *string
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -95405,6 +101574,33 @@ func (response ListPlans200JSONResponse) VisitListPlansResponse(w http.ResponseW
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
+	if response.Headers.Link != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Link", *response.Headers.Link, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Link: %w", err)
+			}
+			w.Header().Set("Link", v)
+		}
+	}
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
 	if response.Headers.XHugoVersion != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -95583,6 +101779,8 @@ type PutPlanResponseObject interface {
 }
 
 type PutPlan200ResponseHeaders struct {
+	CacheControl        *string
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -95599,6 +101797,24 @@ func (response PutPlan200JSONResponse) VisitPutPlanResponse(w http.ResponseWrite
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
 	if response.Headers.XHugoVersion != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -106559,6 +112775,170 @@ type SendChannelMessage503ApplicationProblemPlusJSONResponse struct {
 }
 
 func (response SendChannelMessage503ApplicationProblemPlusJSONResponse) VisitSendChannelMessageResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetClientVersionPolicyRequestObject struct {
+	Params GetClientVersionPolicyParams
+}
+
+type GetClientVersionPolicyResponseObject interface {
+	VisitGetClientVersionPolicyResponse(w http.ResponseWriter) error
+}
+
+type GetClientVersionPolicy200ResponseHeaders struct {
+	CacheControl        *string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type GetClientVersionPolicy200JSONResponse struct {
+	Body    ClientVersionPolicy
+	Headers GetClientVersionPolicy200ResponseHeaders
+}
+
+func (response GetClientVersionPolicy200JSONResponse) VisitGetClientVersionPolicyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetClientVersionPolicy400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response GetClientVersionPolicy400ApplicationProblemPlusJSONResponse) VisitGetClientVersionPolicyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetClientVersionPolicy404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response GetClientVersionPolicy404ApplicationProblemPlusJSONResponse) VisitGetClientVersionPolicyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetClientVersionPolicy422ApplicationProblemPlusJSONResponse struct {
+	ValidationApplicationProblemPlusJSONResponse
+}
+
+func (response GetClientVersionPolicy422ApplicationProblemPlusJSONResponse) VisitGetClientVersionPolicyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetClientVersionPolicy429ApplicationProblemPlusJSONResponse struct {
+	RateLimitedApplicationProblemPlusJSONResponse
+}
+
+func (response GetClientVersionPolicy429ApplicationProblemPlusJSONResponse) VisitGetClientVersionPolicyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.RateLimitedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetClientVersionPolicy500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response GetClientVersionPolicy500ApplicationProblemPlusJSONResponse) VisitGetClientVersionPolicyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetClientVersionPolicy503ApplicationProblemPlusJSONResponse struct {
+	UnavailableApplicationProblemPlusJSONResponse
+}
+
+func (response GetClientVersionPolicy503ApplicationProblemPlusJSONResponse) VisitGetClientVersionPolicyResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
@@ -118983,25 +125363,299 @@ func (response TestOidcProvider503ApplicationProblemPlusJSONResponse) VisitTestO
 	return err
 }
 
+type PutPriceListEntryRequestObject struct {
+	Params PutPriceListEntryParams
+	Body   *PutPriceListEntryJSONRequestBody
+}
+
+type PutPriceListEntryResponseObject interface {
+	VisitPutPriceListEntryResponse(w http.ResponseWriter) error
+}
+
+type PutPriceListEntry200ResponseHeaders struct {
+	CacheControl        *string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type PutPriceListEntry200JSONResponse struct {
+	Body    PriceListEntry
+	Headers PutPriceListEntry200ResponseHeaders
+}
+
+func (response PutPriceListEntry200JSONResponse) VisitPutPriceListEntryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutPriceListEntry400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response PutPriceListEntry400ApplicationProblemPlusJSONResponse) VisitPutPriceListEntryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutPriceListEntry401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response PutPriceListEntry401ApplicationProblemPlusJSONResponse) VisitPutPriceListEntryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutPriceListEntry403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response PutPriceListEntry403ApplicationProblemPlusJSONResponse) VisitPutPriceListEntryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutPriceListEntry404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response PutPriceListEntry404ApplicationProblemPlusJSONResponse) VisitPutPriceListEntryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutPriceListEntry409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response PutPriceListEntry409ApplicationProblemPlusJSONResponse) VisitPutPriceListEntryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutPriceListEntry422ApplicationProblemPlusJSONResponse struct {
+	ValidationApplicationProblemPlusJSONResponse
+}
+
+func (response PutPriceListEntry422ApplicationProblemPlusJSONResponse) VisitPutPriceListEntryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutPriceListEntry429ApplicationProblemPlusJSONResponse struct {
+	RateLimitedApplicationProblemPlusJSONResponse
+}
+
+func (response PutPriceListEntry429ApplicationProblemPlusJSONResponse) VisitPutPriceListEntryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.RateLimitedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutPriceListEntry500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response PutPriceListEntry500ApplicationProblemPlusJSONResponse) VisitPutPriceListEntryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutPriceListEntry503ApplicationProblemPlusJSONResponse struct {
+	UnavailableApplicationProblemPlusJSONResponse
+}
+
+func (response PutPriceListEntry503ApplicationProblemPlusJSONResponse) VisitPutPriceListEntryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type ListPlatformAdminsRequestObject struct {
+	Params ListPlatformAdminsParams
 }
 
 type ListPlatformAdminsResponseObject interface {
 	VisitListPlatformAdminsResponse(w http.ResponseWriter) error
 }
 
+type ListPlatformAdmins200ResponseHeaders struct {
+	CacheControl        *string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
 type ListPlatformAdmins200JSONResponse struct {
-	Items *[]PlatformAdminRecord `json:"items,omitempty"`
+	Body    PlatformAdminListResponse
+	Headers ListPlatformAdmins200ResponseHeaders
 }
 
 func (response ListPlatformAdmins200JSONResponse) VisitListPlatformAdminsResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
-	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
 	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListPlatformAdmins400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response ListPlatformAdmins400ApplicationProblemPlusJSONResponse) VisitListPlatformAdminsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -119038,6 +125692,38 @@ func (response ListPlatformAdmins403ApplicationProblemPlusJSONResponse) VisitLis
 	return err
 }
 
+type ListPlatformAdmins404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response ListPlatformAdmins404ApplicationProblemPlusJSONResponse) VisitListPlatformAdminsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListPlatformAdmins429ApplicationProblemPlusJSONResponse struct {
+	RateLimitedApplicationProblemPlusJSONResponse
+}
+
+func (response ListPlatformAdmins429ApplicationProblemPlusJSONResponse) VisitListPlatformAdminsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.RateLimitedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type ListPlatformAdmins500ApplicationProblemPlusJSONResponse struct {
 	InternalApplicationProblemPlusJSONResponse
 }
@@ -119054,24 +125740,103 @@ func (response ListPlatformAdmins500ApplicationProblemPlusJSONResponse) VisitLis
 	return err
 }
 
+type ListPlatformAdmins503ApplicationProblemPlusJSONResponse struct {
+	UnavailableApplicationProblemPlusJSONResponse
+}
+
+func (response ListPlatformAdmins503ApplicationProblemPlusJSONResponse) VisitListPlatformAdminsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type CreatePlatformAdminRequestObject struct {
-	Body *CreatePlatformAdminJSONRequestBody
+	Params CreatePlatformAdminParams
+	Body   *CreatePlatformAdminJSONRequestBody
 }
 
 type CreatePlatformAdminResponseObject interface {
 	VisitCreatePlatformAdminResponse(w http.ResponseWriter) error
 }
 
-type CreatePlatformAdmin200JSONResponse PlatformAdminRecord
+type CreatePlatformAdmin200ResponseHeaders struct {
+	CacheControl        *string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type CreatePlatformAdmin200JSONResponse struct {
+	Body    PlatformAdminRecord
+	Headers CreatePlatformAdmin200ResponseHeaders
+}
 
 func (response CreatePlatformAdmin200JSONResponse) VisitCreatePlatformAdminResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
-	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
 	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreatePlatformAdmin400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response CreatePlatformAdmin400ApplicationProblemPlusJSONResponse) VisitCreatePlatformAdminResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -119108,6 +125873,22 @@ func (response CreatePlatformAdmin403ApplicationProblemPlusJSONResponse) VisitCr
 	return err
 }
 
+type CreatePlatformAdmin404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response CreatePlatformAdmin404ApplicationProblemPlusJSONResponse) VisitCreatePlatformAdminResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type CreatePlatformAdmin409ApplicationProblemPlusJSONResponse struct {
 	ConflictApplicationProblemPlusJSONResponse
 }
@@ -119120,6 +125901,38 @@ func (response CreatePlatformAdmin409ApplicationProblemPlusJSONResponse) VisitCr
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreatePlatformAdmin422ApplicationProblemPlusJSONResponse struct {
+	ValidationApplicationProblemPlusJSONResponse
+}
+
+func (response CreatePlatformAdmin422ApplicationProblemPlusJSONResponse) VisitCreatePlatformAdminResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreatePlatformAdmin429ApplicationProblemPlusJSONResponse struct {
+	RateLimitedApplicationProblemPlusJSONResponse
+}
+
+func (response CreatePlatformAdmin429ApplicationProblemPlusJSONResponse) VisitCreatePlatformAdminResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.RateLimitedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -119140,24 +125953,103 @@ func (response CreatePlatformAdmin500ApplicationProblemPlusJSONResponse) VisitCr
 	return err
 }
 
+type CreatePlatformAdmin503ApplicationProblemPlusJSONResponse struct {
+	UnavailableApplicationProblemPlusJSONResponse
+}
+
+func (response CreatePlatformAdmin503ApplicationProblemPlusJSONResponse) VisitCreatePlatformAdminResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type RemovePlatformAdminRequestObject struct {
 	AdminId string `json:"adminId"`
+	Params  RemovePlatformAdminParams
 }
 
 type RemovePlatformAdminResponseObject interface {
 	VisitRemovePlatformAdminResponse(w http.ResponseWriter) error
 }
 
-type RemovePlatformAdmin200JSONResponse PlatformAdminRecord
+type RemovePlatformAdmin200ResponseHeaders struct {
+	CacheControl        *string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type RemovePlatformAdmin200JSONResponse struct {
+	Body    PlatformAdminRecord
+	Headers RemovePlatformAdmin200ResponseHeaders
+}
 
 func (response RemovePlatformAdmin200JSONResponse) VisitRemovePlatformAdminResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
-	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
 	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RemovePlatformAdmin400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response RemovePlatformAdmin400ApplicationProblemPlusJSONResponse) VisitRemovePlatformAdminResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -119194,6 +126086,22 @@ func (response RemovePlatformAdmin403ApplicationProblemPlusJSONResponse) VisitRe
 	return err
 }
 
+type RemovePlatformAdmin404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response RemovePlatformAdmin404ApplicationProblemPlusJSONResponse) VisitRemovePlatformAdminResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type RemovePlatformAdmin409ApplicationProblemPlusJSONResponse struct {
 	ConflictApplicationProblemPlusJSONResponse
 }
@@ -119206,6 +126114,22 @@ func (response RemovePlatformAdmin409ApplicationProblemPlusJSONResponse) VisitRe
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RemovePlatformAdmin429ApplicationProblemPlusJSONResponse struct {
+	RateLimitedApplicationProblemPlusJSONResponse
+}
+
+func (response RemovePlatformAdmin429ApplicationProblemPlusJSONResponse) VisitRemovePlatformAdminResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.RateLimitedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -119226,8 +126150,25 @@ func (response RemovePlatformAdmin500ApplicationProblemPlusJSONResponse) VisitRe
 	return err
 }
 
+type RemovePlatformAdmin503ApplicationProblemPlusJSONResponse struct {
+	UnavailableApplicationProblemPlusJSONResponse
+}
+
+func (response RemovePlatformAdmin503ApplicationProblemPlusJSONResponse) VisitRemovePlatformAdminResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type UpdatePlatformAdminRequestObject struct {
 	AdminId string `json:"adminId"`
+	Params  UpdatePlatformAdminParams
 	Body    *UpdatePlatformAdminJSONRequestBody
 }
 
@@ -119235,16 +126176,78 @@ type UpdatePlatformAdminResponseObject interface {
 	VisitUpdatePlatformAdminResponse(w http.ResponseWriter) error
 }
 
-type UpdatePlatformAdmin200JSONResponse PlatformAdminRecord
+type UpdatePlatformAdmin200ResponseHeaders struct {
+	CacheControl        *string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type UpdatePlatformAdmin200JSONResponse struct {
+	Body    PlatformAdminRecord
+	Headers UpdatePlatformAdmin200ResponseHeaders
+}
 
 func (response UpdatePlatformAdmin200JSONResponse) VisitUpdatePlatformAdminResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
-	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
 	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdatePlatformAdmin400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response UpdatePlatformAdmin400ApplicationProblemPlusJSONResponse) VisitUpdatePlatformAdminResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -119281,6 +126284,70 @@ func (response UpdatePlatformAdmin403ApplicationProblemPlusJSONResponse) VisitUp
 	return err
 }
 
+type UpdatePlatformAdmin404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response UpdatePlatformAdmin404ApplicationProblemPlusJSONResponse) VisitUpdatePlatformAdminResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdatePlatformAdmin409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response UpdatePlatformAdmin409ApplicationProblemPlusJSONResponse) VisitUpdatePlatformAdminResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdatePlatformAdmin422ApplicationProblemPlusJSONResponse struct {
+	ValidationApplicationProblemPlusJSONResponse
+}
+
+func (response UpdatePlatformAdmin422ApplicationProblemPlusJSONResponse) VisitUpdatePlatformAdminResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdatePlatformAdmin429ApplicationProblemPlusJSONResponse struct {
+	RateLimitedApplicationProblemPlusJSONResponse
+}
+
+func (response UpdatePlatformAdmin429ApplicationProblemPlusJSONResponse) VisitUpdatePlatformAdminResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.RateLimitedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type UpdatePlatformAdmin500ApplicationProblemPlusJSONResponse struct {
 	InternalApplicationProblemPlusJSONResponse
 }
@@ -119293,6 +126360,22 @@ func (response UpdatePlatformAdmin500ApplicationProblemPlusJSONResponse) VisitUp
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdatePlatformAdmin503ApplicationProblemPlusJSONResponse struct {
+	UnavailableApplicationProblemPlusJSONResponse
+}
+
+func (response UpdatePlatformAdmin503ApplicationProblemPlusJSONResponse) VisitUpdatePlatformAdminResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -120002,16 +127085,78 @@ type GetPlatformMaintenanceResponseObject interface {
 	VisitGetPlatformMaintenanceResponse(w http.ResponseWriter) error
 }
 
-type GetPlatformMaintenance200JSONResponse PlatformMaintenanceState
+type GetPlatformMaintenance200ResponseHeaders struct {
+	CacheControl        *string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type GetPlatformMaintenance200JSONResponse struct {
+	Body    PlatformMaintenanceState
+	Headers GetPlatformMaintenance200ResponseHeaders
+}
 
 func (response GetPlatformMaintenance200JSONResponse) VisitGetPlatformMaintenanceResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
-	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
 	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetPlatformMaintenance400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response GetPlatformMaintenance400ApplicationProblemPlusJSONResponse) VisitGetPlatformMaintenanceResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -120048,6 +127193,38 @@ func (response GetPlatformMaintenance403ApplicationProblemPlusJSONResponse) Visi
 	return err
 }
 
+type GetPlatformMaintenance404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response GetPlatformMaintenance404ApplicationProblemPlusJSONResponse) VisitGetPlatformMaintenanceResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetPlatformMaintenance429ApplicationProblemPlusJSONResponse struct {
+	RateLimitedApplicationProblemPlusJSONResponse
+}
+
+func (response GetPlatformMaintenance429ApplicationProblemPlusJSONResponse) VisitGetPlatformMaintenanceResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.RateLimitedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type GetPlatformMaintenance500ApplicationProblemPlusJSONResponse struct {
 	InternalApplicationProblemPlusJSONResponse
 }
@@ -120064,24 +127241,103 @@ func (response GetPlatformMaintenance500ApplicationProblemPlusJSONResponse) Visi
 	return err
 }
 
+type GetPlatformMaintenance503ApplicationProblemPlusJSONResponse struct {
+	UnavailableApplicationProblemPlusJSONResponse
+}
+
+func (response GetPlatformMaintenance503ApplicationProblemPlusJSONResponse) VisitGetPlatformMaintenanceResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type PutPlatformMaintenanceRequestObject struct {
-	Body *PutPlatformMaintenanceJSONRequestBody
+	Params PutPlatformMaintenanceParams
+	Body   *PutPlatformMaintenanceJSONRequestBody
 }
 
 type PutPlatformMaintenanceResponseObject interface {
 	VisitPutPlatformMaintenanceResponse(w http.ResponseWriter) error
 }
 
-type PutPlatformMaintenance200JSONResponse PlatformMaintenanceState
+type PutPlatformMaintenance200ResponseHeaders struct {
+	CacheControl        *string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type PutPlatformMaintenance200JSONResponse struct {
+	Body    PlatformMaintenanceState
+	Headers PutPlatformMaintenance200ResponseHeaders
+}
 
 func (response PutPlatformMaintenance200JSONResponse) VisitPutPlatformMaintenanceResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
-	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
 	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutPlatformMaintenance400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response PutPlatformMaintenance400ApplicationProblemPlusJSONResponse) VisitPutPlatformMaintenanceResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -120118,6 +127374,22 @@ func (response PutPlatformMaintenance403ApplicationProblemPlusJSONResponse) Visi
 	return err
 }
 
+type PutPlatformMaintenance404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response PutPlatformMaintenance404ApplicationProblemPlusJSONResponse) VisitPutPlatformMaintenanceResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type PutPlatformMaintenance409ApplicationProblemPlusJSONResponse struct {
 	ConflictApplicationProblemPlusJSONResponse
 }
@@ -120134,6 +127406,38 @@ func (response PutPlatformMaintenance409ApplicationProblemPlusJSONResponse) Visi
 	return err
 }
 
+type PutPlatformMaintenance422ApplicationProblemPlusJSONResponse struct {
+	ValidationApplicationProblemPlusJSONResponse
+}
+
+func (response PutPlatformMaintenance422ApplicationProblemPlusJSONResponse) VisitPutPlatformMaintenanceResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutPlatformMaintenance429ApplicationProblemPlusJSONResponse struct {
+	RateLimitedApplicationProblemPlusJSONResponse
+}
+
+func (response PutPlatformMaintenance429ApplicationProblemPlusJSONResponse) VisitPutPlatformMaintenanceResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.RateLimitedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type PutPlatformMaintenance500ApplicationProblemPlusJSONResponse struct {
 	InternalApplicationProblemPlusJSONResponse
 }
@@ -120146,6 +127450,22 @@ func (response PutPlatformMaintenance500ApplicationProblemPlusJSONResponse) Visi
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutPlatformMaintenance503ApplicationProblemPlusJSONResponse struct {
+	UnavailableApplicationProblemPlusJSONResponse
+}
+
+func (response PutPlatformMaintenance503ApplicationProblemPlusJSONResponse) VisitPutPlatformMaintenanceResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -120567,24 +127887,85 @@ func (response ValidatePlatformOtelConfig500ApplicationProblemPlusJSONResponse) 
 }
 
 type ListPlatformSecretsRequestObject struct {
+	Params ListPlatformSecretsParams
 }
 
 type ListPlatformSecretsResponseObject interface {
 	VisitListPlatformSecretsResponse(w http.ResponseWriter) error
 }
 
+type ListPlatformSecrets200ResponseHeaders struct {
+	CacheControl        *string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
 type ListPlatformSecrets200JSONResponse struct {
-	Items *[]PlatformSecretMetadata `json:"items,omitempty"`
+	Body    PlatformSecretListResponse
+	Headers ListPlatformSecrets200ResponseHeaders
 }
 
 func (response ListPlatformSecrets200JSONResponse) VisitListPlatformSecretsResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
-	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
 	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListPlatformSecrets400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response ListPlatformSecrets400ApplicationProblemPlusJSONResponse) VisitListPlatformSecretsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -120621,6 +128002,38 @@ func (response ListPlatformSecrets403ApplicationProblemPlusJSONResponse) VisitLi
 	return err
 }
 
+type ListPlatformSecrets404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response ListPlatformSecrets404ApplicationProblemPlusJSONResponse) VisitListPlatformSecretsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListPlatformSecrets429ApplicationProblemPlusJSONResponse struct {
+	RateLimitedApplicationProblemPlusJSONResponse
+}
+
+func (response ListPlatformSecrets429ApplicationProblemPlusJSONResponse) VisitListPlatformSecretsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.RateLimitedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type ListPlatformSecrets500ApplicationProblemPlusJSONResponse struct {
 	InternalApplicationProblemPlusJSONResponse
 }
@@ -120637,24 +128050,103 @@ func (response ListPlatformSecrets500ApplicationProblemPlusJSONResponse) VisitLi
 	return err
 }
 
+type ListPlatformSecrets503ApplicationProblemPlusJSONResponse struct {
+	UnavailableApplicationProblemPlusJSONResponse
+}
+
+func (response ListPlatformSecrets503ApplicationProblemPlusJSONResponse) VisitListPlatformSecretsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type CreatePlatformSecretRequestObject struct {
-	Body *CreatePlatformSecretJSONRequestBody
+	Params CreatePlatformSecretParams
+	Body   *CreatePlatformSecretJSONRequestBody
 }
 
 type CreatePlatformSecretResponseObject interface {
 	VisitCreatePlatformSecretResponse(w http.ResponseWriter) error
 }
 
-type CreatePlatformSecret200JSONResponse PlatformSecretMetadata
+type CreatePlatformSecret200ResponseHeaders struct {
+	CacheControl        *string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type CreatePlatformSecret200JSONResponse struct {
+	Body    PlatformSecretMetadata
+	Headers CreatePlatformSecret200ResponseHeaders
+}
 
 func (response CreatePlatformSecret200JSONResponse) VisitCreatePlatformSecretResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
-	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
 	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreatePlatformSecret400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response CreatePlatformSecret400ApplicationProblemPlusJSONResponse) VisitCreatePlatformSecretResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -120691,6 +128183,70 @@ func (response CreatePlatformSecret403ApplicationProblemPlusJSONResponse) VisitC
 	return err
 }
 
+type CreatePlatformSecret404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response CreatePlatformSecret404ApplicationProblemPlusJSONResponse) VisitCreatePlatformSecretResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreatePlatformSecret409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response CreatePlatformSecret409ApplicationProblemPlusJSONResponse) VisitCreatePlatformSecretResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreatePlatformSecret422ApplicationProblemPlusJSONResponse struct {
+	ValidationApplicationProblemPlusJSONResponse
+}
+
+func (response CreatePlatformSecret422ApplicationProblemPlusJSONResponse) VisitCreatePlatformSecretResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreatePlatformSecret429ApplicationProblemPlusJSONResponse struct {
+	RateLimitedApplicationProblemPlusJSONResponse
+}
+
+func (response CreatePlatformSecret429ApplicationProblemPlusJSONResponse) VisitCreatePlatformSecretResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.RateLimitedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type CreatePlatformSecret500ApplicationProblemPlusJSONResponse struct {
 	InternalApplicationProblemPlusJSONResponse
 }
@@ -120707,24 +128263,104 @@ func (response CreatePlatformSecret500ApplicationProblemPlusJSONResponse) VisitC
 	return err
 }
 
+type CreatePlatformSecret503ApplicationProblemPlusJSONResponse struct {
+	UnavailableApplicationProblemPlusJSONResponse
+}
+
+func (response CreatePlatformSecret503ApplicationProblemPlusJSONResponse) VisitCreatePlatformSecretResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type RevokePlatformSecretRequestObject struct {
 	SecretId string `json:"secretId"`
+	Params   RevokePlatformSecretParams
+	Body     *RevokePlatformSecretJSONRequestBody
 }
 
 type RevokePlatformSecretResponseObject interface {
 	VisitRevokePlatformSecretResponse(w http.ResponseWriter) error
 }
 
-type RevokePlatformSecret200JSONResponse PlatformSecretMetadata
+type RevokePlatformSecret200ResponseHeaders struct {
+	CacheControl        *string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type RevokePlatformSecret200JSONResponse struct {
+	Body    PlatformSecretMetadata
+	Headers RevokePlatformSecret200ResponseHeaders
+}
 
 func (response RevokePlatformSecret200JSONResponse) VisitRevokePlatformSecretResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
-	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
 	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RevokePlatformSecret400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response RevokePlatformSecret400ApplicationProblemPlusJSONResponse) VisitRevokePlatformSecretResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -120761,6 +128397,70 @@ func (response RevokePlatformSecret403ApplicationProblemPlusJSONResponse) VisitR
 	return err
 }
 
+type RevokePlatformSecret404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response RevokePlatformSecret404ApplicationProblemPlusJSONResponse) VisitRevokePlatformSecretResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RevokePlatformSecret409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response RevokePlatformSecret409ApplicationProblemPlusJSONResponse) VisitRevokePlatformSecretResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RevokePlatformSecret422ApplicationProblemPlusJSONResponse struct {
+	ValidationApplicationProblemPlusJSONResponse
+}
+
+func (response RevokePlatformSecret422ApplicationProblemPlusJSONResponse) VisitRevokePlatformSecretResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RevokePlatformSecret429ApplicationProblemPlusJSONResponse struct {
+	RateLimitedApplicationProblemPlusJSONResponse
+}
+
+func (response RevokePlatformSecret429ApplicationProblemPlusJSONResponse) VisitRevokePlatformSecretResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.RateLimitedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type RevokePlatformSecret500ApplicationProblemPlusJSONResponse struct {
 	InternalApplicationProblemPlusJSONResponse
 }
@@ -120777,8 +128477,25 @@ func (response RevokePlatformSecret500ApplicationProblemPlusJSONResponse) VisitR
 	return err
 }
 
+type RevokePlatformSecret503ApplicationProblemPlusJSONResponse struct {
+	UnavailableApplicationProblemPlusJSONResponse
+}
+
+func (response RevokePlatformSecret503ApplicationProblemPlusJSONResponse) VisitRevokePlatformSecretResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type RotatePlatformSecretRequestObject struct {
 	SecretId string `json:"secretId"`
+	Params   RotatePlatformSecretParams
 	Body     *RotatePlatformSecretJSONRequestBody
 }
 
@@ -120786,16 +128503,78 @@ type RotatePlatformSecretResponseObject interface {
 	VisitRotatePlatformSecretResponse(w http.ResponseWriter) error
 }
 
-type RotatePlatformSecret200JSONResponse PlatformSecretMetadata
+type RotatePlatformSecret200ResponseHeaders struct {
+	CacheControl        *string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type RotatePlatformSecret200JSONResponse struct {
+	Body    PlatformSecretMetadata
+	Headers RotatePlatformSecret200ResponseHeaders
+}
 
 func (response RotatePlatformSecret200JSONResponse) VisitRotatePlatformSecretResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
-	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
 	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RotatePlatformSecret400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response RotatePlatformSecret400ApplicationProblemPlusJSONResponse) VisitRotatePlatformSecretResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -120832,6 +128611,70 @@ func (response RotatePlatformSecret403ApplicationProblemPlusJSONResponse) VisitR
 	return err
 }
 
+type RotatePlatformSecret404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response RotatePlatformSecret404ApplicationProblemPlusJSONResponse) VisitRotatePlatformSecretResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RotatePlatformSecret409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response RotatePlatformSecret409ApplicationProblemPlusJSONResponse) VisitRotatePlatformSecretResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RotatePlatformSecret422ApplicationProblemPlusJSONResponse struct {
+	ValidationApplicationProblemPlusJSONResponse
+}
+
+func (response RotatePlatformSecret422ApplicationProblemPlusJSONResponse) VisitRotatePlatformSecretResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RotatePlatformSecret429ApplicationProblemPlusJSONResponse struct {
+	RateLimitedApplicationProblemPlusJSONResponse
+}
+
+func (response RotatePlatformSecret429ApplicationProblemPlusJSONResponse) VisitRotatePlatformSecretResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.RateLimitedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type RotatePlatformSecret500ApplicationProblemPlusJSONResponse struct {
 	InternalApplicationProblemPlusJSONResponse
 }
@@ -120844,6 +128687,22 @@ func (response RotatePlatformSecret500ApplicationProblemPlusJSONResponse) VisitR
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RotatePlatformSecret503ApplicationProblemPlusJSONResponse struct {
+	UnavailableApplicationProblemPlusJSONResponse
+}
+
+func (response RotatePlatformSecret503ApplicationProblemPlusJSONResponse) VisitRotatePlatformSecretResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -132930,9 +140789,15 @@ type StrictServerInterface interface {
 	// PutEntitlementOverrides Put entitlement overrides
 	// (PUT /api/v1/admin/accounts/{accountId}/entitlement-overrides)
 	PutEntitlementOverrides(ctx context.Context, request PutEntitlementOverridesRequestObject) (PutEntitlementOverridesResponseObject, error)
+	// PutClientVersionPolicy Put client version policy
+	// (PUT /api/v1/admin/client-version-policies/{platform})
+	PutClientVersionPolicy(ctx context.Context, request PutClientVersionPolicyRequestObject) (PutClientVersionPolicyResponseObject, error)
 	// GetFleetDetail Get fleet detail
 	// (GET /api/v1/admin/fleet)
 	GetFleetDetail(ctx context.Context, request GetFleetDetailRequestObject) (GetFleetDetailResponseObject, error)
+	// PutKnownDirectoryEntry Put known connector directory entry
+	// (PUT /api/v1/admin/integrations/directory/{entryId})
+	PutKnownDirectoryEntry(ctx context.Context, request PutKnownDirectoryEntryRequestObject) (PutKnownDirectoryEntryResponseObject, error)
 	// ListPlans List plans
 	// (GET /api/v1/admin/plans)
 	ListPlans(ctx context.Context, request ListPlansRequestObject) (ListPlansResponseObject, error)
@@ -133098,6 +140963,9 @@ type StrictServerInterface interface {
 	// SendChannelMessage Send channel message
 	// (POST /api/v1/channels/{channelId}/messages)
 	SendChannelMessage(ctx context.Context, request SendChannelMessageRequestObject) (SendChannelMessageResponseObject, error)
+	// GetClientVersionPolicy Get client version policy
+	// (GET /api/v1/client/version-policy)
+	GetClientVersionPolicy(ctx context.Context, request GetClientVersionPolicyRequestObject) (GetClientVersionPolicyResponseObject, error)
 	// ListComputers List computers
 	// (GET /api/v1/computers)
 	ListComputers(ctx context.Context, request ListComputersRequestObject) (ListComputersResponseObject, error)
@@ -133284,6 +141152,9 @@ type StrictServerInterface interface {
 	// TestOidcProvider Test oidc provider
 	// (POST /api/v1/oidc-providers/{providerId}:test)
 	TestOidcProvider(ctx context.Context, request TestOidcProviderRequestObject) (TestOidcProviderResponseObject, error)
+	// PutPriceListEntry Put versioned SKU price list entry
+	// (PUT /api/v1/operator/price-list)
+	PutPriceListEntry(ctx context.Context, request PutPriceListEntryRequestObject) (PutPriceListEntryResponseObject, error)
 	// ListPlatformAdmins List Platform Admins
 	// (GET /api/v1/platform/admins)
 	ListPlatformAdmins(ctx context.Context, request ListPlatformAdminsRequestObject) (ListPlatformAdminsResponseObject, error)
@@ -133810,6 +141681,40 @@ func (sh *strictHandler) PutEntitlementOverrides(w http.ResponseWriter, r *http.
 	}
 }
 
+// PutClientVersionPolicy operation middleware
+func (sh *strictHandler) PutClientVersionPolicy(w http.ResponseWriter, r *http.Request, platform ClientPlatform, params PutClientVersionPolicyParams) {
+	var request PutClientVersionPolicyRequestObject
+
+	request.Platform = platform
+	request.Params = params
+
+	var body PutClientVersionPolicyJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.PutClientVersionPolicy(ctx, request.(PutClientVersionPolicyRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "PutClientVersionPolicy")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(PutClientVersionPolicyResponseObject); ok {
+		if err := validResponse.VisitPutClientVersionPolicyResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // GetFleetDetail operation middleware
 func (sh *strictHandler) GetFleetDetail(w http.ResponseWriter, r *http.Request) {
 	var request GetFleetDetailRequestObject
@@ -133827,6 +141732,40 @@ func (sh *strictHandler) GetFleetDetail(w http.ResponseWriter, r *http.Request) 
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(GetFleetDetailResponseObject); ok {
 		if err := validResponse.VisitGetFleetDetailResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// PutKnownDirectoryEntry operation middleware
+func (sh *strictHandler) PutKnownDirectoryEntry(w http.ResponseWriter, r *http.Request, entryId string, params PutKnownDirectoryEntryParams) {
+	var request PutKnownDirectoryEntryRequestObject
+
+	request.EntryId = entryId
+	request.Params = params
+
+	var body PutKnownDirectoryEntryJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.PutKnownDirectoryEntry(ctx, request.(PutKnownDirectoryEntryRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "PutKnownDirectoryEntry")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(PutKnownDirectoryEntryResponseObject); ok {
+		if err := validResponse.VisitPutKnownDirectoryEntryResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {
@@ -135479,6 +143418,32 @@ func (sh *strictHandler) SendChannelMessage(w http.ResponseWriter, r *http.Reque
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(SendChannelMessageResponseObject); ok {
 		if err := validResponse.VisitSendChannelMessageResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetClientVersionPolicy operation middleware
+func (sh *strictHandler) GetClientVersionPolicy(w http.ResponseWriter, r *http.Request, params GetClientVersionPolicyParams) {
+	var request GetClientVersionPolicyRequestObject
+
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetClientVersionPolicy(ctx, request.(GetClientVersionPolicyRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetClientVersionPolicy")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetClientVersionPolicyResponseObject); ok {
+		if err := validResponse.VisitGetClientVersionPolicyResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {
@@ -137350,9 +145315,44 @@ func (sh *strictHandler) TestOidcProvider(w http.ResponseWriter, r *http.Request
 	}
 }
 
+// PutPriceListEntry operation middleware
+func (sh *strictHandler) PutPriceListEntry(w http.ResponseWriter, r *http.Request, params PutPriceListEntryParams) {
+	var request PutPriceListEntryRequestObject
+
+	request.Params = params
+
+	var body PutPriceListEntryJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.PutPriceListEntry(ctx, request.(PutPriceListEntryRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "PutPriceListEntry")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(PutPriceListEntryResponseObject); ok {
+		if err := validResponse.VisitPutPriceListEntryResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // ListPlatformAdmins operation middleware
-func (sh *strictHandler) ListPlatformAdmins(w http.ResponseWriter, r *http.Request) {
+func (sh *strictHandler) ListPlatformAdmins(w http.ResponseWriter, r *http.Request, params ListPlatformAdminsParams) {
 	var request ListPlatformAdminsRequestObject
+
+	request.Params = params
 
 	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
 		return sh.ssi.ListPlatformAdmins(ctx, request.(ListPlatformAdminsRequestObject))
@@ -137375,8 +145375,10 @@ func (sh *strictHandler) ListPlatformAdmins(w http.ResponseWriter, r *http.Reque
 }
 
 // CreatePlatformAdmin operation middleware
-func (sh *strictHandler) CreatePlatformAdmin(w http.ResponseWriter, r *http.Request) {
+func (sh *strictHandler) CreatePlatformAdmin(w http.ResponseWriter, r *http.Request, params CreatePlatformAdminParams) {
 	var request CreatePlatformAdminRequestObject
+
+	request.Params = params
 
 	var body CreatePlatformAdminJSONRequestBody
 	if err := runtime.BindJSONBody(r, &body); err != nil {
@@ -137406,10 +145408,11 @@ func (sh *strictHandler) CreatePlatformAdmin(w http.ResponseWriter, r *http.Requ
 }
 
 // RemovePlatformAdmin operation middleware
-func (sh *strictHandler) RemovePlatformAdmin(w http.ResponseWriter, r *http.Request, adminId string) {
+func (sh *strictHandler) RemovePlatformAdmin(w http.ResponseWriter, r *http.Request, adminId string, params RemovePlatformAdminParams) {
 	var request RemovePlatformAdminRequestObject
 
 	request.AdminId = adminId
+	request.Params = params
 
 	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
 		return sh.ssi.RemovePlatformAdmin(ctx, request.(RemovePlatformAdminRequestObject))
@@ -137432,10 +145435,11 @@ func (sh *strictHandler) RemovePlatformAdmin(w http.ResponseWriter, r *http.Requ
 }
 
 // UpdatePlatformAdmin operation middleware
-func (sh *strictHandler) UpdatePlatformAdmin(w http.ResponseWriter, r *http.Request, adminId string) {
+func (sh *strictHandler) UpdatePlatformAdmin(w http.ResponseWriter, r *http.Request, adminId string, params UpdatePlatformAdminParams) {
 	var request UpdatePlatformAdminRequestObject
 
 	request.AdminId = adminId
+	request.Params = params
 
 	var body UpdatePlatformAdminJSONRequestBody
 	if err := runtime.BindJSONBody(r, &body); err != nil {
@@ -137756,8 +145760,10 @@ func (sh *strictHandler) GetPlatformMaintenance(w http.ResponseWriter, r *http.R
 }
 
 // PutPlatformMaintenance operation middleware
-func (sh *strictHandler) PutPlatformMaintenance(w http.ResponseWriter, r *http.Request) {
+func (sh *strictHandler) PutPlatformMaintenance(w http.ResponseWriter, r *http.Request, params PutPlatformMaintenanceParams) {
 	var request PutPlatformMaintenanceRequestObject
+
+	request.Params = params
 
 	var body PutPlatformMaintenanceJSONRequestBody
 	if err := runtime.BindJSONBody(r, &body); err != nil {
@@ -137945,8 +145951,10 @@ func (sh *strictHandler) ValidatePlatformOtelConfig(w http.ResponseWriter, r *ht
 }
 
 // ListPlatformSecrets operation middleware
-func (sh *strictHandler) ListPlatformSecrets(w http.ResponseWriter, r *http.Request) {
+func (sh *strictHandler) ListPlatformSecrets(w http.ResponseWriter, r *http.Request, params ListPlatformSecretsParams) {
 	var request ListPlatformSecretsRequestObject
+
+	request.Params = params
 
 	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
 		return sh.ssi.ListPlatformSecrets(ctx, request.(ListPlatformSecretsRequestObject))
@@ -137969,8 +145977,10 @@ func (sh *strictHandler) ListPlatformSecrets(w http.ResponseWriter, r *http.Requ
 }
 
 // CreatePlatformSecret operation middleware
-func (sh *strictHandler) CreatePlatformSecret(w http.ResponseWriter, r *http.Request) {
+func (sh *strictHandler) CreatePlatformSecret(w http.ResponseWriter, r *http.Request, params CreatePlatformSecretParams) {
 	var request CreatePlatformSecretRequestObject
+
+	request.Params = params
 
 	var body CreatePlatformSecretJSONRequestBody
 	if err := runtime.BindJSONBody(r, &body); err != nil {
@@ -138000,10 +146010,21 @@ func (sh *strictHandler) CreatePlatformSecret(w http.ResponseWriter, r *http.Req
 }
 
 // RevokePlatformSecret operation middleware
-func (sh *strictHandler) RevokePlatformSecret(w http.ResponseWriter, r *http.Request, secretId string) {
+func (sh *strictHandler) RevokePlatformSecret(w http.ResponseWriter, r *http.Request, secretId string, params RevokePlatformSecretParams) {
 	var request RevokePlatformSecretRequestObject
 
 	request.SecretId = secretId
+	request.Params = params
+
+	var body RevokePlatformSecretJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		if !errors.Is(err, io.EOF) {
+			sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+			return
+		}
+	} else {
+		request.Body = &body
+	}
 
 	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
 		return sh.ssi.RevokePlatformSecret(ctx, request.(RevokePlatformSecretRequestObject))
@@ -138026,10 +146047,11 @@ func (sh *strictHandler) RevokePlatformSecret(w http.ResponseWriter, r *http.Req
 }
 
 // RotatePlatformSecret operation middleware
-func (sh *strictHandler) RotatePlatformSecret(w http.ResponseWriter, r *http.Request, secretId string) {
+func (sh *strictHandler) RotatePlatformSecret(w http.ResponseWriter, r *http.Request, secretId string, params RotatePlatformSecretParams) {
 	var request RotatePlatformSecretRequestObject
 
 	request.SecretId = secretId
+	request.Params = params
 
 	var body RotatePlatformSecretJSONRequestBody
 	if err := runtime.BindJSONBody(r, &body); err != nil {
@@ -139913,930 +147935,1045 @@ func (sh *strictHandler) ScimPatchUser(w http.ResponseWriter, r *http.Request, i
 // const string: with thousands of chunks the chained `+` fold is several
 // times slower for the Go compiler than parsing a slice literal.
 var swaggerSpec = []string{
-	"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",
-	"SOZINiY4yK/CSYDVkIvcyrORkn9/+/v/AwAA//8=",
+	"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",
+	"t5//PwAA//8=",
 }
 
 // decodeSpec returns the embedded OpenAPI spec as raw JSON bytes,

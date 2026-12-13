@@ -324,6 +324,14 @@ paths:
     $ref: paths/platform.yaml#/~1api~1v1~1admin~1plans
   /api/v1/admin/plans/{planId}:
     $ref: paths/platform.yaml#/~1api~1v1~1admin~1plans~1{planId}
+  /api/v1/client/version-policy:
+    $ref: paths/platform.yaml#/~1api~1v1~1client~1version-policy
+  /api/v1/admin/client-version-policies/{platform}:
+    $ref: paths/platform.yaml#/~1api~1v1~1admin~1client-version-policies~1{platform}
+  /api/v1/admin/integrations/directory/{entryId}:
+    $ref: paths/platform.yaml#/~1api~1v1~1admin~1integrations~1directory~1{entryId}
+  /api/v1/operator/price-list:
+    $ref: paths/platform.yaml#/~1api~1v1~1operator~1price-list
   /api/v1/platform/maintenance:
     $ref: paths/platform.yaml#/~1api~1v1~1platform~1maintenance
   /api/v1/platform/admins:
@@ -3508,12 +3516,340 @@ components:
     Plan:
       type: object
       description: Projection of table `plans` (secret and tenant columns never returned).
+      required:
+      - id
+      - name
+      - entitlements
       properties:
         id:
           type: string
         name:
           type: string
-        entitlements: {}
+        entitlements:
+          type: object
+          additionalProperties: true
+    PutPlanRequest:
+      type: object
+      description: Request payload for creating or updating a subscription plan (`PUT /api/v1/admin/plans/{planId}`).
+      additionalProperties: true
+      properties:
+        name:
+          type: string
+        entitlements:
+          type: object
+          additionalProperties: true
+    ClientPlatform:
+      type: string
+      description: HuGo client or runtime platform governed by `client_version_policies` (`D-051`).
+      enum:
+      - macos
+      - windows
+      - linux
+      - ios
+      - android
+      - web
+      - hugod
+    ClientVersionPolicy:
+      type: object
+      description: Runtime per-platform client version policy returned by `GET /api/v1/client/version-policy` and `PUT /api/v1/admin/client-version-policies/{platform}`.
+      required:
+      - platform
+      - min_supported_version
+      - recommended_version
+      - force_update
+      - update_url
+      - updated_at
+      properties:
+        platform:
+          $ref: '#/components/schemas/ClientPlatform'
+        min_supported_version:
+          type: string
+        recommended_version:
+          type: string
+        force_update:
+          type: boolean
+        update_url:
+          type: string
+        release_notes_url:
+          type: string
+        message:
+          type: string
+        updated_by:
+          type: string
+        updated_at:
+          type: string
+          format: date-time
+    PutClientVersionPolicyRequest:
+      type: object
+      description: Request payload for updating a client version policy (`PUT /api/v1/admin/client-version-policies/{platform}`).
+      properties:
+        min_supported_version:
+          type: string
+        recommended_version:
+          type: string
+        force_update:
+          type: boolean
+        update_url:
+          type: string
+        release_notes_url:
+          type: string
+        message:
+          type: string
+    KnownDirectoryEntry:
+      type: object
+      description: Curated entry in the global signed Known Connectors Directory (`known_connector_directory`).
+      required:
+      - id
+      - domain_pattern
+      - vendor_name
+      - connector_kind
+      - endpoint_url
+      - transport
+      - auth_method
+      - trust_tier
+      - capabilities
+      - signature
+      - updated_at
+      properties:
+        id:
+          type: string
+        domain_pattern:
+          type: string
+        vendor_name:
+          type: string
+        connector_kind:
+          type: string
+          enum:
+          - mcp
+          - openapi
+          - a2a
+          - top20
+        endpoint_url:
+          type: string
+        transport:
+          type: string
+          enum:
+          - streamable_http
+          - sse
+          - stdio
+        auth_method:
+          type: string
+          enum:
+          - oauth21
+          - api_key
+          - oidc
+          - none
+          x-enum-varnames:
+          - KnownDirectoryEntryAuthMethodOauth21
+          - KnownDirectoryEntryAuthMethodApiKey
+          - KnownDirectoryEntryAuthMethodOidc
+          - KnownDirectoryEntryAuthMethodNone
+        trust_tier:
+          type: string
+          enum:
+          - verified_first_party
+          - verified_vendor
+          - community
+        capabilities:
+          type: array
+          items:
+            type: string
+        signature:
+          type: string
+        updated_at:
+          type: string
+          format: date-time
+    PutKnownDirectoryEntryRequest:
+      type: object
+      description: Request payload for creating or updating a signed Known Connectors Directory entry (`PUT /api/v1/admin/integrations/directory/{entryId}`).
+      properties:
+        domain_pattern:
+          type: string
+        vendor_name:
+          type: string
+        connector_kind:
+          type: string
+        endpoint_url:
+          type: string
+        transport:
+          type: string
+        auth_method:
+          type: string
+        trust_tier:
+          type: string
+        capabilities:
+          type: array
+          items:
+            type: string
+        signature:
+          type: string
+    PriceListEntry:
+      type: object
+      description: Versioned global SKU rate-card entry in `price_list` (`0008_billing` + `0017_usage_metering_tags`, `CR-012`).
+      required:
+      - model
+      - sku_kind
+      - provider
+      - upstream_model
+      - unit_kind
+      - unit_price_micros
+      - input_per_mtok_micros
+      - output_per_mtok_micros
+      - cache_read_per_mtok_micros
+      - cache_write_per_mtok_micros
+      - reasoning_per_mtok_micros
+      - embedding_per_mtok_micros
+      - audio_in_per_min_micros
+      - audio_out_per_min_micros
+      - image_per_unit_micros
+      - markup_bps
+      - rate_card_version
+      - effective_from
+      - enabled
+      properties:
+        model:
+          type: string
+        sku_kind:
+          type: string
+          enum:
+          - llm
+          - router
+          - embedding
+          - multimodal
+          - computer
+          - browser
+          - mcp
+          - routine
+          - storage
+          x-enum-varnames:
+          - PriceListEntrySkuKindLlm
+          - PriceListEntrySkuKindRouter
+          - PriceListEntrySkuKindEmbedding
+          - PriceListEntrySkuKindMultimodal
+          - PriceListEntrySkuKindComputer
+          - PriceListEntrySkuKindBrowser
+          - PriceListEntrySkuKindMcp
+          - PriceListEntrySkuKindRoutine
+          - PriceListEntrySkuKindStorage
+        provider:
+          type: string
+        upstream_model:
+          type: string
+        unit_kind:
+          type: string
+          enum:
+          - token
+          - second
+          - minute
+          - execution
+          - gb_month
+          - gb_egress
+          - image
+        unit_price_micros:
+          type: integer
+          format: int64
+        input_per_mtok_micros:
+          type: integer
+          format: int64
+        output_per_mtok_micros:
+          type: integer
+          format: int64
+        cache_read_per_mtok_micros:
+          type: integer
+          format: int64
+        cache_write_per_mtok_micros:
+          type: integer
+          format: int64
+        reasoning_per_mtok_micros:
+          type: integer
+          format: int64
+        embedding_per_mtok_micros:
+          type: integer
+          format: int64
+        audio_in_per_min_micros:
+          type: integer
+          format: int64
+        audio_out_per_min_micros:
+          type: integer
+          format: int64
+        image_per_unit_micros:
+          type: integer
+          format: int64
+        markup_bps:
+          type: integer
+        rate_card_version:
+          type: string
+        effective_from:
+          type: string
+          format: date-time
+        effective_to:
+          type: string
+          format: date-time
+        enabled:
+          type: boolean
+        previous_rate_card_version:
+          type: string
+        previous_effective_to:
+          type: string
+          format: date-time
+        archived_model_key:
+          type: string
+    PutPriceListEntryRequest:
+      type: object
+      description: Request payload for publishing a new versioned SKU rate-card window (`PUT /api/v1/operator/price-list`).
+      properties:
+        model:
+          type: string
+        sku_kind:
+          type: string
+        provider:
+          type: string
+        upstream_model:
+          type: string
+        unit_kind:
+          type: string
+        unit_price_micros:
+          type: integer
+          format: int64
+        input_per_mtok_micros:
+          type: integer
+          format: int64
+        output_per_mtok_micros:
+          type: integer
+          format: int64
+        cache_read_per_mtok_micros:
+          type: integer
+          format: int64
+        cache_write_per_mtok_micros:
+          type: integer
+          format: int64
+        reasoning_per_mtok_micros:
+          type: integer
+          format: int64
+        embedding_per_mtok_micros:
+          type: integer
+          format: int64
+        audio_in_per_min_micros:
+          type: integer
+          format: int64
+        audio_out_per_min_micros:
+          type: integer
+          format: int64
+        image_per_unit_micros:
+          type: integer
+          format: int64
+        markup_bps:
+          type: integer
+        rate_card_version:
+          type: string
+        effective_from:
+          type: string
+          format: date-time
+        effective_to:
+          type: string
+          format: date-time
+        enabled:
+          type: boolean
     Tunnel:
       type: object
       description: 'Tunnel: fields are completed by the owning ticket before code (rule 18).'
@@ -3969,37 +4305,167 @@ components:
           maxLength: 500
     PlatformMaintenanceState:
       type: object
+      description: Global platform maintenance, drain, and cache control-plane state (`platform_maintenance`).
       properties:
         maintenance_mode:
           type: boolean
         drain_state:
           type: string
+          description: Drain workflow state (`idle`, `draining`, `drained`).
         cache_state:
           type: string
+          description: Fleet cache state (`warm`, `reconciling`, `cold`).
         fleet_version:
           type: string
         fleet_health:
           type: string
+          description: Fleet health summary (`ok`, `degraded`, `maintenance`).
+        reason:
+          type: string
+          description: Optional operator reason for the latest maintenance state transition.
+        updated_by:
+          type: string
+          description: Actor subject who last updated platform maintenance state.
+        version:
+          type: integer
+          format: int64
+          description: Monotonically increasing optimistic concurrency version.
+        audit_id:
+          type: string
+          description: Immutable platform admin audit row identifier recorded prior to the state change.
         updated_at:
           type: string
           format: date-time
+    PutPlatformMaintenanceRequest:
+      type: object
+      additionalProperties: true
+      description: Request payload for updating platform maintenance, drain, and cache state.
+      properties:
+        maintenance_mode:
+          type: boolean
+        drain_action:
+          type: string
+          description: Optional drain transition action (`start`, `stop`, `reset`, `complete`).
+        drain_state:
+          type: string
+          description: Optional explicit drain state (`idle`, `draining`, `drained`).
+        cache_action:
+          type: string
+          description: Optional cache action (`reconcile`, `warm`, `invalidate`).
+        cache_state:
+          type: string
+          description: Optional explicit cache state (`warm`, `reconciling`, `cold`).
+        fleet_health:
+          type: string
+          description: Optional fleet health override (`ok`, `degraded`, `maintenance`).
+        reason:
+          type: string
+          maxLength: 500
+        expected_version:
+          type: integer
+          format: int64
+          description: Optional optimistic concurrency check; returns 409 Conflict on version mismatch.
     PlatformAdminRecord:
       type: object
+      description: Platform Admin control-plane record backed by canonical `operator` grant in domain `*`.
       properties:
         id:
           type: string
+        user_id:
+          type: string
+          description: Canonical `users.id` bound to the platform `operator` grant.
         email:
           type: string
           format: email
+        canonical_role:
+          type: string
+          description: Canonical Casbin role name (`operator`).
         role_label:
+          type: string
+          description: User-facing product label (`Platform Admin` when active, `revoked` when removed).
+        status:
+          type: string
+          description: Lifecycle status (`active` or `revoked`).
+        alias_of:
+          type: string
+          description: Optional compatibility persona email this record aliases (e.g. `operator@hugo.test`).
+        note:
           type: string
         last_active_at:
           type: string
           format: date-time
         is_last_active_admin:
           type: boolean
+          description: True when this record is the sole active Platform Admin protected against removal.
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        revoked_at:
+          type: string
+          format: date-time
+        audit_id:
+          type: string
+          description: Immutable platform admin audit row identifier for the latest mutation.
+    PlatformAdminListResponse:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/PlatformAdminRecord'
+        active_count:
+          type: integer
+          description: Total active Platform Admins in the platform control plane.
+        next_cursor:
+          type: string
+    CreatePlatformAdminRequest:
+      type: object
+      additionalProperties: true
+      description: Request payload to create or promote a Platform Admin (canonical `operator` grant in domain `*`).
+      properties:
+        email:
+          type: string
+          format: email
+        user_id:
+          type: string
+        display_name:
+          type: string
+          maxLength: 256
+        mode:
+          type: string
+          description: Provisioning mode (`promote` or `create`; defaults to `promote`).
+        role_label:
+          type: string
+          maxLength: 128
+        note:
+          type: string
+          maxLength: 500
+        reason:
+          type: string
+          maxLength: 500
+    UpdatePlatformAdminRequest:
+      type: object
+      additionalProperties: true
+      description: Request payload to update Platform Admin metadata.
+      properties:
+        note:
+          type: string
+          maxLength: 500
+        role_label:
+          type: string
+          maxLength: 128
+        status:
+          type: string
+          description: Optional lifecycle status transition (`active` or `revoked`; revoking the last active admin fails with 409).
+        reason:
+          type: string
+          maxLength: 500
     PlatformSecretMetadata:
       type: object
+      description: Metadata-only view of a platform-managed secret (`platform_secrets`). Plaintext secret material, ciphertext, and wrapped DEKs are never returned.
       properties:
         id:
           type: string
@@ -4007,17 +4473,108 @@ components:
           type: string
         plane:
           type: string
+          description: Always `platform_managed`; tenant/user BYOK keys live exclusively in tenant-scoped `credentials`.
         provider:
           type: string
+        service:
+          type: string
+          description: Target platform service consumer (e.g. `bifrost`, `otel-collector`, `hugo-cloud`).
+        secret_ref:
+          type: string
+          description: Non-sensitive external secret manager reference when reference-backed (never plaintext).
         fingerprint:
           type: string
+          description: One-way SHA-256 metadata fingerprint (`sha256:<hex>`).
         version:
           type: string
+          description: Active monotonic version number string or `revoked`.
+        kms_key_version:
+          type: string
+          description: KMS KEK version that wrapped the per-secret DEK.
         rotated_at:
+          type: string
+          format: date-time
+        revoked_at:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
           type: string
           format: date-time
         health:
           type: string
+          description: Secret readiness status (`ok`, `pending_ref`, `revoked`).
+        audit_id:
+          type: string
+          description: Immutable platform admin audit row identifier for the latest mutation.
+    PlatformSecretListResponse:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/PlatformSecretMetadata'
+        next_cursor:
+          type: string
+    CreatePlatformSecretRequest:
+      type: object
+      additionalProperties: true
+      description: Write-only request payload to create or replace a `platform_managed` secret or reference. Plaintext `secret_value` is envelope-encrypted immediately via KMS and never echoed, logged, or stored in audit metadata.
+      properties:
+        name:
+          type: string
+          maxLength: 128
+        plane:
+          type: string
+          description: Must be `platform_managed` (defaults to `platform_managed`). Tenant BYOK values are rejected with 422.
+        provider:
+          type: string
+          maxLength: 128
+        service:
+          type: string
+          maxLength: 128
+        secret_value:
+          type: string
+          writeOnly: true
+          description: Write-only plaintext secret sealed immediately with a fresh AES-256-GCM DEK wrapped by KMS (`KMS_KEY_DATA`) under platform AAD.
+        secret_ref:
+          type: string
+          maxLength: 512
+          description: Optional external GSM/env secret reference (`gsm:...` or `env:...`).
+        reason:
+          type: string
+          maxLength: 500
+    RotatePlatformSecretRequest:
+      type: object
+      additionalProperties: true
+      description: Write-only request payload to rotate a `platform_managed` secret with a fresh per-version KMS-wrapped DEK.
+      properties:
+        plane:
+          type: string
+          description: Optional guard; if provided must be `platform_managed`.
+        secret_value:
+          type: string
+          writeOnly: true
+        secret_ref:
+          type: string
+          maxLength: 512
+        reason:
+          type: string
+          maxLength: 500
+    RevokePlatformSecretRequest:
+      type: object
+      additionalProperties: true
+      description: Optional request payload to revoke a `platform_managed` secret with an audit reason and optional plane guard.
+      properties:
+        plane:
+          type: string
+          description: Optional guard; if provided must be `platform_managed`.
+        reason:
+          type: string
+          maxLength: 500
+          description: Optional audit reason for revoking the secret.
     PlatformConfigValidationResult:
       type: object
       properties:

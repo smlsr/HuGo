@@ -289,8 +289,8 @@ func TestRouterMatchesOpenAPISpecAndStrictHandler(t *testing.T) {
 		}
 	}
 
-	// Verify planned GET /api/v1/admin/plans?limit=10 returns 501 application/problem+json with x-ticket: API-PLATFORM.
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/admin/plans?limit=10", nil)
+	// Verify planned GET /api/v1/billing/usage?limit=10 returns 501 application/problem+json with x-ticket: INFER-CREDITS.
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/billing/usage?limit=10", nil)
 	rec := httptest.NewRecorder()
 	application.Router.ServeHTTP(rec, req)
 
@@ -298,7 +298,7 @@ func TestRouterMatchesOpenAPISpecAndStrictHandler(t *testing.T) {
 		t.Errorf("expected APIMiddlewares registered via wire callback to execute")
 	}
 	if rec.Code != http.StatusNotImplemented {
-		t.Fatalf("GET /api/v1/admin/plans?limit=10 status = %d, want 501 (body=%s)", rec.Code, rec.Body.String())
+		t.Fatalf("GET /api/v1/billing/usage?limit=10 status = %d, want 501 (body=%s)", rec.Code, rec.Body.String())
 	}
 	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, httpx.ContentTypeProblemJSON) {
 		t.Errorf("Content-Type = %q, want %s", ct, httpx.ContentTypeProblemJSON)
@@ -309,15 +309,15 @@ func TestRouterMatchesOpenAPISpecAndStrictHandler(t *testing.T) {
 	if got := rec.Header().Get(buildinfo.HeaderCommit); got != buildinfo.ShortHash() {
 		t.Errorf("X-Hugo-Commit = %q, want %q", got, buildinfo.ShortHash())
 	}
-	if got := rec.Header().Get("X-Ticket"); got != "API-PLATFORM" {
-		t.Errorf("X-Ticket = %q, want API-PLATFORM", got)
+	if got := rec.Header().Get("X-Ticket"); got != "INFER-CREDITS" {
+		t.Errorf("X-Ticket = %q, want INFER-CREDITS", got)
 	}
 	var problem map[string]any
 	if err := json.Unmarshal(rec.Body.Bytes(), &problem); err != nil {
 		t.Fatalf("unmarshal 501 problem: %v", err)
 	}
-	if problem["code"] != "not_implemented" || problem["x-ticket"] != "API-PLATFORM" {
-		t.Errorf("problem payload = %#v, want code=not_implemented x-ticket=API-PLATFORM", problem)
+	if problem["code"] != "not_implemented" || problem["x-ticket"] != "INFER-CREDITS" {
+		t.Errorf("problem payload = %#v, want code=not_implemented x-ticket=INFER-CREDITS", problem)
 	}
 
 	// Verify custom 404 returns RFC 9457 application/problem+json.

@@ -1322,6 +1322,93 @@ cases:
 - operationId: putPlan
   method: PUT
   path: /api/v1/admin/plans/{planId}
+  path_params:
+    planId: pro
+  body:
+    name: Pro
+    entitlements:
+      max_bots: 10
+      max_computers: 2
+      always_on: true
+  allow: *id012
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: getClientVersionPolicy
+  method: GET
+  path: /api/v1/client/version-policy
+  query:
+    platform: web
+  allow:
+  - anonymous
+  deny: []
+  cross_tenant: n/a
+- operationId: putClientVersionPolicy
+  method: PUT
+  path: /api/v1/admin/client-version-policies/{platform}
+  path_params:
+    platform: web
+  body:
+    min_supported_version: "0.1.0"
+    recommended_version: "0.1.0"
+    force_update: false
+    update_url: "https://hugo.localtest.me/update/web"
+    release_notes_url: "https://hugo.localtest.me/releases/0.1.0"
+    message: "Current supported release"
+  allow: *id012
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: putKnownDirectoryEntry
+  method: PUT
+  path: /api/v1/admin/integrations/directory/{entryId}
+  path_params:
+    entryId: dir-github-mcp
+  body:
+    domain_pattern: github.com
+    vendor_name: GitHub
+    connector_kind: mcp
+    endpoint_url: "https://api.githubcopilot.com/mcp/"
+    transport: streamable_http
+    auth_method: oauth21
+    trust_tier: verified_vendor
+    capabilities:
+      - issues.read
+      - pull_requests.write
+    signature: "ed25519:signed-github-mcp-v1"
+  allow: *id012
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: putPriceListEntry
+  method: PUT
+  path: /api/v1/operator/price-list
+  body:
+    model: anthropic/claude-sonnet-4-6
+    sku_kind: llm
+    provider: anthropic
+    upstream_model: claude-sonnet-4-6
+    unit_kind: token
+    input_per_mtok_micros: 3000000
+    output_per_mtok_micros: 15000000
+    cache_read_per_mtok_micros: 300000
+    cache_write_per_mtok_micros: 3750000
+    reasoning_per_mtok_micros: 15000000
+    markup_bps: 1000
+    rate_card_version: v1
+    enabled: true
   allow: *id012
   deny:
   - owner
@@ -1344,6 +1431,11 @@ cases:
 - operationId: putPlatformMaintenance
   method: PUT
   path: /api/v1/platform/maintenance
+  body:
+    maintenance_mode: false
+    drain_state: idle
+    cache_state: warm
+    reason: catalog contract check
   allow: *id012
   deny:
   - owner
@@ -1366,6 +1458,10 @@ cases:
 - operationId: createPlatformAdmin
   method: POST
   path: /api/v1/platform/admins
+  body:
+    email: ops-catalog@hugo.test
+    role_label: Platform Admin
+    note: catalog contract test grant
   allow: *id012
   deny:
   - owner
@@ -1377,6 +1473,12 @@ cases:
 - operationId: updatePlatformAdmin
   method: PATCH
   path: /api/v1/platform/admins/{adminId}
+  path_params:
+    adminId: plat-admin-2
+  body:
+    role_label: Platform Admin
+    status: active
+    note: updated by catalog contract harness
   allow: *id012
   deny:
   - owner
@@ -1388,6 +1490,8 @@ cases:
 - operationId: removePlatformAdmin
   method: DELETE
   path: /api/v1/platform/admins/{adminId}
+  path_params:
+    adminId: plat-admin-3
   allow: *id012
   deny:
   - owner
@@ -1410,6 +1514,12 @@ cases:
 - operationId: createPlatformSecret
   method: POST
   path: /api/v1/platform/secrets
+  body:
+    name: bifrost/catalog/api_key
+    plane: platform_managed
+    provider: openai
+    service: bifrost
+    secret_ref: gsm://hugo-517401/catalog-openai-key
   allow: *id012
   deny:
   - owner
@@ -1421,6 +1531,11 @@ cases:
 - operationId: rotatePlatformSecret
   method: POST
   path: /api/v1/platform/secrets/{secretId}/rotate
+  path_params:
+    secretId: plat-sec-bifrost-openai
+  body:
+    secret_ref: gsm://hugo-517401/platform-bifrost-openai-key-catalog-v2
+    reason: catalog contract rotation
   allow: *id012
   deny:
   - owner
@@ -1432,6 +1547,10 @@ cases:
 - operationId: revokePlatformSecret
   method: POST
   path: /api/v1/platform/secrets/{secretId}/revoke
+  path_params:
+    secretId: plat-sec-bifrost-anthropic
+  body:
+    reason: catalog contract revoke
   allow: *id012
   deny:
   - owner

@@ -22,3 +22,9 @@ manifests:
   - file: 255-xai-models.yaml
     owner: CAP-ENG-GROK
     description: Curated xAI Grok model pricing catalog in price_list (D-050).
+  - file: 270-platform-admin.yaml
+    owner: CAP-PLAT-ADMIN-STORE-API
+    description: Platform Admin personas (operator@hugo.test + platform-admin@hugo.test), grants, maintenance state, config revisions, and immutable audit seed rows (CR-014, D-075).
+  - file: 271-platform-secrets.yaml
+    owner: CAP-PLAT-ADMIN-STORE-API
+    description: Metadata-only platform-managed secret refs for Bifrost providers (OpenAI, Anthropic, xAI, Google AI Studio, Vertex ADC) and OTel collector (CR-014, D-076).

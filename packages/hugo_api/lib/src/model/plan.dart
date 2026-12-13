@@ -20,46 +20,46 @@ class Plan {
   /// Returns a new [Plan] instance.
   Plan({
 
-     this.id,
+    required  this.id,
 
-     this.name,
+    required  this.name,
 
-     this.entitlements,
+    required  this.entitlements,
   });
 
   @JsonKey(
     
     name: r'id',
-    required: false,
+    required: true,
     includeIfNull: false,
   )
 
 
-  final String? id;
+  final String id;
 
 
 
   @JsonKey(
     
     name: r'name',
-    required: false,
+    required: true,
     includeIfNull: false,
   )
 
 
-  final String? name;
+  final String name;
 
 
 
   @JsonKey(
     
     name: r'entitlements',
-    required: false,
+    required: true,
     includeIfNull: false,
   )
 
 
-  final Object? entitlements;
+  final Map<String, Object?> entitlements;
 
 
 
@@ -75,7 +75,7 @@ class Plan {
     int get hashCode =>
         id.hashCode +
         name.hashCode +
-        (entitlements == null ? 0 : entitlements.hashCode);
+        entitlements.hashCode;
 
   factory Plan.fromJson(Map<String, dynamic> json) => _$PlanFromJson(json);
 

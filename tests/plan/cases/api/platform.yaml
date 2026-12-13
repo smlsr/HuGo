@@ -1,0 +1,480 @@
+# API-PLATFORM contract cases (getFleetDetail, listPlans, putPlan,
+# plus CR-009 getClientVersionPolicy, putClientVersionPolicy,
+# putKnownDirectoryEntry and CR-012 putPriceListEntry).
+cases:
+  # --- Matrix allow / deny / cross-tenant 404 cases ---
+  - id: platform-get-fleet-detail
+    name: Get fleet detail (operator only, cross-tenant 404)
+    operationId: getFleetDetail
+    area: platform
+    tags: [platform, API-PLATFORM, AC-1, AC-4, AC-5]
+    method: GET
+    path: /api/v1/admin/fleet
+    allow:
+      - operator
+    deny:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    cross_tenant: "404"
+
+  - id: platform-list-plans
+    name: List plans (operator only, cross-tenant 404)
+    operationId: listPlans
+    area: platform
+    tags: [platform, API-PLATFORM, AC-1, AC-4, AC-5]
+    method: GET
+    path: /api/v1/admin/plans
+    allow:
+      - operator
+    deny:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    cross_tenant: "404"
+
+  - id: platform-put-plan
+    name: Put plan (operator only, cross-tenant 404)
+    operationId: putPlan
+    area: platform
+    tags: [platform, API-PLATFORM, AC-1, AC-4, AC-5]
+    method: PUT
+    path: /api/v1/admin/plans/{planId}
+    path_params:
+      planId: pro
+    body:
+      name: Pro
+      entitlements:
+        max_bots: 10
+        max_computers: 2
+        always_on: true
+    allow:
+      - operator
+    deny:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    cross_tenant: "404"
+
+  - id: platform-get-client-version-policy
+    name: Get client version policy (public anonymous, Cache-Control no-store)
+    operationId: getClientVersionPolicy
+    area: platform
+    tags: [platform, API-PLATFORM, CR-009, AC-1]
+    method: GET
+    path: /api/v1/client/version-policy
+    query:
+      platform: web
+    allow:
+      - anonymous
+    deny: []
+    cross_tenant: "n/a"
+
+  - id: platform-put-client-version-policy
+    name: Put client version policy (operator only, cross-tenant 404)
+    operationId: putClientVersionPolicy
+    area: platform
+    tags: [platform, API-PLATFORM, CR-009, AC-1, AC-4, AC-5]
+    method: PUT
+    path: /api/v1/admin/client-version-policies/{platform}
+    path_params:
+      platform: web
+    body:
+      min_supported_version: "0.1.0"
+      recommended_version: "0.1.0"
+      force_update: false
+      update_url: "https://hugo.localtest.me/update/web"
+      release_notes_url: "https://hugo.localtest.me/releases/0.1.0"
+      message: "Current supported release"
+    allow:
+      - operator
+    deny:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    cross_tenant: "404"
+
+  - id: platform-put-known-directory-entry
+    name: Put known connector directory entry (operator only, cross-tenant 404)
+    operationId: putKnownDirectoryEntry
+    area: platform
+    tags: [platform, API-PLATFORM, CR-009, AC-1, AC-4, AC-5]
+    method: PUT
+    path: /api/v1/admin/integrations/directory/{entryId}
+    path_params:
+      entryId: dir-github-mcp
+    body:
+      domain_pattern: github.com
+      vendor_name: GitHub
+      connector_kind: mcp
+      endpoint_url: "https://api.githubcopilot.com/mcp/"
+      transport: streamable_http
+      auth_method: oauth21
+      trust_tier: verified_vendor
+      capabilities:
+        - issues.read
+        - pull_requests.write
+      signature: "ed25519:signed-github-mcp-v1"
+    allow:
+      - operator
+    deny:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    cross_tenant: "404"
+
+  - id: platform-put-price-list-entry
+    name: Put versioned SKU price list entry (operator only, cross-tenant 404)
+    operationId: putPriceListEntry
+    area: platform
+    tags: [platform, API-PLATFORM, CR-012, AC-1, AC-4, AC-5]
+    method: PUT
+    path: /api/v1/operator/price-list
+    body:
+      model: anthropic/claude-sonnet-4-6
+      sku_kind: llm
+      provider: anthropic
+      upstream_model: claude-sonnet-4-6
+      unit_kind: token
+      input_per_mtok_micros: 3000000
+      output_per_mtok_micros: 15000000
+      cache_read_per_mtok_micros: 300000
+      cache_write_per_mtok_micros: 3750000
+      reasoning_per_mtok_micros: 15000000
+      markup_bps: 1000
+      rate_card_version: v1
+      enabled: true
+    allow:
+      - operator
+    deny:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    cross_tenant: "404"
+
+  # --- Explicit validation (422 problem+json with pointer) cases ---
+  - id: platform-put-plan-invalid-422
+    name: Put plan with missing name returns 422 problem+json with pointer
+    operationId: putPlan
+    area: platform
+    tags: [platform, API-PLATFORM, AC-2]
+    method: PUT
+    path: /api/v1/admin/plans/{planId}
+    path_params:
+      planId: pro
+    persona: operator@hugo.test
+    account: acme
+    body:
+      entitlements:
+        max_bots: 5
+    expected_status: 422
+    expected_json:
+      code: validation_failed
+      pointer: /name
+    validate_schema: true
+
+  - id: platform-put-version-policy-invalid-422
+    name: Put client version policy with min > recommended returns 422 with pointer
+    operationId: putClientVersionPolicy
+    area: platform
+    tags: [platform, API-PLATFORM, CR-009, AC-2]
+    method: PUT
+    path: /api/v1/admin/client-version-policies/{platform}
+    path_params:
+      platform: web
+    persona: operator@hugo.test
+    account: acme
+    body:
+      min_supported_version: "2.0.0"
+      recommended_version: "1.0.0"
+      update_url: "https://hugo.localtest.me/update/web"
+    expected_status: 422
+    expected_json:
+      code: validation_failed
+      pointer: /min_supported_version
+    validate_schema: true
+
+  - id: platform-put-price-list-invalid-422
+    name: Put price list entry with negative rate returns 422 with pointer
+    operationId: putPriceListEntry
+    area: platform
+    tags: [platform, API-PLATFORM, CR-012, AC-2]
+    method: PUT
+    path: /api/v1/operator/price-list
+    persona: operator@hugo.test
+    account: acme
+    body:
+      model: openai/gpt-5
+      input_per_mtok_micros: -1
+    expected_status: 422
+    expected_json:
+      code: validation_failed
+      pointer: /input_per_mtok_micros
+    validate_schema: true
+
+  # --- CAP-PLAT-ADMIN-STORE-API (CR-014) matrix allow / deny cases ---
+  - id: platform-get-maintenance
+    name: Get platform maintenance state (operator only)
+    operationId: getPlatformMaintenance
+    area: platform
+    tags: [platform, CAP-PLAT-ADMIN-STORE-API, CR-014, AC-3]
+    method: GET
+    path: /api/v1/platform/maintenance
+    allow:
+      - operator
+    deny:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    cross_tenant: "n/a"
+
+  - id: platform-put-maintenance
+    name: Put platform maintenance state (operator only)
+    operationId: putPlatformMaintenance
+    area: platform
+    tags: [platform, CAP-PLAT-ADMIN-STORE-API, CR-014, AC-3]
+    method: PUT
+    path: /api/v1/platform/maintenance
+    body:
+      maintenance_mode: false
+      drain_state: idle
+      cache_state: warm
+      reason: contract check
+    allow:
+      - operator
+    deny:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    cross_tenant: "n/a"
+
+  - id: platform-list-admins
+    name: List platform admins (operator only)
+    operationId: listPlatformAdmins
+    area: platform
+    tags: [platform, CAP-PLAT-ADMIN-STORE-API, CR-014, AC-3]
+    method: GET
+    path: /api/v1/platform/admins
+    allow:
+      - operator
+    deny:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    cross_tenant: "n/a"
+
+  - id: platform-create-admin
+    name: Create platform admin (operator only)
+    operationId: createPlatformAdmin
+    area: platform
+    tags: [platform, CAP-PLAT-ADMIN-STORE-API, CR-014, AC-3]
+    method: POST
+    path: /api/v1/platform/admins
+    body:
+      email: ops-contract@hugo.test
+      role_label: Platform Admin
+      note: contract test grant
+    allow:
+      - operator
+    deny:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    cross_tenant: "n/a"
+
+  - id: platform-update-admin
+    name: Update platform admin (operator only)
+    operationId: updatePlatformAdmin
+    area: platform
+    tags: [platform, CAP-PLAT-ADMIN-STORE-API, CR-014, AC-3]
+    method: PATCH
+    path: /api/v1/platform/admins/{adminId}
+    path_params:
+      adminId: plat-admin-2
+    body:
+      role_label: Platform Admin
+      status: active
+      note: updated by contract harness
+    allow:
+      - operator
+    deny:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    cross_tenant: "n/a"
+
+  - id: platform-remove-admin
+    name: Remove platform admin (operator only)
+    operationId: removePlatformAdmin
+    area: platform
+    tags: [platform, CAP-PLAT-ADMIN-STORE-API, CR-014, AC-1, AC-3]
+    method: DELETE
+    path: /api/v1/platform/admins/{adminId}
+    path_params:
+      adminId: plat-admin-4
+    allow:
+      - operator
+    deny:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    cross_tenant: "n/a"
+
+  - id: platform-list-secrets
+    name: List platform-managed secrets metadata only (operator only)
+    operationId: listPlatformSecrets
+    area: platform
+    tags: [platform, CAP-PLAT-ADMIN-STORE-API, CR-014, AC-2, AC-3]
+    method: GET
+    path: /api/v1/platform/secrets
+    allow:
+      - operator
+    deny:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    cross_tenant: "n/a"
+
+  - id: platform-create-secret
+    name: Create platform-managed secret metadata only (operator only)
+    operationId: createPlatformSecret
+    area: platform
+    tags: [platform, CAP-PLAT-ADMIN-STORE-API, CR-014, AC-2, AC-3]
+    method: POST
+    path: /api/v1/platform/secrets
+    body:
+      name: bifrost/contract/api_key
+      plane: platform_managed
+      provider: openai
+      service: bifrost
+      secret_ref: gsm://hugo-517401/contract-openai-key
+    allow:
+      - operator
+    deny:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    cross_tenant: "n/a"
+
+  - id: platform-rotate-secret
+    name: Rotate platform-managed secret metadata only (operator only)
+    operationId: rotatePlatformSecret
+    area: platform
+    tags: [platform, CAP-PLAT-ADMIN-STORE-API, CR-014, AC-2, AC-3]
+    method: POST
+    path: /api/v1/platform/secrets/{secretId}/rotate
+    path_params:
+      secretId: plat-sec-bifrost-openai
+    body:
+      secret_ref: gsm://hugo-517401/platform-bifrost-openai-key-v2
+      reason: scheduled rotation
+    allow:
+      - operator
+    deny:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    cross_tenant: "n/a"
+
+  - id: platform-revoke-secret
+    name: Revoke platform-managed secret (operator only)
+    operationId: revokePlatformSecret
+    area: platform
+    tags: [platform, CAP-PLAT-ADMIN-STORE-API, CR-014, AC-2, AC-3]
+    method: POST
+    path: /api/v1/platform/secrets/{secretId}/revoke
+    path_params:
+      secretId: plat-sec-bifrost-xai
+    body:
+      reason: contract test revoke
+    allow:
+      - operator
+    deny:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    cross_tenant: "n/a"
+
+  - id: platform-get-maintenance-cross-tenant-404
+    name: Cross-tenant X-Hugo-Account selector on platform maintenance returns 404
+    operationId: getPlatformMaintenance
+    area: platform
+    tags: [platform, CAP-PLAT-ADMIN-STORE-API, CR-014, AC-3]
+    method: GET
+    path: /api/v1/platform/maintenance
+    persona: owner@globex.test
+    account: globex
+    headers:
+      X-Hugo-Account: acme
+    expected_status: 404
+    validate_schema: true
+
+  # --- CAP-PLAT-ADMIN-STORE-API explicit validation & plane-separation cases ---
+  - id: platform-create-secret-cross-plane-422
+    name: Create platform secret rejecting tenant_byok plane with 422 pointer
+    operationId: createPlatformSecret
+    area: platform
+    tags: [platform, CAP-PLAT-ADMIN-STORE-API, CR-014, AC-2]
+    method: POST
+    path: /api/v1/platform/secrets
+    persona: operator@hugo.test
+    account: acme
+    body:
+      name: bifrost/invalid/byok_key
+      plane: tenant_byok
+      provider: openai
+      service: bifrost
+    expected_status: 422
+    expected_json:
+      code: validation_failed
+      pointer: /plane
+    validate_schema: true
+
+  - id: platform-put-maintenance-invalid-drain-422
+    name: Put platform maintenance with invalid drain_state returns 422 with pointer
+    operationId: putPlatformMaintenance
+    area: platform
+    tags: [platform, CAP-PLAT-ADMIN-STORE-API, CR-014]
+    method: PUT
+    path: /api/v1/platform/maintenance
+    persona: operator@hugo.test
+    account: acme
+    body:
+      drain_state: exploded
+    expected_status: 422
+    expected_json:
+      code: validation_failed
+      pointer: /drain_state
+    validate_schema: true

@@ -3058,7 +3058,16 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get fleet detail */
+        /**
+         * Get fleet detail
+         * @description Returns the full unredacted fleet health, build identity, schema version,
+         *     heartbeat agents (`runnerd`), and version-parity report across all
+         *     configured fleet services for platform operators.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: platform, act: read}`).
+         *     - Unlike public `GET /api/v1/healthz`, internal service details and error
+         *       messages are never redacted for authorized platform operators.
+         */
         get: operations["getFleetDetail"];
         put?: never;
         post?: never;
@@ -3075,7 +3084,13 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List plans */
+        /**
+         * List plans
+         * @description Returns a cursor-paginated list of global subscription plans and their
+         *     entitlement definitions ordered deterministically by `id`.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: platform, act: read}`).
+         */
         get: operations["listPlans"];
         put?: never;
         post?: never;
@@ -3093,8 +3108,120 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** Put plan */
+        /**
+         * Put plan
+         * @description Creates or updates a global subscription plan (`plans`) with its display
+         *     name and entitlement map, recording a hash-chained `audit_events` row.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: platform, act: admin}`).
+         *     - Supports `Idempotency-Key` header deduplication and conflict detection.
+         */
         put: operations["putPlan"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/client/version-policy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get client version policy
+         * @description Returns the active runtime client version policy for the requested
+         *     platform (`macos`, `windows`, `linux`, `ios`, `android`, `web`, `hugod`)
+         *     including `min_supported_version`, `recommended_version`, `force_update`,
+         *     and upgrade URLs (`VERSIONING.md#V11`, `D-051`).
+         *
+         *     - Intentionally public (`security: []`) so clients can inspect upgrade
+         *       requirements before authentication or after receiving `426 Upgrade Required`.
+         *     - Always returns `Cache-Control: no-store`.
+         */
+        get: operations["getClientVersionPolicy"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/client-version-policies/{platform}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Put client version policy
+         * @description Creates or updates the global force-update version policy for a client or
+         *     daemon platform (`client_version_policies`) without rebuilding binaries,
+         *     and writes a hash-chained `audit_events` row (`VERSIONING.md#V11`, `D-051`).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: platform, act: admin}`).
+         *     - Supports `Idempotency-Key` header deduplication.
+         */
+        put: operations["putClientVersionPolicy"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/integrations/directory/{entryId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Put known connector directory entry
+         * @description Creates or updates a curated entry in the global signed Known Connectors
+         *     Directory (`known_connector_directory`) used by the multi-protocol
+         *     integration discovery engine (`CR-009`, `D-058`).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: platform, act: admin}`).
+         *     - Writes a hash-chained `audit_events` row and supports `Idempotency-Key`.
+         */
+        put: operations["putKnownDirectoryEntry"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/operator/price-list": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Put versioned SKU price list entry
+         * @description Publishes a new versioned rate-card window in `price_list` for an LLM
+         *     model or non-LLM SKU (`CR-012`, `D-074`). When an active row already
+         *     exists for `model`, the prior rate-card window is archived with its
+         *     `effective_to` closed at the new `effective_from` timestamp, and the new
+         *     active row is stored with per-bucket micro-dollar rates and `markup_bps`
+         *     without mutating any historical `usage_ledger` rows.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: platform, act: admin}`).
+         *     - Writes a hash-chained `audit_events` row and supports `Idempotency-Key`.
+         */
+        put: operations["putPriceListEntry"];
         post?: never;
         delete?: never;
         options?: never;
@@ -3109,9 +3236,24 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get Platform maintenance state */
+        /**
+         * Get Platform maintenance state
+         * @description Returns the current platform maintenance, drain, and cache control-plane
+         *     state (`platform_maintenance`) along with live fleet build version.
+         *
+         *     - Enforced strictly by Casbin (`x-authz: {obj: platform_maintenance, act: read}`).
+         *     - Cross-tenant target selectors return `404`; tenant callers receive `403`.
+         */
         get: operations["getPlatformMaintenance"];
-        /** Update Platform maintenance state */
+        /**
+         * Update Platform maintenance state
+         * @description Updates platform maintenance mode, drain workflow state, and cache state
+         *     inside a single transaction, recording an immutable platform admin audit
+         *     row BEFORE the mutation and appending a `maintenance` config revision.
+         *
+         *     - Enforced strictly by Casbin (`x-authz: {obj: platform_maintenance, act: write}`).
+         *     - Supports optional `Idempotency-Key` header deduplication and optimistic `expected_version` CAS (`409`).
+         */
         put: operations["putPlatformMaintenance"];
         post?: never;
         delete?: never;
@@ -3127,10 +3269,24 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List Platform Admins */
+        /**
+         * List Platform Admins
+         * @description Lists Platform Admin records backed by canonical `operator` grants in the
+         *     wildcard Casbin domain `*`, computing `is_last_active_admin` dynamically.
+         *
+         *     - Enforced strictly by Casbin (`x-authz: {obj: platform_admin, act: read}`).
+         */
         get: operations["listPlatformAdmins"];
         put?: never;
-        /** Create or promote a Platform Admin */
+        /**
+         * Create or promote a Platform Admin
+         * @description Creates or promotes a Platform Admin backed by the canonical `operator`
+         *     grant in Casbin domain `*`, recording an immutable platform admin audit
+         *     row BEFORE applying the grant and reloading Casbin policy post-commit.
+         *
+         *     - Enforced strictly by Casbin (`x-authz: {obj: platform_admin, act: write}`).
+         *     - Supports optional `Idempotency-Key` header deduplication.
+         */
         post: operations["createPlatformAdmin"];
         delete?: never;
         options?: never;
@@ -3148,11 +3304,28 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /** Remove a Platform Admin */
+        /**
+         * Remove a Platform Admin
+         * @description Revokes a Platform Admin grant and its canonical Casbin `role:operator`
+         *     binding in domain `*`, writing an immutable audit row BEFORE revoking.
+         *
+         *     - Enforced strictly by Casbin (`x-authz: {obj: platform_admin, act: admin}`).
+         *     - Last-active-Platform-Admin protection: refuses with `409 Conflict` and
+         *       persists an immutable audit refusal row if removing `adminId` would leave
+         *       zero active Platform Admins.
+         */
         delete: operations["removePlatformAdmin"];
         options?: never;
         head?: never;
-        /** Update Platform Admin metadata */
+        /**
+         * Update Platform Admin metadata
+         * @description Updates metadata (`note`, `role_label`, optional status transition) for a
+         *     Platform Admin record, recording an immutable platform admin audit row
+         *     BEFORE the mutation. Enforces last-active-Platform-Admin protection (`409`)
+         *     if a status transition would disable the last active admin.
+         *
+         *     - Enforced strictly by Casbin (`x-authz: {obj: platform_admin, act: write}`).
+         */
         patch: operations["updatePlatformAdmin"];
         trace?: never;
     };
@@ -3163,10 +3336,26 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List Platform secret metadata */
+        /**
+         * List Platform secret metadata
+         * @description Lists metadata-only records for `platform_managed` secrets (`platform_secrets`).
+         *     Never returns plaintext secret values, ciphertext, wrapped DEKs, or tenant BYOK credentials.
+         *
+         *     - Enforced strictly by Casbin (`x-authz: {obj: platform_secret, act: read}`).
+         */
         get: operations["listPlatformSecrets"];
         put?: never;
-        /** Create or replace a Platform secret ref */
+        /**
+         * Create or replace a Platform secret ref
+         * @description Creates or replaces a `platform_managed` secret in `platform_secrets` and
+         *     appends a `platform_secret_versions` row, sealing write-only `secret_value`
+         *     with a fresh per-version AES-256-GCM DEK wrapped by KMS (`KMS_KEY_DATA`)
+         *     under platform-only AAD. Records an immutable platform admin audit row
+         *     BEFORE persistence and returns metadata/fingerprint/version/timestamps only.
+         *
+         *     - Enforced strictly by Casbin (`x-authz: {obj: platform_secret, act: write}`).
+         *     - Rejects tenant/user BYOK plane values (`tenant_byok`, tenant credential references) with `422`.
+         */
         post: operations["createPlatformSecret"];
         delete?: never;
         options?: never;
@@ -3183,7 +3372,16 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Rotate a Platform secret */
+        /**
+         * Rotate a Platform secret
+         * @description Rotates a `platform_managed` secret with a fresh per-version KMS-wrapped
+         *     DEK, appending a new `platform_secret_versions` row and writing an
+         *     immutable audit row BEFORE mutation. Returns metadata/fingerprint/version/
+         *     timestamps only and never echoes plaintext secret material.
+         *
+         *     - Enforced strictly by Casbin (`x-authz: {obj: platform_secret, act: write}`).
+         *     - Unknown or non-platform secret IDs return `404`; revoked secrets return `409`.
+         */
         post: operations["rotatePlatformSecret"];
         delete?: never;
         options?: never;
@@ -3200,7 +3398,14 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Revoke a Platform secret */
+        /**
+         * Revoke a Platform secret
+         * @description Revokes a `platform_managed` secret, scrubbing encrypted ciphertext and
+         *     wrapped DEK blobs at rest after recording an immutable platform admin
+         *     audit row BEFORE the side effect.
+         *
+         *     - Enforced strictly by Casbin (`x-authz: {obj: platform_secret, act: admin}`).
+         */
         post: operations["revokePlatformSecret"];
         delete?: never;
         options?: never;
@@ -5281,9 +5486,154 @@ export interface components {
         };
         /** @description Projection of table `plans` (secret and tenant columns never returned). */
         Plan: {
-            id?: string;
+            id: string;
+            name: string;
+            entitlements: {
+                [key: string]: unknown;
+            };
+        };
+        /** @description Request payload for creating or updating a subscription plan (`PUT /api/v1/admin/plans/{planId}`). */
+        PutPlanRequest: {
             name?: string;
-            entitlements?: unknown;
+            entitlements?: {
+                [key: string]: unknown;
+            };
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * @description HuGo client or runtime platform governed by `client_version_policies` (`D-051`).
+         * @enum {string}
+         */
+        ClientPlatform: "macos" | "windows" | "linux" | "ios" | "android" | "web" | "hugod";
+        /** @description Runtime per-platform client version policy returned by `GET /api/v1/client/version-policy` and `PUT /api/v1/admin/client-version-policies/{platform}`. */
+        ClientVersionPolicy: {
+            platform: components["schemas"]["ClientPlatform"];
+            min_supported_version: string;
+            recommended_version: string;
+            force_update: boolean;
+            update_url: string;
+            release_notes_url?: string;
+            message?: string;
+            updated_by?: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        /** @description Request payload for updating a client version policy (`PUT /api/v1/admin/client-version-policies/{platform}`). */
+        PutClientVersionPolicyRequest: {
+            min_supported_version?: string;
+            recommended_version?: string;
+            force_update?: boolean;
+            update_url?: string;
+            release_notes_url?: string;
+            message?: string;
+        };
+        /** @description Curated entry in the global signed Known Connectors Directory (`known_connector_directory`). */
+        KnownDirectoryEntry: {
+            id: string;
+            domain_pattern: string;
+            vendor_name: string;
+            /** @enum {string} */
+            connector_kind: "mcp" | "openapi" | "a2a" | "top20";
+            endpoint_url: string;
+            /** @enum {string} */
+            transport: "streamable_http" | "sse" | "stdio";
+            /** @enum {string} */
+            auth_method: "oauth21" | "api_key" | "oidc" | "none";
+            /** @enum {string} */
+            trust_tier: "verified_first_party" | "verified_vendor" | "community";
+            capabilities: string[];
+            signature: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        /** @description Request payload for creating or updating a signed Known Connectors Directory entry (`PUT /api/v1/admin/integrations/directory/{entryId}`). */
+        PutKnownDirectoryEntryRequest: {
+            domain_pattern?: string;
+            vendor_name?: string;
+            connector_kind?: string;
+            endpoint_url?: string;
+            transport?: string;
+            auth_method?: string;
+            trust_tier?: string;
+            capabilities?: string[];
+            signature?: string;
+        };
+        /** @description Versioned global SKU rate-card entry in `price_list` (`0008_billing` + `0017_usage_metering_tags`, `CR-012`). */
+        PriceListEntry: {
+            model: string;
+            /** @enum {string} */
+            sku_kind: "llm" | "router" | "embedding" | "multimodal" | "computer" | "browser" | "mcp" | "routine" | "storage";
+            provider: string;
+            upstream_model: string;
+            /** @enum {string} */
+            unit_kind: "token" | "second" | "minute" | "execution" | "gb_month" | "gb_egress" | "image";
+            /** Format: int64 */
+            unit_price_micros: number;
+            /** Format: int64 */
+            input_per_mtok_micros: number;
+            /** Format: int64 */
+            output_per_mtok_micros: number;
+            /** Format: int64 */
+            cache_read_per_mtok_micros: number;
+            /** Format: int64 */
+            cache_write_per_mtok_micros: number;
+            /** Format: int64 */
+            reasoning_per_mtok_micros: number;
+            /** Format: int64 */
+            embedding_per_mtok_micros: number;
+            /** Format: int64 */
+            audio_in_per_min_micros: number;
+            /** Format: int64 */
+            audio_out_per_min_micros: number;
+            /** Format: int64 */
+            image_per_unit_micros: number;
+            markup_bps: number;
+            rate_card_version: string;
+            /** Format: date-time */
+            effective_from: string;
+            /** Format: date-time */
+            effective_to?: string;
+            enabled: boolean;
+            previous_rate_card_version?: string;
+            /** Format: date-time */
+            previous_effective_to?: string;
+            archived_model_key?: string;
+        };
+        /** @description Request payload for publishing a new versioned SKU rate-card window (`PUT /api/v1/operator/price-list`). */
+        PutPriceListEntryRequest: {
+            model?: string;
+            sku_kind?: string;
+            provider?: string;
+            upstream_model?: string;
+            unit_kind?: string;
+            /** Format: int64 */
+            unit_price_micros?: number;
+            /** Format: int64 */
+            input_per_mtok_micros?: number;
+            /** Format: int64 */
+            output_per_mtok_micros?: number;
+            /** Format: int64 */
+            cache_read_per_mtok_micros?: number;
+            /** Format: int64 */
+            cache_write_per_mtok_micros?: number;
+            /** Format: int64 */
+            reasoning_per_mtok_micros?: number;
+            /** Format: int64 */
+            embedding_per_mtok_micros?: number;
+            /** Format: int64 */
+            audio_in_per_min_micros?: number;
+            /** Format: int64 */
+            audio_out_per_min_micros?: number;
+            /** Format: int64 */
+            image_per_unit_micros?: number;
+            markup_bps?: number;
+            rate_card_version?: string;
+            /** Format: date-time */
+            effective_from?: string;
+            /** Format: date-time */
+            effective_to?: string;
+            enabled?: boolean;
         };
         /** @description Tunnel: fields are completed by the owning ticket before code (rule 18). */
         Tunnel: {
@@ -5466,34 +5816,178 @@ export interface components {
         CancelAssignmentRequest: {
             reason?: string;
         };
+        /** @description Global platform maintenance, drain, and cache control-plane state (`platform_maintenance`). */
         PlatformMaintenanceState: {
             maintenance_mode?: boolean;
+            /** @description Drain workflow state (`idle`, `draining`, `drained`). */
             drain_state?: string;
+            /** @description Fleet cache state (`warm`, `reconciling`, `cold`). */
             cache_state?: string;
             fleet_version?: string;
+            /** @description Fleet health summary (`ok`, `degraded`, `maintenance`). */
             fleet_health?: string;
+            /** @description Optional operator reason for the latest maintenance state transition. */
+            reason?: string;
+            /** @description Actor subject who last updated platform maintenance state. */
+            updated_by?: string;
+            /**
+             * Format: int64
+             * @description Monotonically increasing optimistic concurrency version.
+             */
+            version?: number;
+            /** @description Immutable platform admin audit row identifier recorded prior to the state change. */
+            audit_id?: string;
             /** Format: date-time */
             updated_at?: string;
         };
+        /** @description Request payload for updating platform maintenance, drain, and cache state. */
+        PutPlatformMaintenanceRequest: {
+            maintenance_mode?: boolean;
+            /** @description Optional drain transition action (`start`, `stop`, `reset`, `complete`). */
+            drain_action?: string;
+            /** @description Optional explicit drain state (`idle`, `draining`, `drained`). */
+            drain_state?: string;
+            /** @description Optional cache action (`reconcile`, `warm`, `invalidate`). */
+            cache_action?: string;
+            /** @description Optional explicit cache state (`warm`, `reconciling`, `cold`). */
+            cache_state?: string;
+            /** @description Optional fleet health override (`ok`, `degraded`, `maintenance`). */
+            fleet_health?: string;
+            reason?: string;
+            /**
+             * Format: int64
+             * @description Optional optimistic concurrency check; returns 409 Conflict on version mismatch.
+             */
+            expected_version?: number;
+        } & {
+            [key: string]: unknown;
+        };
+        /** @description Platform Admin control-plane record backed by canonical `operator` grant in domain `*`. */
         PlatformAdminRecord: {
             id?: string;
+            /** @description Canonical `users.id` bound to the platform `operator` grant. */
+            user_id?: string;
             /** Format: email */
             email?: string;
+            /** @description Canonical Casbin role name (`operator`). */
+            canonical_role?: string;
+            /** @description User-facing product label (`Platform Admin` when active, `revoked` when removed). */
             role_label?: string;
+            /** @description Lifecycle status (`active` or `revoked`). */
+            status?: string;
+            /** @description Optional compatibility persona email this record aliases (e.g. `operator@hugo.test`). */
+            alias_of?: string;
+            note?: string;
             /** Format: date-time */
             last_active_at?: string;
+            /** @description True when this record is the sole active Platform Admin protected against removal. */
             is_last_active_admin?: boolean;
+            /** Format: date-time */
+            created_at?: string;
+            /** Format: date-time */
+            updated_at?: string;
+            /** Format: date-time */
+            revoked_at?: string;
+            /** @description Immutable platform admin audit row identifier for the latest mutation. */
+            audit_id?: string;
         };
+        PlatformAdminListResponse: {
+            items?: components["schemas"]["PlatformAdminRecord"][];
+            /** @description Total active Platform Admins in the platform control plane. */
+            active_count?: number;
+            next_cursor?: string;
+        };
+        /** @description Request payload to create or promote a Platform Admin (canonical `operator` grant in domain `*`). */
+        CreatePlatformAdminRequest: {
+            /** Format: email */
+            email?: string;
+            user_id?: string;
+            display_name?: string;
+            /** @description Provisioning mode (`promote` or `create`; defaults to `promote`). */
+            mode?: string;
+            role_label?: string;
+            note?: string;
+            reason?: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** @description Request payload to update Platform Admin metadata. */
+        UpdatePlatformAdminRequest: {
+            note?: string;
+            role_label?: string;
+            /** @description Optional lifecycle status transition (`active` or `revoked`; revoking the last active admin fails with 409). */
+            status?: string;
+            reason?: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** @description Metadata-only view of a platform-managed secret (`platform_secrets`). Plaintext secret material, ciphertext, and wrapped DEKs are never returned. */
         PlatformSecretMetadata: {
             id?: string;
             name?: string;
+            /** @description Always `platform_managed`; tenant/user BYOK keys live exclusively in tenant-scoped `credentials`. */
             plane?: string;
             provider?: string;
+            /** @description Target platform service consumer (e.g. `bifrost`, `otel-collector`, `hugo-cloud`). */
+            service?: string;
+            /** @description Non-sensitive external secret manager reference when reference-backed (never plaintext). */
+            secret_ref?: string;
+            /** @description One-way SHA-256 metadata fingerprint (`sha256:<hex>`). */
             fingerprint?: string;
+            /** @description Active monotonic version number string or `revoked`. */
             version?: string;
+            /** @description KMS KEK version that wrapped the per-secret DEK. */
+            kms_key_version?: string;
             /** Format: date-time */
             rotated_at?: string;
+            /** Format: date-time */
+            revoked_at?: string;
+            /** Format: date-time */
+            created_at?: string;
+            /** Format: date-time */
+            updated_at?: string;
+            /** @description Secret readiness status (`ok`, `pending_ref`, `revoked`). */
             health?: string;
+            /** @description Immutable platform admin audit row identifier for the latest mutation. */
+            audit_id?: string;
+        };
+        PlatformSecretListResponse: {
+            items?: components["schemas"]["PlatformSecretMetadata"][];
+            next_cursor?: string;
+        };
+        /** @description Write-only request payload to create or replace a `platform_managed` secret or reference. Plaintext `secret_value` is envelope-encrypted immediately via KMS and never echoed, logged, or stored in audit metadata. */
+        CreatePlatformSecretRequest: {
+            name?: string;
+            /** @description Must be `platform_managed` (defaults to `platform_managed`). Tenant BYOK values are rejected with 422. */
+            plane?: string;
+            provider?: string;
+            service?: string;
+            /** @description Write-only plaintext secret sealed immediately with a fresh AES-256-GCM DEK wrapped by KMS (`KMS_KEY_DATA`) under platform AAD. */
+            secret_value?: string;
+            /** @description Optional external GSM/env secret reference (`gsm:...` or `env:...`). */
+            secret_ref?: string;
+            reason?: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** @description Write-only request payload to rotate a `platform_managed` secret with a fresh per-version KMS-wrapped DEK. */
+        RotatePlatformSecretRequest: {
+            /** @description Optional guard; if provided must be `platform_managed`. */
+            plane?: string;
+            secret_value?: string;
+            secret_ref?: string;
+            reason?: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** @description Optional request payload to revoke a `platform_managed` secret with an audit reason and optional plane guard. */
+        RevokePlatformSecretRequest: {
+            /** @description Optional guard; if provided must be `platform_managed`. */
+            plane?: string;
+            /** @description Optional audit reason for revoking the secret. */
+            reason?: string;
+        } & {
+            [key: string]: unknown;
         };
         PlatformConfigValidationResult: {
             ok?: boolean;
@@ -14042,12 +14536,59 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store` so intermediaries never cache operator fleet diagnostics. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
-                    "application/json": components["schemas"]["Plan"];
+                    /**
+                     * @example {
+                     *       "status": "ok",
+                     *       "service": "hugo-cloud-api",
+                     *       "mode": "live",
+                     *       "checkedAt": "2026-12-12T15:00:00Z",
+                     *       "version": "0.1.0.184.9d6463c87",
+                     *       "baseVersion": "0.1.0",
+                     *       "build": "184",
+                     *       "hash": "9d6463c87ba2689428e5228e939e458c44136826",
+                     *       "shortHash": "9d6463c87",
+                     *       "buildDate": "2026-12-12T14:00:00Z",
+                     *       "go": "go1.26.12",
+                     *       "startedAt": "2026-12-12T14:05:00Z",
+                     *       "uptimeSec": "3300",
+                     *       "schemaVersion": "0017",
+                     *       "allUp": true,
+                     *       "allVersionMatch": true,
+                     *       "totalServices": 1,
+                     *       "upServices": 1,
+                     *       "matchedServices": 1,
+                     *       "services": [
+                     *         {
+                     *           "service": "hugo-cloud-api",
+                     *           "program": "Platform",
+                     *           "module": "API",
+                     *           "kind": "gateway",
+                     *           "status": "ok",
+                     *           "version": "0.1.0.184.9d6463c87",
+                     *           "baseVersion": "0.1.0",
+                     *           "build": "184",
+                     *           "hash": "9d6463c87ba2689428e5228e939e458c44136826",
+                     *           "shortHash": "9d6463c87",
+                     *           "buildDate": "2026-12-12T14:00:00Z",
+                     *           "go": "go1.26.12",
+                     *           "startedAt": "2026-12-12T14:05:00Z",
+                     *           "uptimeSec": "3300",
+                     *           "latencyMs": 0,
+                     *           "versionMatch": true
+                     *         }
+                     *       ],
+                     *       "runnerd": []
+                     *     }
+                     */
+                    "application/json": components["schemas"]["FleetReport"];
                 };
             };
             400: components["responses"]["BadRequest"];
@@ -14077,13 +14618,36 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Optional RFC 8288 next-page link header when additional pages exist. */
+                    Link?: string;
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
                     /**
                      * @example {
-                     *       "items": []
+                     *       "items": [
+                     *         {
+                     *           "id": "free",
+                     *           "name": "Free",
+                     *           "entitlements": {
+                     *             "max_bots": 2,
+                     *             "max_companions": 0
+                     *           }
+                     *         },
+                     *         {
+                     *           "id": "pro",
+                     *           "name": "Pro",
+                     *           "entitlements": {
+                     *             "max_bots": 10,
+                     *             "max_companions": 3
+                     *           }
+                     *         }
+                     *       ]
                      *     }
                      */
                     "application/json": {
@@ -14110,16 +14674,27 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /**
+                 * @description Stable plan identifier (e.g. `free`, `pro`, `enterprise`).
+                 * @example pro
+                 */
                 planId: string;
             };
             cookie?: never;
         };
         requestBody: {
             content: {
-                /** @example {} */
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                /**
+                 * @example {
+                 *       "name": "Pro",
+                 *       "entitlements": {
+                 *         "max_bots": 10,
+                 *         "max_companions": 3,
+                 *         "cloud_inference": true
+                 *       }
+                 *     }
+                 */
+                "application/json": components["schemas"]["PutPlanRequest"];
             };
         };
         responses: {
@@ -14127,12 +14702,317 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "pro",
+                     *       "name": "Pro",
+                     *       "entitlements": {
+                     *         "max_bots": 10,
+                     *         "max_companions": 3,
+                     *         "cloud_inference": true
+                     *       }
+                     *     }
+                     */
                     "application/json": components["schemas"]["Plan"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getClientVersionPolicy: {
+        parameters: {
+            query: {
+                /**
+                 * @description Client or daemon platform identifier.
+                 * @example web
+                 */
+                platform: components["schemas"]["ClientPlatform"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store` so outdated clients immediately observe updated policies. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "platform": "web",
+                     *       "min_supported_version": "0.1.0",
+                     *       "recommended_version": "0.1.0",
+                     *       "force_update": false,
+                     *       "update_url": "https://hugo.localtest.me/",
+                     *       "release_notes_url": "https://hugo.localtest.me/releases/0.1.0",
+                     *       "message": "Update available for HuGo Web.",
+                     *       "updated_at": "2026-12-12T15:00:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ClientVersionPolicy"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            404: components["responses"]["NotFound"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    putClientVersionPolicy: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description Client or daemon platform identifier.
+                 * @example web
+                 */
+                platform: components["schemas"]["ClientPlatform"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "min_supported_version": "0.2.0",
+                 *       "recommended_version": "0.2.1",
+                 *       "force_update": true,
+                 *       "update_url": "https://hugo.localtest.me/",
+                 *       "release_notes_url": "https://hugo.localtest.me/releases/0.2.1",
+                 *       "message": "Security update required."
+                 *     }
+                 */
+                "application/json": components["schemas"]["PutClientVersionPolicyRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "platform": "web",
+                     *       "min_supported_version": "0.2.0",
+                     *       "recommended_version": "0.2.1",
+                     *       "force_update": true,
+                     *       "update_url": "https://hugo.localtest.me/",
+                     *       "release_notes_url": "https://hugo.localtest.me/releases/0.2.1",
+                     *       "message": "Security update required.",
+                     *       "updated_by": "user:01J0000000000000000000OPER",
+                     *       "updated_at": "2026-12-12T15:00:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ClientVersionPolicy"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    putKnownDirectoryEntry: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description Stable directory entry identifier (e.g. `dir_github`).
+                 * @example dir_github
+                 */
+                entryId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "domain_pattern": "github.com",
+                 *       "vendor_name": "GitHub",
+                 *       "connector_kind": "mcp",
+                 *       "endpoint_url": "https://api.githubcopilot.com/mcp/",
+                 *       "transport": "streamable_http",
+                 *       "auth_method": "oauth21",
+                 *       "trust_tier": "verified_first_party",
+                 *       "capabilities": [
+                 *         "issues",
+                 *         "pull_requests"
+                 *       ],
+                 *       "signature": "ed25519:sig_github_v1"
+                 *     }
+                 */
+                "application/json": components["schemas"]["PutKnownDirectoryEntryRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "dir_github",
+                     *       "domain_pattern": "github.com",
+                     *       "vendor_name": "GitHub",
+                     *       "connector_kind": "mcp",
+                     *       "endpoint_url": "https://api.githubcopilot.com/mcp/",
+                     *       "transport": "streamable_http",
+                     *       "auth_method": "oauth21",
+                     *       "trust_tier": "verified_first_party",
+                     *       "capabilities": [
+                     *         "issues",
+                     *         "pull_requests"
+                     *       ],
+                     *       "signature": "ed25519:sig_github_v1",
+                     *       "updated_at": "2026-12-12T15:00:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["KnownDirectoryEntry"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    putPriceListEntry: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "model": "gpt-5",
+                 *       "sku_kind": "llm",
+                 *       "provider": "openai",
+                 *       "upstream_model": "openai/gpt-5",
+                 *       "unit_kind": "token",
+                 *       "unit_price_micros": 0,
+                 *       "input_per_mtok_micros": 2600000,
+                 *       "output_per_mtok_micros": 10500000,
+                 *       "cache_read_per_mtok_micros": 260000,
+                 *       "cache_write_per_mtok_micros": 0,
+                 *       "reasoning_per_mtok_micros": 10500000,
+                 *       "embedding_per_mtok_micros": 0,
+                 *       "audio_in_per_min_micros": 0,
+                 *       "audio_out_per_min_micros": 0,
+                 *       "image_per_unit_micros": 0,
+                 *       "markup_bps": 1000,
+                 *       "rate_card_version": "2026-12-v2",
+                 *       "effective_from": "2026-12-12T15:00:00Z",
+                 *       "enabled": true
+                 *     }
+                 */
+                "application/json": components["schemas"]["PutPriceListEntryRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "model": "gpt-5",
+                     *       "sku_kind": "llm",
+                     *       "provider": "openai",
+                     *       "upstream_model": "openai/gpt-5",
+                     *       "unit_kind": "token",
+                     *       "unit_price_micros": 0,
+                     *       "input_per_mtok_micros": 2600000,
+                     *       "output_per_mtok_micros": 10500000,
+                     *       "cache_read_per_mtok_micros": 260000,
+                     *       "cache_write_per_mtok_micros": 0,
+                     *       "reasoning_per_mtok_micros": 10500000,
+                     *       "embedding_per_mtok_micros": 0,
+                     *       "audio_in_per_min_micros": 0,
+                     *       "audio_out_per_min_micros": 0,
+                     *       "image_per_unit_micros": 0,
+                     *       "markup_bps": 1000,
+                     *       "rate_card_version": "2026-12-v2",
+                     *       "effective_from": "2026-12-12T15:00:00Z",
+                     *       "enabled": true,
+                     *       "previous_rate_card_version": "v1",
+                     *       "previous_effective_to": "2026-12-12T15:00:00Z",
+                     *       "archived_model_key": "gpt-5@v1"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PriceListEntry"];
                 };
             };
             400: components["responses"]["BadRequest"];
@@ -14158,6 +15038,12 @@ export interface operations {
             /** @description OK */
             200: {
                 headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -14167,21 +15053,29 @@ export interface operations {
                      *       "drain_state": "idle",
                      *       "cache_state": "warm",
                      *       "fleet_version": "0.1.0.0.dev",
-                     *       "fleet_health": "ok"
+                     *       "fleet_health": "ok",
+                     *       "version": 1,
+                     *       "updated_at": "2026-12-12T16:00:00Z"
                      *     }
                      */
                     "application/json": components["schemas"]["PlatformMaintenanceState"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
         };
     };
     putPlatformMaintenance: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -14191,18 +15085,23 @@ export interface operations {
                  * @example {
                  *       "maintenance_mode": true,
                  *       "drain_action": "start",
-                 *       "cache_action": "reconcile"
+                 *       "cache_action": "reconcile",
+                 *       "reason": "Scheduled database upgrade"
                  *     }
                  */
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["PutPlatformMaintenanceRequest"];
             };
         };
         responses: {
             /** @description OK */
             200: {
                 headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -14212,21 +15111,33 @@ export interface operations {
                      *       "drain_state": "draining",
                      *       "cache_state": "reconciling",
                      *       "fleet_version": "0.1.0.0.dev",
-                     *       "fleet_health": "maintenance"
+                     *       "fleet_health": "maintenance",
+                     *       "version": 2,
+                     *       "updated_at": "2026-12-12T16:05:00Z"
                      *     }
                      */
                     "application/json": components["schemas"]["PlatformMaintenanceState"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
         };
     };
     listPlatformAdmins: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description When true, include revoked Platform Admin records alongside active admins. */
+                include_revoked?: boolean;
+                limit?: components["parameters"]["Limit"];
+                cursor?: components["parameters"]["Cursor"];
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -14236,6 +15147,12 @@ export interface operations {
             /** @description OK */
             200: {
                 headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -14245,27 +15162,34 @@ export interface operations {
                      *         {
                      *           "id": "plat-admin-1",
                      *           "email": "operator@hugo.test",
+                     *           "canonical_role": "operator",
                      *           "role_label": "Platform Admin",
+                     *           "status": "active",
                      *           "last_active_at": "2026-12-12T16:00:00Z",
                      *           "is_last_active_admin": true
                      *         }
-                     *       ]
+                     *       ],
+                     *       "active_count": 1
                      *     }
                      */
-                    "application/json": {
-                        items?: components["schemas"]["PlatformAdminRecord"][];
-                    };
+                    "application/json": components["schemas"]["PlatformAdminListResponse"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
         };
     };
     createPlatformAdmin: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -14274,18 +15198,23 @@ export interface operations {
                 /**
                  * @example {
                  *       "email": "platform-admin@hugo.test",
-                 *       "mode": "promote"
+                 *       "mode": "promote",
+                 *       "note": "Primary platform admin"
                  *     }
                  */
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["CreatePlatformAdminRequest"];
             };
         };
         responses: {
             /** @description OK */
             200: {
                 headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -14293,24 +15222,34 @@ export interface operations {
                      * @example {
                      *       "id": "plat-admin-2",
                      *       "email": "platform-admin@hugo.test",
+                     *       "canonical_role": "operator",
                      *       "role_label": "Platform Admin",
+                     *       "status": "active",
                      *       "is_last_active_admin": false
                      *     }
                      */
                     "application/json": components["schemas"]["PlatformAdminRecord"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
         };
     };
     removePlatformAdmin: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
             path: {
+                /** @description Platform Admin record identifier. */
                 adminId: string;
             };
             cookie?: never;
@@ -14320,6 +15259,12 @@ export interface operations {
             /** @description OK */
             200: {
                 headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -14327,24 +15272,33 @@ export interface operations {
                      * @example {
                      *       "id": "plat-admin-2",
                      *       "email": "platform-admin@hugo.test",
+                     *       "canonical_role": "operator",
                      *       "role_label": "revoked",
+                     *       "status": "revoked",
                      *       "is_last_active_admin": false
                      *     }
                      */
                     "application/json": components["schemas"]["PlatformAdminRecord"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
         };
     };
     updatePlatformAdmin: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
             path: {
+                /** @description Platform Admin record identifier. */
                 adminId: string;
             };
             cookie?: never;
@@ -14356,15 +15310,19 @@ export interface operations {
                  *       "note": "Primary on-call"
                  *     }
                  */
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["UpdatePlatformAdminRequest"];
             };
         };
         responses: {
             /** @description OK */
             200: {
                 headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -14372,21 +15330,38 @@ export interface operations {
                      * @example {
                      *       "id": "plat-admin-2",
                      *       "email": "platform-admin@hugo.test",
+                     *       "canonical_role": "operator",
                      *       "role_label": "Platform Admin",
+                     *       "status": "active",
                      *       "is_last_active_admin": false
                      *     }
                      */
                     "application/json": components["schemas"]["PlatformAdminRecord"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
         };
     };
     listPlatformSecrets: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Optional provider filter (e.g. `google_ai_studio`, `vertex_ai`, `openai`, `otel`). */
+                provider?: string;
+                /** @description Optional service filter (e.g. `bifrost`, `otel-collector`). */
+                service?: string;
+                /** @description When true, include revoked platform secrets. */
+                include_revoked?: boolean;
+                limit?: components["parameters"]["Limit"];
+                cursor?: components["parameters"]["Cursor"];
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -14396,6 +15371,12 @@ export interface operations {
             /** @description OK */
             200: {
                 headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -14407,27 +15388,32 @@ export interface operations {
                      *           "name": "GEMINI_API_KEY",
                      *           "plane": "platform_managed",
                      *           "provider": "google_ai_studio",
-                     *           "fingerprint": "sha256:3f3a",
+                     *           "service": "bifrost",
+                     *           "fingerprint": "sha256:3f3a9c12e4b0",
                      *           "version": "5",
                      *           "health": "ok"
                      *         }
                      *       ]
                      *     }
                      */
-                    "application/json": {
-                        items?: components["schemas"]["PlatformSecretMetadata"][];
-                    };
+                    "application/json": components["schemas"]["PlatformSecretListResponse"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
         };
     };
     createPlatformSecret: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -14438,18 +15424,23 @@ export interface operations {
                  *       "name": "GEMINI_API_KEY",
                  *       "plane": "platform_managed",
                  *       "provider": "google_ai_studio",
+                 *       "service": "bifrost",
                  *       "secret_value": "***write-only***"
                  *     }
                  */
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["CreatePlatformSecretRequest"];
             };
         };
         responses: {
             /** @description OK */
             200: {
                 headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -14459,23 +15450,34 @@ export interface operations {
                      *       "name": "GEMINI_API_KEY",
                      *       "plane": "platform_managed",
                      *       "provider": "google_ai_studio",
-                     *       "fingerprint": "sha256:7a90",
-                     *       "version": "6"
+                     *       "service": "bifrost",
+                     *       "fingerprint": "sha256:7a90b12c34de",
+                     *       "version": "6",
+                     *       "health": "ok"
                      *     }
                      */
                     "application/json": components["schemas"]["PlatformSecretMetadata"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
         };
     };
     rotatePlatformSecret: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
             path: {
+                /** @description Platform secret identifier. */
                 secretId: string;
             };
             cookie?: never;
@@ -14487,15 +15489,19 @@ export interface operations {
                  *       "secret_value": "***write-only***"
                  *     }
                  */
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["RotatePlatformSecretRequest"];
             };
         };
         responses: {
             /** @description OK */
             200: {
                 headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -14505,32 +15511,63 @@ export interface operations {
                      *       "name": "GEMINI_API_KEY",
                      *       "plane": "platform_managed",
                      *       "provider": "google_ai_studio",
-                     *       "fingerprint": "sha256:a381",
-                     *       "version": "7"
+                     *       "service": "bifrost",
+                     *       "fingerprint": "sha256:a381d5f90123",
+                     *       "version": "7",
+                     *       "health": "ok"
                      *     }
                      */
                     "application/json": components["schemas"]["PlatformSecretMetadata"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
         };
     };
     revokePlatformSecret: {
         parameters: {
-            query?: never;
-            header?: never;
+            query?: {
+                /** @description Optional audit reason for revoking the secret. */
+                reason?: string;
+                /** @description Optional plane isolation guard; if provided must be `platform_managed`. */
+                plane?: string;
+            };
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
             path: {
+                /** @description Platform secret identifier. */
                 secretId: string;
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                /**
+                 * @example {
+                 *       "reason": "decommissioned provider key"
+                 *     }
+                 */
+                "application/json": components["schemas"]["RevokePlatformSecretRequest"];
+            };
+        };
         responses: {
             /** @description OK */
             200: {
                 headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -14540,16 +15577,24 @@ export interface operations {
                      *       "name": "GEMINI_API_KEY",
                      *       "plane": "platform_managed",
                      *       "provider": "google_ai_studio",
-                     *       "fingerprint": "sha256:a381",
-                     *       "version": "revoked"
+                     *       "service": "bifrost",
+                     *       "fingerprint": "sha256:a381d5f90123",
+                     *       "version": "revoked",
+                     *       "health": "revoked"
                      *     }
                      */
                     "application/json": components["schemas"]["PlatformSecretMetadata"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
         };
     };
     getPlatformOtelStatus: {

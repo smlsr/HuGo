@@ -9,11 +9,16 @@ import 'dart:convert';
 import 'package:hugo_api/src/deserialize.dart';
 import 'package:dio/dio.dart';
 
+import 'package:hugo_api/src/model/client_platform.dart';
+import 'package:hugo_api/src/model/client_version_policy.dart';
+import 'package:hugo_api/src/model/create_platform_admin_request.dart';
+import 'package:hugo_api/src/model/create_platform_secret_request.dart';
+import 'package:hugo_api/src/model/fleet_report.dart';
+import 'package:hugo_api/src/model/known_directory_entry.dart';
 import 'package:hugo_api/src/model/list_plans200_response.dart';
-import 'package:hugo_api/src/model/list_platform_admins200_response.dart';
 import 'package:hugo_api/src/model/list_platform_bifrost_providers200_response.dart';
-import 'package:hugo_api/src/model/list_platform_secrets200_response.dart';
 import 'package:hugo_api/src/model/plan.dart';
+import 'package:hugo_api/src/model/platform_admin_list_response.dart';
 import 'package:hugo_api/src/model/platform_admin_record.dart';
 import 'package:hugo_api/src/model/platform_bifrost_config.dart';
 import 'package:hugo_api/src/model/platform_bifrost_provider.dart';
@@ -22,8 +27,18 @@ import 'package:hugo_api/src/model/platform_config_validation_result.dart';
 import 'package:hugo_api/src/model/platform_maintenance_state.dart';
 import 'package:hugo_api/src/model/platform_otel_config.dart';
 import 'package:hugo_api/src/model/platform_otel_status.dart';
+import 'package:hugo_api/src/model/platform_secret_list_response.dart';
 import 'package:hugo_api/src/model/platform_secret_metadata.dart';
+import 'package:hugo_api/src/model/price_list_entry.dart';
 import 'package:hugo_api/src/model/problem.dart';
+import 'package:hugo_api/src/model/put_client_version_policy_request.dart';
+import 'package:hugo_api/src/model/put_known_directory_entry_request.dart';
+import 'package:hugo_api/src/model/put_plan_request.dart';
+import 'package:hugo_api/src/model/put_platform_maintenance_request.dart';
+import 'package:hugo_api/src/model/put_price_list_entry_request.dart';
+import 'package:hugo_api/src/model/revoke_platform_secret_request.dart';
+import 'package:hugo_api/src/model/rotate_platform_secret_request.dart';
+import 'package:hugo_api/src/model/update_platform_admin_request.dart';
 
 class PlatformApi {
 
@@ -32,10 +47,11 @@ class PlatformApi {
   const PlatformApi(this._dio);
 
   /// Create or promote a Platform Admin
-  /// 
+  /// Creates or promotes a Platform Admin backed by the canonical &#x60;operator&#x60; grant in Casbin domain &#x60;*&#x60;, recording an immutable platform admin audit row BEFORE applying the grant and reloading Casbin policy post-commit.  - Enforced strictly by Casbin (&#x60;x-authz: {obj: platform_admin, act: write}&#x60;). - Supports optional &#x60;Idempotency-Key&#x60; header deduplication. 
   ///
   /// Parameters:
-  /// * [requestBody] 
+  /// * [createPlatformAdminRequest] 
+  /// * [idempotencyKey] 
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
   /// * [headers] - Can be used to add additional headers to the request
   /// * [extras] - Can be used to add flags to the request
@@ -46,7 +62,8 @@ class PlatformApi {
   /// Returns a [Future] containing a [Response] with a [PlatformAdminRecord] as data
   /// Throws [DioException] if API call or serialization fails
   Future<Response<PlatformAdminRecord>> createPlatformAdmin({ 
-    required Map<String, Object?> requestBody,
+    required CreatePlatformAdminRequest createPlatformAdminRequest,
+    String? idempotencyKey,
     CancelToken? cancelToken,
     Map<String, dynamic>? headers,
     Map<String, dynamic>? extra,
@@ -58,6 +75,7 @@ class PlatformApi {
     final _options = Options(
       method: r'POST',
       headers: <String, dynamic>{
+        if (idempotencyKey != null) r'Idempotency-Key': idempotencyKey,
         ...?headers,
       },
       extra: <String, dynamic>{
@@ -81,7 +99,7 @@ class PlatformApi {
     dynamic _bodyData;
 
     try {
-      _bodyData = jsonEncode(requestBody);
+      _bodyData = jsonEncode(createPlatformAdminRequest);
 
     } catch(error, stackTrace) {
       throw DioException(
@@ -133,10 +151,11 @@ _responseData = rawData == null ? null : deserialize<PlatformAdminRecord, Platfo
   }
 
   /// Create or replace a Platform secret ref
-  /// 
+  /// Creates or replaces a &#x60;platform_managed&#x60; secret in &#x60;platform_secrets&#x60; and appends a &#x60;platform_secret_versions&#x60; row, sealing write-only &#x60;secret_value&#x60; with a fresh per-version AES-256-GCM DEK wrapped by KMS (&#x60;KMS_KEY_DATA&#x60;) under platform-only AAD. Records an immutable platform admin audit row BEFORE persistence and returns metadata/fingerprint/version/timestamps only.  - Enforced strictly by Casbin (&#x60;x-authz: {obj: platform_secret, act: write}&#x60;). - Rejects tenant/user BYOK plane values (&#x60;tenant_byok&#x60;, tenant credential references) with &#x60;422&#x60;. 
   ///
   /// Parameters:
-  /// * [requestBody] 
+  /// * [createPlatformSecretRequest] 
+  /// * [idempotencyKey] 
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
   /// * [headers] - Can be used to add additional headers to the request
   /// * [extras] - Can be used to add flags to the request
@@ -147,7 +166,8 @@ _responseData = rawData == null ? null : deserialize<PlatformAdminRecord, Platfo
   /// Returns a [Future] containing a [Response] with a [PlatformSecretMetadata] as data
   /// Throws [DioException] if API call or serialization fails
   Future<Response<PlatformSecretMetadata>> createPlatformSecret({ 
-    required Map<String, Object?> requestBody,
+    required CreatePlatformSecretRequest createPlatformSecretRequest,
+    String? idempotencyKey,
     CancelToken? cancelToken,
     Map<String, dynamic>? headers,
     Map<String, dynamic>? extra,
@@ -159,6 +179,7 @@ _responseData = rawData == null ? null : deserialize<PlatformAdminRecord, Platfo
     final _options = Options(
       method: r'POST',
       headers: <String, dynamic>{
+        if (idempotencyKey != null) r'Idempotency-Key': idempotencyKey,
         ...?headers,
       },
       extra: <String, dynamic>{
@@ -182,7 +203,7 @@ _responseData = rawData == null ? null : deserialize<PlatformAdminRecord, Platfo
     dynamic _bodyData;
 
     try {
-      _bodyData = jsonEncode(requestBody);
+      _bodyData = jsonEncode(createPlatformSecretRequest);
 
     } catch(error, stackTrace) {
       throw DioException(
@@ -233,8 +254,85 @@ _responseData = rawData == null ? null : deserialize<PlatformSecretMetadata, Pla
     );
   }
 
+  /// Get client version policy
+  /// Returns the active runtime client version policy for the requested platform (&#x60;macos&#x60;, &#x60;windows&#x60;, &#x60;linux&#x60;, &#x60;ios&#x60;, &#x60;android&#x60;, &#x60;web&#x60;, &#x60;hugod&#x60;) including &#x60;min_supported_version&#x60;, &#x60;recommended_version&#x60;, &#x60;force_update&#x60;, and upgrade URLs (&#x60;VERSIONING.md#V11&#x60;, &#x60;D-051&#x60;).  - Intentionally public (&#x60;security: []&#x60;) so clients can inspect upgrade   requirements before authentication or after receiving &#x60;426 Upgrade Required&#x60;. - Always returns &#x60;Cache-Control: no-store&#x60;. 
+  ///
+  /// Parameters:
+  /// * [platform] - Client or daemon platform identifier.
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [ClientVersionPolicy] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<ClientVersionPolicy>> getClientVersionPolicy({ 
+    required ClientPlatform platform,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/client/version-policy';
+    final _options = Options(
+      method: r'GET',
+      headers: <String, dynamic>{
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[],
+        ...?extra,
+      },
+      validateStatus: validateStatus,
+    );
+
+    final _queryParameters = <String, dynamic>{
+      r'platform': platform,
+    };
+
+    final _response = await _dio.request<Object>(
+      _path,
+      options: _options,
+      queryParameters: _queryParameters,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    ClientVersionPolicy? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<ClientVersionPolicy, ClientVersionPolicy>(rawData, 'ClientVersionPolicy', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<ClientVersionPolicy>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
   /// Get fleet detail
-  /// 
+  /// Returns the full unredacted fleet health, build identity, schema version, heartbeat agents (&#x60;runnerd&#x60;), and version-parity report across all configured fleet services for platform operators.  - Enforced by Casbin (&#x60;x-authz: {obj: platform, act: read}&#x60;). - Unlike public &#x60;GET /api/v1/healthz&#x60;, internal service details and error   messages are never redacted for authorized platform operators. 
   ///
   /// Parameters:
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
@@ -244,9 +342,9 @@ _responseData = rawData == null ? null : deserialize<PlatformSecretMetadata, Pla
   /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
   /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
   ///
-  /// Returns a [Future] containing a [Response] with a [Plan] as data
+  /// Returns a [Future] containing a [Response] with a [FleetReport] as data
   /// Throws [DioException] if API call or serialization fails
-  Future<Response<Plan>> getFleetDetail({ 
+  Future<Response<FleetReport>> getFleetDetail({ 
     CancelToken? cancelToken,
     Map<String, dynamic>? headers,
     Map<String, dynamic>? extra,
@@ -285,11 +383,11 @@ _responseData = rawData == null ? null : deserialize<PlatformSecretMetadata, Pla
       onReceiveProgress: onReceiveProgress,
     );
 
-    Plan? _responseData;
+    FleetReport? _responseData;
 
     try {
 final rawData = _response.data;
-_responseData = rawData == null ? null : deserialize<Plan, Plan>(rawData, 'Plan', growable: true);
+_responseData = rawData == null ? null : deserialize<FleetReport, FleetReport>(rawData, 'FleetReport', growable: true);
 
     } catch (error, stackTrace) {
       throw DioException(
@@ -301,7 +399,7 @@ _responseData = rawData == null ? null : deserialize<Plan, Plan>(rawData, 'Plan'
       );
     }
 
-    return Response<Plan>(
+    return Response<FleetReport>(
       data: _responseData,
       headers: _response.headers,
       isRedirect: _response.isRedirect,
@@ -474,7 +572,7 @@ _responseData = rawData == null ? null : deserialize<PlatformBifrostStatus, Plat
   }
 
   /// Get Platform maintenance state
-  /// 
+  /// Returns the current platform maintenance, drain, and cache control-plane state (&#x60;platform_maintenance&#x60;) along with live fleet build version.  - Enforced strictly by Casbin (&#x60;x-authz: {obj: platform_maintenance, act: read}&#x60;). - Cross-tenant target selectors return &#x60;404&#x60;; tenant callers receive &#x60;403&#x60;. 
   ///
   /// Parameters:
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
@@ -714,7 +812,7 @@ _responseData = rawData == null ? null : deserialize<PlatformOtelStatus, Platfor
   }
 
   /// List plans
-  /// 
+  /// Returns a cursor-paginated list of global subscription plans and their entitlement definitions ordered deterministically by &#x60;id&#x60;.  - Enforced by Casbin (&#x60;x-authz: {obj: platform, act: read}&#x60;). 
   ///
   /// Parameters:
   /// * [cursor] 
@@ -804,9 +902,12 @@ _responseData = rawData == null ? null : deserialize<ListPlans200Response, ListP
   }
 
   /// List Platform Admins
-  /// 
+  /// Lists Platform Admin records backed by canonical &#x60;operator&#x60; grants in the wildcard Casbin domain &#x60;*&#x60;, computing &#x60;is_last_active_admin&#x60; dynamically.  - Enforced strictly by Casbin (&#x60;x-authz: {obj: platform_admin, act: read}&#x60;). 
   ///
   /// Parameters:
+  /// * [includeRevoked] - When true, include revoked Platform Admin records alongside active admins.
+  /// * [limit] 
+  /// * [cursor] 
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
   /// * [headers] - Can be used to add additional headers to the request
   /// * [extras] - Can be used to add flags to the request
@@ -814,9 +915,12 @@ _responseData = rawData == null ? null : deserialize<ListPlans200Response, ListP
   /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
   /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
   ///
-  /// Returns a [Future] containing a [Response] with a [ListPlatformAdmins200Response] as data
+  /// Returns a [Future] containing a [Response] with a [PlatformAdminListResponse] as data
   /// Throws [DioException] if API call or serialization fails
-  Future<Response<ListPlatformAdmins200Response>> listPlatformAdmins({ 
+  Future<Response<PlatformAdminListResponse>> listPlatformAdmins({ 
+    bool? includeRevoked,
+    int? limit = 50,
+    String? cursor,
     CancelToken? cancelToken,
     Map<String, dynamic>? headers,
     Map<String, dynamic>? extra,
@@ -847,19 +951,26 @@ _responseData = rawData == null ? null : deserialize<ListPlans200Response, ListP
       validateStatus: validateStatus,
     );
 
+    final _queryParameters = <String, dynamic>{
+      if (includeRevoked != null) r'include_revoked': includeRevoked,
+      if (limit != null) r'limit': limit,
+      if (cursor != null) r'cursor': cursor,
+    };
+
     final _response = await _dio.request<Object>(
       _path,
       options: _options,
+      queryParameters: _queryParameters,
       cancelToken: cancelToken,
       onSendProgress: onSendProgress,
       onReceiveProgress: onReceiveProgress,
     );
 
-    ListPlatformAdmins200Response? _responseData;
+    PlatformAdminListResponse? _responseData;
 
     try {
 final rawData = _response.data;
-_responseData = rawData == null ? null : deserialize<ListPlatformAdmins200Response, ListPlatformAdmins200Response>(rawData, 'ListPlatformAdmins200Response', growable: true);
+_responseData = rawData == null ? null : deserialize<PlatformAdminListResponse, PlatformAdminListResponse>(rawData, 'PlatformAdminListResponse', growable: true);
 
     } catch (error, stackTrace) {
       throw DioException(
@@ -871,7 +982,7 @@ _responseData = rawData == null ? null : deserialize<ListPlatformAdmins200Respon
       );
     }
 
-    return Response<ListPlatformAdmins200Response>(
+    return Response<PlatformAdminListResponse>(
       data: _responseData,
       headers: _response.headers,
       isRedirect: _response.isRedirect,
@@ -964,9 +1075,14 @@ _responseData = rawData == null ? null : deserialize<ListPlatformBifrostProvider
   }
 
   /// List Platform secret metadata
-  /// 
+  /// Lists metadata-only records for &#x60;platform_managed&#x60; secrets (&#x60;platform_secrets&#x60;). Never returns plaintext secret values, ciphertext, wrapped DEKs, or tenant BYOK credentials.  - Enforced strictly by Casbin (&#x60;x-authz: {obj: platform_secret, act: read}&#x60;). 
   ///
   /// Parameters:
+  /// * [provider] - Optional provider filter (e.g. `google_ai_studio`, `vertex_ai`, `openai`, `otel`).
+  /// * [service] - Optional service filter (e.g. `bifrost`, `otel-collector`).
+  /// * [includeRevoked] - When true, include revoked platform secrets.
+  /// * [limit] 
+  /// * [cursor] 
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
   /// * [headers] - Can be used to add additional headers to the request
   /// * [extras] - Can be used to add flags to the request
@@ -974,9 +1090,14 @@ _responseData = rawData == null ? null : deserialize<ListPlatformBifrostProvider
   /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
   /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
   ///
-  /// Returns a [Future] containing a [Response] with a [ListPlatformSecrets200Response] as data
+  /// Returns a [Future] containing a [Response] with a [PlatformSecretListResponse] as data
   /// Throws [DioException] if API call or serialization fails
-  Future<Response<ListPlatformSecrets200Response>> listPlatformSecrets({ 
+  Future<Response<PlatformSecretListResponse>> listPlatformSecrets({ 
+    String? provider,
+    String? service,
+    bool? includeRevoked,
+    int? limit = 50,
+    String? cursor,
     CancelToken? cancelToken,
     Map<String, dynamic>? headers,
     Map<String, dynamic>? extra,
@@ -1007,19 +1128,28 @@ _responseData = rawData == null ? null : deserialize<ListPlatformBifrostProvider
       validateStatus: validateStatus,
     );
 
+    final _queryParameters = <String, dynamic>{
+      if (provider != null) r'provider': provider,
+      if (service != null) r'service': service,
+      if (includeRevoked != null) r'include_revoked': includeRevoked,
+      if (limit != null) r'limit': limit,
+      if (cursor != null) r'cursor': cursor,
+    };
+
     final _response = await _dio.request<Object>(
       _path,
       options: _options,
+      queryParameters: _queryParameters,
       cancelToken: cancelToken,
       onSendProgress: onSendProgress,
       onReceiveProgress: onReceiveProgress,
     );
 
-    ListPlatformSecrets200Response? _responseData;
+    PlatformSecretListResponse? _responseData;
 
     try {
 final rawData = _response.data;
-_responseData = rawData == null ? null : deserialize<ListPlatformSecrets200Response, ListPlatformSecrets200Response>(rawData, 'ListPlatformSecrets200Response', growable: true);
+_responseData = rawData == null ? null : deserialize<PlatformSecretListResponse, PlatformSecretListResponse>(rawData, 'PlatformSecretListResponse', growable: true);
 
     } catch (error, stackTrace) {
       throw DioException(
@@ -1031,7 +1161,219 @@ _responseData = rawData == null ? null : deserialize<ListPlatformSecrets200Respo
       );
     }
 
-    return Response<ListPlatformSecrets200Response>(
+    return Response<PlatformSecretListResponse>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
+  /// Put client version policy
+  /// Creates or updates the global force-update version policy for a client or daemon platform (&#x60;client_version_policies&#x60;) without rebuilding binaries, and writes a hash-chained &#x60;audit_events&#x60; row (&#x60;VERSIONING.md#V11&#x60;, &#x60;D-051&#x60;).  - Enforced by Casbin (&#x60;x-authz: {obj: platform, act: admin}&#x60;). - Supports &#x60;Idempotency-Key&#x60; header deduplication. 
+  ///
+  /// Parameters:
+  /// * [platform] - Client or daemon platform identifier.
+  /// * [putClientVersionPolicyRequest] 
+  /// * [idempotencyKey] 
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [ClientVersionPolicy] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<ClientVersionPolicy>> putClientVersionPolicy({ 
+    required ClientPlatform platform,
+    required PutClientVersionPolicyRequest putClientVersionPolicyRequest,
+    String? idempotencyKey,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/admin/client-version-policies/{platform}'.replaceAll('{' r'platform' '}', Uri.encodeComponent(platform.toString()),);
+    final _options = Options(
+      method: r'PUT',
+      headers: <String, dynamic>{
+        if (idempotencyKey != null) r'Idempotency-Key': idempotencyKey,
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      contentType: 'application/json',
+      validateStatus: validateStatus,
+    );
+
+    dynamic _bodyData;
+
+    try {
+      _bodyData = jsonEncode(putClientVersionPolicyRequest);
+
+    } catch(error, stackTrace) {
+      throw DioException(
+         requestOptions: _options.compose(
+          _dio.options,
+          _path,
+        ),
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    final _response = await _dio.request<Object>(
+      _path,
+      data: _bodyData,
+      options: _options,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    ClientVersionPolicy? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<ClientVersionPolicy, ClientVersionPolicy>(rawData, 'ClientVersionPolicy', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<ClientVersionPolicy>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
+  /// Put known connector directory entry
+  /// Creates or updates a curated entry in the global signed Known Connectors Directory (&#x60;known_connector_directory&#x60;) used by the multi-protocol integration discovery engine (&#x60;CR-009&#x60;, &#x60;D-058&#x60;).  - Enforced by Casbin (&#x60;x-authz: {obj: platform, act: admin}&#x60;). - Writes a hash-chained &#x60;audit_events&#x60; row and supports &#x60;Idempotency-Key&#x60;. 
+  ///
+  /// Parameters:
+  /// * [entryId] - Stable directory entry identifier (e.g. `dir_github`).
+  /// * [putKnownDirectoryEntryRequest] 
+  /// * [idempotencyKey] 
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [KnownDirectoryEntry] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<KnownDirectoryEntry>> putKnownDirectoryEntry({ 
+    required String entryId,
+    required PutKnownDirectoryEntryRequest putKnownDirectoryEntryRequest,
+    String? idempotencyKey,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/admin/integrations/directory/{entryId}'.replaceAll('{' r'entryId' '}', Uri.encodeComponent(entryId.toString()),);
+    final _options = Options(
+      method: r'PUT',
+      headers: <String, dynamic>{
+        if (idempotencyKey != null) r'Idempotency-Key': idempotencyKey,
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      contentType: 'application/json',
+      validateStatus: validateStatus,
+    );
+
+    dynamic _bodyData;
+
+    try {
+      _bodyData = jsonEncode(putKnownDirectoryEntryRequest);
+
+    } catch(error, stackTrace) {
+      throw DioException(
+         requestOptions: _options.compose(
+          _dio.options,
+          _path,
+        ),
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    final _response = await _dio.request<Object>(
+      _path,
+      data: _bodyData,
+      options: _options,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    KnownDirectoryEntry? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<KnownDirectoryEntry, KnownDirectoryEntry>(rawData, 'KnownDirectoryEntry', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<KnownDirectoryEntry>(
       data: _responseData,
       headers: _response.headers,
       isRedirect: _response.isRedirect,
@@ -1044,11 +1386,11 @@ _responseData = rawData == null ? null : deserialize<ListPlatformSecrets200Respo
   }
 
   /// Put plan
-  /// 
+  /// Creates or updates a global subscription plan (&#x60;plans&#x60;) with its display name and entitlement map, recording a hash-chained &#x60;audit_events&#x60; row.  - Enforced by Casbin (&#x60;x-authz: {obj: platform, act: admin}&#x60;). - Supports &#x60;Idempotency-Key&#x60; header deduplication and conflict detection. 
   ///
   /// Parameters:
-  /// * [planId] 
-  /// * [requestBody] 
+  /// * [planId] - Stable plan identifier (e.g. `free`, `pro`, `enterprise`).
+  /// * [putPlanRequest] 
   /// * [idempotencyKey] 
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
   /// * [headers] - Can be used to add additional headers to the request
@@ -1061,7 +1403,7 @@ _responseData = rawData == null ? null : deserialize<ListPlatformSecrets200Respo
   /// Throws [DioException] if API call or serialization fails
   Future<Response<Plan>> putPlan({ 
     required String planId,
-    required Map<String, Object?> requestBody,
+    required PutPlanRequest putPlanRequest,
     String? idempotencyKey,
     CancelToken? cancelToken,
     Map<String, dynamic>? headers,
@@ -1098,7 +1440,7 @@ _responseData = rawData == null ? null : deserialize<ListPlatformSecrets200Respo
     dynamic _bodyData;
 
     try {
-      _bodyData = jsonEncode(requestBody);
+      _bodyData = jsonEncode(putPlanRequest);
 
     } catch(error, stackTrace) {
       throw DioException(
@@ -1354,10 +1696,11 @@ _responseData = rawData == null ? null : deserialize<PlatformBifrostProvider, Pl
   }
 
   /// Update Platform maintenance state
-  /// 
+  /// Updates platform maintenance mode, drain workflow state, and cache state inside a single transaction, recording an immutable platform admin audit row BEFORE the mutation and appending a &#x60;maintenance&#x60; config revision.  - Enforced strictly by Casbin (&#x60;x-authz: {obj: platform_maintenance, act: write}&#x60;). - Supports optional &#x60;Idempotency-Key&#x60; header deduplication and optimistic &#x60;expected_version&#x60; CAS (&#x60;409&#x60;). 
   ///
   /// Parameters:
-  /// * [requestBody] 
+  /// * [putPlatformMaintenanceRequest] 
+  /// * [idempotencyKey] 
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
   /// * [headers] - Can be used to add additional headers to the request
   /// * [extras] - Can be used to add flags to the request
@@ -1368,7 +1711,8 @@ _responseData = rawData == null ? null : deserialize<PlatformBifrostProvider, Pl
   /// Returns a [Future] containing a [Response] with a [PlatformMaintenanceState] as data
   /// Throws [DioException] if API call or serialization fails
   Future<Response<PlatformMaintenanceState>> putPlatformMaintenance({ 
-    required Map<String, Object?> requestBody,
+    required PutPlatformMaintenanceRequest putPlatformMaintenanceRequest,
+    String? idempotencyKey,
     CancelToken? cancelToken,
     Map<String, dynamic>? headers,
     Map<String, dynamic>? extra,
@@ -1380,6 +1724,7 @@ _responseData = rawData == null ? null : deserialize<PlatformBifrostProvider, Pl
     final _options = Options(
       method: r'PUT',
       headers: <String, dynamic>{
+        if (idempotencyKey != null) r'Idempotency-Key': idempotencyKey,
         ...?headers,
       },
       extra: <String, dynamic>{
@@ -1403,7 +1748,7 @@ _responseData = rawData == null ? null : deserialize<PlatformBifrostProvider, Pl
     dynamic _bodyData;
 
     try {
-      _bodyData = jsonEncode(requestBody);
+      _bodyData = jsonEncode(putPlatformMaintenanceRequest);
 
     } catch(error, stackTrace) {
       throw DioException(
@@ -1544,6 +1889,110 @@ _responseData = rawData == null ? null : deserialize<PlatformOtelConfig, Platfor
     }
 
     return Response<PlatformOtelConfig>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
+  /// Put versioned SKU price list entry
+  /// Publishes a new versioned rate-card window in &#x60;price_list&#x60; for an LLM model or non-LLM SKU (&#x60;CR-012&#x60;, &#x60;D-074&#x60;). When an active row already exists for &#x60;model&#x60;, the prior rate-card window is archived with its &#x60;effective_to&#x60; closed at the new &#x60;effective_from&#x60; timestamp, and the new active row is stored with per-bucket micro-dollar rates and &#x60;markup_bps&#x60; without mutating any historical &#x60;usage_ledger&#x60; rows.  - Enforced by Casbin (&#x60;x-authz: {obj: platform, act: admin}&#x60;). - Writes a hash-chained &#x60;audit_events&#x60; row and supports &#x60;Idempotency-Key&#x60;. 
+  ///
+  /// Parameters:
+  /// * [putPriceListEntryRequest] 
+  /// * [idempotencyKey] 
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [PriceListEntry] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<PriceListEntry>> putPriceListEntry({ 
+    required PutPriceListEntryRequest putPriceListEntryRequest,
+    String? idempotencyKey,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/operator/price-list';
+    final _options = Options(
+      method: r'PUT',
+      headers: <String, dynamic>{
+        if (idempotencyKey != null) r'Idempotency-Key': idempotencyKey,
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      contentType: 'application/json',
+      validateStatus: validateStatus,
+    );
+
+    dynamic _bodyData;
+
+    try {
+      _bodyData = jsonEncode(putPriceListEntryRequest);
+
+    } catch(error, stackTrace) {
+      throw DioException(
+         requestOptions: _options.compose(
+          _dio.options,
+          _path,
+        ),
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    final _response = await _dio.request<Object>(
+      _path,
+      data: _bodyData,
+      options: _options,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    PriceListEntry? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<PriceListEntry, PriceListEntry>(rawData, 'PriceListEntry', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<PriceListEntry>(
       data: _responseData,
       headers: _response.headers,
       isRedirect: _response.isRedirect,
@@ -1716,10 +2165,11 @@ _responseData = rawData == null ? null : deserialize<PlatformOtelStatus, Platfor
   }
 
   /// Remove a Platform Admin
-  /// 
+  /// Revokes a Platform Admin grant and its canonical Casbin &#x60;role:operator&#x60; binding in domain &#x60;*&#x60;, writing an immutable audit row BEFORE revoking.  - Enforced strictly by Casbin (&#x60;x-authz: {obj: platform_admin, act: admin}&#x60;). - Last-active-Platform-Admin protection: refuses with &#x60;409 Conflict&#x60; and   persists an immutable audit refusal row if removing &#x60;adminId&#x60; would leave   zero active Platform Admins. 
   ///
   /// Parameters:
-  /// * [adminId] 
+  /// * [adminId] - Platform Admin record identifier.
+  /// * [idempotencyKey] 
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
   /// * [headers] - Can be used to add additional headers to the request
   /// * [extras] - Can be used to add flags to the request
@@ -1731,6 +2181,7 @@ _responseData = rawData == null ? null : deserialize<PlatformOtelStatus, Platfor
   /// Throws [DioException] if API call or serialization fails
   Future<Response<PlatformAdminRecord>> removePlatformAdmin({ 
     required String adminId,
+    String? idempotencyKey,
     CancelToken? cancelToken,
     Map<String, dynamic>? headers,
     Map<String, dynamic>? extra,
@@ -1742,6 +2193,7 @@ _responseData = rawData == null ? null : deserialize<PlatformOtelStatus, Platfor
     final _options = Options(
       method: r'DELETE',
       headers: <String, dynamic>{
+        if (idempotencyKey != null) r'Idempotency-Key': idempotencyKey,
         ...?headers,
       },
       extra: <String, dynamic>{
@@ -2040,10 +2492,14 @@ _responseData = rawData == null ? null : deserialize<PlatformBifrostProvider, Pl
   }
 
   /// Revoke a Platform secret
-  /// 
+  /// Revokes a &#x60;platform_managed&#x60; secret, scrubbing encrypted ciphertext and wrapped DEK blobs at rest after recording an immutable platform admin audit row BEFORE the side effect.  - Enforced strictly by Casbin (&#x60;x-authz: {obj: platform_secret, act: admin}&#x60;). 
   ///
   /// Parameters:
-  /// * [secretId] 
+  /// * [secretId] - Platform secret identifier.
+  /// * [reason] - Optional audit reason for revoking the secret.
+  /// * [plane] - Optional plane isolation guard; if provided must be `platform_managed`.
+  /// * [idempotencyKey] 
+  /// * [revokePlatformSecretRequest] 
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
   /// * [headers] - Can be used to add additional headers to the request
   /// * [extras] - Can be used to add flags to the request
@@ -2055,6 +2511,10 @@ _responseData = rawData == null ? null : deserialize<PlatformBifrostProvider, Pl
   /// Throws [DioException] if API call or serialization fails
   Future<Response<PlatformSecretMetadata>> revokePlatformSecret({ 
     required String secretId,
+    String? reason,
+    String? plane,
+    String? idempotencyKey,
+    RevokePlatformSecretRequest? revokePlatformSecretRequest,
     CancelToken? cancelToken,
     Map<String, dynamic>? headers,
     Map<String, dynamic>? extra,
@@ -2066,6 +2526,7 @@ _responseData = rawData == null ? null : deserialize<PlatformBifrostProvider, Pl
     final _options = Options(
       method: r'POST',
       headers: <String, dynamic>{
+        if (idempotencyKey != null) r'Idempotency-Key': idempotencyKey,
         ...?headers,
       },
       extra: <String, dynamic>{
@@ -2082,12 +2543,38 @@ _responseData = rawData == null ? null : deserialize<PlatformBifrostProvider, Pl
         ],
         ...?extra,
       },
+      contentType: 'application/json',
       validateStatus: validateStatus,
     );
 
+    final _queryParameters = <String, dynamic>{
+      if (reason != null) r'reason': reason,
+      if (plane != null) r'plane': plane,
+    };
+
+    dynamic _bodyData;
+
+    try {
+      _bodyData = jsonEncode(revokePlatformSecretRequest);
+
+    } catch(error, stackTrace) {
+      throw DioException(
+         requestOptions: _options.compose(
+          _dio.options,
+          _path,
+          queryParameters: _queryParameters,
+        ),
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
     final _response = await _dio.request<Object>(
       _path,
+      data: _bodyData,
       options: _options,
+      queryParameters: _queryParameters,
       cancelToken: cancelToken,
       onSendProgress: onSendProgress,
       onReceiveProgress: onReceiveProgress,
@@ -2122,11 +2609,12 @@ _responseData = rawData == null ? null : deserialize<PlatformSecretMetadata, Pla
   }
 
   /// Rotate a Platform secret
-  /// 
+  /// Rotates a &#x60;platform_managed&#x60; secret with a fresh per-version KMS-wrapped DEK, appending a new &#x60;platform_secret_versions&#x60; row and writing an immutable audit row BEFORE mutation. Returns metadata/fingerprint/version/ timestamps only and never echoes plaintext secret material.  - Enforced strictly by Casbin (&#x60;x-authz: {obj: platform_secret, act: write}&#x60;). - Unknown or non-platform secret IDs return &#x60;404&#x60;; revoked secrets return &#x60;409&#x60;. 
   ///
   /// Parameters:
-  /// * [secretId] 
-  /// * [requestBody] 
+  /// * [secretId] - Platform secret identifier.
+  /// * [rotatePlatformSecretRequest] 
+  /// * [idempotencyKey] 
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
   /// * [headers] - Can be used to add additional headers to the request
   /// * [extras] - Can be used to add flags to the request
@@ -2138,7 +2626,8 @@ _responseData = rawData == null ? null : deserialize<PlatformSecretMetadata, Pla
   /// Throws [DioException] if API call or serialization fails
   Future<Response<PlatformSecretMetadata>> rotatePlatformSecret({ 
     required String secretId,
-    required Map<String, Object?> requestBody,
+    required RotatePlatformSecretRequest rotatePlatformSecretRequest,
+    String? idempotencyKey,
     CancelToken? cancelToken,
     Map<String, dynamic>? headers,
     Map<String, dynamic>? extra,
@@ -2150,6 +2639,7 @@ _responseData = rawData == null ? null : deserialize<PlatformSecretMetadata, Pla
     final _options = Options(
       method: r'POST',
       headers: <String, dynamic>{
+        if (idempotencyKey != null) r'Idempotency-Key': idempotencyKey,
         ...?headers,
       },
       extra: <String, dynamic>{
@@ -2173,7 +2663,7 @@ _responseData = rawData == null ? null : deserialize<PlatformSecretMetadata, Pla
     dynamic _bodyData;
 
     try {
-      _bodyData = jsonEncode(requestBody);
+      _bodyData = jsonEncode(rotatePlatformSecretRequest);
 
     } catch(error, stackTrace) {
       throw DioException(
@@ -2307,11 +2797,12 @@ _responseData = rawData == null ? null : deserialize<PlatformConfigValidationRes
   }
 
   /// Update Platform Admin metadata
-  /// 
+  /// Updates metadata (&#x60;note&#x60;, &#x60;role_label&#x60;, optional status transition) for a Platform Admin record, recording an immutable platform admin audit row BEFORE the mutation. Enforces last-active-Platform-Admin protection (&#x60;409&#x60;) if a status transition would disable the last active admin.  - Enforced strictly by Casbin (&#x60;x-authz: {obj: platform_admin, act: write}&#x60;). 
   ///
   /// Parameters:
-  /// * [adminId] 
-  /// * [requestBody] 
+  /// * [adminId] - Platform Admin record identifier.
+  /// * [updatePlatformAdminRequest] 
+  /// * [idempotencyKey] 
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
   /// * [headers] - Can be used to add additional headers to the request
   /// * [extras] - Can be used to add flags to the request
@@ -2323,7 +2814,8 @@ _responseData = rawData == null ? null : deserialize<PlatformConfigValidationRes
   /// Throws [DioException] if API call or serialization fails
   Future<Response<PlatformAdminRecord>> updatePlatformAdmin({ 
     required String adminId,
-    required Map<String, Object?> requestBody,
+    required UpdatePlatformAdminRequest updatePlatformAdminRequest,
+    String? idempotencyKey,
     CancelToken? cancelToken,
     Map<String, dynamic>? headers,
     Map<String, dynamic>? extra,
@@ -2335,6 +2827,7 @@ _responseData = rawData == null ? null : deserialize<PlatformConfigValidationRes
     final _options = Options(
       method: r'PATCH',
       headers: <String, dynamic>{
+        if (idempotencyKey != null) r'Idempotency-Key': idempotencyKey,
         ...?headers,
       },
       extra: <String, dynamic>{
@@ -2358,7 +2851,7 @@ _responseData = rawData == null ? null : deserialize<PlatformConfigValidationRes
     dynamic _bodyData;
 
     try {
-      _bodyData = jsonEncode(requestBody);
+      _bodyData = jsonEncode(updatePlatformAdminRequest);
 
     } catch(error, stackTrace) {
       throw DioException(
