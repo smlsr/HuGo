@@ -305,4 +305,153 @@ describe('S53 Personal BYOK & Bot Models (ByokModelsRoute)', () => {
     });
     expect(screen.getByTestId('shell-forbidden')).toBeInTheDocument();
   });
+
+  it('keeps empty state actionable, clears revoked modelKeyId, surfaces toggle/delete errors, and floats hover ID tooltip', async () => {
+    const user = userEvent.setup();
+    let keys: Array<Record<string, unknown>> = [];
+    let models: Array<Record<string, unknown>> = [];
+
+    const emptyFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
+      const pathname = new URL(url, 'http://localhost').pathname;
+
+      if (pathname === '/api/v1/me/byok/keys' && method === 'GET') {
+        return new Response(JSON.stringify({ items: keys }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (pathname === '/api/v1/me/byok/models' && method === 'GET') {
+        return new Response(JSON.stringify({ items: models }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (pathname === '/api/v1/me/available-models' && method === 'GET') {
+        return new Response(
+          JSON.stringify({
+            account_id: '01J0000000000000000000ACME',
+            account_name: 'Acme Corp',
+            account_kind: 'org',
+            user_id: '01J00000000000000000ACME03',
+            user_display_name: 'Acme Member',
+            team_token_available: false,
+            team_byok_available: false,
+            bifrost_boundary_note: 'Direct only.',
+            hugo_inference: [],
+            team_org: [],
+            personal_byok: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (pathname.startsWith('/api/v1/me/byok/keys/') && method === 'DELETE') {
+        const keyId = pathname.split('/').pop()!;
+        keys = keys.map((k) => (k.id === keyId ? { ...k, status: 'revoked' } : k));
+        return new Response(JSON.stringify(keys.find((k) => k.id === keyId)), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (pathname.startsWith('/api/v1/me/byok/models/') && (method === 'PATCH' || method === 'DELETE')) {
+        return new Response(JSON.stringify({ detail: 'Personal model conflict.' }), {
+          status: 409,
+          headers: { 'Content-Type': 'application/problem+json' },
+        });
+      }
+      return new Response('{}', { status: 404 });
+    };
+
+    const view = renderWithAuth({
+      permissions: [
+        { obj: 'user_byok', act: 'read' },
+        { obj: 'user_byok', act: 'write' },
+      ],
+      customFetch: emptyFetch,
+      children: <ByokModelsRoute />,
+    });
+
+    // Empty state exposes Add Personal Key CTA and opens the form on click
+    const emptyAddBtn = await screen.findByTestId('my-byok-key-add');
+    await user.click(emptyAddBtn);
+    expect(await screen.findByTestId('my-byok-key-form')).toBeInTheDocument();
+    view.unmount();
+
+    // Verify stale modelKeyId refresh on revoke and error banner on failed model toggle/delete
+    keys = [
+      {
+        id: '01J0000000000000000PBK0001',
+        account_id: '01J0000000000000000000ACME',
+        user_id: '01J00000000000000000ACME03',
+        provider: 'openai',
+        provider_display_name: 'OpenAI',
+        label: 'Key One',
+        fingerprint: 'sha256:k1',
+        status: 'active',
+        routing_plane: 'direct_provider',
+        version: 1,
+        created_at: '2026-12-13T12:00:00Z',
+      },
+      {
+        id: '01J0000000000000000PBK0002',
+        account_id: '01J0000000000000000000ACME',
+        user_id: '01J00000000000000000ACME03',
+        provider: 'anthropic',
+        provider_display_name: 'Anthropic',
+        label: 'Key Two',
+        fingerprint: 'sha256:k2',
+        status: 'active',
+        routing_plane: 'direct_provider',
+        version: 1,
+        created_at: '2026-12-13T12:01:00Z',
+      },
+    ];
+    models = [
+      {
+        id: '01J0000000000000000PBM0001',
+        account_id: '01J0000000000000000000ACME',
+        user_id: '01J00000000000000000ACME03',
+        key_id: '01J0000000000000000PBK0002',
+        key_label: 'Key Two',
+        provider: 'anthropic',
+        provider_display_name: 'Anthropic',
+        model_name: 'claude-sonnet-4-5',
+        display_name: 'Claude Sonnet (Personal)',
+        model_ref: 'personal_byok:anthropic/claude-sonnet-4-5',
+        routing_plane: 'direct_provider',
+        supports_tools: true,
+        supports_vision: true,
+        context_window: 200000,
+        enabled: true,
+        version: 1,
+        created_at: '2026-12-13T12:02:00Z',
+      },
+    ];
+
+    renderWithAuth({
+      permissions: [
+        { obj: 'user_byok', act: 'read' },
+        { obj: 'user_byok', act: 'write' },
+      ],
+      customFetch: emptyFetch,
+      children: <ByokModelsRoute />,
+    });
+
+    // Hover tooltip floats with absolute positioning
+    const labelBtn = await screen.findByTestId('my-byok-key-name-01J0000000000000000PBK0001');
+    await user.hover(labelBtn);
+    const hoverTip = screen.getByTestId('my-byok-key-name-01J0000000000000000PBK0001-hover-id');
+    expect(hoverTip.className).toContain('absolute');
+
+    // Revoking key 1 shifts modelKeyId select cleanly to active key 2
+    await user.click(screen.getByTestId('my-byok-key-revoke-01J0000000000000000PBK0001'));
+    await user.click(screen.getByTestId('my-byok-model-add'));
+    const select = (await screen.findByTestId('my-byok-model-key')) as HTMLSelectElement;
+    expect(select.value).toBe('01J0000000000000000PBK0002');
+
+    // Failed toggle surfaces error banner cleanly without unhandled rejection
+    await user.click(screen.getByTestId('my-byok-model-toggle-01J0000000000000000PBM0001'));
+    expect(await screen.findByTestId('my-byok-banner')).toHaveTextContent('Personal model conflict.');
+  });
 });

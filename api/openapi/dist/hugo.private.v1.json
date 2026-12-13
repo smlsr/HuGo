@@ -13264,7 +13264,7 @@
           },
           "expected_version": {
             "format": "int64",
-            "minimum": 1,
+            "minimum": 0,
             "type": "integer"
           },
           "monthly_budget_micros": {

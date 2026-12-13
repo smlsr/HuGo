@@ -80,7 +80,7 @@ class PutTeamInferenceConfigRequest {
 
 
 
-          // minimum: 1
+          // minimum: 0
   @JsonKey(
     
     name: r'expected_version',

@@ -112,7 +112,7 @@ export function RevealableIdLabel({
         <span
           role="tooltip"
           data-testid={testId ? `${testId}-hover-id` : undefined}
-          className="pointer-events-none text-[11px] font-mono"
+          className="pointer-events-none absolute left-0 top-full z-20 mt-1 whitespace-nowrap font-mono text-[11px] shadow-md"
           style={{
             ...PILL_PADDING_STYLE,
             background: 'var(--hugo-surface-elevated, #1e293b)',

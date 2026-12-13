@@ -14661,7 +14661,7 @@ components:
         expected_version:
           type: integer
           format: int64
-          minimum: 1
+          minimum: 0
     UserByokKey:
       type: object
       description: Metadata-only Personal BYOK provider key owned by the caller.

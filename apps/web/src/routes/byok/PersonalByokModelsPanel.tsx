@@ -108,8 +108,9 @@ export function PersonalByokModelsPanel({ compact = false }: PersonalByokModelsP
   const available = availableQuery.data;
 
   useEffect(() => {
-    if (!modelKeyId && activeKeys.length > 0) {
-      setModelKeyId(activeKeys[0].id);
+    const stillActive = activeKeys.some((k) => k.id === modelKeyId);
+    if (!stillActive) {
+      setModelKeyId(activeKeys[0]?.id ?? '');
     }
   }, [activeKeys, modelKeyId]);
 
@@ -135,7 +136,7 @@ export function PersonalByokModelsPanel({ compact = false }: PersonalByokModelsP
       (available?.hugo_inference.length ?? 0) === 0 &&
       (available?.team_org.length ?? 0) === 0 &&
       (available?.personal_byok.length ?? 0) === 0;
-    if (allEmpty) {
+    if (allEmpty && !showAddKeyForm) {
       return 'empty';
     }
     return 'ready';
@@ -152,6 +153,7 @@ export function PersonalByokModelsPanel({ compact = false }: PersonalByokModelsP
     keys.length,
     models.length,
     available,
+    showAddKeyForm,
   ]);
 
   const handleAddKeySubmit = async (e: FormEvent) => {
@@ -251,6 +253,38 @@ export function PersonalByokModelsPanel({ compact = false }: PersonalByokModelsP
       setBanner({
         tone: 'error',
         text: err instanceof Error ? err.message : 'Unable to add personal model.',
+      });
+    }
+  };
+
+  const handleToggleModel = async (modelId: string, nextEnabled: boolean) => {
+    setBanner(null);
+    try {
+      await updateModelMut.mutateAsync({
+        modelId,
+        body: { enabled: nextEnabled },
+      });
+      setBanner({
+        tone: 'ok',
+        text: nextEnabled ? 'Personal model enabled.' : 'Personal model disabled.',
+      });
+    } catch (err) {
+      setBanner({
+        tone: 'error',
+        text: err instanceof Error ? err.message : 'Unable to update personal model.',
+      });
+    }
+  };
+
+  const handleDeleteModel = async (modelId: string) => {
+    setBanner(null);
+    try {
+      await deleteModelMut.mutateAsync(modelId);
+      setBanner({ tone: 'ok', text: 'Personal model deleted.' });
+    } catch (err) {
+      setBanner({
+        tone: 'error',
+        text: err instanceof Error ? err.message : 'Unable to delete personal model.',
       });
     }
   };
@@ -841,12 +875,7 @@ export function PersonalByokModelsPanel({ compact = false }: PersonalByokModelsP
                           variant="outline"
                           data-testid={`my-byok-model-toggle-${m.id}`}
                           disabled={!online || !canWrite || updateModelMut.isPending}
-                          onClick={() =>
-                            void updateModelMut.mutateAsync({
-                              modelId: m.id,
-                              body: { enabled: !m.enabled },
-                            })
-                          }
+                          onClick={() => void handleToggleModel(m.id, !m.enabled)}
                         >
                           {m.enabled ? 'Disable' : 'Enable'}
                         </Button>
@@ -855,7 +884,7 @@ export function PersonalByokModelsPanel({ compact = false }: PersonalByokModelsP
                           variant="danger"
                           data-testid={`my-byok-model-delete-${m.id}`}
                           disabled={!online || !canWrite || deleteModelMut.isPending}
-                          onClick={() => void deleteModelMut.mutateAsync(m.id)}
+                          onClick={() => void handleDeleteModel(m.id)}
                         >
                           Delete
                         </Button>
@@ -868,6 +897,21 @@ export function PersonalByokModelsPanel({ compact = false }: PersonalByokModelsP
           </CardContent>
         </Card>
       </ScreenState>
+
+      {lifecycle === 'empty' ? (
+        <PermissionGate require={{ obj: 'user_byok', act: 'write' }}>
+          <div className="flex justify-center">
+            <Button
+              size="sm"
+              data-testid="my-byok-key-add"
+              disabled={!online || !canWrite}
+              onClick={() => setShowAddKeyForm(true)}
+            >
+              Add Personal Key
+            </Button>
+          </div>
+        </PermissionGate>
+      ) : null}
     </div>
   );
 }
