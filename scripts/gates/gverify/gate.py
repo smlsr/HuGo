@@ -594,10 +594,15 @@ def cmd_inspect_report(args: argparse.Namespace) -> int:
             errors.append(
                 f"{env_name}: verification report version {report_version!r} != expected {args.expected_version!r}"
             )
-        if expected_base_url and has_report_base_url and report_base_url != expected_base_url:
-            errors.append(
-                f"{env_name}: verification report base_url {report_base_url!r} != expected {expected_base_url!r}"
-            )
+        if expected_base_url:
+            if not has_report_base_url:
+                errors.append(
+                    f"{env_name}: verification report missing required base_url (expected {expected_base_url!r})"
+                )
+            elif report_base_url != expected_base_url:
+                errors.append(
+                    f"{env_name}: verification report base_url {report_base_url!r} != expected {expected_base_url!r}"
+                )
 
     # Verify report.html actually renders personas, screens, clickables, and routes.
     expected_personas = load_active_seeded_personas(repo_root)

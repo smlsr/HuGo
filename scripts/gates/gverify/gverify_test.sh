@@ -393,17 +393,25 @@ assert doc["environments"]["dev"]["report"]["base_url"] == dev_url
 assert doc["failures"] == [], doc["failures"]
 
 assert "ambient-wrong.example.test" not in make_log, f"ambient HUGO_BASE_URL leaked into make:\n{make_log}"
-for req_cmd in (
-    "ENV_HUGO_BASE_URL= up",
-    "ENV_HUGO_BASE_URL= seed -- --reset",
-    f"ENV_HUGO_BASE_URL={local_url} verify ENV=local VERIFY_OUT_DIR=",
-    f"HUGO_BASE_URL={local_url}",
-    "ENV_HUGO_BASE_URL= test-all",
-    "ENV_HUGO_BASE_URL= deploy ENV=dev REL=latest",
-    f"ENV_HUGO_BASE_URL={dev_url} verify ENV=dev VERIFY_OUT_DIR=",
-    f"HUGO_BASE_URL={dev_url}",
-):
-    assert req_cmd in make_log, f"missing make invocation {req_cmd!r} in:\n{make_log}"
+lines = [line.split() for line in make_log.splitlines() if line.strip()]
+assert any(toks == ["ENV_HUGO_BASE_URL=", "up"] for toks in lines), make_log
+assert any(toks == ["ENV_HUGO_BASE_URL=", "seed", "--", "--reset"] for toks in lines), make_log
+assert any(toks == ["ENV_HUGO_BASE_URL=", "test-all"] for toks in lines), make_log
+assert any(toks == ["ENV_HUGO_BASE_URL=", "deploy", "ENV=dev", "REL=latest"] for toks in lines), make_log
+
+local_verify_lines = [
+    toks for toks in lines if len(toks) > 1 and toks[1] == "verify" and "ENV=local" in toks[2:]
+]
+assert len(local_verify_lines) == 1, make_log
+assert local_verify_lines[0][0] == f"ENV_HUGO_BASE_URL={local_url}", local_verify_lines[0]
+assert f"HUGO_BASE_URL={local_url}" in local_verify_lines[0][2:], local_verify_lines[0]
+
+dev_verify_lines = [
+    toks for toks in lines if len(toks) > 1 and toks[1] == "verify" and "ENV=dev" in toks[2:]
+]
+assert len(dev_verify_lines) == 1, make_log
+assert dev_verify_lines[0][0] == f"ENV_HUGO_BASE_URL={dev_url}", dev_verify_lines[0]
+assert f"HUGO_BASE_URL={dev_url}" in dev_verify_lines[0][2:], dev_verify_lines[0]
 
 assert '"event": "ver.g_verify"' in stderr_log, stderr_log
 PY
@@ -619,6 +627,53 @@ PY
     fail_test "AC2" "inspect-report did not fail closed on report.json base_url mismatch"
     return
   fi
+
+  # Negative sub-check 6: missing, null, empty, or whitespace report.json base_url fails closed.
+  for variant in missing null empty whitespace; do
+    local vdir="${case_dir}/dev-missing-url-${variant}"
+    write_synthetic_report "$vdir" "dev" "$STAMPED_VERSION" "green" "$dev_url"
+    python3 - "${vdir}/report.json" "$variant" <<'PY'
+import json, pathlib, sys
+p = pathlib.Path(sys.argv[1])
+variant = sys.argv[2]
+doc = json.loads(p.read_text(encoding="utf-8"))
+if variant == "missing":
+    doc.pop("base_url", None)
+elif variant == "null":
+    doc["base_url"] = None
+elif variant == "empty":
+    doc["base_url"] = ""
+elif variant == "whitespace":
+    doc["base_url"] = "   "
+p.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+PY
+    local miss_rc=0
+    GVERIFY_MAKE_BIN="$stub_make_ok" bash "$GVERIFY_SCRIPT" \
+      --local-base-url "$local_url" \
+      --dev-base-url "$dev_url" \
+      --local-report-dir "${case_dir}/local" \
+      --dev-report-dir "$vdir" \
+      --out "${case_dir}/gates/G-VERIFY-missing-url-${variant}.json" \
+      >"${case_dir}/missing-url-${variant}.out" 2>"${case_dir}/missing-url-${variant}.err" || miss_rc=$?
+    if [ "$miss_rc" -eq 0 ]; then
+      fail_test "AC2" "expected non-zero exit when dev report.json base_url is ${variant}"
+      return
+    fi
+    if ! python3 - "${case_dir}/gates/G-VERIFY-missing-url-${variant}.json" "${case_dir}/missing-url-${variant}.err" "$dev_url" <<'PY'; then
+import json, pathlib, sys
+doc = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+stderr_txt = pathlib.Path(sys.argv[2]).read_text(encoding="utf-8")
+dev_url = sys.argv[3]
+assert doc["ok"] is False, doc
+assert doc["cloud_verified"] is False, doc
+assert doc["environments"]["local"]["ok"] is True, doc["environments"]["local"]
+assert doc["environments"]["dev"]["ok"] is False, doc["environments"]["dev"]
+assert "missing required base_url" in stderr_txt and dev_url in stderr_txt, stderr_txt
+PY
+      fail_test "AC2" "inspect-report did not fail closed when report.json base_url is ${variant}"
+      return
+    fi
+  done
 
   pass_test "AC2_gverify_cloud_only_clickable_failure_names_case_persona_env"
 }
