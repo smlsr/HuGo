@@ -4095,6 +4095,14 @@ async function installS50Fixture(page: Page): Promise<void> {
     }
     return json(route, { items: events });
   });
+  await page.route('**/api/v1/calendar/events/*/cancel', (route) => {
+    events = events.map((ev) => ({
+      ...ev,
+      status: 'cancelled',
+      version: ev.version + 1,
+    }));
+    return json(route, events[0] ?? { id: 'ev_1', status: 'cancelled' });
+  });
   await page.route('**/api/v1/calendar/events/*', (route) => {
     const method = route.request().method();
     if (method === 'DELETE') {
