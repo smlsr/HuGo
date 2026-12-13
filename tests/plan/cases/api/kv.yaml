@@ -1,0 +1,204 @@
+# Contract test cases for CAP-MEM-KV-CALENDAR-01 (8 operations: listBotKV,
+# getBotKV, putBotKV, deleteBotKV, listAccountKV, getAccountKV, putAccountKV,
+# deleteAccountKV).
+# Covers allow/deny Casbin persona matrices, cross-tenant 404 isolation,
+# CAS If-Match 409 conflict, 422 oversized (>64 KiB) and secret rejection
+# per docs/spec/VERIFICATION.md and D-082.
+cases:
+  # --- Matrix cases for all 8 KV operations ---
+  - id: kv-list-bot
+    name: "CAP-MEM-KV-CALENDAR-01 listBotKV persona matrix"
+    operationId: listBotKV
+    area: kv
+    method: GET
+    path: /api/v1/bots/{botId}/kv
+    query:
+      namespace: bot
+    allow:
+      - owner
+      - admin
+      - member
+      - viewer
+    deny:
+      - approver
+    cross_tenant: "404"
+
+  - id: kv-get-bot
+    name: "CAP-MEM-KV-CALENDAR-01 getBotKV persona matrix"
+    operationId: getBotKV
+    area: kv
+    method: GET
+    path: /api/v1/bots/{botId}/kv/{key}
+    query:
+      namespace: bot
+    allow:
+      - owner
+      - admin
+      - member
+      - viewer
+    deny:
+      - approver
+    cross_tenant: "404"
+
+  - id: kv-put-bot
+    name: "CAP-MEM-KV-CALENDAR-01 AC1 putBotKV persona matrix"
+    operationId: putBotKV
+    area: kv
+    method: PUT
+    path: /api/v1/bots/{botId}/kv/{key}
+    body:
+      namespace: bot
+      value: markdown
+      value_type: string
+      pinned: true
+      tags:
+        - reports
+    allow:
+      - owner
+      - admin
+      - member
+    deny:
+      - viewer
+      - approver
+    cross_tenant: "404"
+
+  - id: kv-delete-bot
+    name: "CAP-MEM-KV-CALENDAR-01 deleteBotKV persona matrix"
+    operationId: deleteBotKV
+    area: kv
+    method: DELETE
+    path: /api/v1/bots/{botId}/kv/{key}
+    allow:
+      - owner
+      - admin
+      - member
+    deny:
+      - viewer
+      - approver
+    cross_tenant: "404"
+
+  - id: kv-list-account
+    name: "CAP-MEM-KV-CALENDAR-01 listAccountKV persona matrix"
+    operationId: listAccountKV
+    area: kv
+    method: GET
+    path: /api/v1/kv
+    allow:
+      - owner
+      - admin
+      - member
+      - viewer
+    deny:
+      - approver
+    cross_tenant: n/a
+
+  - id: kv-get-account
+    name: "CAP-MEM-KV-CALENDAR-01 getAccountKV persona matrix"
+    operationId: getAccountKV
+    area: kv
+    method: GET
+    path: /api/v1/kv/{key}
+    allow:
+      - owner
+      - admin
+      - member
+      - viewer
+    deny:
+      - approver
+    cross_tenant: "404"
+
+  - id: kv-put-account
+    name: "CAP-MEM-KV-CALENDAR-01 putAccountKV admin-only persona matrix"
+    operationId: putAccountKV
+    area: kv
+    method: PUT
+    path: /api/v1/kv/{key}
+    body:
+      value: "2026-02-01"
+      value_type: string
+      pinned: true
+    allow:
+      - owner
+      - admin
+    deny:
+      - member
+      - viewer
+      - approver
+    cross_tenant: "404"
+
+  - id: kv-delete-account
+    name: "CAP-MEM-KV-CALENDAR-01 deleteAccountKV admin-only persona matrix"
+    operationId: deleteAccountKV
+    area: kv
+    method: DELETE
+    path: /api/v1/kv/{key}
+    allow:
+      - owner
+      - admin
+    deny:
+      - member
+      - viewer
+      - approver
+    cross_tenant: "404"
+
+  # --- Negative CAS, validation, secret-scrubber & cross-tenant cases ---
+  - id: kv-put-bot-if-match-conflict
+    name: "CAP-MEM-KV-CALENDAR-01 AC1 putBotKV stale If-Match returns 409 conflict"
+    operationId: putBotKV
+    area: kv
+    method: PUT
+    path: /api/v1/bots/01J0SEED0000000000000B0T01/kv/prefs.report_format
+    persona: owner@acme.test
+    account: acme
+    headers:
+      If-Match: '"999"'
+    body:
+      namespace: bot
+      value: html
+      value_type: string
+    expected_status: 409
+    expected_json:
+      code: conflict
+
+  - id: kv-put-bot-secret-rejected
+    name: "CAP-MEM-KV-CALENDAR-01 putBotKV secret-like value returns 422 secret_value_rejected"
+    operationId: putBotKV
+    area: kv
+    method: PUT
+    path: /api/v1/bots/01J0SEED0000000000000B0T01/kv/api.key
+    persona: owner@acme.test
+    account: acme
+    body:
+      namespace: bot
+      value: "sk-proj-1234567890abcdef1234567890abcdef"
+      value_type: string
+    expected_status: 422
+    expected_json:
+      code: secret_value_rejected
+
+  - id: kv-put-account-member-forbidden
+    name: "CAP-MEM-KV-CALENDAR-01 member putAccountKV returns 403 forbidden"
+    operationId: putAccountKV
+    area: kv
+    method: PUT
+    path: /api/v1/kv/org.fiscal_year_start
+    persona: member@acme.test
+    account: acme
+    body:
+      value: "2026-07-01"
+      value_type: string
+    expected_status: 403
+    expected_json:
+      code: forbidden
+
+  - id: kv-get-bot-cross-tenant
+    name: "CAP-MEM-KV-CALENDAR-01 owner@globex.test requesting acme atlas KV returns 404"
+    operationId: getBotKV
+    area: kv
+    method: GET
+    path: /api/v1/bots/01J0SEED0000000000000B0T01/kv/prefs.report_format
+    persona: owner@globex.test
+    account: globex
+    expected_status: 404
+    expected_json:
+      code: not_found

@@ -69,6 +69,8 @@ const (
 	MetricInferenceStageOps         = "hugo.inference.stage.ops"
 	MetricInferenceSelections       = "hugo.inference.selections"
 	MetricInferenceSelectorDuration = "hugo.inference.selector.duration"
+	MetricKVOps                     = "hugo.kv.ops"
+	MetricCalendarWakes             = "hugo.calendar.wakes"
 )
 
 // InstrumentSpec describes a single cataloged metric instrument from
@@ -345,6 +347,20 @@ var instrumentCatalog = []InstrumentSpec{
 		Unit:        "ms",
 		Description: "Model selector end-to-end decision latency in milliseconds by mode and decision_source.",
 		Attributes:  []string{"mode", "decision_source"},
+	},
+	{
+		Name:        MetricKVOps,
+		Kind:        KindCounter,
+		Unit:        "1",
+		Description: "Typed KV store operations by op (get, set, delete, list, expire) and outcome (ok, conflict, too_large, denied).",
+		Attributes:  []string{"op", "outcome"},
+	},
+	{
+		Name:        MetricCalendarWakes,
+		Kind:        KindCounter,
+		Unit:        "1",
+		Description: "Calendar reminder and wake dispatches by kind and lateness.",
+		Attributes:  []string{"kind", "late"},
 	},
 }
 
@@ -757,7 +773,15 @@ func NewInferenceSelectorDuration(meter metric.Meter) (Float64Histogram, error) 
 	return newCatalogFloat64Histogram(meter, MetricInferenceSelectorDuration)
 }
 
-// Instruments bundles all 38 typed instruments defined in
+func NewKVOps(meter metric.Meter) (Int64Counter, error) {
+	return newCatalogInt64Counter(meter, MetricKVOps)
+}
+
+func NewCalendarWakes(meter metric.Meter) (Int64Counter, error) {
+	return newCatalogInt64Counter(meter, MetricCalendarWakes)
+}
+
+// Instruments bundles all 40 typed instruments defined in
 // docs/spec/OBSERVABILITY.md so callers cannot mistype instrument names or units.
 type Instruments struct {
 	HTTPServerDuration        Float64Histogram
@@ -798,6 +822,8 @@ type Instruments struct {
 	InferenceStageOps         Int64Counter
 	InferenceSelections       Int64Counter
 	InferenceSelectorDuration Float64Histogram
+	KVOps                     Int64Counter
+	CalendarWakes             Int64Counter
 }
 
 // NewInstruments constructs all catalog instruments on meter.
@@ -921,6 +947,12 @@ func NewInstruments(meter metric.Meter) (*Instruments, error) {
 		return nil, err
 	}
 	if inst.InferenceSelectorDuration, err = NewInferenceSelectorDuration(meter); err != nil {
+		return nil, err
+	}
+	if inst.KVOps, err = NewKVOps(meter); err != nil {
+		return nil, err
+	}
+	if inst.CalendarWakes, err = NewCalendarWakes(meter); err != nil {
 		return nil, err
 	}
 	return &inst, nil

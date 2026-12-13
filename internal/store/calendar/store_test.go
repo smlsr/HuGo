@@ -1,0 +1,224 @@
+package calendar_test
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"testing"
+	"time"
+
+	storecal "github.com/hugo-ai/hugo/internal/store/calendar"
+	"github.com/hugo-ai/hugo/pkg/ports"
+	"github.com/hugo-ai/hugo/pkg/ports/core/fakes"
+)
+
+func openTestStore(t *testing.T, clk ports.Clock) *storecal.Store {
+	t.Helper()
+	dsn := filepath.Join(t.TempDir(), "calendar.db")
+	st, err := storecal.OpenSQLite(dsn, storecal.WithClock(clk))
+	if err != nil {
+		t.Fatalf("OpenSQLite: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	if err := storecal.MigrateSQLite(context.Background(), st.SQLDB()); err != nil {
+		t.Fatalf("MigrateSQLite: %v", err)
+	}
+	return st
+}
+
+func TestStore_CRUDConcurrencyReadOnlyAndTenantIsolation(t *testing.T) {
+	now := time.Date(2026, 12, 12, 14, 0, 0, 0, time.UTC)
+	clk := fakes.NewFakeClock(now)
+	st := openTestStore(t, clk)
+
+	acmeCtx := ports.WithAccount(context.Background(), "01J0000000000000000000ACME")
+	globCtx := ports.WithAccount(context.Background(), "01J0000000000000000000GLOB")
+	botID := "01J0SEED0000000000000B0T01"
+
+	// Create native event.
+	ev, err := st.CreateEvent(acmeCtx, storecal.Event{
+		ID:                  "01J0CAL0000000000000000001",
+		BotID:               &botID,
+		Kind:                storecal.KindReminder,
+		Title:               "Send Q4 renewal quote",
+		StartsAt:            now.Add(2 * time.Hour),
+		Timezone:            "America/New_York",
+		Wake:                true,
+		RemindBeforeMinutes: []int{30, 10},
+		Attendees:           []string{"@atlas"},
+		Status:              storecal.StatusScheduled,
+		Source:              storecal.SourceNative,
+		CreatedByKind:       storecal.ActorUser,
+		CreatedByID:         "01J00000000000000000ACME01",
+	})
+	if err != nil {
+		t.Fatalf("CreateEvent: %v", err)
+	}
+	if ev.Version != 1 {
+		t.Fatalf("expected version 1, got %d", ev.Version)
+	}
+
+	// Cross-tenant get & cancel must return ports.ErrNotFound.
+	if _, err := st.GetEvent(globCtx, ev.ID); !errors.Is(err, ports.ErrNotFound) {
+		t.Fatalf("cross-tenant GetEvent: want ErrNotFound, got %v", err)
+	}
+	if _, err := st.CancelEvent(globCtx, ev.ID, nil); !errors.Is(err, ports.ErrNotFound) {
+		t.Fatalf("cross-tenant CancelEvent: want ErrNotFound, got %v", err)
+	}
+
+	// Optimistic concurrency mismatch returns ConflictError.
+	stale := int64(99)
+	if _, err := st.UpdateEvent(acmeCtx, ev.ID, &stale, func(e *storecal.Event) error {
+		e.Title = "Should fail"
+		return nil
+	}); !errors.Is(err, ports.ErrConflict) {
+		t.Fatalf("stale UpdateEvent: want ErrConflict, got %v", err)
+	}
+
+	// Valid update increments version.
+	v1 := int64(1)
+	updated, err := st.UpdateEvent(acmeCtx, ev.ID, &v1, func(e *storecal.Event) error {
+		e.Title = "Send Q4 renewal quote (v2)"
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("UpdateEvent: %v", err)
+	}
+	if updated.Version != 2 || updated.Title != "Send Q4 renewal quote (v2)" {
+		t.Fatalf("unexpected updated event: %+v", updated)
+	}
+
+	// Reminders sync, claim, and cancel.
+	if err := st.SyncEventReminders(acmeCtx, ev.ID, []storecal.Reminder{
+		{
+			ID:           "01J0REM0000000000000000001",
+			OccurrenceAt: now.Add(2 * time.Hour),
+			DueAt:        now.Add(-time.Minute),
+		},
+		{
+			ID:           "01J0REM0000000000000000002",
+			OccurrenceAt: now.Add(2 * time.Hour),
+			DueAt:        now.Add(110 * time.Minute),
+		},
+	}); err != nil {
+		t.Fatalf("SyncEventReminders: %v", err)
+	}
+
+	due, err := st.ListDueReminders(context.Background(), now, 10)
+	if err != nil {
+		t.Fatalf("ListDueReminders: %v", err)
+	}
+	if len(due) != 1 || due[0].Reminder.ID != "01J0REM0000000000000000001" {
+		t.Fatalf("expected 1 due reminder, got %+v", due)
+	}
+
+	// Atomic claim succeeds once, fails second time.
+	won, err := st.ClaimReminder(acmeCtx, due[0].Reminder.ID, now)
+	if err != nil || !won {
+		t.Fatalf("first ClaimReminder: won=%v err=%v", won, err)
+	}
+	wonAgain, err := st.ClaimReminder(acmeCtx, due[0].Reminder.ID, now)
+	if err != nil || wonAgain {
+		t.Fatalf("second ClaimReminder should return false: won=%v err=%v", wonAgain, err)
+	}
+
+	// Cancelling event cancels remaining pending reminder while keeping fired row fired.
+	v2 := int64(2)
+	cancelled, err := st.CancelEvent(acmeCtx, ev.ID, &v2)
+	if err != nil {
+		t.Fatalf("CancelEvent: %v", err)
+	}
+	if cancelled.Status != storecal.StatusCancelled || cancelled.Version != 3 {
+		t.Fatalf("unexpected cancelled event: %+v", cancelled)
+	}
+	rems, err := st.ListRemindersForEvent(acmeCtx, ev.ID)
+	if err != nil {
+		t.Fatalf("ListRemindersForEvent: %v", err)
+	}
+	if len(rems) != 2 || rems[0].Status != storecal.ReminderFired || rems[1].Status != storecal.ReminderCancelled {
+		t.Fatalf("unexpected reminder statuses after cancel: %+v", rems)
+	}
+
+	// Mirrored MCP entry is read-only (409 on update and cancel).
+	mcpEv, err := st.CreateEvent(acmeCtx, storecal.Event{
+		ID:            "01J0CAL0000000000000000002",
+		BotID:         &botID,
+		Kind:          storecal.KindEvent,
+		Title:         "External Google Calendar invite",
+		StartsAt:      now.Add(3 * time.Hour),
+		Timezone:      "America/New_York",
+		Status:        storecal.StatusScheduled,
+		Source:        storecal.SourceMCP,
+		CreatedByKind: storecal.ActorSystem,
+		CreatedByID:   "mcp:gcal",
+	})
+	if err != nil {
+		t.Fatalf("CreateEvent mcp: %v", err)
+	}
+	var roErr *storecal.ReadOnlyError
+	if _, err := st.UpdateEvent(acmeCtx, mcpEv.ID, nil, func(e *storecal.Event) error { return nil }); !errors.As(err, &roErr) {
+		t.Fatalf("expected ReadOnlyError on mcp update, got %v", err)
+	}
+	if _, err := st.CancelEvent(acmeCtx, mcpEv.ID, nil); !errors.As(err, &roErr) {
+		t.Fatalf("expected ReadOnlyError on mcp cancel, got %v", err)
+	}
+}
+
+func TestStore_BotTimezoneLookupAndProjections(t *testing.T) {
+	now := time.Date(2026, 12, 12, 14, 0, 0, 0, time.UTC)
+	clk := fakes.NewFakeClock(now)
+	st := openTestStore(t, clk)
+
+	acmeAcct := "01J0000000000000000000ACME"
+	acmeCtx := ports.WithAccount(context.Background(), acmeAcct)
+	botID := "01J0SEED0000000000000B0T01"
+
+	// Insert bot with timezone and one routine + schedule trigger.
+	if err := st.DB().Exec(`
+		INSERT INTO bots (id, account_id, name, instructions, models, placement, approval_mode, memory_on, version, created_at, timezone)
+		VALUES (?, ?, 'atlas', 'prompt', '{}', 'local', 'ask', 1, 1, ?, 'America/New_York')
+	`, botID, acmeAcct, now).Error; err != nil {
+		t.Fatalf("insert bot: %v", err)
+	}
+	if err := st.DB().Exec(`
+		INSERT INTO routines (id, account_id, bot_id, name, instruction, model, enabled, remember_items, retry, version)
+		VALUES ('01J0RTN0000000000000000001', ?, ?, 'Morning brief', 'Summarize inbox', '{}', 1, 0, 'none', 1)
+	`, acmeAcct, botID).Error; err != nil {
+		t.Fatalf("insert routine: %v", err)
+	}
+	if err := st.DB().Exec(`
+		INSERT INTO routine_triggers (id, account_id, routine_id, kind, spec)
+		VALUES ('01J0TRG0000000000000000001', ?, '01J0RTN0000000000000000001', 'schedule', '{"cron":"0 9 * * 1-5","tz":"America/New_York"}')
+	`, acmeAcct).Error; err != nil {
+		t.Fatalf("insert routine_trigger: %v", err)
+	}
+	deadline := now.Add(6 * time.Hour)
+	if err := st.DB().Exec(`
+		INSERT INTO assignments (id, account_id, root_id, depth, origin, requester, assignee, brief, mode, status, deadline)
+		VALUES ('01J0ASN0000000000000000001', ?, '01J0ASN0000000000000000001', 0, 'chat', '{}', ?, 'Close Q4 deck', 'sync', 'running', ?)
+	`, acmeAcct, `{"bot_id":"`+botID+`"}`, deadline).Error; err != nil {
+		t.Fatalf("insert assignment: %v", err)
+	}
+
+	tz, err := st.LookupBotTimezone(acmeCtx, botID)
+	if err != nil || tz != "America/New_York" {
+		t.Fatalf("LookupBotTimezone: got (%q, %v)", tz, err)
+	}
+	exists, err := st.BotExists(acmeCtx, botID)
+	if err != nil || !exists {
+		t.Fatalf("BotExists acme: got (%v, %v)", exists, err)
+	}
+	otherExists, err := st.BotExists(ports.WithAccount(context.Background(), "01J0000000000000000000GLOB"), botID)
+	if err != nil || otherExists {
+		t.Fatalf("BotExists cross-tenant should be false: got (%v, %v)", otherExists, err)
+	}
+
+	projs, err := st.ListProjectedRoutines(acmeCtx, botID)
+	if err != nil || len(projs) != 1 || projs[0].Name != "Morning brief" {
+		t.Fatalf("ListProjectedRoutines: got (%+v, %v)", projs, err)
+	}
+	assigns, err := st.ListProjectedAssignments(acmeCtx, botID)
+	if err != nil || len(assigns) != 1 || assigns[0].Brief != "Close Q4 deck" {
+		t.Fatalf("ListProjectedAssignments: got (%+v, %v)", assigns, err)
+	}
+}

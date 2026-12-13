@@ -7544,7 +7544,7 @@ paths:
       x-authz:
         act: read
         obj: kv
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-MEM-KV-CALENDAR-01
   /api/v1/bots/{botId}/kv/{key}:
     delete:
@@ -7616,7 +7616,7 @@ paths:
       x-authz:
         act: write
         obj: kv
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-MEM-KV-CALENDAR-01
     get:
       description: |
@@ -7708,7 +7708,7 @@ paths:
       x-authz:
         act: read
         obj: kv
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-MEM-KV-CALENDAR-01
     put:
       description: |
@@ -7824,7 +7824,7 @@ paths:
       x-authz:
         act: write
         obj: kv
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-MEM-KV-CALENDAR-01
   /api/v1/bots/{botId}/memory:
     get:
@@ -9515,7 +9515,7 @@ paths:
       x-authz:
         act: read
         obj: calendar
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-MEM-KV-CALENDAR-02
     post:
       description: |
@@ -9608,7 +9608,7 @@ paths:
       x-authz:
         act: write
         obj: calendar
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-MEM-KV-CALENDAR-02
   /api/v1/calendar/events/{eventId}:
     get:
@@ -9685,7 +9685,7 @@ paths:
       x-authz:
         act: read
         obj: calendar
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-MEM-KV-CALENDAR-02
     patch:
       description: |
@@ -9779,7 +9779,7 @@ paths:
       x-authz:
         act: write
         obj: calendar
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-MEM-KV-CALENDAR-02
   /api/v1/calendar/events/{eventId}/cancel:
     post:
@@ -9873,7 +9873,7 @@ paths:
       x-authz:
         act: write
         obj: calendar
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-MEM-KV-CALENDAR-02
   /api/v1/calendar/now:
     get:
@@ -9979,7 +9979,7 @@ paths:
       x-authz:
         act: read
         obj: calendar
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-MEM-KV-CALENDAR-02
   /api/v1/channels:
     get:
@@ -16533,7 +16533,7 @@ paths:
       x-authz:
         act: read
         obj: kv
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-MEM-KV-CALENDAR-01
   /api/v1/kv/{key}:
     delete:
@@ -16584,7 +16584,7 @@ paths:
       x-authz:
         act: admin
         obj: kv
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-MEM-KV-CALENDAR-01
     get:
       description: |
@@ -16654,7 +16654,7 @@ paths:
       x-authz:
         act: read
         obj: kv
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-MEM-KV-CALENDAR-01
     put:
       description: |
@@ -16748,7 +16748,7 @@ paths:
       x-authz:
         act: admin
         obj: kv
-      x-status: planned
+      x-status: implemented
       x-ticket: CAP-MEM-KV-CALENDAR-01
   /api/v1/mcp/gateway:
     post:

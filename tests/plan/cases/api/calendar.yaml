@@ -1,0 +1,177 @@
+# Contract test cases for CAP-MEM-KV-CALENDAR-02 (6 operations: getCalendarNow,
+# listCalendarEvents, createCalendarEvent, getCalendarEvent, updateCalendarEvent,
+# cancelCalendarEvent).
+# Covers allow/deny Casbin persona matrices, cross-tenant 404 isolation,
+# optimistic concurrency and read-only projection 409 conflicts, and validation
+# errors per docs/spec/VERIFICATION.md and D-079.
+cases:
+  # --- Matrix cases for all 6 calendar operations ---
+  - id: calendar-get-now
+    name: "CAP-MEM-KV-CALENDAR-02 AC1 getCalendarNow persona matrix"
+    operationId: getCalendarNow
+    area: calendar
+    method: GET
+    path: /api/v1/calendar/now
+    query:
+      bot_id: "01J0SEED0000000000000B0T01"
+      window_hours: "48"
+    allow:
+      - owner
+      - admin
+      - member
+      - viewer
+    deny:
+      - approver
+    cross_tenant: n/a
+
+  - id: calendar-list-events
+    name: "CAP-MEM-KV-CALENDAR-02 AC2 listCalendarEvents persona matrix"
+    operationId: listCalendarEvents
+    area: calendar
+    method: GET
+    path: /api/v1/calendar/events
+    query:
+      bot_id: "01J0SEED0000000000000B0T01"
+      include_projected: "true"
+    allow:
+      - owner
+      - admin
+      - member
+      - viewer
+    deny:
+      - approver
+    cross_tenant: n/a
+
+  - id: calendar-create-event
+    name: "CAP-MEM-KV-CALENDAR-02 createCalendarEvent persona matrix"
+    operationId: createCalendarEvent
+    area: calendar
+    method: POST
+    path: /api/v1/calendar/events
+    body:
+      kind: reminder
+      title: Send renewal quote to Globex
+      bot_id: "01J0SEED0000000000000B0T01"
+      starts_at: "2026-12-15T15:00:00Z"
+      timezone: America/New_York
+      wake: true
+      remind_before_minutes:
+        - 30
+    allow:
+      - owner
+      - admin
+      - member
+    deny:
+      - viewer
+      - approver
+    cross_tenant: n/a
+
+  - id: calendar-get-event
+    name: "CAP-MEM-KV-CALENDAR-02 getCalendarEvent persona matrix"
+    operationId: getCalendarEvent
+    area: calendar
+    method: GET
+    path: /api/v1/calendar/events/{eventId}
+    allow:
+      - owner
+      - admin
+      - member
+      - viewer
+    deny:
+      - approver
+    cross_tenant: "404"
+
+  - id: calendar-update-event
+    name: "CAP-MEM-KV-CALENDAR-02 updateCalendarEvent persona matrix"
+    operationId: updateCalendarEvent
+    area: calendar
+    method: PATCH
+    path: /api/v1/calendar/events/{eventId}
+    body:
+      title: Weekly pipeline review (updated)
+      expected_version: 1
+    allow:
+      - owner
+      - admin
+      - member
+    deny:
+      - viewer
+      - approver
+    cross_tenant: "404"
+
+  - id: calendar-cancel-event
+    name: "CAP-MEM-KV-CALENDAR-02 AC4 cancelCalendarEvent persona matrix"
+    operationId: cancelCalendarEvent
+    area: calendar
+    method: POST
+    path: /api/v1/calendar/events/{eventId}/cancel
+    body:
+      reason: Completed ahead of schedule
+      expected_version: 1
+    allow:
+      - owner
+      - admin
+      - member
+    deny:
+      - viewer
+      - approver
+    cross_tenant: "404"
+
+  # --- Negative validation, read-only, concurrency & cross-tenant cases ---
+  - id: calendar-get-now-invalid-tz
+    name: "CAP-MEM-KV-CALENDAR-02 getCalendarNow invalid tz returns 400"
+    operationId: getCalendarNow
+    area: calendar
+    method: GET
+    path: /api/v1/calendar/now
+    query:
+      tz: Mars/Olympus
+    persona: owner@acme.test
+    account: acme
+    expected_status: 400
+    expected_json:
+      code: invalid_request
+
+  - id: calendar-create-projected-kind-rejected
+    name: "CAP-MEM-KV-CALENDAR-02 createCalendarEvent with projected kind returns 422"
+    operationId: createCalendarEvent
+    area: calendar
+    method: POST
+    path: /api/v1/calendar/events
+    persona: owner@acme.test
+    account: acme
+    body:
+      kind: routine_fire
+      title: Cannot create projected routine_fire directly
+      starts_at: "2026-12-15T15:00:00Z"
+    expected_status: 422
+    expected_json:
+      code: validation_failed
+
+  - id: calendar-update-projected-readonly
+    name: "CAP-MEM-KV-CALENDAR-02 updateCalendarEvent on projected item returns 409 conflict"
+    operationId: updateCalendarEvent
+    area: calendar
+    method: PATCH
+    path: /api/v1/calendar/events/proj:routine_fire:01J0SEED000000000000RTN001
+    persona: owner@acme.test
+    account: acme
+    body:
+      title: Attempted edit of projected item
+    expected_status: 409
+    expected_json:
+      code: conflict
+
+  - id: calendar-cancel-cross-tenant-404
+    name: "CAP-MEM-KV-CALENDAR-02 AC4 owner@globex.test cancelling acme event returns 404"
+    operationId: cancelCalendarEvent
+    area: calendar
+    method: POST
+    path: /api/v1/calendar/events/01J0SEED000000000000CAL001/cancel
+    persona: owner@globex.test
+    account: globex
+    body:
+      reason: Cross-tenant attempt
+    expected_status: 404
+    expected_json:
+      code: not_found

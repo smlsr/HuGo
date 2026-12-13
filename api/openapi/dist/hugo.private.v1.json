@@ -24611,7 +24611,7 @@
           "act": "read",
           "obj": "kv"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-MEM-KV-CALENDAR-01"
       }
     },
@@ -24719,7 +24719,7 @@
           "act": "write",
           "obj": "kv"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-MEM-KV-CALENDAR-01"
       },
       "get": {
@@ -24850,7 +24850,7 @@
           "act": "read",
           "obj": "kv"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-MEM-KV-CALENDAR-01"
       },
       "put": {
@@ -25018,7 +25018,7 @@
           "act": "write",
           "obj": "kv"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-MEM-KV-CALENDAR-01"
       }
     },
@@ -27405,7 +27405,7 @@
           "act": "read",
           "obj": "calendar"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-MEM-KV-CALENDAR-02"
       },
       "post": {
@@ -27538,7 +27538,7 @@
           "act": "write",
           "obj": "calendar"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-MEM-KV-CALENDAR-02"
       }
     },
@@ -27647,7 +27647,7 @@
           "act": "read",
           "obj": "calendar"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-MEM-KV-CALENDAR-02"
       },
       "patch": {
@@ -27783,7 +27783,7 @@
           "act": "write",
           "obj": "calendar"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-MEM-KV-CALENDAR-02"
       }
     },
@@ -27920,7 +27920,7 @@
           "act": "write",
           "obj": "calendar"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-MEM-KV-CALENDAR-02"
       }
     },
@@ -28065,7 +28065,7 @@
           "act": "read",
           "obj": "calendar"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-MEM-KV-CALENDAR-02"
       }
     },
@@ -37189,7 +37189,7 @@
           "act": "read",
           "obj": "kv"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-MEM-KV-CALENDAR-01"
       }
     },
@@ -37267,7 +37267,7 @@
           "act": "admin",
           "obj": "kv"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-MEM-KV-CALENDAR-01"
       },
       "get": {
@@ -37367,7 +37367,7 @@
           "act": "read",
           "obj": "kv"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-MEM-KV-CALENDAR-01"
       },
       "put": {
@@ -37504,7 +37504,7 @@
           "act": "admin",
           "obj": "kv"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-MEM-KV-CALENDAR-01"
       }
     },
