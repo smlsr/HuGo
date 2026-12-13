@@ -11,10 +11,14 @@ COPY VERSION pnpm-workspace.yaml pnpm-lock.yaml ./
 COPY scripts/buildinfo.sh ./scripts/buildinfo.sh
 COPY tooling/buildinfo.mjs ./tooling/buildinfo.mjs
 COPY apps/web/package.json ./apps/web/package.json
+COPY packages/api-client-ts/package.json ./packages/api-client-ts/package.json
+COPY packages/tokens/package.json ./packages/tokens/package.json
 
 RUN chmod +x ./scripts/buildinfo.sh \
  && pnpm install --frozen-lockfile --filter web...
 
+COPY packages/api-client-ts ./packages/api-client-ts
+COPY packages/tokens ./packages/tokens
 COPY apps/web/index.html apps/web/tsconfig.json apps/web/vite.config.ts ./apps/web/
 COPY apps/web/public ./apps/web/public
 COPY apps/web/src ./apps/web/src
