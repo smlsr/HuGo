@@ -40,6 +40,7 @@ import (
 	routinetools "github.com/hugo-ai/hugo/internal/routines/tools"
 	storeapprovals "github.com/hugo-ai/hugo/internal/store/approvals"
 	storeatt "github.com/hugo-ai/hugo/internal/store/attachments"
+	storebilling "github.com/hugo-ai/hugo/internal/store/billing"
 	storeboards "github.com/hugo-ai/hugo/internal/store/boards"
 	"github.com/hugo-ai/hugo/internal/store/bots"
 	storecal "github.com/hugo-ai/hugo/internal/store/calendar"
@@ -58,19 +59,24 @@ const (
 	// hugo-cloud executes runs server-side outside local/test environments.
 	DefaultCloudGeminiModel = "gemini-3-flash-preview"
 
-	defaultCloudMaxSteps      = 12
-	defaultCloudRunTimeout    = 5 * time.Minute
-	defaultCloudHeartbeat     = 15 * time.Second
-	defaultCloudPollInterval  = 250 * time.Millisecond
-	defaultCloudHistoryWindow = 200
-	maxCloudEventRetries      = 16
-	maxRetainedCloudStreams   = 512
-	retainedStreamTTL         = 15 * time.Minute
-	cloudRuntimeContextTag    = "<runtime_context>"
-	cloudDriverInitTimeout    = 10 * time.Second
+	defaultCloudMaxSteps          = 12
+	defaultCloudRunTimeout        = 5 * time.Minute
+	defaultCloudHeartbeat         = 15 * time.Second
+	defaultCloudPollInterval      = 250 * time.Millisecond
+	defaultCloudHistoryWindow     = 200
+	maxCloudEventRetries          = 16
+	maxRetainedCloudStreams       = 512
+	retainedStreamTTL             = 15 * time.Minute
+	cloudRuntimeContextTag        = "<runtime_context>"
+	cloudDriverInitTimeout        = 10 * time.Second
+	cloudRunClaimEventType        = "cloud.run.claimed"
+	defaultCloudStepReserveMicros = int64(1_000)
 )
 
-var errCloudRunTimeout = errors.New("cloud run timed out")
+var (
+	errCloudRunTimeout          = errors.New("cloud run timed out")
+	virtualCloudDeviceRevokedAt = time.Unix(0, 0).UTC()
+)
 
 // CloudVirtualDeviceID returns the deterministic 26-character virtual device ID
 // owned by accountID for persisting server-side cloud run events into
@@ -111,6 +117,7 @@ type CloudExecutorConfig struct {
 	Devices       ports.DeviceRepo[devices.Device]
 	DeviceEvents  ports.DeviceEventRepo[devices.DeviceEvent]
 	UsageMeter    ports.UsageMeter
+	BalanceLedger ports.BalanceLedger
 	Blobs         ports.Blobs
 	Bus           ports.Bus
 	Clock         ports.Clock
@@ -149,6 +156,7 @@ type CloudExecutor struct {
 	devices       ports.DeviceRepo[devices.Device]
 	deviceEvents  ports.DeviceEventRepo[devices.DeviceEvent]
 	usageMeter    ports.UsageMeter
+	balanceLedger ports.BalanceLedger
 	blobs         ports.Blobs
 	bus           ports.Bus
 	clock         ports.Clock
@@ -245,16 +253,9 @@ func NewCloudExecutor(cfg CloudExecutorConfig) (*CloudExecutor, error) {
 		poll = defaultCloudPollInterval
 	}
 
-	pol := cfg.Policy
-	if pol == nil {
-		pol = policyengine.New(
-			policyengine.WithTelemetry(cfg.Telemetry),
-			policyengine.WithLogger(logger),
-		)
-	}
-
 	var (
 		approvalsSvc = cfg.Approvals
+		cardsSvc     *cards.Service
 		auditRec     *audit.Recorder
 		loopAudit    loop.AuditRecorder
 	)
@@ -270,21 +271,26 @@ func NewCloudExecutor(cfg CloudExecutorConfig) (*CloudExecutor, error) {
 		} else {
 			auditRec = audit.New(appStore.AuditChain(), audit.WithClock(clk), audit.WithTelemetry(cfg.Telemetry))
 			loopAudit = &cloudLoopAuditAdapter{rec: auditRec}
-			if approvalsSvc == nil {
-				svc, cErr := cards.NewService(
-					appStore.Approvals(),
-					cards.WithClock(clk),
-					cards.WithTelemetry(cfg.Telemetry),
-					cards.WithLogger(logger),
+			svc, cErr := cards.NewService(
+				appStore.Approvals(),
+				cards.WithPolicyRules(appStore.PolicyRules()),
+				cards.WithTx(appStore),
+				cards.WithAudit(auditRec),
+				cards.WithDurableConversationGrants(),
+				cards.WithClock(clk),
+				cards.WithTelemetry(cfg.Telemetry),
+				cards.WithLogger(logger),
+			)
+			if cErr != nil {
+				if !isLocalOrTestEnv(env) {
+					return nil, fmt.Errorf("cloud executor: init approval cards service: %w", cErr)
+				}
+				logger.Warn("cloud executor: approval cards service unavailable in local/test mode",
+					slog.String("err", cErr.Error()),
 				)
-				if cErr != nil {
-					if !isLocalOrTestEnv(env) {
-						return nil, fmt.Errorf("cloud executor: init approval cards service: %w", cErr)
-					}
-					logger.Warn("cloud executor: approval cards service unavailable in local/test mode",
-						slog.String("err", cErr.Error()),
-					)
-				} else {
+			} else {
+				cardsSvc = svc
+				if approvalsSvc == nil {
 					approvalsSvc = newCloudApprovalsAdapter(svc, appStore.Approvals(), cfg.Bus, clk, poll)
 				}
 			}
@@ -295,6 +301,29 @@ func NewCloudExecutor(cfg CloudExecutorConfig) (*CloudExecutor, error) {
 	}
 	if loopAudit == nil {
 		loopAudit = &cloudLoopAuditAdapter{rec: auditRec}
+	}
+
+	pol := cfg.Policy
+	if pol == nil {
+		polOpts := []policyengine.Option{
+			policyengine.WithTelemetry(cfg.Telemetry),
+			policyengine.WithLogger(logger),
+		}
+		if cardsSvc != nil {
+			polOpts = append(polOpts, policyengine.WithRuleProvider(cardsSvc))
+		}
+		pol = policyengine.New(polOpts...)
+	}
+
+	balanceLedger := cfg.BalanceLedger
+	if balanceLedger == nil && cfg.DB != nil && cfg.UsageMeter != nil {
+		billDialect := storebilling.DialectPostgres
+		if cfg.Dialect == corestore.DialectSQLite {
+			billDialect = storebilling.DialectSQLite
+		}
+		if bs, bErr := storebilling.New(billDialect, cfg.DB, storebilling.WithClock(clk), storebilling.WithLogger(logger)); bErr == nil {
+			balanceLedger = bs.BalanceLedger()
+		}
 	}
 
 	tools := cfg.Tools
@@ -323,6 +352,7 @@ func NewCloudExecutor(cfg CloudExecutorConfig) (*CloudExecutor, error) {
 		devices:           cfg.Devices,
 		deviceEvents:      cfg.DeviceEvents,
 		usageMeter:        cfg.UsageMeter,
+		balanceLedger:     balanceLedger,
 		blobs:             cfg.Blobs,
 		bus:               cfg.Bus,
 		clock:             clk,
@@ -411,6 +441,45 @@ func (e *CloudExecutor) EnqueueRun(
 		subs:      make(map[chan struct{}]struct{}),
 	}
 	e.streams[run.ID] = live
+	e.mu.Unlock()
+
+	// Synchronously persist durable cloud-run provenance before returning 202 so
+	// peer API replicas deterministically recognize this run via IsCloudRun even
+	// before step 1 emits run.started (without guessing via ShouldExecute).
+	if e.db != nil || e.deviceEvents != nil {
+		claimEnv := gen.EventEnvelope{
+			AccountID:      run.AccountID,
+			BotID:          bot.ID,
+			ConversationID: conv.ID,
+			RunID:          run.ID,
+			DeviceID:       CloudVirtualDeviceID(run.AccountID),
+			Fence:          1,
+			At:             e.clock.Now().UTC(),
+			Type:           cloudRunClaimEventType,
+			Data:           json.RawMessage(`{"executor":"cloud"}`),
+		}
+		if _, err := e.persistCloudEvent(ports.WithAccount(ctx, run.AccountID), run.AccountID, claimEnv); err != nil {
+			cancelTimeout()
+			cancelRun()
+			e.mu.Lock()
+			if e.streams[run.ID] == live {
+				delete(e.streams, run.ID)
+			}
+			e.mu.Unlock()
+			return fmt.Errorf("cloud executor: persist run claim provenance: %w", err)
+		}
+	}
+
+	e.mu.Lock()
+	if e.closed {
+		if e.streams[run.ID] == live {
+			delete(e.streams, run.ID)
+		}
+		e.mu.Unlock()
+		cancelTimeout()
+		cancelRun()
+		return errors.New("cloud executor is closed")
+	}
 	e.wg.Add(1)
 	e.mu.Unlock()
 
@@ -518,18 +587,48 @@ func (e *CloudExecutor) HasStream(accountID, runID string) bool {
 }
 
 // HasPersistedCloudEvents reports whether device_events already holds at least
-// one cloud-executor event for (accountID, runID) under the account's virtual
-// cloud device. Used by peer API replicas to detect active cloud runs.
+// one cloud-executor event (or claim marker) for (accountID, runID) under the
+// account's virtual cloud device. Used by peer API replicas to detect active
+// cloud runs in O(1) SQL without scanning account history.
 func (e *CloudExecutor) HasPersistedCloudEvents(ctx context.Context, accountID, runID string) bool {
 	if e == nil {
 		return false
 	}
-	events, err := e.listCloudRunEvents(ports.WithAccount(ctx, accountID), accountID, runID, 0, 1)
+	acctID := strings.TrimSpace(accountID)
+	rid := strings.TrimSpace(runID)
+	if acctID == "" || rid == "" {
+		return false
+	}
+	acctCtx := ports.WithAccount(ctx, acctID)
+	if e.db != nil {
+		devID := CloudVirtualDeviceID(acctID)
+		var one int
+		err := e.withTenantTx(acctCtx, acctID, func(tx *gorm.DB) error {
+			q := tx.Table("device_events").
+				Select("1").
+				Where("account_id = ? AND device_id = ?", acctID, devID)
+			if e.dialect == corestore.DialectSQLite {
+				q = q.Where("json_extract(CAST(payload AS TEXT), '$.run_id') = ?", rid)
+			} else {
+				q = q.Where("payload->>'run_id' = ?", rid)
+			}
+			return q.Limit(1).Scan(&one).Error
+		})
+		if err == nil {
+			return one == 1
+		}
+		if !isSQLiteMissingTableErr(e.dialect, err) {
+			return false
+		}
+	}
+	events, err := e.listCloudRunEvents(acctCtx, acctID, rid, 0, 1)
 	return err == nil && len(events) > 0
 }
 
-// IsCloudRun reports whether run should be served by the cloud executor path
-// (either on this replica or on a peer replica).
+// IsCloudRun reports whether run was actually claimed by the cloud executor
+// (either tracked in-memory on this replica or recorded in device_events under
+// the account's virtual cloud device). Never guesses from ShouldExecute so
+// offline host/companion runs always follow their durable offline command path.
 func (e *CloudExecutor) IsCloudRun(ctx context.Context, accountID string, run bots.Run) bool {
 	if e == nil {
 		return false
@@ -537,17 +636,7 @@ func (e *CloudExecutor) IsCloudRun(ctx context.Context, accountID string, run bo
 	if e.HasStream(accountID, run.ID) {
 		return true
 	}
-	if e.HasPersistedCloudEvents(ctx, accountID, run.ID) {
-		return true
-	}
-	if e.bots != nil && strings.TrimSpace(run.BotID) != "" {
-		if bot, err := e.bots.Get(ports.WithAccount(ctx, accountID), run.BotID); err == nil {
-			if e.ShouldExecute(bot, false) {
-				return true
-			}
-		}
-	}
-	return false
+	return e.HasPersistedCloudEvents(ctx, accountID, run.ID)
 }
 
 // StreamLiveSSE writes an HTTP 200 text/event-stream response for an active or
@@ -681,24 +770,32 @@ func (e *CloudExecutor) StreamRemoteSSE(
 	lastSeq := sinceSeq
 
 	replayDB := func() (terminal bool, writeErr bool) {
-		events, err := e.listCloudRunEvents(acctCtx, accountID, run.ID, lastSeq, maxStreamLimit)
-		if err != nil {
-			return false, false
+		for {
+			events, err := e.listCloudRunEvents(acctCtx, accountID, run.ID, lastSeq, maxStreamLimit)
+			if err != nil {
+				return false, false
+			}
+			prevSeq := lastSeq
+			for _, devEv := range events {
+				if devEv.Seq <= lastSeq {
+					continue
+				}
+				lastSeq = devEv.Seq
+				if devEv.Type == cloudRunClaimEventType {
+					continue
+				}
+				if !writeDeviceEventSSE(w, devEv) {
+					return false, true
+				}
+				flush()
+				if isCloudTerminalEvent(devEv.Type) {
+					return true, false
+				}
+			}
+			if len(events) < maxStreamLimit || lastSeq == prevSeq {
+				return false, false
+			}
 		}
-		for _, devEv := range events {
-			if devEv.Seq <= lastSeq {
-				continue
-			}
-			if !writeDeviceEventSSE(w, devEv) {
-				return false, true
-			}
-			lastSeq = devEv.Seq
-			flush()
-			if isCloudTerminalEvent(devEv.Type) {
-				return true, false
-			}
-		}
-		return false, false
 	}
 
 	if terminal, writeErr := replayDB(); terminal || writeErr {
@@ -732,10 +829,25 @@ func (e *CloudExecutor) StreamRemoteSSE(
 			if env.RunID != run.ID || env.AccountID != accountID || env.Seq <= lastSeq {
 				continue
 			}
+			// If a Bus message jumps past lastSeq+1, drain any intermediate
+			// persisted events from DB first so bursts > maxStreamLimit or dropped
+			// Bus frames never skip events or truncate before run.finished.
+			if env.Seq > lastSeq+1 {
+				terminal, writeErr := replayDB()
+				if terminal || writeErr {
+					return true
+				}
+				if env.Seq <= lastSeq {
+					continue
+				}
+			}
+			lastSeq = env.Seq
+			if env.Type == cloudRunClaimEventType {
+				continue
+			}
 			if !writeCloudSSEEnvelope(w, env) {
 				return true
 			}
-			lastSeq = env.Seq
 			flush()
 			if isCloudTerminalEvent(env.Type) {
 				return true
@@ -1453,9 +1565,16 @@ func (e *CloudExecutor) ensureVirtualCloudDevice(ctx context.Context, accountID 
 
 	acctCtx := ports.WithAccount(ctx, acctID)
 	now := e.clock.Now().UTC()
+	revokedAt := virtualCloudDeviceRevokedAt
 
 	if e.devices != nil {
-		if _, err := e.devices.Get(acctCtx, devID); err == nil {
+		if existing, err := e.devices.Get(acctCtx, devID); err == nil {
+			if existing.RevokedAt == nil {
+				existing.RevokedAt = &revokedAt
+				if putErr := e.devices.Put(acctCtx, existing); putErr != nil {
+					return devID, putErr
+				}
+			}
 			e.ensuredDevs[acctID] = true
 			return devID, nil
 		} else if !errors.Is(err, ports.ErrNotFound) {
@@ -1467,6 +1586,7 @@ func (e *CloudExecutor) ensureVirtualCloudDevice(ctx context.Context, accountID 
 			Name:      "hugo-cloud",
 			Kind:      devices.DeviceKindServer,
 			PublicKey: []byte("hugo-cloud-executor"),
+			RevokedAt: &revokedAt,
 			CreatedAt: now,
 		})
 		if err != nil {
@@ -1479,10 +1599,10 @@ func (e *CloudExecutor) ensureVirtualCloudDevice(ctx context.Context, accountID 
 	if e.db != nil {
 		err := e.withTenantTx(acctCtx, acctID, func(tx *gorm.DB) error {
 			return tx.Exec(
-				`INSERT INTO devices (id, account_id, name, kind, public_key, created_at)
-				 VALUES (?, ?, ?, ?, ?, ?)
-				 ON CONFLICT (id) DO NOTHING`,
-				devID, acctID, "hugo-cloud", devices.DeviceKindServer, []byte("hugo-cloud-executor"), now,
+				`INSERT INTO devices (id, account_id, name, kind, public_key, revoked_at, created_at)
+				 VALUES (?, ?, ?, ?, ?, ?, ?)
+				 ON CONFLICT (id) DO UPDATE SET revoked_at = COALESCE(devices.revoked_at, EXCLUDED.revoked_at)`,
+				devID, acctID, "hugo-cloud", devices.DeviceKindServer, []byte("hugo-cloud-executor"), revokedAt, now,
 			).Error
 		})
 		if err != nil {
@@ -1529,11 +1649,15 @@ func (e *CloudExecutor) persistCloudEvent(ctx context.Context, accountID string,
 				if err != nil {
 					return err
 				}
+				var payloadArg any = payload
+				if e.dialect == corestore.DialectSQLite {
+					payloadArg = string(payload)
+				}
 				res := tx.Exec(
 					`INSERT INTO device_events (device_id, seq, account_id, fence, type, payload, received_at)
 					 VALUES (?, ?, ?, ?, ?, ?, ?)
 					 ON CONFLICT (device_id, seq) DO NOTHING`,
-					devID, nextSeq, acctID, envCopy.Fence, envCopy.Type, payload, envCopy.At.UTC(),
+					devID, nextSeq, acctID, envCopy.Fence, envCopy.Type, payloadArg, envCopy.At.UTC(),
 				)
 				if res.Error != nil {
 					return res.Error
@@ -1623,27 +1747,27 @@ func (e *CloudExecutor) maxRepoSeqLocked(ctx context.Context, devID string) (int
 
 func (e *CloudExecutor) listCloudRunEvents(ctx context.Context, accountID, runID string, sinceSeq int64, limit int) ([]devices.DeviceEvent, error) {
 	acctID := strings.TrimSpace(accountID)
+	rid := strings.TrimSpace(runID)
 	devID := CloudVirtualDeviceID(acctID)
 	acctCtx := ports.WithAccount(ctx, acctID)
 
 	if e.db != nil {
 		var rows []devices.DeviceEvent
 		err := e.withTenantTx(acctCtx, acctID, func(tx *gorm.DB) error {
-			return tx.Where("account_id = ? AND device_id = ? AND seq > ?", acctID, devID, sinceSeq).
-				Order("seq ASC").
-				Find(&rows).Error
+			q := tx.Where("account_id = ? AND device_id = ? AND seq > ?", acctID, devID, sinceSeq)
+			if e.dialect == corestore.DialectSQLite {
+				q = q.Where("json_extract(CAST(payload AS TEXT), '$.run_id') = ?", rid)
+			} else {
+				q = q.Where("payload->>'run_id' = ?", rid)
+			}
+			q = q.Order("seq ASC")
+			if limit > 0 {
+				q = q.Limit(limit)
+			}
+			return q.Find(&rows).Error
 		})
 		if err == nil {
-			matched := make([]devices.DeviceEvent, 0, len(rows))
-			for _, ev := range rows {
-				if eventMatchesRun(ev, runID) {
-					matched = append(matched, ev)
-					if limit > 0 && len(matched) >= limit {
-						break
-					}
-				}
-			}
-			return matched, nil
+			return rows, nil
 		}
 		if !isSQLiteMissingTableErr(e.dialect, err) {
 			return nil, err
@@ -1735,6 +1859,7 @@ func (e *CloudExecutor) wrapMeteredDriverResolver(
 		return &cloudMeteredDriver{
 			inner:       drv,
 			meter:       e.usageMeter,
+			ledger:      e.balanceLedger,
 			clock:       e.clock,
 			logger:      e.logger,
 			accountID:   run.AccountID,
@@ -1785,6 +1910,7 @@ func (e *CloudExecutor) classifyCloudHostedBy(engineName string) (ports.HostedBy
 type cloudMeteredDriver struct {
 	inner       ports.Driver
 	meter       ports.UsageMeter
+	ledger      ports.BalanceLedger
 	clock       ports.Clock
 	logger      *slog.Logger
 	accountID   string
@@ -1806,19 +1932,83 @@ func (d *cloudMeteredDriver) Models(ctx context.Context) ([]ports.ModelInfo, err
 	return d.inner.Models(ctx)
 }
 
+func (d *cloudMeteredDriver) estimateStepReserveMicros(ctx context.Context, req ports.TurnRequest) int64 {
+	reserve := defaultCloudStepReserveMicros
+	if d.meter == nil {
+		return reserve
+	}
+	var estChars int64 = int64(len(req.System))
+	for _, m := range req.Messages {
+		for _, b := range m.Blocks {
+			estChars += int64(len(b.Text))
+		}
+	}
+	estIn := estChars / 4
+	if estIn < 256 {
+		estIn = 256
+	}
+	estOut := int64(req.MaxOut)
+	if estOut <= 0 || estOut > 4096 {
+		estOut = 512
+	}
+	cost, err := d.meter.EstimateCost(ctx, ports.UsageRecord{
+		AccountID: d.accountID,
+		Kind:      ports.UsageKindLLM,
+		CallKind:  ports.CallKindTurn,
+		HostedBy:  ports.HostedByHugoCloud,
+		Provider:  d.provider,
+		Model:     d.model,
+		ModelRef:  d.modelRef,
+		UnitKind:  ports.UsageUnitToken,
+		Tokens: ports.TokenCounts{
+			InputTokens:         estIn,
+			UncachedInputTokens: estIn,
+			OutputTokens:        estOut,
+			TotalTokens:         estIn + estOut,
+		},
+	})
+	if err == nil && cost.BilledCostMicros > reserve {
+		reserve = cost.BilledCostMicros
+	}
+	if reserve < 1 {
+		reserve = 1
+	}
+	return reserve
+}
+
 func (d *cloudMeteredDriver) Stream(ctx context.Context, req ports.TurnRequest, out chan<- ports.Delta) (*ports.Message, error) {
 	acctCtx := ports.WithAccount(ctx, d.accountID)
 	stepIdx := int(d.stepCounter.Add(1)) - 1
 	idemKey := fmt.Sprintf("llm:%s:%d", d.runID, stepIdx)
 
+	var reserveMicros int64
 	if d.hostedBy == ports.HostedByHugoCloud {
-		budgetRes, bErr := d.meter.CheckBudget(acctCtx, d.botID, 0, ports.HostedByHugoCloud)
-		if errors.Is(bErr, ports.ErrBudgetExceeded) || (budgetRes.HasBudget && budgetRes.HardStop && (!budgetRes.Allowed || budgetRes.Exceeded)) {
+		reserveMicros = d.estimateStepReserveMicros(acctCtx, req)
+		budgetRes, bErr := d.meter.CheckBudget(acctCtx, d.botID, reserveMicros, ports.HostedByHugoCloud)
+		if errors.Is(bErr, ports.ErrBudgetExceeded) || (bErr == nil && budgetRes.HasBudget && budgetRes.HardStop && (!budgetRes.Allowed || budgetRes.Exceeded)) {
 			if out != nil {
 				close(out)
 			}
-			d.recordStep(acctCtx, stepIdx, idemKey, nil, 0, ports.UsageOutcomeBudgetExceeded)
+			d.recordRejectedStep(acctCtx, stepIdx, idemKey, ports.UsageOutcomeBudgetExceeded)
 			return nil, ports.ErrBudgetExceeded
+		}
+		if bErr != nil {
+			if out != nil {
+				close(out)
+			}
+			return nil, fmt.Errorf("cloud executor: budget check failed: %w", bErr)
+		}
+		if d.ledger == nil {
+			if out != nil {
+				close(out)
+			}
+			return nil, fmt.Errorf("%w: credit balance ledger is not configured for cloud-billed inference", ports.ErrInsufficientBalance)
+		}
+		if rErr := d.ledger.Reserve(acctCtx, reserveMicros); rErr != nil {
+			if out != nil {
+				close(out)
+			}
+			return nil, rErr
 		}
 	}
 
@@ -1837,14 +2027,49 @@ func (d *cloudMeteredDriver) Stream(ctx context.Context, req ports.TurnRequest, 
 			outcome = ports.UsageOutcomeError
 		}
 	}
-	d.recordStep(acctCtx, stepIdx, idemKey, msg, latencyMS, outcome)
+	d.recordStep(acctCtx, stepIdx, idemKey, reserveMicros, msg, latencyMS, outcome)
 	return msg, err
+}
+
+func (d *cloudMeteredDriver) recordRejectedStep(
+	ctx context.Context,
+	stepIdx int,
+	idemKey string,
+	outcome ports.UsageOutcome,
+) {
+	meterCtx, cancel := context.WithTimeout(ports.WithAccount(context.WithoutCancel(ctx), d.accountID), 10*time.Second)
+	defer cancel()
+	stepCopy := stepIdx
+	rec := ports.UsageRecord{
+		AccountID:      d.accountID,
+		IdempotencyKey: idemKey,
+		At:             d.clock.Now().UTC(),
+		Kind:           ports.UsageKindLLM,
+		CallKind:       ports.CallKindTurn,
+		HostedBy:       d.hostedBy,
+		Provider:       d.provider,
+		Model:          d.model,
+		ModelRef:       d.modelRef,
+		UnitKind:       ports.UsageUnitToken,
+		BotID:          d.botID,
+		ConversationID: d.convID,
+		RunID:          d.runID,
+		RootRunID:      d.rootRunID,
+		StepIndex:      &stepCopy,
+		Outcome:        outcome,
+		Tags: map[string]string{
+			"executor":          "cloud",
+			"credential_source": d.credSource,
+		},
+	}
+	_, _ = d.meter.Record(meterCtx, rec)
 }
 
 func (d *cloudMeteredDriver) recordStep(
 	ctx context.Context,
 	stepIdx int,
 	idemKey string,
+	reserveMicros int64,
 	msg *ports.Message,
 	latencyMS int,
 	outcome ports.UsageOutcome,
@@ -1912,19 +2137,14 @@ func (d *cloudMeteredDriver) recordStep(
 	}
 
 	if d.hostedBy == ports.HostedByHugoCloud {
-		if _, err := d.meter.SettleInference(meterCtx, 0, rec); err != nil {
-			if errors.Is(err, ports.ErrPriceNotFound) {
-				rec.HostedBy = ports.HostedByPlatformIncluded
-				_, _ = d.meter.Record(meterCtx, rec)
-				return
-			}
-			if errors.Is(err, ports.ErrNotFound) {
-				_, _ = d.meter.Record(meterCtx, rec)
-				return
+		if _, err := d.meter.SettleInference(meterCtx, reserveMicros, rec); err != nil {
+			if reserveMicros > 0 && d.ledger != nil {
+				_ = d.ledger.Release(meterCtx, reserveMicros)
 			}
 			if d.logger != nil {
-				d.logger.Warn("cloud executor: settle inference usage failed",
+				d.logger.Error("cloud executor: settle inference usage failed",
 					slog.String("run_id", d.runID),
+					slog.String("model", modelName),
 					slog.String("err", err.Error()),
 				)
 			}
@@ -2022,6 +2242,9 @@ func (a *cloudApprovalsAdapter) Await(ctx context.Context, req ports.ApprovalReq
 			return ports.ApprovalAnswer{}, false, nil
 		}
 		if row.Status == storeapprovals.ApprovalStatusAnswered && row.Answer != nil {
+			if strings.TrimSpace(*row.Answer) == string(ports.ApprovalAllowConversation) && a.svc != nil {
+				a.svc.RecordConversationGrantFromApproval(row)
+			}
 			return approvalRowToAnswer(row), true, nil
 		}
 		if row.Status == storeapprovals.ApprovalStatusExpired {
@@ -2157,7 +2380,9 @@ func approvalRowToAnswer(row storeapprovals.Approval) ports.ApprovalAnswer {
 	if len(row.Detail) > 0 {
 		var m map[string]any
 		if json.Unmarshal(row.Detail, &m) == nil {
-			if note, ok := m["answer_note"].(string); ok {
+			if note, ok := m["note"].(string); ok && note != "" {
+				ans.Note = note
+			} else if note, ok := m["answer_note"].(string); ok {
 				ans.Note = note
 			}
 		}
@@ -2717,12 +2942,23 @@ func deriveCloudRunStatus(ctx context.Context, live *cloudLiveRun, res *loop.Run
 		return loop.StatusFailed, "run_timeout"
 	}
 	if res != nil && res.Status != "" {
+		if res.Status == loop.StatusFailed && err != nil {
+			switch {
+			case errors.Is(err, ports.ErrInsufficientBalance):
+				return loop.StatusFailed, "insufficient_credit"
+			case errors.Is(err, ports.ErrBudgetExceeded):
+				return loop.StatusFailed, "budget_exceeded"
+			}
+		}
 		return res.Status, ""
 	}
 	if errors.Is(err, loop.ErrRunCancelled) || errors.Is(err, context.Canceled) {
 		return loop.StatusCancelled, "cancelled"
 	}
 	if err != nil {
+		if errors.Is(err, ports.ErrInsufficientBalance) {
+			return loop.StatusFailed, "insufficient_credit"
+		}
 		if errors.Is(err, ports.ErrBudgetExceeded) {
 			return loop.StatusFailed, "budget_exceeded"
 		}

@@ -199,26 +199,34 @@ type Card struct {
 
 // Config configures a Service.
 type Config struct {
-	Approvals         ports.ApprovalRepo[approvals.Approval]
-	PolicyRules       ports.PolicyRuleRepo[approvals.PolicyRule]
-	Tx                ports.Tx
-	Events            EventSink
-	Audit             AuditRecorder
-	Parker            RunParker
-	CheckpointBuilder CheckpointBuilder
-	PushNotifier      PushNotifier
-	Clock             ports.Clock
-	DefaultTTL        time.Duration
-	Telemetry         *telemetry.Providers
-	Logger            *slog.Logger
-	Tracer            trace.Tracer
-	Meter             metric.Meter
-	Instruments       *telemetry.Instruments
-	KnownSecrets      []string
+	Approvals                 ports.ApprovalRepo[approvals.Approval]
+	PolicyRules               ports.PolicyRuleRepo[approvals.PolicyRule]
+	Tx                        ports.Tx
+	Events                    EventSink
+	Audit                     AuditRecorder
+	Parker                    RunParker
+	CheckpointBuilder         CheckpointBuilder
+	PushNotifier              PushNotifier
+	Clock                     ports.Clock
+	DefaultTTL                time.Duration
+	Telemetry                 *telemetry.Providers
+	Logger                    *slog.Logger
+	Tracer                    trace.Tracer
+	Meter                     metric.Meter
+	Instruments               *telemetry.Instruments
+	KnownSecrets              []string
+	DurableConversationGrants bool
 }
 
 // Option configures a Service.
 type Option func(*Config)
+
+// WithDurableConversationGrants enables RulesFor to hydrate answered
+// allow_conversation approval rows from ApprovalRepo so conversation grants
+// survive across multi-replica cloud executions.
+func WithDurableConversationGrants() Option {
+	return func(c *Config) { c.DurableConversationGrants = true }
+}
 
 // WithPolicyRules attaches the durable PolicyRuleRepo used by allow_always grants
 // and RulesFor evaluation.
@@ -334,6 +342,7 @@ type Service struct {
 	approvalsCounter  telemetry.Int64Counter
 	waitHistogram     telemetry.Float64Histogram
 	knownSecrets      []string
+	durableConvGrants bool
 
 	mu        sync.Mutex
 	waiters   map[string][]cardWaiter
@@ -413,6 +422,7 @@ func NewService(repo ports.ApprovalRepo[approvals.Approval], opts ...Option) (*S
 		approvalsCounter:  approvalsCounter,
 		waitHistogram:     waitHistogram,
 		knownSecrets:      slices.Clone(cfg.KnownSecrets),
+		durableConvGrants: cfg.DurableConversationGrants,
 		waiters:           make(map[string][]cardWaiter),
 		cardLocks:         make(map[string]*sync.Mutex),
 		grants:            make(map[conversationKey][]ConversationGrant),

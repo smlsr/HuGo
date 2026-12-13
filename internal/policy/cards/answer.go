@@ -427,6 +427,10 @@ func (s *Service) RulesFor(ctx context.Context, req ports.PolicyRequest) (*cel.R
 		}
 	}
 
+	if s.durableConvGrants && s.repo != nil && strings.TrimSpace(req.ConversationID) != "" {
+		s.hydrateConversationGrantsFromRepo(ctx, accountID, req.BotID, req.ConversationID)
+	}
+
 	grants := s.matchingConversationGrants(accountID, req.BotID, req.ConversationID, req.Call.Name, reqKind, reqTarget, reqSite, reqRecipients)
 	for _, g := range grants {
 		// matchingConversationGrants already verified (account, bot, conversation,
@@ -488,6 +492,10 @@ func (s *Service) ClearConversation(accountID, botID, conversationID string) {
 	s.mu.Unlock()
 }
 
+type atomicAnswerWithDetailer interface {
+	AnswerWithDetail(ctx context.Context, id, answer, answeredBy string, answeredAt time.Time, detail approvals.JSONBytes) (approvals.Approval, error)
+}
+
 func (s *Service) persistAnswer(
 	ctx context.Context,
 	row approvals.Approval,
@@ -499,7 +507,13 @@ func (s *Service) persistAnswer(
 	var updated approvals.Approval
 
 	runWrite := func(txCtx context.Context) error {
-		if aa, ok := s.repo.(atomicAnswerer); ok {
+		if awd, ok := s.repo.(atomicAnswerWithDetailer); ok {
+			res, err := awd.AnswerWithDetail(txCtx, row.ID, answer, answeredBy, answeredAt, row.Detail)
+			if err != nil {
+				return err
+			}
+			updated = res
+		} else if aa, ok := s.repo.(atomicAnswerer); ok {
 			res, err := aa.Answer(txCtx, row.ID, answer, answeredBy, answeredAt)
 			if err != nil {
 				return err
@@ -556,6 +570,79 @@ func (s *Service) persistAnswer(
 	return updated, nil
 }
 
+// RecordConversationGrantFromApproval reconstructs and registers an in-memory
+// ConversationGrant from a persisted answered allow_conversation approval row.
+// Safe to call repeatedly; deduplicates by ApprovalID.
+func (s *Service) RecordConversationGrantFromApproval(row approvals.Approval) *ConversationGrant {
+	if s == nil || row.Status != approvals.ApprovalStatusAnswered || row.Answer == nil {
+		return nil
+	}
+	if strings.TrimSpace(*row.Answer) != string(ports.ApprovalAllowConversation) {
+		return nil
+	}
+	card := decodeCard(row)
+	actionKind := ports.ActionKind(row.Kind)
+	kindCard := card.Detail.KindCard || actionKind.AlwaysAsks()
+	answeredBy := ""
+	if row.AnsweredBy != nil {
+		answeredBy = strings.TrimSpace(*row.AnsweredBy)
+	}
+	answeredAt := row.CreatedAt
+	if row.AnsweredAt != nil {
+		answeredAt = row.AnsweredAt.UTC()
+	}
+	g := ConversationGrant{
+		ApprovalID:        row.ID,
+		AccountID:         strings.TrimSpace(row.AccountID),
+		BotID:             strings.TrimSpace(card.Detail.BotID),
+		ConversationID:    strings.TrimSpace(card.Detail.ConversationID),
+		Tool:              strings.TrimSpace(card.Detail.Tool),
+		Kind:              actionKind,
+		Target:            strings.TrimSpace(card.Detail.Target),
+		Site:              strings.TrimSpace(card.Detail.Site),
+		Recipients:        slices.Clone(card.Detail.Recipients),
+		GrantedOnKindCard: kindCard,
+		GrantedBy:         answeredBy,
+		GrantedAt:         answeredAt,
+	}
+	s.addConversationGrant(g)
+	return &g
+}
+
+func (s *Service) hydrateConversationGrantsFromRepo(ctx context.Context, accountID, botID, conversationID string) {
+	cursor := ""
+	seen := make(map[string]struct{})
+	for {
+		page, err := s.repo.List(ctx, ports.ListOpts{
+			Cursor: cursor,
+			Limit:  ports.MaxPageLimit,
+			Filter: map[string]string{"status": approvals.ApprovalStatusAnswered},
+		})
+		if err != nil {
+			return
+		}
+		for _, row := range page.Items {
+			if row.AccountID != accountID || row.Answer == nil || strings.TrimSpace(*row.Answer) != string(ports.ApprovalAllowConversation) {
+				continue
+			}
+			card := decodeCard(row)
+			if strings.TrimSpace(card.Detail.BotID) != strings.TrimSpace(botID) ||
+				strings.TrimSpace(card.Detail.ConversationID) != strings.TrimSpace(conversationID) {
+				continue
+			}
+			s.RecordConversationGrantFromApproval(row)
+		}
+		if page.NextCursor == "" {
+			break
+		}
+		if _, dup := seen[page.NextCursor]; dup {
+			break
+		}
+		seen[page.NextCursor] = struct{}{}
+		cursor = page.NextCursor
+	}
+}
+
 func (s *Service) addConversationGrant(g ConversationGrant) {
 	if g.AccountID == "" || g.BotID == "" || g.ConversationID == "" {
 		return
@@ -566,6 +653,12 @@ func (s *Service) addConversationGrant(g ConversationGrant) {
 		conversationID: g.ConversationID,
 	}
 	s.mu.Lock()
+	for _, existing := range s.grants[key] {
+		if existing.ApprovalID != "" && existing.ApprovalID == g.ApprovalID {
+			s.mu.Unlock()
+			return
+		}
+	}
 	s.grants[key] = append(s.grants[key], g)
 	s.mu.Unlock()
 }

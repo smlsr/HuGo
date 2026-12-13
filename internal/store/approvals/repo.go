@@ -372,6 +372,14 @@ func (r *ApprovalRepo) Put(ctx context.Context, item Approval) error {
 // account into the `answered` state. Returns ports.ErrNotFound when missing or
 // owned by another account, and ports.ErrConflict if already answered/closed.
 func (r *ApprovalRepo) Answer(ctx context.Context, id, answer, answeredBy string, answeredAt time.Time) (Approval, error) {
+	return r.AnswerWithDetail(ctx, id, answer, answeredBy, answeredAt, nil)
+}
+
+// AnswerWithDetail atomically transitions an open approval belonging to the
+// context account into the `answered` state, optionally updating detail in the
+// same UPDATE statement so readers never observe status='answered' before note
+// or detail metadata is committed.
+func (r *ApprovalRepo) AnswerWithDetail(ctx context.Context, id, answer, answeredBy string, answeredAt time.Time, detail JSONBytes) (Approval, error) {
 	acct, err := ports.RequireAccount(ctx)
 	if err != nil {
 		return Approval{}, err
@@ -412,6 +420,9 @@ func (r *ApprovalRepo) Answer(ctx context.Context, id, answer, answeredBy string
 			updates["answered_by"] = ansBy
 		} else {
 			updates["answered_by"] = nil
+		}
+		if len(detail) > 0 {
+			updates["detail"] = JSONBytes(append([]byte(nil), detail...))
 		}
 
 		res := tx.Model(&Approval{}).

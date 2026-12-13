@@ -299,9 +299,22 @@ func BuildAppRuntime(a *app.App, events *eventlog.Log) *AppRuntime {
 			}
 		}
 		if attSvc != nil {
-			attWorkspace := isolatedAttachmentWorkspace(workspace, botID)
+			staticWS := isolatedAttachmentWorkspace(workspace, botID)
 			if err := attachments.RegisterTools(reg, attSvc, attachments.ToolConfig{
-				WorkspaceDir: attWorkspace,
+				WorkspaceDir: staticWS,
+				WorkspaceDirForCall: func(ctx context.Context, tc loop.ToolContext) (string, error) {
+					effectiveBot := strings.TrimSpace(botID)
+					if effectiveBot == "" {
+						effectiveBot = strings.TrimSpace(tc.BotID)
+					}
+					effectiveAcct := strings.TrimSpace(tc.AccountID)
+					if effectiveAcct == "" {
+						if ctxAcct, ok := ports.AccountFromContext(ctx); ok {
+							effectiveAcct = strings.TrimSpace(ctxAcct)
+						}
+					}
+					return resolveBotAttachmentWorkspace(workspace, effectiveAcct, effectiveBot)
+				},
 			}); err != nil {
 				return err
 			}
@@ -671,13 +684,35 @@ func isolatedAttachmentWorkspace(dataDir, botID string) string {
 	if dataDir == "" {
 		return ""
 	}
-	wsRoot := filepath.Join(dataDir, "workspaces")
-	target := wsRoot
+	// Never return the parent <dataDir>/workspaces directory (which holds all
+	// per-bot directories). When botID is empty/unsafe, isolate into a dedicated
+	// sibling _unassigned directory containing zero bot workspaces.
+	target := filepath.Join(dataDir, "workspaces", "_unassigned")
 	if safeBot, err := validateSafePathSegment(botID, "bot_id"); err == nil {
-		target = filepath.Join(wsRoot, safeBot)
+		target = filepath.Join(dataDir, "workspaces", "bots", safeBot)
 	}
 	_ = os.MkdirAll(target, 0o700)
 	return target
+}
+
+func resolveBotAttachmentWorkspace(dataDir, accountID, botID string) (string, error) {
+	dataDir = strings.TrimSpace(dataDir)
+	if dataDir == "" {
+		return "", fmt.Errorf("%w: attachment workspace is not configured", ports.ErrInvalidInput)
+	}
+	safeBot, err := validateSafePathSegment(botID, "bot_id")
+	if err != nil {
+		return "", err
+	}
+	safeAcct, err := validateSafePathSegment(accountID, "account_id")
+	if err != nil {
+		return "", err
+	}
+	target := filepath.Join(dataDir, "workspaces", "bots", safeAcct, safeBot)
+	if mkErr := os.MkdirAll(target, 0o700); mkErr != nil {
+		return "", mkErr
+	}
+	return target, nil
 }
 
 var runtimeMetaEscaper = strings.NewReplacer(

@@ -17,11 +17,14 @@ import (
 
 	"github.com/hugo-ai/hugo/api/gen"
 	"github.com/hugo-ai/hugo/internal/agent/loop"
+	authdevices "github.com/hugo-ai/hugo/internal/auth/devices"
 	authzenforcer "github.com/hugo-ai/hugo/internal/authz/enforcer"
 	"github.com/hugo-ai/hugo/internal/billing/meter"
 	"github.com/hugo-ai/hugo/internal/cloud/api/approvals"
 	"github.com/hugo-ai/hugo/internal/cloud/api/conversations"
 	"github.com/hugo-ai/hugo/internal/cloud/api/runs"
+	"github.com/hugo-ai/hugo/internal/cloud/lease"
+	"github.com/hugo-ai/hugo/internal/cloud/offline"
 	engregistry "github.com/hugo-ai/hugo/internal/engine/registry"
 	storeapprovals "github.com/hugo-ai/hugo/internal/store/approvals"
 	storebilling "github.com/hugo-ai/hugo/internal/store/billing"
@@ -61,21 +64,17 @@ func (s *testSub) Unsubscribe() error {
 				delete(s.bus.subs, s.topic)
 			}
 		}
-		s.bus.mu.Unlock()
 		close(s.ch)
+		s.bus.mu.Unlock()
 	})
 	return nil
 }
 
 func (b *testBus) Publish(_ context.Context, topic string, payload []byte) error {
-	b.mu.RLock()
-	targets := make([]*testSub, 0, len(b.subs[topic]))
-	for s := range b.subs[topic] {
-		targets = append(targets, s)
-	}
-	b.mu.RUnlock()
 	cp := append([]byte(nil), payload...)
-	for _, s := range targets {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	for s := range b.subs[topic] {
 		select {
 		case s.ch <- ports.BusMessage{Topic: topic, Payload: cp}:
 		default:
@@ -1035,11 +1034,13 @@ func TestCR024_OpusH2_CloudApprovalAnsweredViaAPIUnblocksRun(t *testing.T) {
 
 	// Separate approvals.Handler simulating a peer API replica sharing DB + Bus.
 	appHandler, err := approvals.NewHandler(approvals.Config{
-		Repo:     appStore.Approvals(),
-		Enforcer: enf,
-		Audit:    approvals.NewAuditChainRecorder(appStore.AuditChain()),
-		Runs:     bStore.Runs(),
-		Bus:      bus,
+		Repo:        appStore.Approvals(),
+		PolicyRules: appStore.PolicyRules(),
+		Tx:          appStore,
+		Enforcer:    enf,
+		Audit:       approvals.NewAuditChainRecorder(appStore.AuditChain()),
+		Runs:        bStore.Runs(),
+		Bus:         bus,
 	})
 	if err != nil {
 		t.Fatalf("approvals.NewHandler: %v", err)
@@ -1310,5 +1311,1207 @@ func TestCR024_OpusM4_RunTimeoutMarksFailedNotCancelled(t *testing.T) {
 	}
 	if gotRun.Usage == nil || !strings.Contains(string(*gotRun.Usage), `"run_timeout"`) {
 		t.Fatalf("expected error_code=run_timeout in run.Usage, got %v", gotRun.Usage)
+	}
+}
+
+// r2FuncDriver wraps fake.Driver with a custom Stream function for Bugbot R2 tests.
+type r2FuncDriver struct {
+	*fake.Driver
+	models []ports.ModelInfo
+	called atomic.Int32
+	fn     func(ctx context.Context, req ports.TurnRequest, out chan<- ports.Delta) (*ports.Message, error)
+}
+
+func (d *r2FuncDriver) Models(ctx context.Context) ([]ports.ModelInfo, error) {
+	if len(d.models) > 0 {
+		return d.models, nil
+	}
+	return d.Driver.Models(ctx)
+}
+
+func (d *r2FuncDriver) Stream(ctx context.Context, req ports.TurnRequest, out chan<- ports.Delta) (*ports.Message, error) {
+	d.called.Add(1)
+	if out != nil {
+		defer close(out)
+	}
+	return d.fn(ctx, req, out)
+}
+
+// 9. Bugbot R2 #1: Virtual cloud device row is revoked & hidden from DeviceRepo.List,
+// ListDevices/GetDevice/RevokeDevice, and offline single-host fallback routing.
+func TestCR024_R2_VirtualCloudDeviceHiddenFromListDevicesAndOfflineRouting(t *testing.T) {
+	cs, bStore, _ := setupCloudExecutorTestDB(t)
+	acctCtx := ports.WithAccount(context.Background(), cr024Acct)
+	now := time.Now().UTC()
+
+	dStore, err := devices.NewStore(cs.DB(), devices.DialectSQLite)
+	if err != nil {
+		t.Fatalf("devices.NewStore: %v", err)
+	}
+	realDevID := "01J00000000000000000REAL01"
+	if err := dStore.Devices.Put(acctCtx, devices.Device{
+		ID:        realDevID,
+		AccountID: cr024Acct,
+		Name:      "acme-host-01",
+		Kind:      devices.DeviceKindDesktop,
+		PublicKey: []byte("real-host-key"),
+		CreatedAt: now,
+	}); err != nil {
+		t.Fatalf("put real device: %v", err)
+	}
+
+	// Execute a cloud run so CloudExecutor upserts the synthetic 01CLD... device row.
+	botRec := bots.Bot{
+		ID:           "01J00000000000000000BOTV01",
+		AccountID:    cr024Acct,
+		Name:         "Cloud Virt Test",
+		Placement:    "cloud",
+		ApprovalMode: "ask",
+		Models:       bots.JSON(`{"main":{"engine":"fake","model":"fake-smart"}}`),
+		Version:      1,
+		CreatedAt:    now,
+	}
+	if err := bStore.Bots().Put(acctCtx, botRec); err != nil {
+		t.Fatalf("put bot: %v", err)
+	}
+	conv := bots.Conversation{
+		ID:        "01J00000000000000000CONVV1",
+		AccountID: cr024Acct,
+		BotID:     &botRec.ID,
+		Kind:      "direct",
+		CreatedAt: now,
+	}
+	if err := bStore.Conversations().Put(acctCtx, conv); err != nil {
+		t.Fatalf("put conv: %v", err)
+	}
+	runRec := bots.Run{
+		ID:             "01J00000000000000000RUNV01",
+		AccountID:      cr024Acct,
+		BotID:          botRec.ID,
+		ConversationID: conv.ID,
+		Origin:         "user",
+		Status:         "queued",
+		StartedAt:      now,
+	}
+	if err := bStore.Runs().Put(acctCtx, runRec); err != nil {
+		t.Fatalf("put run: %v", err)
+	}
+	_ = bStore.Messages().Put(acctCtx, bots.Message{
+		ID:             "01J00000000000000000MSGV01",
+		AccountID:      cr024Acct,
+		ConversationID: conv.ID,
+		RunID:          &runRec.ID,
+		Role:           "user",
+		Blocks:         bots.JSON(`[{"kind":"text","text":"ping"}]`),
+		CreatedAt:      now,
+	})
+
+	drv := &r2FuncDriver{
+		Driver: fake.New(),
+		fn: func(_ context.Context, _ ports.TurnRequest, out chan<- ports.Delta) (*ports.Message, error) {
+			out <- ports.Delta{Kind: ports.DeltaText, Text: "pong"}
+			return &ports.Message{
+				Role:   ports.RoleAssistant,
+				Blocks: []ports.ContentBlock{{Kind: ports.BlockKindText, Text: "pong"}},
+				Model:  "fake-smart",
+			}, nil
+		},
+	}
+	reg := engregistry.New()
+	_ = reg.RegisterDriver("fake", drv)
+
+	exec, err := runs.NewCloudExecutor(runs.CloudExecutorConfig{
+		Env:            "test",
+		DB:             cs.DB(),
+		Dialect:        corestore.DialectSQLite,
+		Bots:           bStore.Bots(),
+		Conversations:  bStore.Conversations(),
+		Messages:       bStore.Messages(),
+		Runs:           bStore.Runs(),
+		Devices:        dStore.Devices,
+		DeviceEvents:   dStore.DeviceEvents,
+		DriverResolver: reg.DriverForRole,
+	})
+	if err != nil {
+		t.Fatalf("NewCloudExecutor: %v", err)
+	}
+	t.Cleanup(func() { _ = exec.Close(context.Background()) })
+
+	if err := exec.EnqueueRun(acctCtx, botRec, conv, runRec, ""); err != nil {
+		t.Fatalf("EnqueueRun: %v", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		got, gErr := bStore.Runs().Get(acctCtx, runRec.ID)
+		if gErr == nil && got.Status == "done" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	// 1. Raw virtual device row MUST exist with revoked_at IS NOT NULL (for FK + raw SQL safety).
+	virtID := runs.CloudVirtualDeviceID(cr024Acct)
+	virtRow, err := dStore.Devices.Get(acctCtx, virtID)
+	if err != nil {
+		t.Fatalf("virtual cloud device row missing: %v", err)
+	}
+	if virtRow.RevokedAt == nil {
+		t.Fatalf("virtual cloud device %s must have non-nil RevokedAt so raw queries ignore it", virtID)
+	}
+
+	// 2. DeviceRepo.List (default AND revoked=true) MUST hide 01CLD... completely.
+	pageAll, err := dStore.Devices.List(acctCtx, ports.ListOpts{Limit: 100})
+	if err != nil {
+		t.Fatalf("Devices.List: %v", err)
+	}
+	if len(pageAll.Items) != 1 || pageAll.Items[0].ID != realDevID {
+		t.Fatalf("Devices.List returned %+v, want only [%s]", pageAll.Items, realDevID)
+	}
+	pageRev, err := dStore.Devices.List(acctCtx, ports.ListOpts{Limit: 100, Filter: map[string]string{"revoked": "true"}})
+	if err != nil {
+		t.Fatalf("Devices.List(revoked=true): %v", err)
+	}
+	if len(pageRev.Items) != 0 {
+		t.Fatalf("Devices.List(revoked=true) leaked virtual device: %+v", pageRev.Items)
+	}
+
+	// 3. auth/devices.Service ListDevices, GetDevice, and RevokeDevice MUST hide 01CLD....
+	devSvc, err := authdevices.NewService(authdevices.ServiceConfig{
+		Devices: dStore.Devices,
+		Links:   dStore.DeviceLinks,
+		Tx:      dStore.Tx,
+		Env:     "test",
+	})
+	if err != nil {
+		t.Fatalf("authdevices.NewService: %v", err)
+	}
+	svcPage, err := devSvc.ListDevices(acctCtx, ports.ListOpts{Limit: 100})
+	if err != nil || len(svcPage.Items) != 1 || svcPage.Items[0].ID != realDevID {
+		t.Fatalf("authdevices.ListDevices = %+v err=%v, want only %s", svcPage.Items, err, realDevID)
+	}
+	if _, _, gErr := devSvc.GetDevice(acctCtx, virtID); !errors.Is(gErr, ports.ErrNotFound) {
+		t.Fatalf("authdevices.GetDevice(virtual) err=%v, want ErrNotFound", gErr)
+	}
+	if _, _, rErr := devSvc.RevokeDevice(acctCtx, virtID, cr024User, "test"); !errors.Is(rErr, ports.ErrNotFound) {
+		t.Fatalf("authdevices.RevokeDevice(virtual) err=%v, want ErrNotFound", rErr)
+	}
+
+	// 4. offline.Queue single-host fallback (resolveAccountFallbackDevice) MUST still
+	// resolve acme-host-01 (len(hostIDs)==1) and enqueue onto realDevID, NEVER 503 or 01CLD...
+	oq, err := offline.NewQueue(offline.QueueConfig{
+		Devices:  dStore.Devices,
+		Commands: lease.NewCommandAdapter(dStore.Commands),
+	})
+	if err != nil {
+		t.Fatalf("offline.NewQueue: %v", err)
+	}
+	req := withOwnerPrincipal(httptest.NewRequest(http.MethodPost, "/api/v1/bots", strings.NewReader(`{"name":"Offline Bot"}`)))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	oq.HandleHTTP(rec, req)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("offline.Queue single-host fallback after cloud run: status=%d body=%s, want status=202", rec.Code, rec.Body.String())
+	}
+	cmdID := rec.Header().Get("X-Hugo-Command-Id")
+	if !strings.HasPrefix(cmdID, realDevID+":") {
+		t.Fatalf("offline command routed to %q, want prefix %q (must never route to virtual %s)", cmdID, realDevID+":", virtID)
+	}
+}
+
+// 10. Bugbot R2 #2: IsCloudRun does NOT guess via ShouldExecute(bot, false) in prod;
+// offline bound device runs take durable offline command (202) / 503 bot_offline,
+// while cloud-enqueued runs are deterministically recognized by peer replicas immediately.
+func TestCR024_R2_IsCloudRunDoesNotMisclassifyOfflineBoundDeviceRuns(t *testing.T) {
+	cs, bStore, enf := setupCloudExecutorTestDB(t)
+	acctCtx := ports.WithAccount(context.Background(), cr024Acct)
+	now := time.Now().UTC()
+
+	dStore, err := devices.NewStore(cs.DB(), devices.DialectSQLite)
+	if err != nil {
+		t.Fatalf("devices.NewStore: %v", err)
+	}
+	hostDevID := "01J00000000000000000HOST99"
+	if err := dStore.Devices.Put(acctCtx, devices.Device{
+		ID:        hostDevID,
+		AccountID: cr024Acct,
+		Name:      "offline-laptop",
+		Kind:      devices.DeviceKindDesktop,
+		PublicKey: []byte("pk-laptop"),
+		CreatedAt: now,
+	}); err != nil {
+		t.Fatalf("put host device: %v", err)
+	}
+
+	// Local/host bot bound to hostDevID whose lease exists, running in Env="prod"
+	// where ShouldExecute(bot, false) returns true!
+	localBot := bots.Bot{
+		ID:           "01J00000000000000000BOTL99",
+		AccountID:    cr024Acct,
+		Name:         "Local Laptop Bot",
+		Placement:    "host",
+		ApprovalMode: "ask",
+		Models:       bots.JSON(`{"main":{"engine":"fake","model":"fake-smart"}}`),
+		Version:      1,
+		CreatedAt:    now,
+	}
+	if err := bStore.Bots().Put(acctCtx, localBot); err != nil {
+		t.Fatalf("put localBot: %v", err)
+	}
+	if err := dStore.BotLeases.Put(acctCtx, devices.BotLease{
+		BotID:     localBot.ID,
+		AccountID: cr024Acct,
+		DeviceID:  hostDevID,
+		Fence:     1,
+		ExpiresAt: now.Add(time.Hour),
+	}); err != nil {
+		t.Fatalf("put lease: %v", err)
+	}
+	conv := bots.Conversation{
+		ID:        "01J00000000000000000CONVL9",
+		AccountID: cr024Acct,
+		BotID:     &localBot.ID,
+		Kind:      "direct",
+		CreatedAt: now,
+	}
+	if err := bStore.Conversations().Put(acctCtx, conv); err != nil {
+		t.Fatalf("put conv: %v", err)
+	}
+	offlineRun := bots.Run{
+		ID:             "01J00000000000000000RUNL99",
+		AccountID:      cr024Acct,
+		BotID:          localBot.ID,
+		ConversationID: conv.ID,
+		Origin:         "user",
+		Status:         "running",
+		StartedAt:      now,
+	}
+	if err := bStore.Runs().Put(acctCtx, offlineRun); err != nil {
+		t.Fatalf("put offlineRun: %v", err)
+	}
+
+	blockCh := make(chan struct{})
+	defer close(blockCh)
+	drv := &r2FuncDriver{
+		Driver: fake.New(),
+		fn: func(ctx context.Context, _ ports.TurnRequest, _ chan<- ports.Delta) (*ports.Message, error) {
+			select {
+			case <-blockCh:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			return &ports.Message{Role: ports.RoleAssistant, Blocks: []ports.ContentBlock{{Kind: ports.BlockKindText, Text: "ok"}}}, nil
+		},
+	}
+	reg := engregistry.New()
+	_ = reg.RegisterDriver("fake", drv)
+
+	execA, err := runs.NewCloudExecutor(runs.CloudExecutorConfig{
+		Env:             "prod",
+		VertexProjectID: "test-vertex-proj",
+		DB:              cs.DB(),
+		Dialect:         corestore.DialectSQLite,
+		Bots:            bStore.Bots(),
+		Conversations:   bStore.Conversations(),
+		Messages:        bStore.Messages(),
+		Runs:            bStore.Runs(),
+		Devices:         dStore.Devices,
+		DeviceEvents:    dStore.DeviceEvents,
+		DriverResolver:  reg.DriverForRole,
+	})
+	if err != nil {
+		t.Fatalf("NewCloudExecutor A: %v", err)
+	}
+	t.Cleanup(func() { _ = execA.Close(context.Background()) })
+
+	execB, err := runs.NewCloudExecutor(runs.CloudExecutorConfig{
+		Env:             "prod",
+		VertexProjectID: "test-vertex-proj",
+		DB:              cs.DB(),
+		Dialect:         corestore.DialectSQLite,
+		Bots:            bStore.Bots(),
+		Conversations:   bStore.Conversations(),
+		Messages:        bStore.Messages(),
+		Runs:            bStore.Runs(),
+		Devices:         dStore.Devices,
+		DeviceEvents:    dStore.DeviceEvents,
+		DriverResolver:  reg.DriverForRole,
+	})
+	if err != nil {
+		t.Fatalf("NewCloudExecutor B: %v", err)
+	}
+	t.Cleanup(func() { _ = execB.Close(context.Background()) })
+
+	// Sanity check: ShouldExecute(localBot, false) IS true in prod, yet IsCloudRun MUST be false!
+	if !execB.ShouldExecute(localBot, false) {
+		t.Fatalf("precondition failed: expected ShouldExecute(localBot, false) == true in prod")
+	}
+	if execB.IsCloudRun(acctCtx, cr024Acct, offlineRun) {
+		t.Fatalf("IsCloudRun misclassified offline host run as cloud run!")
+	}
+
+	runsH, err := runs.New(runs.Config{
+		Runs:          bStore.Runs(),
+		BotLeases:     dStore.BotLeases,
+		DeviceEvents:  dStore.DeviceEvents,
+		Commands:      lease.NewCommandAdapter(dStore.Commands),
+		Forwarder:     offlineForwarder{},
+		CloudExecutor: execB,
+		Enforcer:      enf,
+	})
+	if err != nil {
+		t.Fatalf("runs.New: %v", err)
+	}
+
+	// CancelRun on offline host run MUST enqueue durable offline command (202 Accepted)!
+	cancelReq := withOwnerPrincipal(httptest.NewRequest(http.MethodPost, "/api/v1/runs/"+offlineRun.ID+"/cancel", strings.NewReader(`{"reason":"stop"}`)))
+	cancelReq.Header.Set("Content-Type", "application/json")
+	cancelW := httptest.NewRecorder()
+	runsH.CancelRun(cancelW, cancelReq, offlineRun.ID, gen.CancelRunParams{})
+	if cancelW.Code != http.StatusAccepted || cancelW.Header().Get("X-Hugo-Queued") != "true" {
+		t.Fatalf("CancelRun on offline host run: status=%d queued=%q body=%s, want 202 queued=true",
+			cancelW.Code, cancelW.Header().Get("X-Hugo-Queued"), cancelW.Body.String())
+	}
+
+	// StreamRunEvents on offline host run MUST return 503 bot_offline!
+	evReq := withOwnerPrincipal(httptest.NewRequest(http.MethodGet, "/api/v1/runs/"+offlineRun.ID+"/events", nil))
+	evW := httptest.NewRecorder()
+	runsH.StreamRunEvents(evW, evReq, offlineRun.ID, gen.StreamRunEventsParams{})
+	if evW.Code != http.StatusServiceUnavailable {
+		t.Fatalf("StreamRunEvents on offline host run: status=%d body=%s, want 503 bot_offline", evW.Code, evW.Body.String())
+	}
+
+	// Contrast: a run enqueued via execA.EnqueueRun is synchronously recognized by peer execB!
+	cloudRun := bots.Run{
+		ID:             "01J00000000000000000RUNC99",
+		AccountID:      cr024Acct,
+		BotID:          localBot.ID,
+		ConversationID: conv.ID,
+		Origin:         "user",
+		Status:         "queued",
+		StartedAt:      now,
+	}
+	_ = bStore.Runs().Put(acctCtx, cloudRun)
+	if err := execA.EnqueueRun(acctCtx, localBot, conv, cloudRun, ""); err != nil {
+		t.Fatalf("execA.EnqueueRun: %v", err)
+	}
+	if !execB.IsCloudRun(acctCtx, cr024Acct, cloudRun) {
+		t.Fatalf("peer execB.IsCloudRun(cloudRun) = false immediately after EnqueueRun, want true")
+	}
+}
+
+// 11. Bugbot R2 #3: Cloud approval answers persist allow_always PolicyRules,
+// honor allow_conversation ConversationGrants across steps/replicas, and write
+// note atomically with status='answered'.
+func TestCR024_R2_CloudApprovalGrantsAllowAlwaysAndAllowConversationAndAtomicNote(t *testing.T) {
+	cs, bStore, enf := setupCloudExecutorTestDB(t)
+	acctCtx := ports.WithAccount(context.Background(), cr024Acct)
+	now := time.Now().UTC()
+
+	dStore, err := devices.NewStore(cs.DB(), devices.DialectSQLite)
+	if err != nil {
+		t.Fatalf("devices.NewStore: %v", err)
+	}
+	appStore, err := storeapprovals.OpenGORM(cs.DB())
+	if err != nil {
+		t.Fatalf("storeapprovals.OpenGORM: %v", err)
+	}
+	bus := newTestBus()
+
+	botRec := bots.Bot{
+		ID:           "01J00000000000000000BOTG01",
+		AccountID:    cr024Acct,
+		Name:         "Grant Bot",
+		Placement:    "cloud",
+		ApprovalMode: "ask",
+		Models:       bots.JSON(`{"main":{"engine":"fake","model":"fake-smart"}}`),
+		Version:      1,
+		CreatedAt:    now,
+	}
+	if err := bStore.Bots().Put(acctCtx, botRec); err != nil {
+		t.Fatalf("put bot: %v", err)
+	}
+
+	var toolCalls atomic.Int32
+	customTools := loop.NewToolRegistry()
+	if err := customTools.Register(
+		"mutate_doc",
+		func(_ context.Context, _ loop.ToolContext) (loop.ToolResult, error) {
+			toolCalls.Add(1)
+			return loop.ToolResult{Content: `{"ok":true}`}, nil
+		},
+		&ports.ToolAnnotations{ReadOnlyHint: false},
+		loop.WithActionKind(ports.ActionKindChange),
+		loop.WithDescription("Mutate a document"),
+	); err != nil {
+		t.Fatalf("register mutate_doc: %v", err)
+	}
+
+	// Driver invokes mutate_doc twice on each run (step 0 and step 1) then finishes.
+	var turnIdx atomic.Int32
+	drv := &r2FuncDriver{
+		Driver: fake.New(),
+		fn: func(_ context.Context, req ports.TurnRequest, out chan<- ports.Delta) (*ports.Message, error) {
+			hasToolResult := 0
+			for _, m := range req.Messages {
+				for _, b := range m.Blocks {
+					if b.Kind == ports.BlockKindToolResult {
+						hasToolResult++
+					}
+				}
+			}
+			callNo := turnIdx.Add(1)
+			if hasToolResult < 2 {
+				return &ports.Message{
+					Role: ports.RoleAssistant,
+					Blocks: []ports.ContentBlock{{
+						Kind: ports.BlockKindToolCall,
+						ToolCall: &ports.ToolCall{
+							ID:        fmt.Sprintf("tc_grant_%d", callNo),
+							Name:      "mutate_doc",
+							Arguments: json.RawMessage(`{"target":"doc-alpha"}`),
+						},
+					}},
+					Model: "fake-smart",
+				}, nil
+			}
+			out <- ports.Delta{Kind: ports.DeltaText, Text: "both mutations applied"}
+			return &ports.Message{
+				Role:   ports.RoleAssistant,
+				Blocks: []ports.ContentBlock{{Kind: ports.BlockKindText, Text: "both mutations applied"}},
+				Model:  "fake-smart",
+			}, nil
+		},
+	}
+	reg := engregistry.New()
+	_ = reg.RegisterDriver("fake", drv)
+
+	exec, err := runs.NewCloudExecutor(runs.CloudExecutorConfig{
+		Env:            "test",
+		DB:             cs.DB(),
+		Dialect:        corestore.DialectSQLite,
+		Bots:           bStore.Bots(),
+		Conversations:  bStore.Conversations(),
+		Messages:       bStore.Messages(),
+		Runs:           bStore.Runs(),
+		Devices:        dStore.Devices,
+		DeviceEvents:   dStore.DeviceEvents,
+		Bus:            bus,
+		Tools:          customTools,
+		DriverResolver: reg.DriverForRole,
+		PollInterval:   15 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewCloudExecutor: %v", err)
+	}
+	t.Cleanup(func() { _ = exec.Close(context.Background()) })
+
+	// Peer replica approvals.Handler wired with PolicyRules + Tx + Bus.
+	appHandler, err := approvals.NewHandler(approvals.Config{
+		Repo:        appStore.Approvals(),
+		PolicyRules: appStore.PolicyRules(),
+		Tx:          appStore,
+		Enforcer:    enf,
+		Audit:       approvals.NewAuditChainRecorder(appStore.AuditChain()),
+		Bus:         bus,
+		Runs:        bStore.Runs(),
+	})
+	if err != nil {
+		t.Fatalf("approvals.NewHandler: %v", err)
+	}
+
+	answerCtx := authzenforcer.WithPrincipal(acctCtx, authzenforcer.Principal{
+		Subject:   authzenforcer.SubjectForUser(cr024User),
+		UserID:    cr024User,
+		AccountID: cr024Acct,
+		Email:     "owner@acme.test",
+	})
+
+	// --- Subtest A: allow_conversation unblocks step 1 AND auto-allows step 2 in same conversation! ---
+	convA := bots.Conversation{
+		ID:        "01J00000000000000000CONVG1",
+		AccountID: cr024Acct,
+		BotID:     &botRec.ID,
+		Kind:      "direct",
+		CreatedAt: now,
+	}
+	_ = bStore.Conversations().Put(acctCtx, convA)
+	runA := bots.Run{
+		ID:             "01J00000000000000000RUNG01",
+		AccountID:      cr024Acct,
+		BotID:          botRec.ID,
+		ConversationID: convA.ID,
+		Origin:         "user",
+		Status:         "queued",
+		StartedAt:      now,
+	}
+	_ = bStore.Runs().Put(acctCtx, runA)
+	_ = bStore.Messages().Put(acctCtx, bots.Message{
+		ID:             "01J00000000000000000MSGG01",
+		AccountID:      cr024Acct,
+		ConversationID: convA.ID,
+		RunID:          &runA.ID,
+		Role:           "user",
+		Blocks:         bots.JSON(`[{"kind":"text","text":"mutate twice"}]`),
+		CreatedAt:      now,
+	})
+
+	if err := exec.EnqueueRun(acctCtx, botRec, convA, runA, ""); err != nil {
+		t.Fatalf("EnqueueRun A: %v", err)
+	}
+
+	var openCard storeapprovals.Approval
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		page, lErr := appStore.Approvals().List(acctCtx, ports.ListOpts{Limit: 10, Filter: map[string]string{"status": storeapprovals.ApprovalStatusOpen}})
+		if lErr == nil && len(page.Items) > 0 {
+			openCard = page.Items[0]
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if openCard.ID == "" {
+		t.Fatalf("timed out waiting for open approval card on runA")
+	}
+
+	// Answer via peer approvals.Handler with allow_conversation + note.
+	ansNote := "approved for this thread"
+	ansBodyA := gen.AnswerApprovalJSONRequestBody{"answer": "allow_conversation", "note": ansNote}
+	ansResp, err := appHandler.AnswerApproval(answerCtx, gen.AnswerApprovalRequestObject{
+		ApprovalId: openCard.ID,
+		Body:       &ansBodyA,
+	})
+	if err != nil {
+		t.Fatalf("AnswerApproval(allow_conversation): %v", err)
+	}
+	if _, ok := ansResp.(gen.AnswerApproval200JSONResponse); !ok {
+		t.Fatalf("expected 200 OK on allow_conversation, got %T", ansResp)
+	}
+
+	// Run A MUST complete BOTH tool calls with ONLY ONE approval card!
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		got, gErr := bStore.Runs().Get(acctCtx, runA.ID)
+		if gErr == nil && (got.Status == "done" || got.Status == "failed") {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	gotA, _ := bStore.Runs().Get(acctCtx, runA.ID)
+	if gotA.Status != "done" || toolCalls.Load() != 2 {
+		t.Fatalf("allow_conversation runA status=%q toolCalls=%d, want done and 2 (second step auto-allowed)", gotA.Status, toolCalls.Load())
+	}
+
+	// Verify note was persisted atomically in detail AND emitted in approval.answered event!
+	reloadedCard, _ := appStore.Approvals().Get(acctCtx, openCard.ID)
+	if !strings.Contains(string(reloadedCard.Detail), ansNote) {
+		t.Fatalf("expected note %q in persisted approval detail, got %s", ansNote, string(reloadedCard.Detail))
+	}
+	evsA, _ := dStore.DeviceEvents.List(acctCtx, ports.ListOpts{Limit: 100, Filter: map[string]string{"device_id": runs.CloudVirtualDeviceID(cr024Acct)}})
+	sawNoteInEvent := false
+	for _, ev := range evsA.Items {
+		if ev.Type == string(gen.EventTypeApprovalAnswered) && strings.Contains(string(ev.Payload), ansNote) {
+			sawNoteInEvent = true
+		}
+	}
+	if !sawNoteInEvent {
+		t.Fatalf("expected approval.answered event to carry note %q atomically without race", ansNote)
+	}
+
+	// --- Subtest B: allow_always persists PolicyRule so a BRAND-NEW conversation auto-allows! ---
+	convB := bots.Conversation{
+		ID:        "01J00000000000000000CONVG2",
+		AccountID: cr024Acct,
+		BotID:     &botRec.ID,
+		Kind:      "direct",
+		CreatedAt: now,
+	}
+	_ = bStore.Conversations().Put(acctCtx, convB)
+	runB := bots.Run{
+		ID:             "01J00000000000000000RUNG02",
+		AccountID:      cr024Acct,
+		BotID:          botRec.ID,
+		ConversationID: convB.ID,
+		Origin:         "user",
+		Status:         "queued",
+		StartedAt:      now,
+	}
+	_ = bStore.Runs().Put(acctCtx, runB)
+	_ = bStore.Messages().Put(acctCtx, bots.Message{
+		ID:             "01J00000000000000000MSGG02",
+		AccountID:      cr024Acct,
+		ConversationID: convB.ID,
+		RunID:          &runB.ID,
+		Role:           "user",
+		Blocks:         bots.JSON(`[{"kind":"text","text":"mutate again"}]`),
+		CreatedAt:      now,
+	})
+	if err := exec.EnqueueRun(acctCtx, botRec, convB, runB, ""); err != nil {
+		t.Fatalf("EnqueueRun B: %v", err)
+	}
+
+	var openCardB storeapprovals.Approval
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		page, lErr := appStore.Approvals().List(acctCtx, ports.ListOpts{Limit: 10, Filter: map[string]string{"status": storeapprovals.ApprovalStatusOpen}})
+		if lErr == nil && len(page.Items) > 0 {
+			openCardB = page.Items[0]
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if openCardB.ID == "" {
+		t.Fatalf("timed out waiting for open approval card on runB")
+	}
+
+	ansBodyB := gen.AnswerApprovalJSONRequestBody{"answer": "allow_always"}
+	ansRespB, err := appHandler.AnswerApproval(answerCtx, gen.AnswerApprovalRequestObject{
+		ApprovalId: openCardB.ID,
+		Body:       &ansBodyB,
+	})
+	if err != nil {
+		t.Fatalf("AnswerApproval(allow_always): %v", err)
+	}
+	if _, ok := ansRespB.(gen.AnswerApproval200JSONResponse); !ok {
+		t.Fatalf("expected 200 OK on allow_always, got %T", ansRespB)
+	}
+
+	// PolicyRule MUST be durably persisted in policy_rules!
+	rulesPage, err := appStore.PolicyRules().List(acctCtx, ports.ListOpts{Limit: 20})
+	if err != nil || len(rulesPage.Items) == 0 {
+		t.Fatalf("expected allow_always to persist PolicyRule in policy_rules, got items=%d err=%v", len(rulesPage.Items), err)
+	}
+
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		got, gErr := bStore.Runs().Get(acctCtx, runB.ID)
+		if gErr == nil && (got.Status == "done" || got.Status == "failed") {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if gotB, _ := bStore.Runs().Get(acctCtx, runB.ID); gotB.Status != "done" {
+		t.Fatalf("runB status=%q, want done", gotB.Status)
+	}
+
+	// Brand-new conversation C MUST auto-allow mutate_doc via persisted PolicyRule with ZERO approval prompts!
+	convC := bots.Conversation{
+		ID:        "01J00000000000000000CONVG3",
+		AccountID: cr024Acct,
+		BotID:     &botRec.ID,
+		Kind:      "direct",
+		CreatedAt: now,
+	}
+	_ = bStore.Conversations().Put(acctCtx, convC)
+	runC := bots.Run{
+		ID:             "01J00000000000000000RUNG03",
+		AccountID:      cr024Acct,
+		BotID:          botRec.ID,
+		ConversationID: convC.ID,
+		Origin:         "user",
+		Status:         "queued",
+		StartedAt:      now,
+	}
+	_ = bStore.Runs().Put(acctCtx, runC)
+	_ = bStore.Messages().Put(acctCtx, bots.Message{
+		ID:             "01J00000000000000000MSGG03",
+		AccountID:      cr024Acct,
+		ConversationID: convC.ID,
+		RunID:          &runC.ID,
+		Role:           "user",
+		Blocks:         bots.JSON(`[{"kind":"text","text":"mutate third time"}]`),
+		CreatedAt:      now,
+	})
+	if err := exec.EnqueueRun(acctCtx, botRec, convC, runC, ""); err != nil {
+		t.Fatalf("EnqueueRun C: %v", err)
+	}
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		got, gErr := bStore.Runs().Get(acctCtx, runC.ID)
+		if gErr == nil && (got.Status == "done" || got.Status == "failed") {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if gotC, _ := bStore.Runs().Get(acctCtx, runC.ID); gotC.Status != "done" {
+		t.Fatalf("runC status=%q, want done (auto-allowed via persisted PolicyRule)", gotC.Status)
+	}
+	if toolCalls.Load() != 6 {
+		t.Fatalf("total mutate_doc calls = %d, want 6 across runs A/B/C", toolCalls.Load())
+	}
+}
+
+// 12. Bugbot R2 #4 & #5: StreamRemoteSSE paginates past maxStreamLimit (200) and
+// 2*maxStreamLimit (400), closes Bus sequence gaps via DB replay, and filters by
+// run_id in SQL without leaking noise events from other runs.
+func TestCR024_R2_StreamRemoteSSEPaginatesBeyond400AndFiltersByRunIDInSQL(t *testing.T) {
+	cs, bStore, enf := setupCloudExecutorTestDB(t)
+	acctCtx := ports.WithAccount(context.Background(), cr024Acct)
+	now := time.Now().UTC()
+
+	dStore, err := devices.NewStore(cs.DB(), devices.DialectSQLite)
+	if err != nil {
+		t.Fatalf("devices.NewStore: %v", err)
+	}
+	bus := newTestBus()
+
+	botRec := bots.Bot{
+		ID:           "01J00000000000000000BOTP01",
+		AccountID:    cr024Acct,
+		Name:         "Pagination Bot",
+		Placement:    "cloud",
+		ApprovalMode: "ask",
+		Models:       bots.JSON(`{"main":{"engine":"fake","model":"fake-smart"}}`),
+		Version:      1,
+		CreatedAt:    now,
+	}
+	_ = bStore.Bots().Put(acctCtx, botRec)
+	conv := bots.Conversation{
+		ID:        "01J00000000000000000CONVP1",
+		AccountID: cr024Acct,
+		BotID:     &botRec.ID,
+		Kind:      "direct",
+		CreatedAt: now,
+	}
+	_ = bStore.Conversations().Put(acctCtx, conv)
+
+	// Seed 250 noise events from another historical run on the same virtual device
+	// BEFORE our target run starts so an unfiltered scan would waste an entire page.
+	virtDevID := runs.CloudVirtualDeviceID(cr024Acct)
+	revEpoch := time.Unix(0, 0).UTC()
+	_ = dStore.Devices.Put(acctCtx, devices.Device{
+		ID:        virtDevID,
+		AccountID: cr024Acct,
+		Name:      "hugo-cloud",
+		Kind:      devices.DeviceKindServer,
+		PublicKey: []byte("hugo-cloud-executor"),
+		RevokedAt: &revEpoch,
+		CreatedAt: now,
+	})
+	for i := 1; i <= 250; i++ {
+		payload := fmt.Sprintf(`{"account_id":%q,"bot_id":%q,"conversation_id":%q,"run_id":"01J00000000000000000OLDNOI","device_id":%q,"seq":%d,"type":"run.delta","data":{"text":"noise"}}`,
+			cr024Acct, botRec.ID, conv.ID, virtDevID, i)
+		if err := cs.DB().Exec(
+			`INSERT INTO device_events (device_id, seq, account_id, fence, type, payload, received_at) VALUES (?, ?, ?, 1, 'run.delta', ?, ?)`,
+			virtDevID, i, cr024Acct, payload, now,
+		).Error; err != nil {
+			t.Fatalf("insert noise event %d: %v", i, err)
+		}
+	}
+
+	const totalDeltas = 450
+	gateHalfway := make(chan struct{})
+	releaseTail := make(chan struct{})
+	drv := &r2FuncDriver{
+		Driver: fake.New(),
+		fn: func(_ context.Context, _ ports.TurnRequest, out chan<- ports.Delta) (*ports.Message, error) {
+			var sb strings.Builder
+			for i := 0; i < totalDeltas; i++ {
+				if i == 250 {
+					close(gateHalfway)
+					<-releaseTail
+				}
+				tok := fmt.Sprintf("d%d ", i)
+				sb.WriteString(tok)
+				out <- ports.Delta{Kind: ports.DeltaText, Text: tok}
+			}
+			return &ports.Message{
+				Role:   ports.RoleAssistant,
+				Blocks: []ports.ContentBlock{{Kind: ports.BlockKindText, Text: sb.String()}},
+				Model:  "fake-smart",
+			}, nil
+		},
+	}
+	reg := engregistry.New()
+	_ = reg.RegisterDriver("fake", drv)
+
+	execA, err := runs.NewCloudExecutor(runs.CloudExecutorConfig{
+		Env:            "test",
+		DB:             cs.DB(),
+		Dialect:        corestore.DialectSQLite,
+		Bots:           bStore.Bots(),
+		Conversations:  bStore.Conversations(),
+		Messages:       bStore.Messages(),
+		Runs:           bStore.Runs(),
+		Devices:        dStore.Devices,
+		DeviceEvents:   dStore.DeviceEvents,
+		Bus:            bus,
+		DriverResolver: reg.DriverForRole,
+		PollInterval:   20 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewCloudExecutor A: %v", err)
+	}
+	t.Cleanup(func() { _ = execA.Close(context.Background()) })
+
+	execB, err := runs.NewCloudExecutor(runs.CloudExecutorConfig{
+		Env:            "test",
+		DB:             cs.DB(),
+		Dialect:        corestore.DialectSQLite,
+		Bots:           bStore.Bots(),
+		Conversations:  bStore.Conversations(),
+		Messages:       bStore.Messages(),
+		Runs:           bStore.Runs(),
+		Devices:        dStore.Devices,
+		DeviceEvents:   dStore.DeviceEvents,
+		Bus:            bus,
+		DriverResolver: reg.DriverForRole,
+		PollInterval:   20 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewCloudExecutor B: %v", err)
+	}
+	t.Cleanup(func() { _ = execB.Close(context.Background()) })
+
+	runsHB, err := runs.New(runs.Config{
+		Runs:          bStore.Runs(),
+		BotLeases:     dStore.BotLeases,
+		DeviceEvents:  dStore.DeviceEvents,
+		CloudExecutor: execB,
+		Enforcer:      enf,
+	})
+	if err != nil {
+		t.Fatalf("runs.New B: %v", err)
+	}
+
+	runRec := bots.Run{
+		ID:             "01J00000000000000000RUNP01",
+		AccountID:      cr024Acct,
+		BotID:          botRec.ID,
+		ConversationID: conv.ID,
+		Origin:         "user",
+		Status:         "queued",
+		StartedAt:      now,
+	}
+	_ = bStore.Runs().Put(acctCtx, runRec)
+	_ = bStore.Messages().Put(acctCtx, bots.Message{
+		ID:             "01J00000000000000000MSGP01",
+		AccountID:      cr024Acct,
+		ConversationID: conv.ID,
+		RunID:          &runRec.ID,
+		Role:           "user",
+		Blocks:         bots.JSON(`[{"kind":"text","text":"stream 450 chunks"}]`),
+		CreatedAt:      now,
+	})
+
+	if err := execA.EnqueueRun(acctCtx, botRec, conv, runRec, ""); err != nil {
+		t.Fatalf("EnqueueRun: %v", err)
+	}
+
+	// Wait until >250 events (>maxStreamLimit=200) are already in DB before Replica B attaches!
+	<-gateHalfway
+
+	sseDone := make(chan string, 1)
+	go func() {
+		req := withOwnerPrincipal(httptest.NewRequest(http.MethodGet, "/api/v1/runs/"+runRec.ID+"/events", nil))
+		w := httptest.NewRecorder()
+		runsHB.StreamRunEvents(w, req, runRec.ID, gen.StreamRunEventsParams{})
+		sseDone <- w.Body.String()
+	}()
+
+	time.Sleep(60 * time.Millisecond)
+	close(releaseTail)
+
+	var body string
+	select {
+	case body = <-sseDone:
+	case <-time.After(15 * time.Second):
+		t.Fatalf("Replica B StreamRemoteSSE timed out draining 450 events")
+	}
+
+	var deltaCount int
+	var sawFinished bool
+	var sawClaim bool
+	var sawNoise bool
+	var prevID int64
+	sc := bufio.NewScanner(strings.NewReader(body))
+	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	for sc.Scan() {
+		line := sc.Text()
+		if strings.HasPrefix(line, "id: ") {
+			var curID int64
+			_, _ = fmt.Sscanf(strings.TrimPrefix(line, "id: "), "%d", &curID)
+			if curID <= prevID {
+				t.Fatalf("non-monotonic or duplicate SSE id: prev=%d cur=%d", prevID, curID)
+			}
+			prevID = curID
+		}
+		if line == "event: run.delta" {
+			deltaCount++
+		}
+		if line == "event: run.finished" {
+			sawFinished = true
+		}
+		if line == "event: cloud.run.claimed" {
+			sawClaim = true
+		}
+		if strings.Contains(line, `"01J00000000000000000OLDNOI"`) {
+			sawNoise = true
+		}
+	}
+	if sawClaim {
+		t.Fatalf("internal cloud.run.claimed marker leaked into SSE stream")
+	}
+	if sawNoise {
+		t.Fatalf("noise events from another run leaked into SSE stream")
+	}
+	if deltaCount != totalDeltas || !sawFinished {
+		t.Fatalf("Replica B StreamRemoteSSE delivered %d/%d run.delta events, sawFinished=%v", deltaCount, totalDeltas, sawFinished)
+	}
+}
+
+type failingBudgetMeter struct {
+	ports.UsageMeter
+	err error
+}
+
+func (f failingBudgetMeter) CheckBudget(_ context.Context, _ string, _ int64, _ ports.HostedBy) (ports.BudgetCheckResult, error) {
+	return ports.BudgetCheckResult{}, f.err
+}
+
+// 13. Bugbot R2 #6: HostedByHugoCloud fails CLOSED on CheckBudget errors and
+// unfunded ($0 / missing credit_balances) accounts, and debits funded credit_balances
+// via Reserve + SettleInference without silently downgrading to free Record.
+func TestCR024_R2_CloudMeteredDriverEnforcesCreditsAndFailsClosed(t *testing.T) {
+	cs, bStore, _ := setupCloudExecutorTestDB(t)
+	acctCtx := ports.WithAccount(context.Background(), cr024Acct)
+	now := time.Now().UTC()
+
+	dStore, err := devices.NewStore(cs.DB(), devices.DialectSQLite)
+	if err != nil {
+		t.Fatalf("devices.NewStore: %v", err)
+	}
+	billStore, err := storebilling.New(storebilling.DialectSQLite, cs.DB())
+	if err != nil {
+		t.Fatalf("storebilling.New: %v", err)
+	}
+	if err := billStore.MigrateSQLite(acctCtx); err != nil {
+		t.Fatalf("billStore.MigrateSQLite: %v", err)
+	}
+	if err := meter.ApplySQLiteSchema(acctCtx, cs.DB()); err != nil {
+		t.Fatalf("meter.ApplySQLiteSchema: %v", err)
+	}
+	m, err := meter.New(billStore)
+	if err != nil {
+		t.Fatalf("meter.New: %v", err)
+	}
+
+	// Seed a real price_list entry for google/gemini-3-flash-preview.
+	if err := m.UpsertPrice(acctCtx, ports.PriceEntry{
+		Provider:               "google",
+		Model:                  "gemini-3-flash-preview",
+		EffectiveFrom:          now.Add(-time.Hour),
+		InputPerMTokMicros:     500_000,   // $0.50 / MTok
+		OutputPerMTokMicros:    3_000_000, // $3.00 / MTok
+		CacheReadPerMTokMicros: 50_000,
+		MarkupBPS:              0,
+		Enabled:                true,
+	}); err != nil {
+		t.Fatalf("UpsertPrice: %v", err)
+	}
+
+	botRec := bots.Bot{
+		ID:           "01J00000000000000000BOTC01",
+		AccountID:    cr024Acct,
+		Name:         "Cloud Credits Bot",
+		Placement:    "cloud",
+		ApprovalMode: "ask",
+		Models:       bots.JSON(`{"main":{"engine":"google","model":"gemini-3-flash-preview"}}`),
+		Version:      1,
+		CreatedAt:    now,
+	}
+	_ = bStore.Bots().Put(acctCtx, botRec)
+	conv := bots.Conversation{
+		ID:        "01J00000000000000000CONVC1",
+		AccountID: cr024Acct,
+		BotID:     &botRec.ID,
+		Kind:      "direct",
+		CreatedAt: now,
+	}
+	_ = bStore.Conversations().Put(acctCtx, conv)
+
+	runAndWait := func(exec *runs.CloudExecutor, runID string) bots.Run {
+		r := bots.Run{
+			ID:             runID,
+			AccountID:      cr024Acct,
+			BotID:          botRec.ID,
+			ConversationID: conv.ID,
+			Origin:         "user",
+			Status:         "queued",
+			StartedAt:      now,
+		}
+		_ = bStore.Runs().Put(acctCtx, r)
+		_ = bStore.Messages().Put(acctCtx, bots.Message{
+			ID:             "01J00000000000000000M" + runID[len(runID)-5:],
+			AccountID:      cr024Acct,
+			ConversationID: conv.ID,
+			RunID:          &r.ID,
+			Role:           "user",
+			Blocks:         bots.JSON(`[{"kind":"text","text":"hello"}]`),
+			CreatedAt:      now,
+		})
+		if err := exec.EnqueueRun(acctCtx, botRec, conv, r, ""); err != nil {
+			t.Fatalf("EnqueueRun(%s): %v", runID, err)
+		}
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			got, gErr := bStore.Runs().Get(acctCtx, runID)
+			if gErr == nil && (got.Status == "done" || got.Status == "failed") {
+				return got
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		got, _ := bStore.Runs().Get(acctCtx, runID)
+		return got
+	}
+
+	geminiCatalog := []ports.ModelInfo{{ID: "gemini-3-flash-preview", DisplayName: "Gemini 3 Flash Preview", ToolCalls: true, ContextWindow: 1_000_000}}
+
+	// Subtest A: CheckBudget returning a non-ErrBudgetExceeded DB error MUST fail CLOSED!
+	drvErr := &r2FuncDriver{
+		Driver: fake.New(),
+		models: geminiCatalog,
+		fn: func(_ context.Context, _ ports.TurnRequest, out chan<- ports.Delta) (*ports.Message, error) {
+			out <- ports.Delta{Kind: ports.DeltaText, Text: "should not run"}
+			return &ports.Message{Role: ports.RoleAssistant, Blocks: []ports.ContentBlock{{Kind: ports.BlockKindText, Text: "should not run"}}}, nil
+		},
+	}
+	regErr := engregistry.New()
+	_ = regErr.RegisterDriver("google", drvErr)
+	execBudgetErr, err := runs.NewCloudExecutor(runs.CloudExecutorConfig{
+		Env:             "test",
+		VertexProjectID: "test-proj",
+		DB:              cs.DB(),
+		Dialect:         corestore.DialectSQLite,
+		Bots:            bStore.Bots(),
+		Conversations:   bStore.Conversations(),
+		Messages:        bStore.Messages(),
+		Runs:            bStore.Runs(),
+		Devices:         dStore.Devices,
+		DeviceEvents:    dStore.DeviceEvents,
+		UsageMeter:      failingBudgetMeter{UsageMeter: m, err: errors.New("db unavailable")},
+		BalanceLedger:   billStore.BalanceLedger(),
+		DriverResolver:  regErr.DriverForRole,
+	})
+	if err != nil {
+		t.Fatalf("NewCloudExecutor(budgetErr): %v", err)
+	}
+	t.Cleanup(func() { _ = execBudgetErr.Close(context.Background()) })
+
+	resBudgetErr := runAndWait(execBudgetErr, "01J00000000000000000RUNC01")
+	if resBudgetErr.Status != "failed" || drvErr.called.Load() != 0 {
+		t.Fatalf("CheckBudget DB error did not fail closed: status=%q driverCalls=%d", resBudgetErr.Status, drvErr.called.Load())
+	}
+	evsBudgetErr, _ := dStore.DeviceEvents.List(acctCtx, ports.ListOpts{Limit: 100, Filter: map[string]string{"device_id": runs.CloudVirtualDeviceID(cr024Acct)}})
+	sawBudgetErrMsg := false
+	for _, ev := range evsBudgetErr.Items {
+		if ev.Type == "run.failed" && strings.Contains(string(ev.Payload), "budget check failed") && strings.Contains(string(ev.Payload), "db unavailable") {
+			sawBudgetErrMsg = true
+		}
+	}
+	if !sawBudgetErrMsg {
+		t.Fatalf("expected run.failed event from CheckBudget error ('db unavailable'), got events=%+v", evsBudgetErr.Items)
+	}
+
+	// Subtest B: Missing credit_balances row (unfunded account) MUST fail CLOSED with insufficient_credit!
+	drvUnfunded := &r2FuncDriver{
+		Driver: fake.New(),
+		models: geminiCatalog,
+		fn: func(_ context.Context, _ ports.TurnRequest, out chan<- ports.Delta) (*ports.Message, error) {
+			out <- ports.Delta{Kind: ports.DeltaText, Text: "free inference leak"}
+			return &ports.Message{Role: ports.RoleAssistant, Blocks: []ports.ContentBlock{{Kind: ports.BlockKindText, Text: "free inference leak"}}}, nil
+		},
+	}
+	regUnfunded := engregistry.New()
+	_ = regUnfunded.RegisterDriver("google", drvUnfunded)
+	execUnfunded, err := runs.NewCloudExecutor(runs.CloudExecutorConfig{
+		Env:             "test",
+		VertexProjectID: "test-proj",
+		DB:              cs.DB(),
+		Dialect:         corestore.DialectSQLite,
+		Bots:            bStore.Bots(),
+		Conversations:   bStore.Conversations(),
+		Messages:        bStore.Messages(),
+		Runs:            bStore.Runs(),
+		Devices:         dStore.Devices,
+		DeviceEvents:    dStore.DeviceEvents,
+		UsageMeter:      m,
+		BalanceLedger:   billStore.BalanceLedger(),
+		DriverResolver:  regUnfunded.DriverForRole,
+	})
+	if err != nil {
+		t.Fatalf("NewCloudExecutor(unfunded): %v", err)
+	}
+	t.Cleanup(func() { _ = execUnfunded.Close(context.Background()) })
+
+	resUnfunded := runAndWait(execUnfunded, "01J00000000000000000RUNC02")
+	if resUnfunded.Status != "failed" || drvUnfunded.called.Load() != 0 {
+		t.Fatalf("unfunded account did not fail closed: status=%q driverCalls=%d", resUnfunded.Status, drvUnfunded.called.Load())
+	}
+	if resUnfunded.Usage == nil || !strings.Contains(string(*resUnfunded.Usage), `"insufficient_credit"`) {
+		evs, _ := dStore.DeviceEvents.List(acctCtx, ports.ListOpts{Limit: 100, Filter: map[string]string{"device_id": runs.CloudVirtualDeviceID(cr024Acct)}})
+		t.Fatalf("expected error_code=insufficient_credit in run.Usage, got %s; events=%+v", string(*resUnfunded.Usage), evs.Items)
+	}
+
+	// Subtest C: Funded account succeeds, debits credit_balances, releases reservation, and records usage_ledger!
+	const initialBalance int64 = 10_000_000 // $10.00
+	if err := billStore.BalanceLedger().Credit(acctCtx, initialBalance); err != nil {
+		t.Fatalf("Credit: %v", err)
+	}
+	drvFunded := &r2FuncDriver{
+		Driver: fake.New(),
+		models: geminiCatalog,
+		fn: func(_ context.Context, req ports.TurnRequest, out chan<- ports.Delta) (*ports.Message, error) {
+			out <- ports.Delta{Kind: ports.DeltaText, Text: "paid response"}
+			return &ports.Message{
+				Role:   ports.RoleAssistant,
+				Blocks: []ports.ContentBlock{{Kind: ports.BlockKindText, Text: "paid response"}},
+				Usage: ports.TokenUsage{
+					InputTokens:  10_000,
+					OutputTokens: 2_000,
+					TotalTokens:  12_000,
+				},
+				Model: req.Model,
+			}, nil
+		},
+	}
+	regFunded := engregistry.New()
+	_ = regFunded.RegisterDriver("google", drvFunded)
+	execFunded, err := runs.NewCloudExecutor(runs.CloudExecutorConfig{
+		Env:             "test",
+		VertexProjectID: "test-proj",
+		DB:              cs.DB(),
+		Dialect:         corestore.DialectSQLite,
+		Bots:            bStore.Bots(),
+		Conversations:   bStore.Conversations(),
+		Messages:        bStore.Messages(),
+		Runs:            bStore.Runs(),
+		Devices:         dStore.Devices,
+		DeviceEvents:    dStore.DeviceEvents,
+		UsageMeter:      m,
+		BalanceLedger:   billStore.BalanceLedger(),
+		DriverResolver:  regFunded.DriverForRole,
+	})
+	if err != nil {
+		t.Fatalf("NewCloudExecutor(funded): %v", err)
+	}
+	t.Cleanup(func() { _ = execFunded.Close(context.Background()) })
+
+	resFunded := runAndWait(execFunded, "01J00000000000000000RUNC03")
+	if resFunded.Status != "done" || drvFunded.called.Load() != 1 {
+		t.Fatalf("funded cloud run failed: status=%q driverCalls=%d", resFunded.Status, drvFunded.called.Load())
+	}
+	balAfter, err := billStore.BalanceLedger().GetBalance(acctCtx)
+	if err != nil {
+		t.Fatalf("GetBalance: %v", err)
+	}
+	if balAfter.ReservedMicros != 0 {
+		t.Fatalf("expected reserved_micros == 0 after settle, got %d", balAfter.ReservedMicros)
+	}
+	if balAfter.BalanceMicros >= initialBalance {
+		t.Fatalf("expected credit_balances to be debited (< %d), got %d", initialBalance, balAfter.BalanceMicros)
+	}
+	receipt, err := m.RunReceipt(acctCtx, "01J00000000000000000RUNC03")
+	if err != nil || receipt.TotalEvents != 1 || receipt.TotalBilledMicros != (initialBalance-balAfter.BalanceMicros) {
+		t.Fatalf("unexpected settled RunReceipt: %+v err=%v balanceDelta=%d", receipt, err, initialBalance-balAfter.BalanceMicros)
 	}
 }

@@ -235,16 +235,16 @@ func (tb *Toolbox) Register(reg *loop.ToolRegistry) error {
 		return err
 	}
 
-	// fetch_page performs arbitrary outbound HTTP fetches which can exfiltrate
-	// run state via URL path/query parameters when a run is tainted (F2/CR-024 H1).
-	// Do NOT mark it ReadOnlyHint: true so taint escalation triggers PolicyOutcomeAsk.
+	// fetch_page is read-only for untainted user-initiated fetches (matching
+	// catalog/integrations/web.yaml), while policy/engine, policy/taint, and
+	// handleFetchPage enforce taint escalation to PolicyOutcomeAsk whenever a
+	// run is tainted so untrusted content cannot exfiltrate state via URL params.
 	return reg.Register(ToolFetchPage, tb.handleFetchPage, &ports.ToolAnnotations{
-		ReadOnlyHint: false,
+		ReadOnlyHint: true,
 	},
 		loop.WithDescription("Fetch a public HTTPS web page (SSRF-protected) and return extracted plain text."),
 		loop.WithInputSchema(fetchPageSchema),
 		loop.WithClass(loop.ToolClassBuiltin),
-		loop.WithActionKind(ports.ActionKindChange),
 		loop.WithUntrusted("web"),
 	)
 }

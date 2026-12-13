@@ -209,8 +209,52 @@ func TestCR024_AttachFileWorkspaceIsolationBlocksDataDirFiles(t *testing.T) {
 		t.Fatalf("expected attach_file %s to be rejected, got ok result: %s", secretPath, absRes.Content)
 	}
 
-	// File placed inside the isolated workspace succeeds.
-	wsFile := filepath.Join(dataDir, "workspaces", "report.txt")
+	// Cross-bot file placed in another bot's isolated workspace must NOT be reachable
+	// from AppRuntime.Tools (neither via relative <otherBot>/... nor via ../<otherBot>/...).
+	otherBotFile := filepath.Join(dataDir, "workspaces", "bots", "01J0000000000000000000ACME", "01J000000000000000000BOT02", "secret.txt")
+	if err := os.MkdirAll(filepath.Dir(otherBotFile), 0o700); err != nil {
+		t.Fatalf("mkdir other bot workspace: %v", err)
+	}
+	if err := os.WriteFile(otherBotFile, []byte("bot2-only-secret"), 0o600); err != nil {
+		t.Fatalf("write other bot file: %v", err)
+	}
+	for _, attempt := range []string{
+		"01J000000000000000000BOT02/secret.txt",
+		"../01J000000000000000000BOT02/secret.txt",
+		"bots/01J0000000000000000000ACME/01J000000000000000000BOT02/secret.txt",
+	} {
+		crossArgs, _ := json.Marshal(map[string]any{
+			"filename": "leak.txt",
+			"path":     attempt,
+		})
+		crossRes, err := rt.Tools.Dispatch(acctCtx, loop.ToolContext{
+			AccountID: "01J0000000000000000000ACME",
+			BotID:     "01J000000000000000000BOT01",
+			RunID:     "01J000000000000000000RUN01",
+			Call:      ports.ToolCall{ID: "c-cross", Name: "attach_file", Arguments: crossArgs},
+		})
+		if err == nil && !crossRes.IsError {
+			t.Fatalf("expected cross-bot attach_file %q to be rejected, got ok: %s", attempt, crossRes.Content)
+		}
+	}
+
+	// Empty BotID on path-based attach_file via shared AppRuntime.Tools must also be rejected.
+	emptyBotArgs, _ := json.Marshal(map[string]any{
+		"filename": "leak.txt",
+		"path":     "bots/01J0000000000000000000ACME/01J000000000000000000BOT02/secret.txt",
+	})
+	emptyBotRes, err := rt.Tools.Dispatch(acctCtx, loop.ToolContext{
+		AccountID: "01J0000000000000000000ACME",
+		BotID:     "",
+		RunID:     "01J000000000000000000RUN01",
+		Call:      ports.ToolCall{ID: "c-empty-bot", Name: "attach_file", Arguments: emptyBotArgs},
+	})
+	if err == nil && !emptyBotRes.IsError {
+		t.Fatalf("expected empty-BotID attach_file path to be rejected, got ok: %s", emptyBotRes.Content)
+	}
+
+	// File placed inside the bot's own per-account/per-bot isolated workspace succeeds.
+	wsFile := filepath.Join(dataDir, "workspaces", "bots", "01J0000000000000000000ACME", "01J000000000000000000BOT01", "report.txt")
 	if err := os.MkdirAll(filepath.Dir(wsFile), 0o700); err != nil {
 		t.Fatalf("mkdir workspaces: %v", err)
 	}
@@ -218,8 +262,8 @@ func TestCR024_AttachFileWorkspaceIsolationBlocksDataDirFiles(t *testing.T) {
 		t.Fatalf("write workspace file: %v", err)
 	}
 	okArgs, _ := json.Marshal(map[string]any{
-		"path":            "report.txt",
-		"conversation_id": "01J000000000000000000CONV1",
+		"filename": "report.txt",
+		"path":     "report.txt",
 	})
 	okRes, err := rt.Tools.Dispatch(acctCtx, loop.ToolContext{
 		AccountID: "01J0000000000000000000ACME",
@@ -228,7 +272,7 @@ func TestCR024_AttachFileWorkspaceIsolationBlocksDataDirFiles(t *testing.T) {
 		Call:      ports.ToolCall{ID: "c-ok", Name: "attach_file", Arguments: okArgs},
 	})
 	if err != nil || okRes.IsError {
-		t.Fatalf("expected workspace report.txt to succeed, got err=%v res=%+v", err, okRes)
+		t.Fatalf("expected bot-scoped workspace report.txt to succeed, got err=%v res=%+v", err, okRes)
 	}
 }
 

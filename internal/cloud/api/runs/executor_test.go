@@ -21,6 +21,7 @@ import (
 	engregistry "github.com/hugo-ai/hugo/internal/engine/registry"
 	"github.com/hugo-ai/hugo/internal/store/bots"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
+	"github.com/hugo-ai/hugo/internal/store/devices"
 	"github.com/hugo-ai/hugo/internal/store/migrate"
 	"github.com/hugo-ai/hugo/pkg/ports"
 	"github.com/hugo-ai/hugo/pkg/ports/engine/fake"
@@ -95,6 +96,13 @@ func setupCloudExecutorTestDB(t *testing.T) (*corestore.Store, *bots.Store, *aut
 	bStore, err := bots.New(cs.DB(), bots.DialectSQLite)
 	if err != nil {
 		t.Fatalf("bots.New: %v", err)
+	}
+	sqlDB, err := cs.DB().DB()
+	if err != nil {
+		t.Fatalf("cs.DB().DB: %v", err)
+	}
+	if err := devices.MigrateSQLiteCloudTables(ctx, sqlDB); err != nil {
+		t.Fatalf("devices.MigrateSQLiteCloudTables: %v", err)
 	}
 
 	now := time.Date(2026, 12, 13, 16, 0, 0, 0, time.UTC)

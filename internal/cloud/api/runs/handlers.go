@@ -320,24 +320,36 @@ func WireApp(a *app.App) {
 						a.Repos.Register("devices.events", dStore.DeviceEvents)
 					}
 				}
-				if cfg.UsageMeter == nil {
+				var balanceLedger ports.BalanceLedger
+				if v, ok := a.Repos.Lookup("billing.ledger"); ok {
+					if l, ok := v.(ports.BalanceLedger); ok {
+						balanceLedger = l
+					}
+				}
+				if cfg.UsageMeter == nil || balanceLedger == nil {
 					billDialect := storebilling.DialectPostgres
 					if coreSt.Dialect() == corestore.DialectSQLite {
 						billDialect = storebilling.DialectSQLite
 					}
 					if billStore, err := storebilling.New(billDialect, db, storebilling.WithClock(a.Clock), storebilling.WithLogger(a.Logger)); err == nil {
-						meterOpts := []meter.Option{
-							meter.WithClock(a.Clock),
-							meter.WithLogger(a.Logger),
-							meter.WithServiceName(a.Config.ServiceName),
+						if balanceLedger == nil {
+							balanceLedger = billStore.BalanceLedger()
+							a.Repos.Register("billing.ledger", balanceLedger)
 						}
-						if a.Telemetry != nil && a.Telemetry.Instruments != nil {
-							meterOpts = append(meterOpts, meter.WithInstruments(a.Telemetry.Instruments))
-						}
-						if m, mErr := meter.New(billStore, meterOpts...); mErr == nil {
-							cfg.UsageMeter = m
-							a.Repos.Register("billing.store", billStore)
-							a.Repos.Register("billing.meter", m)
+						if cfg.UsageMeter == nil {
+							meterOpts := []meter.Option{
+								meter.WithClock(a.Clock),
+								meter.WithLogger(a.Logger),
+								meter.WithServiceName(a.Config.ServiceName),
+							}
+							if a.Telemetry != nil && a.Telemetry.Instruments != nil {
+								meterOpts = append(meterOpts, meter.WithInstruments(a.Telemetry.Instruments))
+							}
+							if m, mErr := meter.New(billStore, meterOpts...); mErr == nil {
+								cfg.UsageMeter = m
+								a.Repos.Register("billing.store", billStore)
+								a.Repos.Register("billing.meter", m)
+							}
 						}
 					}
 				}
@@ -353,6 +365,7 @@ func WireApp(a *app.App) {
 						Devices:       devicesRepo,
 						DeviceEvents:  cfg.DeviceEvents,
 						UsageMeter:    cfg.UsageMeter,
+						BalanceLedger: balanceLedger,
 						Blobs:         a.Blobs,
 						Bus:           a.Bus,
 						Clock:         a.Clock,
@@ -857,7 +870,7 @@ func (h *Handler) collectRunDeviceEvents(ctx context.Context, runID string, sinc
 			return nil, err
 		}
 		for _, ev := range page.Items {
-			if ev.Seq <= sinceSeq {
+			if ev.Seq <= sinceSeq || ev.Type == cloudRunClaimEventType {
 				continue
 			}
 			if eventMatchesRun(ev, runID) {
