@@ -95,10 +95,13 @@ export function UserSettingsDrawer({
     hasPermission('billing', 'read');
   const canReadDevices = hasPermission('device', 'read');
   const canReadComputers = hasPermission('computer', 'read');
+  const isAuthenticated = auth.status === 'authenticated';
+  const userScope = auth.user?.id ?? 'anon';
+  const accountScope = auth.user?.accountId ?? 'none';
 
   const profileQuery = useQuery({
-    queryKey: ['shell', 'user-settings', 'profile'] as const,
-    enabled: open && online && canReadSelf,
+    queryKey: ['shell', 'user-settings', 'profile', userScope, accountScope] as const,
+    enabled: open && online && isAuthenticated && canReadSelf,
     staleTime: 30_000,
     queryFn: async ({ signal }) => {
       try {
@@ -112,8 +115,9 @@ export function UserSettingsDrawer({
   });
 
   const endpointsQuery = useQuery({
-    queryKey: ['shell', 'user-settings', 'endpoints'] as const,
-    enabled: open && online && canReadNotifications && activeTab === 'notifications',
+    queryKey: ['shell', 'user-settings', 'endpoints', userScope, accountScope] as const,
+    enabled:
+      open && online && isAuthenticated && canReadNotifications && activeTab === 'notifications',
     staleTime: 30_000,
     queryFn: async ({ signal }) => {
       try {
@@ -129,8 +133,8 @@ export function UserSettingsDrawer({
   });
 
   const apiKeysQuery = useQuery({
-    queryKey: ['shell', 'user-settings', 'api-keys'] as const,
-    enabled: open && online && canReadApiKeys && activeTab === 'byok',
+    queryKey: ['shell', 'user-settings', 'api-keys', userScope, accountScope] as const,
+    enabled: open && online && isAuthenticated && canReadApiKeys && activeTab === 'byok',
     staleTime: 30_000,
     queryFn: async ({ signal }) => {
       try {

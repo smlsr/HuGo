@@ -974,18 +974,25 @@ export function useAccountContextQuery(options: {
   online: boolean;
 }): AccountContextSummary {
   const api = useApiClient();
+  const userId = options.user?.id ?? '';
   const accountId = options.user?.accountId ?? '';
   const userEmail = options.user?.email;
 
   const accountQuery = useQuery({
-    queryKey: [...SHELL_ACCOUNT_CONTEXT_QUERY_KEY, 'account', accountId] as const,
+    queryKey: [...SHELL_ACCOUNT_CONTEXT_QUERY_KEY, 'account', userId, accountId] as const,
     enabled: options.online && options.canReadAccount && accountId !== '',
     staleTime: 60_000,
     queryFn: ({ signal }) => fetchAccountRecordOptional(api, accountId, signal),
   });
 
   const platformAdminsQuery = useQuery({
-    queryKey: [...SHELL_ACCOUNT_CONTEXT_QUERY_KEY, 'platform-admins', userEmail ?? ''] as const,
+    queryKey: [
+      ...SHELL_ACCOUNT_CONTEXT_QUERY_KEY,
+      'platform-admins',
+      userId,
+      accountId,
+      userEmail ?? '',
+    ] as const,
     enabled: options.online && options.canReadPlatformAdmins,
     staleTime: 60_000,
     queryFn: ({ signal }) => fetchPlatformAdminMembershipOptional(api, userEmail, signal),

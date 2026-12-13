@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 
 import { useQuery } from '@tanstack/react-query';
 import type { components } from '@hugo/api-client-ts';
 import { useApiClient, type ApiClient } from '../app/api';
-import { useOnlineStatus, usePermissions } from '../app/auth';
+import { useAuth, useOnlineStatus, usePermissions } from '../app/auth';
 import type { StatusTone } from '../components/ui';
 
 type Device = components['schemas']['Device'];
@@ -481,6 +481,7 @@ async function fetchRuntimeBots(api: ApiClient, signal?: AbortSignal): Promise<B
 
 export function useRuntimeConnectivity(): RuntimeConnectivitySummary {
   const api = useApiClient();
+  const auth = useAuth();
   const online = useOnlineStatus();
   const eventStreamState = useEventStreamState();
   const { permissionsLoaded, hasPermission } = usePermissions();
@@ -496,12 +497,17 @@ export function useRuntimeConnectivity(): RuntimeConnectivitySummary {
     return () => clearInterval(timer);
   }, [online]);
 
-  const canReadDevices = permissionsLoaded && hasPermission('device', 'read');
-  const canReadComputers = permissionsLoaded && hasPermission('computer', 'read');
-  const canReadBots = permissionsLoaded && hasPermission('bot', 'read');
+  const isAuthenticated = auth.status === 'authenticated';
+  const userScope = auth.user?.id ?? 'anon';
+  const accountScope = auth.user?.accountId ?? 'none';
+
+  const canReadDevices = isAuthenticated && permissionsLoaded && hasPermission('device', 'read');
+  const canReadComputers =
+    isAuthenticated && permissionsLoaded && hasPermission('computer', 'read');
+  const canReadBots = isAuthenticated && permissionsLoaded && hasPermission('bot', 'read');
 
   const devicesQuery = useQuery({
-    queryKey: RUNTIME_DEVICES_QUERY_KEY,
+    queryKey: [...RUNTIME_DEVICES_QUERY_KEY, userScope, accountScope] as const,
     enabled: online && canReadDevices,
     staleTime: 15_000,
     refetchInterval: online ? RUNTIME_POLL_INTERVAL_MS : false,
@@ -509,7 +515,7 @@ export function useRuntimeConnectivity(): RuntimeConnectivitySummary {
   });
 
   const computersQuery = useQuery({
-    queryKey: RUNTIME_COMPUTERS_QUERY_KEY,
+    queryKey: [...RUNTIME_COMPUTERS_QUERY_KEY, userScope, accountScope] as const,
     enabled: online && canReadComputers,
     staleTime: 15_000,
     refetchInterval: online ? RUNTIME_POLL_INTERVAL_MS : false,
@@ -517,7 +523,7 @@ export function useRuntimeConnectivity(): RuntimeConnectivitySummary {
   });
 
   const botsQuery = useQuery({
-    queryKey: RUNTIME_BOTS_QUERY_KEY,
+    queryKey: [...RUNTIME_BOTS_QUERY_KEY, userScope, accountScope] as const,
     enabled: online && canReadBots,
     staleTime: 15_000,
     queryFn: ({ signal }) => fetchRuntimeBots(api, signal),

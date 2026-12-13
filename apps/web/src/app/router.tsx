@@ -6,7 +6,7 @@ import {
   type ComponentType,
   type ReactNode,
 } from 'react';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query';
 import {
   Link,
   Outlet,
@@ -744,6 +744,12 @@ function ProtectedShellLayout({
       effectivePreferred &&
       eligibleModes.includes(effectivePreferred)
     ) {
+      if (effectivePreferred !== 'user') {
+        const target = getModeLandingPath(effectivePreferred, auth.hasAnyPermission);
+        if (target !== '/' && target !== currentPath) {
+          void navigate({ to: target, replace: true });
+        }
+      }
       return;
     }
 
@@ -1688,6 +1694,25 @@ export interface WebAppShellProps {
   onReload?: () => void;
 }
 
+function SessionCacheGuard() {
+  const auth = useAuth();
+  const queryClient = useQueryClient();
+  const lastSessionKeyRef = useRef<string>('');
+
+  useEffect(() => {
+    const nextKey =
+      auth.status === 'authenticated' && auth.user?.id
+        ? `${auth.user.id}:${auth.user.accountId ?? ''}`
+        : '';
+    if (lastSessionKeyRef.current !== '' && nextKey !== lastSessionKeyRef.current) {
+      queryClient.clear();
+    }
+    lastSessionKeyRef.current = nextKey;
+  }, [auth.status, auth.user?.id, auth.user?.accountId, queryClient]);
+
+  return null;
+}
+
 /**
  * Full web application shell wiring QueryClient, typed `@hugo/api-client-ts`
  * context with single-flight refresh, Casbin permissions AuthProvider, and
@@ -1808,6 +1833,7 @@ export function WebAppShell({
         }
       >
         <AuthProvider controller={authController}>
+          <SessionCacheGuard />
           <RouterProvider router={router} />
         </AuthProvider>
       </ApiClientProvider>

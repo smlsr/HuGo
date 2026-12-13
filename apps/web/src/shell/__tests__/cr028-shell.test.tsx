@@ -350,7 +350,7 @@ describe('CR-028 Three-Mode Workspace Switcher, Individual vs Member Status, Use
       'org-admin',
     );
 
-    // Reloading preserves persisted `org-admin` mode from localStorage
+    // Reloading at `/` preserves persisted `org-admin` mode and routes to the Org Admin landing screen
     firstRender.unmount();
     const reloadHistory = createMemoryHistory({ initialEntries: ['/'] });
     const secondRender = render(
@@ -366,6 +366,7 @@ describe('CR-028 Three-Mode Workspace Switcher, Individual vs Member Status, Use
         'data-workspace-mode',
         'org-admin',
       );
+      expect(reloadHistory.location.pathname).toBe('/portal/members');
     });
 
     // Deep-linking directly to `/admin/platform/admins` syncs active mode to `platform-admin`
@@ -894,7 +895,7 @@ describe('CR-028 Three-Mode Workspace Switcher, Individual vs Member Status, Use
       return baseFetch(input);
     });
 
-    render(
+    const firstRender = render(
       <WebAppShell
         buildInfo={STUB_BUILD_INFO}
         history={createMemoryHistory({ initialEntries: ['/'] })}
@@ -962,5 +963,72 @@ describe('CR-028 Three-Mode Workspace Switcher, Individual vs Member Status, Use
     expect(
       seenUrls.some((u) => u.includes('/api/v1/notifications/endpoints')),
     ).toBe(false);
+    firstRender.unmount();
+
+    // 4. Shared QueryClient across user sessions never leaks User A's Bot Servers or profile PII to User B
+    const sharedQueryClient = makeQueryClient();
+    const userAFetch = createMockShellFetch({
+      me: {
+        id: 'usr_alpha',
+        email: 'alpha@acme.test',
+        name: 'Alpha Admin',
+        account_id: 'acct_alpha',
+      },
+      account: { id: 'acct_alpha', name: 'Alpha Org', slug: 'alpha', kind: 'org' },
+      permissions: USER_ONLY_PERMS,
+      devices: [
+        {
+          id: 'dev_alpha_1',
+          name: 'alpha-private-hugod',
+          kind: 'desktop',
+          last_seen_at: new Date().toISOString(),
+        },
+      ],
+    });
+    const renderA = render(
+      <WebAppShell
+        buildInfo={STUB_BUILD_INFO}
+        history={createMemoryHistory({ initialEntries: ['/'] })}
+        queryClient={sharedQueryClient}
+        apiOptions={{ fetch: userAFetch }}
+      />,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('runtime-status-trigger')).toHaveTextContent(
+        '1 Local Bot Server · 0 Companions',
+      );
+    });
+    await user.click(screen.getByTestId('user-settings-gear'));
+    expect(await screen.findByText('alpha@acme.test')).toBeInTheDocument();
+    renderA.unmount();
+
+    const userBFetch = createMockShellFetch({
+      me: {
+        id: 'usr_beta',
+        email: 'beta@other.test',
+        name: 'Beta Member',
+        account_id: 'acct_beta',
+      },
+      account: { id: 'acct_beta', name: 'Beta Org', slug: 'beta', kind: 'org' },
+      permissions: USER_ONLY_PERMS,
+      devices: [],
+    });
+    const renderB = render(
+      <WebAppShell
+        buildInfo={STUB_BUILD_INFO}
+        history={createMemoryHistory({ initialEntries: ['/'] })}
+        queryClient={sharedQueryClient}
+        apiOptions={{ fetch: userBFetch }}
+      />,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('runtime-status-trigger')).toHaveTextContent(
+        'No Bot Server · 0 Companions',
+      );
+    });
+    await user.click(screen.getByTestId('user-settings-gear'));
+    expect(await screen.findByText('beta@other.test')).toBeInTheDocument();
+    expect(screen.queryByText('alpha@acme.test')).not.toBeInTheDocument();
+    renderB.unmount();
   });
 });
