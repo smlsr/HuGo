@@ -51,7 +51,7 @@ export function DeviceLinkRoute({ initialCode }: DeviceLinkRouteProps = {}) {
 
   const [code, setCode] = useState<string>(() => initialCode ?? readCodeFromSearch(searchStr));
   const [name, setName] = useState('');
-  const [kind, setKind] = useState<'desktop' | 'server' | 'companion'>('desktop');
+  const [kind, setKind] = useState<'' | 'desktop' | 'server' | 'companion'>('');
   const [approved, setApproved] = useState<DeviceLinkApproveResponse | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
@@ -97,10 +97,11 @@ export function DeviceLinkRoute({ initialCode }: DeviceLinkRouteProps = {}) {
     }
 
     try {
+      const trimmedName = name.trim();
       const result = await approveMutation.mutateAsync({
         user_code: normalized,
-        name: name.trim() || undefined,
-        kind,
+        ...(trimmedName ? { name: trimmedName } : {}),
+        ...(kind ? { kind } : {}),
       });
       setApproved(result);
     } catch (err) {
@@ -118,6 +119,7 @@ export function DeviceLinkRoute({ initialCode }: DeviceLinkRouteProps = {}) {
     setSubmitError(null);
     setCode('');
     setName('');
+    setKind('');
   };
 
   return (
@@ -242,7 +244,7 @@ export function DeviceLinkRoute({ initialCode }: DeviceLinkRouteProps = {}) {
                           data-testid="link-device-kind"
                           value={kind}
                           onChange={(e) =>
-                            setKind(e.target.value as 'desktop' | 'server' | 'companion')
+                            setKind(e.target.value as '' | 'desktop' | 'server' | 'companion')
                           }
                           disabled={!online || approveMutation.isPending}
                           className="hugo-focus-ring w-full border px-2.5 py-2 text-sm"
@@ -253,6 +255,7 @@ export function DeviceLinkRoute({ initialCode }: DeviceLinkRouteProps = {}) {
                             color: 'var(--hugo-ink-primary)',
                           }}
                         >
+                          <option value="">Use device-reported kind</option>
                           <option value="desktop">Desktop</option>
                           <option value="server">Server</option>
                           <option value="companion">Companion</option>

@@ -17,6 +17,7 @@ import {
 } from '../../components/ui';
 import { PermissionGate, useOnlineStatus, usePermissions } from '../../app/auth';
 import {
+  isSharedMemoryPath,
   MemoryApiError,
   useBotQuery,
   useKnowledgeEntriesQuery,
@@ -107,19 +108,26 @@ export function MemoryRoute({ botId: botIdProp }: MemoryRouteProps = {}) {
   const [selectedKnowledgeId, setSelectedKnowledgeId] = useState<string | null>(null);
   const [knowledgeTitle, setKnowledgeTitle] = useState('');
   const [knowledgeKey, setKnowledgeKey] = useState('');
+  const [knowledgeScopeId, setKnowledgeScopeId] = useState('');
   const [knowledgeContent, setKnowledgeContent] = useState('');
   const [knowledgeBaseRev, setKnowledgeBaseRev] = useState(0);
   const [knowledgeNotice, setKnowledgeNotice] = useState<string | null>(null);
 
   const scopeForLayer = activeLayer === 'agent_knowledge' ? botId : undefined;
+  const isSharedPath = isSharedMemoryPath(selectedPath);
 
   const botQuery = useBotQuery(botId, permissionsLoaded && canReadAny);
   const filesQuery = useMemoryFilesQuery(botId, permissionsLoaded && canReadMemory);
-  const fileQuery = useMemoryFileQuery(botId, selectedPath, permissionsLoaded && canReadMemory);
+  const fileQuery = useMemoryFileQuery(
+    botId,
+    selectedPath,
+    permissionsLoaded && canReadMemory,
+    filesQuery.isSuccess,
+  );
   const journalQuery = useMemoryJournalQuery(
     botId,
     selectedPath,
-    permissionsLoaded && canReadAny,
+    permissionsLoaded && canReadKnowledge && !isSharedPath,
   );
   const knowledgeQuery = useKnowledgeEntriesQuery(
     activeLayer,
@@ -155,9 +163,10 @@ export function MemoryRoute({ botId: botIdProp }: MemoryRouteProps = {}) {
   }, [filesQuery.data]);
 
   const journalEntries = useMemo(() => {
+    if (isSharedPath) return [];
     const raw = journalQuery.data ?? [];
     return [...raw].reverse();
-  }, [journalQuery.data]);
+  }, [isSharedPath, journalQuery.data]);
 
   const latestJournalEntry = journalEntries[0] ?? null;
   const knowledgeEntries = knowledgeQuery.data ?? [];
@@ -211,10 +220,19 @@ export function MemoryRoute({ botId: botIdProp }: MemoryRouteProps = {}) {
       setSaveNotice(`Saved ${saved.path} · rev ${saved.rev}`);
     } catch (err) {
       if (err instanceof MemoryApiError && err.status === 409) {
-        setConflictNotice(
-          err.detail ??
-            'Conflict detected: the bot or another session wrote a newer revision meanwhile. Reload latest before saving again.',
-        );
+        const isMemoryDisabled =
+          !err.pointer &&
+          Boolean(err.detail && err.detail.toLowerCase().includes('memory is disabled'));
+        if (isMemoryDisabled) {
+          setActionError(
+            `${err.detail ?? 'Memory is disabled for this bot.'} Enable the Memory toggle above before saving.`,
+          );
+        } else {
+          setConflictNotice(
+            err.detail ??
+              'Conflict detected: the bot or another session wrote a newer revision meanwhile. Reload latest before saving again.',
+          );
+        }
       } else {
         setActionError(err instanceof Error ? err.message : 'Unable to save memory file.');
       }
@@ -232,6 +250,10 @@ export function MemoryRoute({ botId: botIdProp }: MemoryRouteProps = {}) {
   };
 
   const handleUndoMemory = async (journalId?: string) => {
+    if (isSharedPath) {
+      setActionError('Undo is only available for bot-scoped memory files.');
+      return;
+    }
     const targetId = journalId ?? latestJournalEntry?.id;
     if (!targetId) {
       setActionError('No recorded memory revision is available to undo.');
@@ -267,10 +289,21 @@ export function MemoryRoute({ botId: botIdProp }: MemoryRouteProps = {}) {
     }
   };
 
+  const handleResetKnowledgeForm = () => {
+    setSelectedKnowledgeId(null);
+    setKnowledgeKey('');
+    setKnowledgeTitle('');
+    setKnowledgeScopeId('');
+    setKnowledgeContent('');
+    setKnowledgeBaseRev(0);
+    setKnowledgeNotice(null);
+  };
+
   const handleSelectKnowledgeEntry = (entry: KnowledgeEntry) => {
     setSelectedKnowledgeId(entry.id);
     setKnowledgeKey(entry.key);
     setKnowledgeTitle(entry.title);
+    setKnowledgeScopeId(entry.scope_id);
     setKnowledgeContent(entry.content);
     setKnowledgeBaseRev(entry.rev);
     setKnowledgeNotice(null);
@@ -285,17 +318,25 @@ export function MemoryRoute({ botId: botIdProp }: MemoryRouteProps = {}) {
       setActionError('Enter a logical key for the knowledge entry.');
       return;
     }
+    const trimmedScope = knowledgeScopeId.trim();
+    const resolvedScopeId =
+      activeLayer === 'agent_knowledge'
+        ? trimmedScope || botId
+        : activeLayer === 'task_knowledge'
+          ? trimmedScope || 'default'
+          : trimmedScope || undefined;
     try {
       const saved = await putKnowledgeMutation.mutateAsync({
         entry_id: selectedKnowledgeId ?? undefined,
         layer: activeLayer,
-        scope_id: activeLayer === 'agent_knowledge' ? botId : activeLayer === 'task_knowledge' ? 'default' : undefined,
+        scope_id: resolvedScopeId,
         key: trimmedKey,
         title: knowledgeTitle.trim() || trimmedKey,
         content: knowledgeContent,
         base_rev: knowledgeBaseRev,
       });
       setSelectedKnowledgeId(saved.id);
+      setKnowledgeScopeId(saved.scope_id);
       setKnowledgeBaseRev(saved.rev);
       setKnowledgeNotice(`Saved ${saved.layer} entry "${saved.key}" · rev ${saved.rev}`);
     } catch (err) {
@@ -516,6 +557,7 @@ export function MemoryRoute({ botId: botIdProp }: MemoryRouteProps = {}) {
                       data-testid="memory-undo"
                       disabled={
                         !online ||
+                        isSharedPath ||
                         undoMemoryMutation.isPending ||
                         latestJournalEntry === null
                       }
@@ -564,12 +606,7 @@ export function MemoryRoute({ botId: botIdProp }: MemoryRouteProps = {}) {
                         data-layer={layer.id}
                         onClick={() => {
                           setActiveLayer(layer.id);
-                          setSelectedKnowledgeId(null);
-                          setKnowledgeKey('');
-                          setKnowledgeTitle('');
-                          setKnowledgeContent('');
-                          setKnowledgeBaseRev(0);
-                          setKnowledgeNotice(null);
+                          handleResetKnowledgeForm();
                         }}
                       >
                         {layer.label}
@@ -683,6 +720,16 @@ export function MemoryRoute({ botId: botIdProp }: MemoryRouteProps = {}) {
                         disabled={!online}
                       />
                     </div>
+                    {activeLayer === 'task_knowledge' && (
+                      <Input
+                        data-testid="knowledge-scope-input"
+                        aria-label="Task knowledge scope"
+                        placeholder="Task scope ID (e.g. triage or routine:morning-brief)"
+                        value={knowledgeScopeId}
+                        onChange={(e) => setKnowledgeScopeId(e.target.value)}
+                        disabled={!online}
+                      />
+                    )}
                     <textarea
                       data-testid="knowledge-content-input"
                       aria-label="Knowledge entry content"
@@ -711,18 +758,31 @@ export function MemoryRoute({ botId: botIdProp }: MemoryRouteProps = {}) {
                         </div>
                       ) : (
                         <span className="text-xs" style={{ color: 'var(--hugo-ink-muted)' }}>
-                          Layer: {activeLayer} · base_rev {knowledgeBaseRev}
+                          Layer: {activeLayer}
+                          {knowledgeScopeId.trim() ? ` · scope ${knowledgeScopeId.trim()}` : ''} · base_rev{' '}
+                          {knowledgeBaseRev}
                         </span>
                       )}
-                      <Button
-                        variant="primary"
-                        size="sm"
-                        data-testid="knowledge-save"
-                        disabled={!online || putKnowledgeMutation.isPending}
-                        onClick={() => void handleSaveKnowledge()}
-                      >
-                        {putKnowledgeMutation.isPending ? 'Saving…' : 'Save knowledge entry'}
-                      </Button>
+                      <div className="flex items-center gap-2">
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          data-testid="knowledge-new-entry"
+                          disabled={!online || putKnowledgeMutation.isPending}
+                          onClick={handleResetKnowledgeForm}
+                        >
+                          New entry
+                        </Button>
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          data-testid="knowledge-save"
+                          disabled={!online || putKnowledgeMutation.isPending}
+                          onClick={() => void handleSaveKnowledge()}
+                        >
+                          {putKnowledgeMutation.isPending ? 'Saving…' : 'Save knowledge entry'}
+                        </Button>
+                      </div>
                     </div>
                   </div>
                 )}
@@ -743,7 +803,16 @@ export function MemoryRoute({ botId: botIdProp }: MemoryRouteProps = {}) {
                 <StatusPill tone="info" label={`${journalEntries.length} memory revisions`} />
               </CardHeader>
               <CardContent className="space-y-3">
-                {journalEntries.length === 0 ? (
+                {isSharedPath ? (
+                  <p
+                    data-testid="memory-journal-shared-notice"
+                    className="m-0 text-sm"
+                    style={{ color: 'var(--hugo-ink-secondary)' }}
+                  >
+                    Revision journal and undo are only available for bot-scoped memory files;{' '}
+                    <span className="font-mono">{selectedPath}</span> is shared across the account.
+                  </p>
+                ) : journalEntries.length === 0 ? (
                   <p className="m-0 text-sm" style={{ color: 'var(--hugo-ink-secondary)' }}>
                     No memory revisions recorded yet for {selectedPath}.
                   </p>

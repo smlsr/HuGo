@@ -23,6 +23,7 @@ import {
   useEngineCredentialsQuery,
   useInferenceModelsQuery,
   useRevokeApiKeyMutation,
+  type Credential,
   type EngineProviderId,
   type GoogleEngineMode,
   type InferenceModel,
@@ -193,24 +194,23 @@ function readBalanceSummary(balance: Record<string, unknown> | null): string | n
 
 export function ModelsRoute() {
   const online = useOnlineStatus();
-  const { permissionsLoaded, hasPermission, hasAnyPermission } = usePermissions();
+  const { permissionsLoaded, hasPermission, hasAnyPermission, hasAllPermissions } = usePermissions();
 
   const canAccessScreen = hasAnyPermission([
     { obj: 'inference', act: 'use' },
+    { obj: 'model_policy', act: 'read' },
+    { obj: 'model_profile', act: 'read' },
     { obj: 'api_key', act: 'admin' },
     { obj: 'billing', act: 'read' },
   ]);
   const canUseInference = hasPermission('inference', 'use');
   const canReadBilling = hasPermission('billing', 'read');
   const canAdminApiKeys = hasPermission('api_key', 'admin');
-  const canWriteCredentials = hasAnyPermission([
+  const canWriteCredentials = hasAllPermissions([
     { obj: 'credential', act: 'write' },
-    { obj: 'api_key', act: 'admin' },
+    { obj: 'credential', act: 'admin' },
   ]);
-  const canReadCredentials = hasAnyPermission([
-    { obj: 'credential', act: 'read' },
-    { obj: 'api_key', act: 'admin' },
-  ]);
+  const canReadCredentials = hasPermission('credential', 'read');
 
   const modelsQuery = useInferenceModelsQuery(permissionsLoaded && canAccessScreen && canUseInference);
   const balanceQuery = useBillingBalanceQuery(permissionsLoaded && canAccessScreen && canReadBilling);
@@ -230,9 +230,9 @@ export function ModelsRoute() {
   const [selectedEngine, setSelectedEngine] = useState<EngineProviderId>('xai');
   const [engineApiKey, setEngineApiKey] = useState('');
   const [engineBaseUrl, setEngineBaseUrl] = useState('');
-  const [connectedOverrides, setConnectedOverrides] = useState<ReadonlySet<EngineProviderId>>(
-    () => new Set(),
-  );
+  const [recentEngineCredentials, setRecentEngineCredentials] = useState<
+    Partial<Record<EngineProviderId, Credential>>
+  >({});
   const [engineNotice, setEngineNotice] = useState<string | null>(null);
   const [engineError, setEngineError] = useState<string | null>(null);
 
@@ -244,19 +244,32 @@ export function ModelsRoute() {
   const models = modelsQuery.data ?? [];
   const apiKeys = apiKeysQuery.data ?? [];
 
-  const connectedProviders = useMemo(() => {
-    const out = new Set<EngineProviderId>(connectedOverrides);
+  const connectedCredentialsByProvider = useMemo(() => {
+    const out = new Map<EngineProviderId, Credential>();
     for (const cred of credentialsQuery.data ?? []) {
-      if (cred.revoked_at) continue;
-      const lower = cred.name.toLowerCase();
+      if (cred.revoked_at || cred.scope !== 'account') continue;
       for (const engine of ENGINE_CATALOG) {
-        if (lower === `engine:${engine.id}` || lower.includes(engine.id)) {
-          out.add(engine.id);
+        if (cred.name === `engine:${engine.id}`) {
+          out.set(engine.id, cred);
+          break;
         }
       }
     }
+    for (const engine of ENGINE_CATALOG) {
+      const recent = recentEngineCredentials[engine.id];
+      if (!recent || recent.revoked_at) continue;
+      const existing = out.get(engine.id);
+      if (!existing || recent.version >= existing.version) {
+        out.set(engine.id, recent);
+      }
+    }
     return out;
-  }, [credentialsQuery.data, connectedOverrides]);
+  }, [credentialsQuery.data, recentEngineCredentials]);
+
+  const connectedProviders = useMemo(
+    () => new Set<EngineProviderId>(connectedCredentialsByProvider.keys()),
+    [connectedCredentialsByProvider],
+  );
 
   const filteredModels = useMemo(() => {
     const needle = searchQuery.trim().toLowerCase();
@@ -296,12 +309,20 @@ export function ModelsRoute() {
     );
   }
 
+  const apiKeysOnlyCaller = !canUseInference && canAdminApiKeys;
   let lifecycle: ScreenLifecycleState = 'ready';
-  if (!permissionsLoaded || (canUseInference && modelsQuery.isPending)) {
+  if (
+    !permissionsLoaded ||
+    (canUseInference && modelsQuery.isPending) ||
+    (apiKeysOnlyCaller && apiKeysQuery.isPending)
+  ) {
     lifecycle = 'loading';
   } else if (!online) {
     lifecycle = 'offline';
-  } else if (modelsQuery.isError) {
+  } else if (
+    (canUseInference && modelsQuery.isError) ||
+    (apiKeysOnlyCaller && apiKeysQuery.isError)
+  ) {
     lifecycle = 'error';
   } else if (canUseInference && models.length === 0) {
     lifecycle = 'empty';
@@ -328,16 +349,24 @@ export function ModelsRoute() {
     }
 
     const meta = ENGINE_CATALOG.find((e) => e.id === selectedEngine);
+    const existing = connectedCredentialsByProvider.get(selectedEngine);
     try {
-      await connectEngineMutation.mutateAsync({
+      const saved = await connectEngineMutation.mutateAsync({
         provider: selectedEngine,
         apiKey: secret,
         baseUrl: meta?.supportsBaseUrl ? engineBaseUrl.trim() || undefined : undefined,
         googleMode: selectedEngine === 'google' ? googleMode : undefined,
+        existingCredential: existing
+          ? { id: existing.id, version: existing.version }
+          : undefined,
       });
       setEngineApiKey('');
-      setConnectedOverrides((prev) => new Set([...prev, selectedEngine]));
-      setEngineNotice(`${meta?.name ?? selectedEngine} engine connected.`);
+      setRecentEngineCredentials((prev) => ({ ...prev, [selectedEngine]: saved }));
+      setEngineNotice(
+        existing
+          ? `${meta?.name ?? selectedEngine} engine key rotated.`
+          : `${meta?.name ?? selectedEngine} engine connected.`,
+      );
       setEngineDialogOpen(false);
     } catch (err) {
       setEngineError(err instanceof Error ? err.message : 'Unable to connect provider engine.');
@@ -443,7 +472,24 @@ export function ModelsRoute() {
         </Card>
       )}
 
-      <Card data-testid="models-engines-card">
+      {!canUseInference && !canAdminApiKeys && !canReadBilling && !canReadCredentials && (
+        <Card data-testid="models-viewer-notice">
+          <CardHeader>
+            <div>
+              <CardTitle>Read-only governance view</CardTitle>
+              <CardDescription>
+                Your role can inspect model profiles and account routing governance. Request
+                inference, billing, or credential permissions from an admin to view the live catalog
+                or manage provider keys.
+              </CardDescription>
+            </div>
+            <StatusPill tone="info" label="Read-only" />
+          </CardHeader>
+        </Card>
+      )}
+
+      {(canReadCredentials || canWriteCredentials) && (
+        <Card data-testid="models-engines-card">
         <CardHeader>
           <div>
             <CardTitle>Provider engines (BYOK)</CardTitle>
@@ -455,8 +501,9 @@ export function ModelsRoute() {
           <PermissionGate
             require={[
               { obj: 'credential', act: 'write' },
-              { obj: 'api_key', act: 'admin' },
+              { obj: 'credential', act: 'admin' },
             ]}
+            match="all"
           >
             <Button
               variant="primary"
@@ -534,8 +581,9 @@ export function ModelsRoute() {
                       <PermissionGate
                         require={[
                           { obj: 'credential', act: 'write' },
-                          { obj: 'api_key', act: 'admin' },
+                          { obj: 'credential', act: 'admin' },
                         ]}
+                        match="all"
                       >
                         <select
                           data-testid="engine-google-mode-pick"
@@ -577,6 +625,7 @@ export function ModelsRoute() {
           </div>
         </CardContent>
       </Card>
+      )}
 
       {actionError && (
         <Card data-testid="models-action-error" role="alert">
@@ -605,8 +654,15 @@ export function ModelsRoute() {
         state={lifecycle}
         emptyTitle="No inference models available"
         emptyDescription="No models are currently enabled in your catalog."
-        errorMessage={modelsQuery.error?.message ?? 'Unable to load inference model catalog.'}
-        onRetry={() => void modelsQuery.refetch()}
+        errorMessage={
+          (canUseInference ? modelsQuery.error?.message : undefined) ??
+          (apiKeysOnlyCaller ? apiKeysQuery.error?.message : undefined) ??
+          'Unable to load inference model catalog.'
+        }
+        onRetry={() => {
+          if (canUseInference) void modelsQuery.refetch();
+          if (apiKeysOnlyCaller) void apiKeysQuery.refetch();
+        }}
         retryTestId="models-retry"
       >
         {canUseInference && (
@@ -830,7 +886,39 @@ export function ModelsRoute() {
               </div>
             )}
 
-            {apiKeys.length === 0 ? (
+            {apiKeysQuery.isPending ? (
+              <p
+                data-testid="apikeys-loading"
+                role="status"
+                className="m-0 text-sm"
+                style={{ color: 'var(--hugo-ink-secondary)' }}
+              >
+                Loading tenant API keys…
+              </p>
+            ) : apiKeysQuery.isError ? (
+              <div
+                data-testid="apikeys-error"
+                role="alert"
+                className="flex flex-wrap items-center justify-between gap-2 border p-3"
+                style={{
+                  borderColor: 'var(--hugo-status-error)',
+                  borderRadius: 'var(--hugo-radius-md)',
+                }}
+              >
+                <div className="flex items-center gap-2 text-sm">
+                  <StatusPill tone="error" label="Load failed" />
+                  <span>{apiKeysQuery.error?.message ?? 'Unable to load tenant API keys.'}</span>
+                </div>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  data-testid="apikeys-retry"
+                  onClick={() => void apiKeysQuery.refetch()}
+                >
+                  Retry
+                </Button>
+              </div>
+            ) : apiKeys.length === 0 ? (
               <p className="m-0 text-sm" style={{ color: 'var(--hugo-ink-secondary)' }}>
                 No tenant API keys created yet.
               </p>

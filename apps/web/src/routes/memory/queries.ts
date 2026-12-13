@@ -16,13 +16,21 @@ export class MemoryApiError extends Error {
   readonly status: number;
   readonly code?: string;
   readonly detail?: string;
+  readonly pointer?: string;
 
-  constructor(message: string, status: number, code?: string, detail?: string) {
+  constructor(
+    message: string,
+    status: number,
+    code?: string,
+    detail?: string,
+    pointer?: string,
+  ) {
     super(message);
     this.name = 'MemoryApiError';
     this.status = status;
     this.code = code;
     this.detail = detail;
+    this.pointer = pointer;
   }
 }
 
@@ -32,7 +40,9 @@ function toApiError(status: number, errorBody: unknown, fallback: string): Memor
     const detail = typeof prob.detail === 'string' && prob.detail.trim() !== '' ? prob.detail : undefined;
     const title = typeof prob.title === 'string' && prob.title.trim() !== '' ? prob.title : undefined;
     const code = typeof prob.code === 'string' && prob.code.trim() !== '' ? prob.code : undefined;
-    return new MemoryApiError(detail ?? title ?? fallback, status, code, detail);
+    const pointer =
+      typeof prob.pointer === 'string' && prob.pointer.trim() !== '' ? prob.pointer : undefined;
+    return new MemoryApiError(detail ?? title ?? fallback, status, code, detail, pointer);
   }
   return new MemoryApiError(`${fallback} (HTTP ${status})`, status);
 }
@@ -81,26 +91,41 @@ export async function fetchMemoryFiles(
   return Array.isArray(data.items) ? data.items : [];
 }
 
+export function isSharedMemoryPath(path: string | undefined): boolean {
+  return path === 'shared/MEMORY.md' || Boolean(path && path.startsWith('shared/'));
+}
+
 export async function fetchMemoryFile(
   client: ApiClient,
   botId: string,
   path: string,
   signal?: AbortSignal,
+  allowMissingStub = false,
 ): Promise<MemoryFile> {
-  if (path === 'shared/MEMORY.md') {
+  if (isSharedMemoryPath(path)) {
     const { data, error, response } = await client.GET('/api/v1/memory/shared', { signal });
     if (response.status !== 200 || !data) {
       throw toApiError(response.status, error, 'Failed to load shared memory');
     }
     return data;
   }
+  // Omit ?path= for MEMORY.md so the backend returns 200 {rev:0} when uncreated while still returning 404 for unknown/cross-tenant bots.
   const { data, error, response } = await client.GET('/api/v1/bots/{botId}/memory/file', {
     params: {
       path: { botId },
-      query: { path },
+      query: path === 'MEMORY.md' ? undefined : { path },
     },
     signal,
   });
+  if (response.status === 404 && allowMissingStub && path !== 'MEMORY.md') {
+    return {
+      bot_id: botId,
+      path,
+      content: '',
+      rev: 0,
+      updated_at: '',
+    };
+  }
   if (response.status !== 200 || !data) {
     throw toApiError(response.status, error, `Failed to read ${path}`);
   }
@@ -113,10 +138,13 @@ export async function fetchMemoryJournal(
   path?: string,
   signal?: AbortSignal,
 ): Promise<MemoryJournalEntry[]> {
+  if (isSharedMemoryPath(path)) {
+    return [];
+  }
   const { data, response } = await client.GET('/api/v1/bots/{botId}/memory/journal', {
     params: {
       path: { botId },
-      query: path && path !== 'shared/MEMORY.md' ? { path } : undefined,
+      query: path ? { path } : undefined,
     },
     signal,
   });
@@ -186,11 +214,16 @@ export function useMemoryFilesQuery(botId: string, enabled = true) {
   });
 }
 
-export function useMemoryFileQuery(botId: string, path: string, enabled = true) {
+export function useMemoryFileQuery(
+  botId: string,
+  path: string,
+  enabled = true,
+  allowMissingStub = false,
+) {
   const client = useApiClient();
   return useQuery<MemoryFile, MemoryApiError>({
     queryKey: memoryFileQueryKey(botId, path),
-    queryFn: ({ signal }) => fetchMemoryFile(client, botId, path, signal),
+    queryFn: ({ signal }) => fetchMemoryFile(client, botId, path, signal, allowMissingStub),
     enabled,
   });
 }
@@ -200,7 +233,7 @@ export function useMemoryJournalQuery(botId: string, path?: string, enabled = tr
   return useQuery<MemoryJournalEntry[], MemoryApiError>({
     queryKey: memoryJournalQueryKey(botId, path),
     queryFn: ({ signal }) => fetchMemoryJournal(client, botId, path, signal),
-    enabled,
+    enabled: enabled && !isSharedMemoryPath(path),
   });
 }
 

@@ -22,6 +22,7 @@ const STUB_BUILD_INFO: UiBuildInfo = {
 const OWNER_PERMISSIONS = [
   'computer:read',
   'computer:write',
+  'computer:control',
   'computer:admin',
   'entitlement:read',
   'billing:read',
@@ -29,7 +30,7 @@ const OWNER_PERMISSIONS = [
   'self:write',
 ];
 
-const VIEWER_PERMISSIONS = ['computer:read', 'entitlement:read', 'self:read'];
+const VIEWER_PERMISSIONS = ['computer:read', 'entitlement:read', 'self:read', 'self:write'];
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(status === 204 ? null : JSON.stringify(body), {
@@ -150,6 +151,7 @@ describe('WEB-COMPANIONS (S15) /companions', () => {
     ];
     let listCallsAfterCreate = 0;
     const idempotencyKeys: string[] = [];
+    let capturedCreateBody: Record<string, unknown> = {};
 
     const stubFetch = vi.fn(async (input: Request): Promise<Response> => {
       const url = new URL(input.url, 'http://localhost');
@@ -172,6 +174,7 @@ describe('WEB-COMPANIONS (S15) /companions', () => {
       if (url.pathname === '/api/v1/computers' && method === 'POST') {
         idempotencyKeys.push(input.headers.get('Idempotency-Key') ?? '');
         const body = (await input.json()) as Record<string, unknown>;
+        capturedCreateBody = body;
         const created: Computer = {
           id: 'cmp_new_2',
           name: String(body.name ?? 'worker-2'),
@@ -179,7 +182,7 @@ describe('WEB-COMPANIONS (S15) /companions', () => {
           size: String(body.size ?? 'large'),
           region: String(body.region ?? 'eu-central'),
           state: 'creating',
-          role: 'companion',
+          role: String(body.role ?? 'additional'),
           always_on: Boolean(body.always_on),
         };
         computers = [created, ...computers];
@@ -224,11 +227,12 @@ describe('WEB-COMPANIONS (S15) /companions', () => {
     await user.selectOptions(screen.getByTestId('companion-size-select'), 'large');
     await user.selectOptions(screen.getByTestId('companion-region-select'), 'eu-central');
 
-    // AC2: companion-create lists companion as Creating, then Running upon refresh.
+    // AC2: companion-create lists companion as Creating, then Running upon refresh, sending backend-valid role 'additional'.
     await user.click(screen.getByTestId('companion-create'));
     await waitFor(() => {
       expect(screen.queryByTestId('companion-create-dialog')).not.toBeInTheDocument();
     });
+    expect(capturedCreateBody.role).toBe('additional');
     expect(await screen.findByText('eu-runner')).toBeInTheDocument();
     const newCard = screen
       .getAllByTestId('companion-card')
@@ -240,6 +244,7 @@ describe('WEB-COMPANIONS (S15) /companions', () => {
       screen
         .getAllByTestId('companion-card')
         .find((el) => el.getAttribute('data-computer-id') === 'cmp_seed_1')!;
+    expect(within(seedCard()).getByTestId('companion-tools-link')).toBeInTheDocument();
     await user.click(within(seedCard()).getByTestId('companion-sleep'));
     await waitFor(() => {
       expect(within(seedCard()).getByTestId('companion-status-pill')).toHaveTextContent('Stopped');
@@ -415,6 +420,7 @@ describe('WEB-COMPANIONS (S15) /companions', () => {
     expect(screen.queryByTestId('companion-sleep')).not.toBeInTheDocument();
     expect(screen.queryByTestId('companion-wake')).not.toBeInTheDocument();
     expect(screen.queryByTestId('companion-destroy')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('companion-tools-link')).not.toBeInTheDocument();
     unmount();
 
     // Visitor without computer:read sees shell-forbidden.

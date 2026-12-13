@@ -1,9 +1,19 @@
+import { generateKeyPairSync } from 'node:crypto';
 import {
   annotateCase,
   expect,
   test,
 } from '../fixtures/personas.js';
 import { resolveBaseURL } from '../playwright.config.js';
+
+function generateEd25519PublicKeyBase64Url(): string {
+  const { publicKey } = generateKeyPairSync('ed25519');
+  const jwk = publicKey.export({ format: 'jwk' }) as { x?: string };
+  if (!jwk.x) {
+    throw new Error('Failed to export Ed25519 JWK x coordinate');
+  }
+  return jwk.x;
+}
 
 test.describe('S30 Device Link (/link) — owner@acme.test', () => {
   test.use({ personaEmail: 'owner@acme.test' });
@@ -23,6 +33,7 @@ test.describe('S30 Device Link (/link) — owner@acme.test', () => {
       data: {
         kind: 'desktop',
         name: `pw-link-dev-${Date.now()}`,
+        public_key: generateEd25519PublicKeyBase64Url(),
       },
     });
     expect(startResp.status()).toBeLessThan(300);

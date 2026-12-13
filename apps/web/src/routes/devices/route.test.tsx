@@ -26,7 +26,7 @@ const OWNER_PERMISSIONS = [
   'self:write',
 ];
 
-const VIEWER_PERMISSIONS = ['device:read', 'self:read'];
+const VIEWER_PERMISSIONS = ['device:read', 'self:read', 'self:write'];
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -103,6 +103,7 @@ describe('WEB-DEVICES (S16) /devices', () => {
       },
     ];
     const idempotencyKeys: string[] = [];
+    let capturedApproveBody: Record<string, unknown> = {};
 
     renderDevices({
       fetch: async (input) => {
@@ -118,6 +119,7 @@ describe('WEB-DEVICES (S16) /devices', () => {
         if (url.pathname === '/api/v1/devices/link/approve' && method === 'POST') {
           idempotencyKeys.push(input.headers.get('Idempotency-Key') ?? '');
           const body = (await input.json()) as { user_code?: string; name?: string; kind?: string };
+          capturedApproveBody = body;
           devices = [
             {
               id: 'dev_2',
@@ -159,6 +161,8 @@ describe('WEB-DEVICES (S16) /devices', () => {
     expect(await screen.findByTestId('device-approved-notice')).toHaveTextContent(
       'Device linked (WXYZ-1234)',
     );
+    // Default approval omits kind so the device-reported kind is preserved.
+    expect(capturedApproveBody).not.toHaveProperty('kind');
     expect(await screen.findByText('Work Laptop')).toBeInTheDocument();
     const linkedRow = screen
       .getAllByTestId('device-row')
@@ -298,5 +302,75 @@ describe('WEB-DEVICES (S16) /devices', () => {
       }),
     );
     expect(await screen.findByTestId('device-status-pill')).toHaveTextContent('Re-auth required');
+  });
+
+  it('gates reauth requests and approve/deny controls on self:read and self:write rather than device:write', async () => {
+    const user = userEvent.setup();
+    let reauthGetCalls = 0;
+    let reauthApproved = false;
+
+    const { unmount } = renderDevices({
+      email: 'viewer@acme.test',
+      permissions: ['device:read', 'self:read', 'self:write'],
+      fetch: async (input) => {
+        const url = new URL(input.url, 'http://localhost');
+        const method = input.method.toUpperCase();
+        if (url.pathname === '/api/v1/devices' && method === 'GET') {
+          return jsonResponse({ items: [] });
+        }
+        if (url.pathname === '/api/v1/auth/reauth/requests' && method === 'GET') {
+          reauthGetCalls += 1;
+          return jsonResponse({
+            items: reauthApproved
+              ? []
+              : [
+                  {
+                    id: 'reauth_1',
+                    device_id: 'dev_1',
+                    device_name: 'MacBook Pro',
+                    status: 'pending',
+                    expires_at: '2026-12-12T13:00:00Z',
+                  },
+                ],
+          });
+        }
+        if (url.pathname === '/api/v1/auth/reauth/requests/reauth_1/approve' && method === 'POST') {
+          reauthApproved = true;
+          return jsonResponse({ status: 'approved' });
+        }
+        return jsonResponse({}, 404);
+      },
+    });
+
+    // Viewer with self:write (no device:write) still sees and can approve their own reauth request.
+    expect(await screen.findByTestId('devices-reauth-card')).toBeInTheDocument();
+    expect(screen.queryByTestId('device-approve')).not.toBeInTheDocument();
+    await user.click(screen.getByTestId('reauth-approve'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('devices-reauth-card')).not.toBeInTheDocument();
+    });
+    expect(reauthGetCalls).toBeGreaterThanOrEqual(1);
+    unmount();
+
+    // Caller with device:read + device:write but lacking self:read never fetches reauth requests.
+    let unauthorizedReauthCalls = 0;
+    renderDevices({
+      permissions: ['device:read', 'device:write'],
+      fetch: async (input) => {
+        const url = new URL(input.url, 'http://localhost');
+        if (url.pathname === '/api/v1/devices') {
+          return jsonResponse({ items: [] });
+        }
+        if (url.pathname === '/api/v1/auth/reauth/requests') {
+          unauthorizedReauthCalls += 1;
+          return jsonResponse({ items: [] }, 403);
+        }
+        return jsonResponse({}, 404);
+      },
+    });
+    await waitFor(() => {
+      expect(document.querySelector('[data-state="empty"]')).toBeInTheDocument();
+    });
+    expect(unauthorizedReauthCalls).toBe(0);
   });
 });

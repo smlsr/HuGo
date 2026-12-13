@@ -6,12 +6,15 @@ export type Computer = components['schemas']['Computer'];
 export type Entitlements = components['schemas']['Entitlements'];
 export type Problem = components['schemas']['Problem'];
 
+export type CompanionRole = 'primary' | 'additional' | 'own_provider' | 'byok_companion';
+
 export interface CreateCompanionInput {
   name: string;
   provider: 'e2b' | 'fly' | 'docker';
   size: 'small' | 'standard' | 'large';
   region: string;
   always_on: boolean;
+  role?: CompanionRole;
 }
 
 export class CompanionApiError extends Error {
@@ -119,7 +122,7 @@ export function useCreateCompanionMutation() {
           size: input.size,
           region: input.region,
           always_on: input.always_on,
-          role: 'companion',
+          role: input.role ?? 'additional',
         },
       });
       if ((response.status !== 200 && response.status !== 201 && response.status !== 202) || !data) {

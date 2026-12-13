@@ -68,9 +68,10 @@ export function DevicesRoute() {
 
   const canRead = hasPermission('device', 'read');
   const canWrite = hasPermission('device', 'write');
+  const canReadSelf = hasPermission('self', 'read');
 
   const devicesQuery = useDevicesQuery(permissionsLoaded && canRead);
-  const reauthQuery = useReauthRequestsQuery(permissionsLoaded && canRead);
+  const reauthQuery = useReauthRequestsQuery(permissionsLoaded && canRead && canReadSelf);
 
   const approveMutation = useApproveDeviceLinkMutation();
   const revokeMutation = useRevokeDeviceMutation();
@@ -78,7 +79,7 @@ export function DevicesRoute() {
 
   const [code, setCode] = useState('');
   const [deviceName, setDeviceName] = useState('');
-  const [deviceKind, setDeviceKind] = useState<'desktop' | 'server' | 'companion'>('desktop');
+  const [deviceKind, setDeviceKind] = useState<'' | 'desktop' | 'server' | 'companion'>('');
   const [approvedNotice, setApprovedNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [revokingId, setRevokingId] = useState<string | null>(null);
@@ -126,13 +127,15 @@ export function DevicesRoute() {
     }
 
     try {
+      const trimmedName = deviceName.trim();
       const result = await approveMutation.mutateAsync({
         user_code: normalized,
-        name: deviceName.trim() || undefined,
-        kind: deviceKind,
+        ...(trimmedName ? { name: trimmedName } : {}),
+        ...(deviceKind ? { kind: deviceKind } : {}),
       });
       setCode('');
       setDeviceName('');
+      setDeviceKind('');
       setApprovedNotice(`Device linked (${result.user_code}).`);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Unable to approve device link.');
@@ -295,7 +298,7 @@ export function DevicesRoute() {
                 aria-label="Device kind"
                 value={deviceKind}
                 onChange={(e) =>
-                  setDeviceKind(e.target.value as 'desktop' | 'server' | 'companion')
+                  setDeviceKind(e.target.value as '' | 'desktop' | 'server' | 'companion')
                 }
                 disabled={!online || approveMutation.isPending}
                 className="hugo-focus-ring border px-2.5 py-2 text-sm"
@@ -306,6 +309,7 @@ export function DevicesRoute() {
                   color: 'var(--hugo-ink-primary)',
                 }}
               >
+                <option value="">Use device-reported kind</option>
                 <option value="desktop">Desktop</option>
                 <option value="server">Server</option>
                 <option value="companion">Companion</option>
@@ -363,7 +367,7 @@ export function DevicesRoute() {
                     {req.reason} · Expires {req.expires_at}
                   </div>
                 </div>
-                <PermissionGate require={{ obj: 'device', act: 'write' }}>
+                <PermissionGate require={{ obj: 'self', act: 'write' }}>
                   <div className="flex items-center gap-2">
                     <Button
                       variant="primary"

@@ -26,13 +26,14 @@ const OWNER_PERMISSIONS = [
   'api_key:admin',
   'credential:read',
   'credential:write',
+  'credential:admin',
   'model_profile:read',
   'model_policy:read',
   'self:read',
   'self:write',
 ];
 
-const VIEWER_PERMISSIONS = ['inference:use', 'self:read'];
+const VIEWER_PERMISSIONS = ['model_policy:read', 'model_profile:read', 'self:read', 'self:write'];
 
 const SAMPLE_MODELS: InferenceModel[] = [
   {
@@ -143,10 +144,39 @@ afterEach(() => {
 });
 
 describe('WEB-MODELS (S17) /models', () => {
-  it('AC1 & AC5: connects xAI engine key (shows Connected without echoing secret), switches Google Gemini backend mode, filters xAI Grok catalog with capabilities/pricing/cloud: prefix, and links to /models/profiles', async () => {
+  it('AC1 & AC5: connects xAI engine key (creates then rotates on update without echoing secret), filters credentials by scope=account exact name, switches Google Gemini backend mode, filters xAI Grok catalog, and links to /models/profiles', async () => {
     const user = userEvent.setup();
-    let credentials: Credential[] = [];
+    let credentials: Credential[] = [
+      {
+        id: 'cred_user_unrelated',
+        scope: 'user',
+        name: 'my-openai-personal-token',
+        kind: 'api_token',
+        site_patterns: [],
+        key_version: 'v1',
+        allowed_tools: [],
+        allowed_bot_ids: [],
+        created_by: 'usr_1',
+        version: 1,
+        created_at: '2026-12-12T10:00:00Z',
+      },
+      {
+        id: 'cred_account_substring',
+        scope: 'account',
+        name: 'xai-webhook-secret',
+        kind: 'api_token',
+        site_patterns: [],
+        key_version: 'v1',
+        allowed_tools: [],
+        allowed_bot_ids: [],
+        created_by: 'usr_1',
+        version: 1,
+        created_at: '2026-12-12T10:00:00Z',
+      },
+    ];
     let capturedPayload: Record<string, unknown> = {};
+    let capturedRotateBody: Record<string, unknown> | null = null;
+    let capturedCredentialsScope: string | null = null;
 
     renderModels({
       fetch: async (input) => {
@@ -163,6 +193,7 @@ describe('WEB-MODELS (S17) /models', () => {
           return jsonResponse({ items: [] });
         }
         if (url.pathname === '/api/v1/credentials' && method === 'GET') {
+          capturedCredentialsScope = url.searchParams.get('scope');
           return jsonResponse({ items: credentials });
         }
         if (url.pathname === '/api/v1/credentials' && method === 'POST') {
@@ -183,6 +214,15 @@ describe('WEB-MODELS (S17) /models', () => {
           credentials = [created, ...credentials];
           return jsonResponse(created, 201);
         }
+        if (url.pathname === '/api/v1/credentials/cred_xai_1/rotate' && method === 'POST') {
+          capturedRotateBody = (await input.json()) as Record<string, unknown>;
+          const rotated: Credential = {
+            ...credentials.find((c) => c.id === 'cred_xai_1')!,
+            version: 2,
+          };
+          credentials = credentials.map((c) => (c.id === 'cred_xai_1' ? rotated : c));
+          return jsonResponse(rotated, 200);
+        }
         return jsonResponse({}, 404);
       },
     });
@@ -192,8 +232,14 @@ describe('WEB-MODELS (S17) /models', () => {
     expect(screen.getByTestId('models-policy-banner')).toHaveTextContent('cloud:');
     expect(screen.getByTestId('models-profiles-tab')).toHaveAttribute('href', '/models/profiles');
 
-    // AC1: engine-add-key connects xAI with XAI_API_KEY and optional base_url.
+    // Finding 12: scope=account queried and unrelated user/substring credentials do not mark engines connected.
+    await waitFor(() => {
+      expect(capturedCredentialsScope).toBe('account');
+    });
+    expect(screen.getByTestId('engine-status-openai')).toHaveTextContent('Not connected');
     expect(screen.getByTestId('engine-status-xai')).toHaveTextContent('Not connected');
+
+    // AC1: engine-add-key connects xAI with XAI_API_KEY via POST /api/v1/credentials.
     await user.click(screen.getByTestId('engine-add-key'));
     expect(await screen.findByTestId('engine-add-key-dialog')).toBeInTheDocument();
     await user.selectOptions(screen.getByTestId('engine-provider-select'), 'xai');
@@ -211,6 +257,24 @@ describe('WEB-MODELS (S17) /models', () => {
     expect((capturedPayload.payload as Record<string, string>).XAI_API_KEY).toBe(
       'xai-super-secret-value',
     );
+
+    // Finding 8: updating an already-connected engine rotates via POST /api/v1/credentials/{id}/rotate with strict schema.
+    await user.click(screen.getByTestId('engine-connect-xai'));
+    await user.type(await screen.findByTestId('engine-key-input'), 'xai-rotated-secret-value');
+    await user.click(screen.getByTestId('engine-save-key'));
+    await waitFor(() => {
+      expect(screen.getByTestId('engine-connected-notice')).toHaveTextContent(
+        'xAI (Grok) engine key rotated.',
+      );
+    });
+    expect(capturedRotateBody).toEqual({
+      expected_version: 1,
+      payload: {
+        XAI_API_KEY: 'xai-rotated-secret-value',
+        base_url: 'https://api.x.ai/v1',
+      },
+    });
+    expect(document.body.textContent).not.toContain('xai-rotated-secret-value');
 
     // Google Gemini mode switch (`engine-google-mode-pick`).
     expect(screen.getByTestId('engine-google-mode-status')).toHaveTextContent('google_vertex');
@@ -341,25 +405,56 @@ describe('WEB-MODELS (S17) /models', () => {
     });
   });
 
-  it('AC4: hides engine key and API key management for viewer@acme.test and forbids callers lacking all S17 permissions', async () => {
+  it('AC4: renders ready governance view with zero 403 fetches for real viewer@acme.test policy, requires credential:write+credential:admin for BYOK edits, and forbids callers lacking all S17 permissions', async () => {
+    const viewerRequests: string[] = [];
     const { unmount } = renderModels({
       email: 'viewer@acme.test',
       permissions: VIEWER_PERMISSIONS,
       fetch: async (input) => {
         const url = new URL(input.url, 'http://localhost');
+        viewerRequests.push(url.pathname);
+        return jsonResponse({}, 403);
+      },
+    });
+
+    expect(await screen.findByTestId('screen-models')).toBeInTheDocument();
+    expect(await screen.findByTestId('models-viewer-notice')).toBeInTheDocument();
+    expect(screen.getByTestId('models-profiles-tab')).toHaveAttribute('href', '/models/profiles');
+    expect(screen.queryByTestId('shell-forbidden')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('engine-add-key')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('engine-google-mode-pick')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('apikey-create')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('models-apikeys-panel')).not.toBeInTheDocument();
+    expect(viewerRequests).toEqual([]);
+    unmount();
+
+    // Finding 9: caller with credential:read + credential:write + api_key:admin (lacking credential:admin) sees read-only engine status but no write controls.
+    const { unmount: unmountMember } = renderModels({
+      email: 'member@acme.test',
+      permissions: [
+        'inference:use',
+        'credential:read',
+        'credential:write',
+        'api_key:admin',
+        'self:read',
+      ],
+      fetch: async (input) => {
+        const url = new URL(input.url, 'http://localhost');
         if (url.pathname === '/api/v1/inference/models') {
           return jsonResponse({ items: SAMPLE_MODELS });
+        }
+        if (url.pathname === '/api/v1/credentials' || url.pathname === '/api/v1/api-keys') {
+          return jsonResponse({ items: [] });
         }
         return jsonResponse({}, 404);
       },
     });
 
-    expect(await screen.findByTestId('models-catalog')).toBeInTheDocument();
+    expect(await screen.findByTestId('models-engines-card')).toBeInTheDocument();
     expect(screen.queryByTestId('engine-add-key')).not.toBeInTheDocument();
     expect(screen.queryByTestId('engine-google-mode-pick')).not.toBeInTheDocument();
-    expect(screen.queryByTestId('apikey-create')).not.toBeInTheDocument();
-    expect(screen.queryByTestId('models-apikeys-panel')).not.toBeInTheDocument();
-    unmount();
+    expect(screen.queryByTestId('engine-connect-xai')).not.toBeInTheDocument();
+    unmountMember();
 
     renderModels({
       email: 'viewer@acme.test',
@@ -367,6 +462,44 @@ describe('WEB-MODELS (S17) /models', () => {
       fetch: async () => jsonResponse({}, 404),
     });
     expect(await screen.findByTestId('shell-forbidden')).toBeInTheDocument();
+  });
+
+  it('surfaces HTTP 403 on GET /api/v1/api-keys with explicit error and retry state instead of empty list', async () => {
+    const user = userEvent.setup();
+    let apiKeyAttempts = 0;
+
+    renderModels({
+      fetch: async (input) => {
+        const url = new URL(input.url, 'http://localhost');
+        if (url.pathname === '/api/v1/inference/models') {
+          return jsonResponse({ items: SAMPLE_MODELS });
+        }
+        if (url.pathname === '/api/v1/billing/balance') {
+          return jsonResponse({ balance_usd: 15, currency: 'USD' });
+        }
+        if (url.pathname === '/api/v1/credentials') {
+          return jsonResponse({ items: [] });
+        }
+        if (url.pathname === '/api/v1/api-keys') {
+          apiKeyAttempts += 1;
+          if (apiKeyAttempts === 1) {
+            return jsonResponse(
+              { title: 'Forbidden', status: 403, code: 'forbidden', detail: 'API keys denied' },
+              403,
+            );
+          }
+          return jsonResponse({ items: [] });
+        }
+        return jsonResponse({}, 404);
+      },
+    });
+
+    expect(await screen.findByTestId('apikeys-error')).toHaveTextContent('API keys denied');
+    await user.click(screen.getByTestId('apikeys-retry'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('apikeys-error')).not.toBeInTheDocument();
+    });
+    expect(screen.getByText('No tenant API keys created yet.')).toBeInTheDocument();
   });
 
   it('AC6: renders loading state while catalog loads and displays explicit text status labels on every model row', async () => {

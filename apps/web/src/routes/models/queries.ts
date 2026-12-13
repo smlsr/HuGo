@@ -9,6 +9,7 @@ export type ApiKeyCreated = components['schemas']['ApiKeyCreated'];
 export type CreateApiKeyRequest = components['schemas']['CreateApiKeyRequest'];
 export type Credential = components['schemas']['Credential'];
 export type CreateCredentialRequest = components['schemas']['CreateCredentialRequest'];
+export type RotateCredentialRequest = components['schemas']['RotateCredentialRequest'];
 export type Problem = components['schemas']['Problem'];
 
 export type EngineProviderId = 'anthropic' | 'openai' | 'google' | 'xai' | 'compat';
@@ -19,6 +20,7 @@ export interface ConnectEngineInput {
   apiKey: string;
   baseUrl?: string;
   googleMode?: GoogleEngineMode;
+  existingCredential?: Pick<Credential, 'id' | 'version'>;
 }
 
 export class ModelsApiError extends Error {
@@ -78,9 +80,6 @@ export async function fetchBillingBalance(
 
 export async function fetchApiKeys(client: ApiClient, signal?: AbortSignal): Promise<ApiKey[]> {
   const { data, error, response } = await client.GET('/api/v1/api-keys', { signal });
-  if (response.status === 403) {
-    return [];
-  }
   if (response.status !== 200 || !data) {
     throw toApiError(response.status, error, 'Failed to load API keys');
   }
@@ -92,7 +91,7 @@ export async function fetchEngineCredentials(
   signal?: AbortSignal,
 ): Promise<Credential[]> {
   const { data, response } = await client.GET('/api/v1/credentials', {
-    params: { query: { kind: 'api_token' } },
+    params: { query: { scope: 'account', kind: 'api_token' } },
     signal,
   });
   if (response.status === 403 || response.status === 404) {
@@ -157,6 +156,33 @@ export function useConnectEngineMutation() {
       }
       if (input.provider === 'google' && input.googleMode) {
         payload.google_mode = input.googleMode;
+      }
+
+      if (input.existingCredential) {
+        const rotateBody: RotateCredentialRequest = {
+          expected_version: input.existingCredential.version,
+          payload,
+        };
+        const { data, error, response } = await client.POST(
+          '/api/v1/credentials/{credentialId}/rotate',
+          {
+            params: {
+              path: { credentialId: input.existingCredential.id },
+              header: {
+                'Idempotency-Key': createIdempotencyKey(`engine-rotate-${input.provider}`),
+              },
+            },
+            body: rotateBody,
+          },
+        );
+        if (response.status !== 200 || !data) {
+          throw toApiError(
+            response.status,
+            error,
+            `Failed to rotate ${input.provider} engine key`,
+          );
+        }
+        return data;
       }
 
       const body: CreateCredentialRequest = {

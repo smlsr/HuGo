@@ -16,7 +16,7 @@ const STUB_BUILD_INFO: UiBuildInfo = {
 };
 
 const OWNER_PERMISSIONS = ['device:read', 'device:write', 'device:admin', 'self:read', 'self:write'];
-const VIEWER_PERMISSIONS = ['device:read', 'self:read'];
+const VIEWER_PERMISSIONS = ['device:read', 'self:read', 'self:write'];
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -117,6 +117,7 @@ describe('WEB-DEVICE-LINK (S30) /link', () => {
     expect(capturedIdempotency).toMatch(/^link-approve-/);
     expect(capturedBody.user_code).toBe('ABCD-5678');
     expect(capturedBody.name).toBe('Studio Desktop');
+    expect(capturedBody).not.toHaveProperty('kind');
   });
 
   it('AC2: renders empty hint when no code, 403 error with retry, and offline state cleanly', async () => {
@@ -168,13 +169,15 @@ describe('WEB-DEVICE-LINK (S30) /link', () => {
     expect(screen.queryByTestId('link-code-submit')).not.toBeInTheDocument();
   });
 
-  it('AC5: renders visible text status badge and allows resetting to link another device', async () => {
+  it('AC5: renders visible text status badge, sends explicit kind only when selected, and allows resetting to link another device', async () => {
     const user = userEvent.setup();
+    let capturedBody: Record<string, unknown> = {};
     renderDeviceLink({
       initialPath: '/link?code=1234-5678',
       fetch: async (input) => {
         const url = new URL(input.url, 'http://localhost');
         if (url.pathname === '/api/v1/devices/link/approve') {
+          capturedBody = (await input.json()) as Record<string, unknown>;
           return jsonResponse({
             status: 'approved',
             user_code: '1234-5678',
@@ -187,9 +190,12 @@ describe('WEB-DEVICE-LINK (S30) /link', () => {
       },
     });
 
-    await user.click(await screen.findByTestId('link-code-submit'));
+    await user.selectOptions(await screen.findByTestId('link-device-kind'), 'companion');
+    await user.click(screen.getByTestId('link-code-submit'));
     expect(await screen.findByTestId('link-success')).toHaveTextContent('Linked');
+    expect(capturedBody.kind).toBe('companion');
     await user.click(screen.getByTestId('link-another'));
     expect(await screen.findByTestId('link-code-input')).toHaveValue('');
+    expect(screen.getByTestId('link-device-kind')).toHaveValue('');
   });
 });

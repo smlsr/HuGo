@@ -1,3 +1,4 @@
+import { generateKeyPairSync, sign } from 'node:crypto';
 import {
   annotateCase,
   expect,
@@ -16,7 +17,12 @@ test.describe('S16 Devices (/devices) — owner@acme.test', () => {
     const pageErrors: string[] = [];
     personaPage.on('pageerror', (err) => pageErrors.push(err.message));
 
-    // Start a real pending device link code against the running backend so device-approve succeeds end-to-end.
+    const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+    const jwk = publicKey.export({ format: 'jwk' }) as { x?: string };
+    expect(jwk.x).toBeTruthy();
+    const publicKeyBase64Url = jwk.x!;
+
+    // Start a real pending device link code against the running backend so device-approve + poll creates a dedicated test device.
     const startResp = await personaPage.request.post(`${targetBase}/api/v1/devices/link/start`, {
       headers: {
         'Idempotency-Key': `pw-dev-start-${Date.now()}`,
@@ -24,11 +30,13 @@ test.describe('S16 Devices (/devices) — owner@acme.test', () => {
       data: {
         kind: 'desktop',
         name: `pw-device-${Date.now()}`,
+        public_key: publicKeyBase64Url,
       },
     });
     expect(startResp.status()).toBeLessThan(300);
-    const started = (await startResp.json()) as { user_code?: string };
+    const started = (await startResp.json()) as { user_code?: string; device_code?: string };
     expect(started.user_code).toBeTruthy();
+    expect(started.device_code).toBeTruthy();
 
     await personaPage.goto(`${targetBase}/devices`, { waitUntil: 'domcontentloaded' });
     annotateCase(testInfo, {
@@ -46,12 +54,31 @@ test.describe('S16 Devices (/devices) — owner@acme.test', () => {
 
     await expect(personaPage.getByTestId('device-approved-notice')).toContainText('Device linked');
 
-    const revokeButtons = personaPage.getByTestId('device-revoke');
-    if ((await revokeButtons.count()) > 0) {
-      const targetRow = personaPage.getByTestId('device-row').filter({ has: revokeButtons.first() }).first();
-      await targetRow.getByTestId('device-revoke').click();
-      await expect(targetRow.getByTestId('device-status-pill')).toContainText('Revoked');
-    }
+    // Complete the Ed25519 poll handshake so the dedicated test device row is materialized without mutating seeded devices.
+    const pollSignature = sign(
+      null,
+      Buffer.from(`hugo-device-link-v1:${started.device_code!}`, 'utf8'),
+      privateKey,
+    ).toString('base64');
+    const pollResp = await personaPage.request.post(`${targetBase}/api/v1/devices/link/poll`, {
+      data: {
+        device_code: started.device_code!,
+        signature: pollSignature,
+      },
+    });
+    expect(pollResp.status()).toBe(200);
+    const polled = (await pollResp.json()) as { status?: string; device_id?: string };
+    expect(polled.status).toBe('linked');
+    expect(polled.device_id).toBeTruthy();
+
+    await personaPage.reload({ waitUntil: 'domcontentloaded' });
+    const createdRow = personaPage.locator(
+      `[data-testid="device-row"][data-device-id="${polled.device_id!}"]`,
+    );
+    await expect(createdRow).toBeVisible();
+    await expect(createdRow.getByTestId('device-status-pill')).toContainText('Linked');
+    await createdRow.getByTestId('device-revoke').click();
+    await expect(createdRow.getByTestId('device-status-pill')).toContainText('Revoked');
 
     expect(pageErrors).toEqual([]);
   });

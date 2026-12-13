@@ -85,6 +85,8 @@ test.describe('S17 Models and inference (/models) — viewer@acme.test', () => {
     });
 
     await expect(personaPage.getByTestId('screen-models')).toBeVisible();
+    await expect(personaPage.getByTestId('shell-forbidden')).toHaveCount(0);
+    await expect(personaPage.getByTestId('models-profiles-tab')).toBeVisible();
     await expect(personaPage.getByTestId('engine-add-key')).toHaveCount(0);
     await expect(personaPage.getByTestId('apikey-create')).toHaveCount(0);
     await expect(personaPage.getByTestId('apikey-revoke')).toHaveCount(0);

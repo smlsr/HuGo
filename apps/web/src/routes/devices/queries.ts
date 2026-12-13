@@ -39,11 +39,36 @@ export const DEVICES_QUERY_KEY = ['devices', 'list'] as const;
 export const REAUTH_REQUESTS_QUERY_KEY = ['devices', 'reauth-requests'] as const;
 
 export async function fetchDevices(client: ApiClient, signal?: AbortSignal): Promise<Device[]> {
-  const { data, error, response } = await client.GET('/api/v1/devices', { signal });
-  if (response.status !== 200 || !data) {
-    throw toApiError(response.status, error, 'Failed to load devices');
+  const all: Device[] = [];
+  let cursor: string | undefined;
+  const maxPages = 20;
+
+  for (let page = 0; page < maxPages; page += 1) {
+    const { data, error, response } = await client.GET('/api/v1/devices', {
+      params: {
+        query: {
+          limit: 200,
+          ...(cursor ? { cursor } : {}),
+        },
+      },
+      signal,
+    });
+    if (response.status !== 200 || !data) {
+      throw toApiError(response.status, error, 'Failed to load devices');
+    }
+    const items = Array.isArray(data.items) ? data.items : [];
+    all.push(...items);
+    const nextCursor =
+      typeof data.next_cursor === 'string' && data.next_cursor.trim() !== ''
+        ? data.next_cursor.trim()
+        : undefined;
+    if (!nextCursor || nextCursor === cursor || items.length === 0) {
+      break;
+    }
+    cursor = nextCursor;
   }
-  return Array.isArray(data.items) ? data.items : [];
+
+  return all;
 }
 
 export async function fetchReauthRequests(

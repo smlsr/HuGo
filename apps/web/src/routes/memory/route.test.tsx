@@ -41,7 +41,7 @@ const MEMBER_PERMISSIONS = [
   'self:read',
 ];
 
-const VIEWER_PERMISSIONS = ['bot:read', 'memory:read', 'knowledge:read', 'self:read'];
+const VIEWER_PERMISSIONS = ['bot:read', 'memory:read', 'knowledge:read', 'self:read', 'self:write'];
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -209,7 +209,7 @@ describe('WEB-MEMORY (S18) /bots/$botId/memory', () => {
     expect(await screen.findByTestId('memory-save-notice')).toHaveTextContent('rev 2');
     expect(editor).toHaveValue('Updated human note');
 
-    // AC1 (conflict): 409 conflict renders memory-conflict-notice.
+    // AC1 (conflict): 409 conflict with /base_rev pointer renders memory-conflict-notice.
     forceConflictOnce = true;
     await user.type(editor, ' stale edit');
     await user.click(screen.getByTestId('memory-save'));
@@ -510,5 +510,175 @@ describe('WEB-MEMORY (S18) /bots/$botId/memory', () => {
       fetch: async () => jsonResponse({}, 404),
     });
     expect(await screen.findByTestId('shell-forbidden')).toBeInTheDocument();
+  });
+
+  it('handles uncreated SOUL.md (404 -> empty rev 0 draft), disables journal/undo on shared/MEMORY.md, and preserves task_knowledge scope_id with New entry reset', async () => {
+    const user = userEvent.setup();
+    const journalPathsRequested: string[] = [];
+    const memoryFileQueries: Array<string | null> = [];
+    const putKnowledgePayloads: Array<Record<string, unknown>> = [];
+    let soulSaved: MemoryFile | null = null;
+
+    const taskEntry: KnowledgeEntry = {
+      id: 'kn_task_triage',
+      layer: 'task_knowledge',
+      scope_id: 'routine:morning-brief',
+      key: 'playbook/brief',
+      title: 'Morning brief',
+      content: 'Summarize overnight alerts.',
+      status: 'active',
+      rev: 1,
+      updated_by: 'person:usr_1',
+      updated_at: '2026-12-12T10:35:00Z',
+      created_at: '2026-12-12T10:35:00Z',
+    };
+
+    renderMemory({
+      fetch: async (input) => {
+        const url = new URL(input.url, 'http://localhost');
+        const method = input.method.toUpperCase();
+
+        if (url.pathname === '/api/v1/bots/atlas' && method === 'GET') {
+          return jsonResponse({ id: 'atlas', name: 'Atlas', memory_on: true });
+        }
+        if (url.pathname === '/api/v1/bots/atlas/memory' && method === 'GET') {
+          return jsonResponse({ items: [] });
+        }
+        if (url.pathname === '/api/v1/bots/atlas/memory/file' && method === 'GET') {
+          const requestedPath = url.searchParams.get('path');
+          memoryFileQueries.push(requestedPath);
+          if (requestedPath === 'SOUL.md') {
+            if (soulSaved) return jsonResponse(soulSaved);
+            return jsonResponse({ title: 'Not Found', status: 404, code: 'not_found' }, 404);
+          }
+          return jsonResponse({
+            bot_id: 'atlas',
+            path: 'MEMORY.md',
+            content: 'Bot notes',
+            rev: 1,
+            updated_at: '2026-12-12T10:00:00Z',
+          });
+        }
+        if (url.pathname === '/api/v1/bots/atlas/memory/file' && method === 'PUT') {
+          const body = (await input.json()) as { path: string; content: string; base_rev: number };
+          soulSaved = {
+            bot_id: 'atlas',
+            path: body.path,
+            content: body.content,
+            rev: body.base_rev + 1,
+            updated_at: '2026-12-12T11:00:00Z',
+          };
+          return jsonResponse(soulSaved);
+        }
+        if (url.pathname === '/api/v1/memory/shared' && method === 'GET') {
+          return jsonResponse({
+            bot_id: 'acc_1',
+            path: 'shared/MEMORY.md',
+            content: 'Org shared facts',
+            rev: 2,
+            updated_at: '2026-12-12T09:00:00Z',
+          });
+        }
+        if (url.pathname === '/api/v1/bots/atlas/memory/journal' && method === 'GET') {
+          journalPathsRequested.push(url.searchParams.get('path') ?? '<none>');
+          return jsonResponse({
+            items: [
+              {
+                id: 'jrn_bot_1',
+                bot_id: 'atlas',
+                path: 'MEMORY.md',
+                before: '',
+                after: 'Bot notes',
+                actor: 'bot:atlas',
+                created_at: '2026-12-12T10:00:00Z',
+              },
+            ],
+          });
+        }
+        if (url.pathname === '/api/v1/knowledge' && method === 'GET') {
+          const layer = url.searchParams.get('layer');
+          if (layer === 'task_knowledge') return jsonResponse({ items: [taskEntry] });
+          return jsonResponse({ items: [] });
+        }
+        if (url.pathname === '/api/v1/knowledge' && method === 'PUT') {
+          const body = (await input.json()) as Record<string, unknown>;
+          putKnowledgePayloads.push(body);
+          return jsonResponse({
+            ...taskEntry,
+            id: String(body.entry_id ?? 'kn_task_new'),
+            scope_id: String(body.scope_id ?? 'default'),
+            key: String(body.key ?? ''),
+            title: String(body.title ?? ''),
+            content: String(body.content ?? ''),
+            rev: Number(body.base_rev ?? 0) + 1,
+          });
+        }
+        return jsonResponse({}, 404);
+      },
+    });
+
+    // Default MEMORY.md omits ?path= query param.
+    expect(await screen.findByTestId('memory-editor')).toHaveValue('Bot notes');
+    expect(memoryFileQueries).toContain(null);
+
+    // Uncreated SOUL.md returns 404 -> ready empty draft with rev 0 that can be created.
+    await user.click(screen.getByTestId('memory-file-tab-SOUL-md'));
+    await waitFor(() => {
+      expect(screen.getByTestId('memory-editor')).toHaveValue('');
+    });
+    expect(document.querySelector('[data-state="error"]')).not.toBeInTheDocument();
+    await user.type(screen.getByTestId('memory-editor'), 'Core persona traits');
+    await user.click(screen.getByTestId('memory-save'));
+    expect(await screen.findByTestId('memory-save-notice')).toHaveTextContent('SOUL.md · rev 1');
+
+    // Switching to shared/MEMORY.md never requests /memory/journal for shared and disables memory-undo.
+    const journalCountBeforeShared = journalPathsRequested.length;
+    await user.click(screen.getByTestId('memory-file-tab-shared-MEMORY-md'));
+    await waitFor(() => {
+      expect(screen.getByTestId('memory-editor')).toHaveValue('Org shared facts');
+    });
+    expect(screen.getByTestId('memory-undo')).toBeDisabled();
+    await user.click(screen.getByTestId('memory-journal-open'));
+    expect(await screen.findByTestId('memory-journal-shared-notice')).toBeInTheDocument();
+    expect(screen.queryByTestId('memory-journal-entry')).not.toBeInTheDocument();
+    expect(journalPathsRequested.length).toBe(journalCountBeforeShared);
+
+    // Task knowledge edit preserves original scope_id, and New entry clears selectedKnowledgeId.
+    const taskTab = screen
+      .getAllByTestId('memory-layer-tab')
+      .find((el) => el.getAttribute('data-layer') === 'task_knowledge')!;
+    await user.click(taskTab);
+    expect(await screen.findByText('Morning brief')).toBeInTheDocument();
+    await user.click(screen.getByTestId('knowledge-entry-inspect'));
+    expect(screen.getByTestId('knowledge-scope-input')).toHaveValue('routine:morning-brief');
+
+    await user.click(screen.getByTestId('knowledge-save'));
+    expect(await screen.findByTestId('knowledge-save-notice')).toHaveTextContent('playbook/brief');
+    expect(putKnowledgePayloads[0]).toMatchObject({
+      entry_id: 'kn_task_triage',
+      layer: 'task_knowledge',
+      scope_id: 'routine:morning-brief',
+      key: 'playbook/brief',
+    });
+
+    // Click New entry -> clears selection so next save creates a brand-new entry with custom scope.
+    await user.click(screen.getByTestId('knowledge-new-entry'));
+    expect(screen.getByTestId('knowledge-key-input')).toHaveValue('');
+    expect(screen.getByTestId('knowledge-scope-input')).toHaveValue('');
+    await user.type(screen.getByTestId('knowledge-key-input'), 'playbook/deploy');
+    await user.type(screen.getByTestId('knowledge-scope-input'), 'routine:release');
+    await user.type(screen.getByTestId('knowledge-content-input'), 'Verify canary health.');
+    await user.click(screen.getByTestId('knowledge-save'));
+
+    await waitFor(() => {
+      expect(putKnowledgePayloads).toHaveLength(2);
+    });
+    expect(putKnowledgePayloads[1]?.entry_id).toBeUndefined();
+    expect(putKnowledgePayloads[1]).toMatchObject({
+      layer: 'task_knowledge',
+      scope_id: 'routine:release',
+      key: 'playbook/deploy',
+      base_rev: 0,
+    });
   });
 });

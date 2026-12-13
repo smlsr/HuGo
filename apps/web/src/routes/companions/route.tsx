@@ -374,14 +374,17 @@ export function CompanionsRoute() {
                     >
                       Live screen
                     </Link>
-                    <Link
-                      to="/computers/$computerId/tools"
-                      params={{ computerId: computer.id }}
-                      className="hugo-focus-ring underline"
-                      style={{ color: 'var(--hugo-ink-secondary)' }}
-                    >
-                      Terminal &amp; files
-                    </Link>
+                    <PermissionGate require={{ obj: 'computer', act: 'control' }}>
+                      <Link
+                        to="/computers/$computerId/tools"
+                        params={{ computerId: computer.id }}
+                        data-testid="companion-tools-link"
+                        className="hugo-focus-ring underline"
+                        style={{ color: 'var(--hugo-ink-secondary)' }}
+                      >
+                        Terminal &amp; files
+                      </Link>
+                    </PermissionGate>
                   </div>
                 )}
               </CardFooter>
