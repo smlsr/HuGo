@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
@@ -669,7 +670,7 @@ func scrubJSONValue(v any, scrub func(string) string) any {
 		for k, elem := range x {
 			cleanKey := scrub(k)
 			if isSensitiveJSONKey(k) {
-				out[cleanKey] = redactJSONLeaves(elem)
+				out[cleanKey] = redactJSONLeaves(elem, scrub)
 				continue
 			}
 			out[cleanKey] = scrubJSONValue(elem, scrub)
@@ -680,20 +681,24 @@ func scrubJSONValue(v any, scrub func(string) string) any {
 	}
 }
 
-func redactJSONLeaves(v any) any {
+func redactJSONLeaves(v any, scrub func(string) string) any {
 	switch x := v.(type) {
 	case nil:
 		return nil
 	case []any:
 		out := make([]any, len(x))
 		for i, elem := range x {
-			out[i] = redactJSONLeaves(elem)
+			out[i] = redactJSONLeaves(elem, scrub)
 		}
 		return out
 	case map[string]any:
 		out := make(map[string]any, len(x))
 		for k, elem := range x {
-			out[k] = redactJSONLeaves(elem)
+			cleanKey := k
+			if scrub != nil {
+				cleanKey = scrub(k)
+			}
+			out[cleanKey] = redactJSONLeaves(elem, scrub)
 		}
 		return out
 	default:
@@ -722,34 +727,48 @@ var nonSecretTokenKeys = map[string]struct{}{
 }
 
 func normalizeSensitiveKey(raw string) string {
-	s := strings.TrimSpace(raw)
-	if s == "" {
+	runes := []rune(strings.TrimSpace(raw))
+	if len(runes) == 0 {
 		return ""
 	}
 	var b strings.Builder
-	b.Grow(len(s) + 4)
+	b.Grow(len(runes) + 4)
 	prevUnderscore := true
 	prevLower := false
-	for i := 0; i < len(s); i++ {
-		c := s[i]
+	prevUpper := false
+	prevDigit := false
+	for i, r := range runes {
+		nextLower := i+1 < len(runes) && unicode.IsLower(runes[i+1])
 		switch {
-		case c >= 'A' && c <= 'Z':
-			if prevLower && !prevUnderscore {
+		case unicode.IsUpper(r):
+			if !prevUnderscore && (prevLower || prevDigit || (prevUpper && nextLower)) {
 				b.WriteByte('_')
 			}
-			b.WriteByte(c + ('a' - 'A'))
+			b.WriteRune(unicode.ToLower(r))
 			prevUnderscore = false
 			prevLower = false
-		case (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'):
-			b.WriteByte(c)
+			prevUpper = true
+			prevDigit = false
+		case unicode.IsLower(r):
+			b.WriteRune(r)
 			prevUnderscore = false
-			prevLower = c >= 'a' && c <= 'z'
+			prevLower = true
+			prevUpper = false
+			prevDigit = false
+		case unicode.IsDigit(r):
+			b.WriteRune(r)
+			prevUnderscore = false
+			prevLower = false
+			prevUpper = false
+			prevDigit = true
 		default:
 			if !prevUnderscore {
 				b.WriteByte('_')
 				prevUnderscore = true
 			}
 			prevLower = false
+			prevUpper = false
+			prevDigit = false
 		}
 	}
 	return strings.Trim(b.String(), "_")
@@ -766,7 +785,7 @@ func isSensitiveJSONKey(raw string) bool {
 	switch norm {
 	case "password", "passwords", "passwd", "passphrase", "pwd", "pin",
 		"secret", "secrets", "client_secret", "webhook_secret", "shared_secret",
-		"api_key", "apikey", "x_api_key", "private_key", "signing_key",
+		"api_key", "apikey", "x_api_key", "xapi_key", "private_key", "signing_key",
 		"encryption_key", "master_key", "kms_key", "admin_key", "access_key",
 		"apns_key", "key_material", "authorization", "proxy_authorization",
 		"credential", "credentials", "fcm_credentials", "cookie", "set_cookie",
@@ -787,7 +806,8 @@ func isSensitiveJSONKey(raw string) bool {
 		strings.HasSuffix(norm, "_api_key") || strings.HasSuffix(norm, "_private_key") ||
 		strings.HasSuffix(norm, "_signing_key") || strings.HasSuffix(norm, "_access_key") ||
 		strings.HasSuffix(norm, "_secret_key") || strings.HasSuffix(norm, "_encryption_key") ||
-		strings.HasSuffix(norm, "_master_key") {
+		strings.HasSuffix(norm, "_master_key") || strings.HasSuffix(norm, "_kms_key") ||
+		strings.HasSuffix(norm, "_admin_key") || strings.HasSuffix(norm, "_apns_key") {
 		return true
 	}
 	return false

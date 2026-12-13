@@ -884,6 +884,14 @@ func TestExportForTransferScrubsSensitiveJSONKeyValues(t *testing.T) {
 		"password": "raw-plain-password",
 		"api_key": "raw-plain-apikey",
 		"apiKey": "raw-camel-apikey",
+		"APIToken": "raw-acronym-apitoken",
+		"JWTToken": "raw-acronym-jwttoken",
+		"KMSKey": "raw-acronym-kmskey",
+		"AWSSecretKey": "raw-acronym-awssecret",
+		"SSHPrivateKey": "raw-acronym-sshpriv",
+		"XAPIKey": "raw-acronym-xapikey",
+		"oauth2Token": "raw-digit-oauth2token",
+		"s3SecretKey": "raw-digit-s3secretkey",
 		"authorization": "custom-auth-scheme-xyz",
 		"nested": {
 			"client_secret": "raw-client-secret",
@@ -891,9 +899,15 @@ func TestExportForTransferScrubsSensitiveJSONKeyValues(t *testing.T) {
 		},
 		"credentials": {
 			"user": "alice",
-			"pass": "raw-nested-pass"
+			"pass": "raw-nested-pass",
+			"named_key_supersecret999": "raw-val-under-secret-key",
+			"Bearer nested_bearer_key_777": {
+				"deep_named_supersecret999": "raw-deep-val"
+			}
 		},
 		"max_tokens": 512,
+		"maxTokens": 256,
+		"promptTokens": 128,
 		"safe": "hello-world"
 	}`)
 	fence := int64(3)
@@ -933,6 +947,7 @@ func TestExportForTransferScrubsSensitiveJSONKeyValues(t *testing.T) {
 		TransferID: "tx_json_scrub",
 		RunID:      "run_json_scrub",
 		FromFence:  fence,
+		Secrets:    []contextasm.NamedSecret{{Name: "nest_key", Value: "supersecret999"}},
 	})
 	if err != nil {
 		t.Fatalf("ExportForTransfer: %v", err)
@@ -948,23 +963,41 @@ func TestExportForTransferScrubsSensitiveJSONKeyValues(t *testing.T) {
 			"raw-plain-password",
 			"raw-plain-apikey",
 			"raw-camel-apikey",
+			"raw-acronym-apitoken",
+			"raw-acronym-jwttoken",
+			"raw-acronym-kmskey",
+			"raw-acronym-awssecret",
+			"raw-acronym-sshpriv",
+			"raw-acronym-xapikey",
+			"raw-digit-oauth2token",
+			"raw-digit-s3secretkey",
 			"custom-auth-scheme-xyz",
 			"raw-client-secret",
 			"raw-refresh-tok",
 			"raw-nested-pass",
+			"raw-val-under-secret-key",
+			"raw-deep-val",
+			"supersecret999",
+			"nested_bearer_key_777",
 		} {
 			if strings.Contains(string(raw), leaked) {
-				t.Errorf("%s leaked unnamed secret %q in %s", label, leaked, string(raw))
+				t.Errorf("%s leaked secret %q in %s", label, leaked, string(raw))
 			}
 		}
-		if m["password"] != "[REDACTED]" || m["api_key"] != "[REDACTED]" || m["apiKey"] != "[REDACTED]" || m["authorization"] != "[REDACTED]" {
-			t.Errorf("%s sensitive top-level fields not redacted: %+v", label, m)
+		for _, key := range []string{
+			"password", "api_key", "apiKey", "APIToken", "JWTToken",
+			"KMSKey", "AWSSecretKey", "SSHPrivateKey", "XAPIKey",
+			"oauth2Token", "s3SecretKey", "authorization",
+		} {
+			if m[key] != "[REDACTED]" {
+				t.Errorf("%s field %q = %v, want [REDACTED]", label, key, m[key])
+			}
 		}
 		if m["safe"] != "hello-world" {
 			t.Errorf("%s safe field altered: %v", label, m["safe"])
 		}
-		if m["max_tokens"] != float64(512) {
-			t.Errorf("%s max_tokens altered: %v", label, m["max_tokens"])
+		if m["max_tokens"] != float64(512) || m["maxTokens"] != float64(256) || m["promptTokens"] != float64(128) {
+			t.Errorf("%s benign token counters altered: max_tokens=%v maxTokens=%v promptTokens=%v", label, m["max_tokens"], m["maxTokens"], m["promptTokens"])
 		}
 	}
 
