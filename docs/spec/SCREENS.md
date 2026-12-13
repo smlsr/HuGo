@@ -41,7 +41,7 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 
 - Route: `/` · Clients: FW · Tickets: FL-ROSTER, WEB-ROSTER
 - Job: See every named bot and channel with live status, unread count and device badge.
-- Binds to: `listBots`, `listChannels`, `openEventStream`, `createBot`
+- Binds to: `listBots`, `listChannels`, `listApprovals`, `listConversations`, `createConversation`, `getRun`, `openEventStream`, `createBot`
 - States: loading, empty, error, ready, offline
 
 | Clickable (test id) | Result |
@@ -55,7 +55,7 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 
 - Route: `/bots/:botId/c/:conversationId` · Clients: FW · Tickets: FL-CHAT, WEB-CHAT, UIF-FL-CHAT (Flutter composer model selector slot)
 - Job: Talk to a bot with streaming text, tool-activity rows, inline model selection (`CLOUD` / `PROFILE` / `MANUAL` `cloud:*` & `local:*`) and inline cards.
-- Binds to: `listMessages`, `sendMessage`, `streamRunEvents`, `cancelRun`, `createBlobUpload`, `listConversations`, `createConversation`, `listSelectableModels`, `listModelProfiles`, `createModelProfile`, `getEffectiveModelPolicy`, `selectRunModel`, `createConversationRun`, `evictStagedSelection`, `getRunUsage`
+- Binds to: `listMessages`, `sendMessage`, `streamRunEvents`, `cancelRun`, `createBlobUpload`, `createCredential`, `getSkillFile`, `createSkill`, `testSkill`, `installPlugin`, `listConversations`, `createConversation`, `listSelectableModels`, `listModelProfiles`, `createModelProfile`, `getEffectiveModelPolicy`, `selectRunModel`, `createConversationRun`, `evictStagedSelection`, `getRunUsage`
 - States: loading, empty, error, ready, offline
 
 | Clickable (test id) | Result |
@@ -81,7 +81,7 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 
 - Route: `/bots/:botId/c/:conversationId#card` · Clients: FW · Tickets: FL-APPROVAL-CARDS, WEB-APPROVAL-CARDS
 - Job: Answer what a bot is about to do in plain words.
-- Binds to: `getApproval`, `answerApproval`
+- Binds to: `getApproval`, `answerApproval`, `createCredential`
 - States: loading, empty, error, ready, offline
 
 | Clickable (test id) | Result |
