@@ -1446,6 +1446,97 @@ func (r *openAPIChiRouter) FindRoute(req *http.Request) (*routers.Route, map[str
 	}, params, nil
 }
 
+// TestAuthStartCB_4xxValidationLogsAtInfo verifies expected client 4xx auth
+// validation paths (unauthenticated refresh probe without cookie, missing idp,
+// invalid return_to, missing callback code/state) log at INFO rather than WARN
+// so clean-logs does not false-positive on normal anonymous browser traffic.
+func TestAuthStartCB_4xxValidationLogsAtInfo(t *testing.T) {
+	ts := newTestStack(t)
+	client := &http.Client{
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+
+	cases := []struct {
+		name        string
+		method      string
+		target      string
+		wantStatus  int
+		wantOutcome string
+	}{
+		{
+			name:        "refresh_missing_token",
+			method:      http.MethodPost,
+			target:      "/api/v1/auth/refresh",
+			wantStatus:  http.StatusUnauthorized,
+			wantOutcome: "refresh_missing_token",
+		},
+		{
+			name:        "start_missing_idp",
+			method:      http.MethodGet,
+			target:      "/api/v1/auth/sso/start?return_to=" + url.QueryEscape(ts.appLandingURI),
+			wantStatus:  http.StatusUnprocessableEntity,
+			wantOutcome: "start_missing_idp",
+		},
+		{
+			name:        "start_invalid_return_to",
+			method:      http.MethodGet,
+			target:      "/api/v1/auth/sso/start?idp=fake&return_to=not-a-url",
+			wantStatus:  http.StatusUnprocessableEntity,
+			wantOutcome: "start_invalid_return_to",
+		},
+		{
+			name:        "callback_invalid_state",
+			method:      http.MethodGet,
+			target:      "/api/v1/auth/sso/callback",
+			wantStatus:  http.StatusUnauthorized,
+			wantOutcome: "callback_invalid_state",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			beforeLen := len(ts.logBuf.String())
+			req, err := http.NewRequest(tc.method, ts.apiSrv.URL+tc.target, nil)
+			if err != nil {
+				t.Fatalf("NewRequest: %v", err)
+			}
+			resp, err := client.Do(req)
+			if err != nil {
+				t.Fatalf("client.Do: %v", err)
+			}
+			body, _ := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if resp.StatusCode != tc.wantStatus {
+				t.Fatalf("status = %d, want %d (body=%s)", resp.StatusCode, tc.wantStatus, string(body))
+			}
+
+			delta := ts.logBuf.String()[beforeLen:]
+			var found bool
+			for _, line := range strings.Split(strings.TrimSpace(delta), "\n") {
+				if strings.TrimSpace(line) == "" {
+					continue
+				}
+				var entry map[string]any
+				if err := json.Unmarshal([]byte(line), &entry); err != nil {
+					continue
+				}
+				if entry["msg"] != authweb.LogEventName {
+					continue
+				}
+				if entry["outcome"] == tc.wantOutcome {
+					found = true
+					if lvl, _ := entry["level"].(string); !strings.EqualFold(lvl, "INFO") {
+						t.Fatalf("outcome %q logged at level %q, want INFO (line=%s)", tc.wantOutcome, lvl, line)
+					}
+				}
+			}
+			if !found {
+				t.Fatalf("expected %s log with outcome %q, got:\n%s", authweb.LogEventName, tc.wantOutcome, delta)
+			}
+		})
+	}
+}
+
 // TestCR022_PlatformOperatorRefreshDomainScopingAndDBErrorRollback verifies:
 //  1. `casbin_rule` operator lookup constrains `v2` strictly to `*` or
 //     `acct:01J0000000000000000000PLAT` (a tenant-scoped role:operator row is rejected).

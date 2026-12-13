@@ -116,7 +116,7 @@ export function RosterRow({
       <div className="flex shrink-0 items-center gap-2">
         {deviceLabel !== undefined && (
           <span
-            className="px-2 py-0.5 font-mono"
+            className="px-3 py-1 font-mono"
             style={{
               backgroundColor: 'var(--hugo-fill-muted)',
               color: 'var(--hugo-ink-secondary)',
@@ -131,7 +131,7 @@ export function RosterRow({
         {unreadCount > 0 && (
           <span
             aria-label={`${unreadCount} unread`}
-            className="inline-flex min-w-5 items-center justify-center px-1.5 font-semibold"
+            className="inline-flex min-w-6 items-center justify-center px-2 py-0.5 font-semibold"
             style={{
               backgroundColor: accent,
               color: 'var(--hugo-ink-inverse)',

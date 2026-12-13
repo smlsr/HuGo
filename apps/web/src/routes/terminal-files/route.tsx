@@ -19,6 +19,7 @@ import {
   CardDescription,
   CardHeader,
   CardTitle,
+  EntityLabel,
   Input,
   ScreenState,
   StatusPill,
@@ -510,8 +511,13 @@ export function TerminalFilesScreen({
             {computer?.name ? `Terminal & files · ${computer.name}` : 'Terminal & files'}
           </h1>
           <p className="mt-1 text-sm" style={{ color: 'var(--hugo-ink-secondary)' }}>
-            Computer <span className="font-mono">{computerId}</span> · Home root{' '}
-            <span className="font-mono">/home/hugo</span>
+            Computer{' '}
+            <EntityLabel
+              id={computerId}
+              displayName={computer?.name}
+              fallbackLabel="Companion computer"
+            />{' '}
+            · Home root <span className="font-mono">/home/hugo</span>
           </p>
         </div>
 

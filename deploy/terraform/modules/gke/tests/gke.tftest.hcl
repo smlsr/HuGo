@@ -31,7 +31,10 @@ variables {
     data   = "projects/demo-hugo-proj/locations/us-central1/keyRings/hugo-dev-keyring/cryptoKeys/data"
     tokens = "projects/demo-hugo-proj/locations/us-central1/keyRings/hugo-dev-keyring/cryptoKeys/tokens"
   }
-  storage_object_admin_buckets = ["hugo-dev-blobs", "hugo-dev-plugins"]
+  storage_object_admin_buckets = {
+    blobs   = "hugo-dev-blobs"
+    plugins = "hugo-dev-plugins"
+  }
 }
 
 run "AC1_gke_autopilot_private_gateway_and_workload_identities" {
@@ -94,6 +97,8 @@ run "AC1_gke_autopilot_private_gateway_and_workload_identities" {
   assert {
     condition = (
       contains(keys(google_project_iam_member.workload_roles), "api:roles/cloudsql.client") &&
+      contains(keys(google_project_iam_member.workload_roles), "api:roles/aiplatform.user") &&
+      contains(keys(google_project_iam_member.workload_roles), "worker:roles/aiplatform.user") &&
       contains(keys(google_project_iam_member.workload_roles), "hub:roles/redis.dbConnectionUser") &&
       contains(keys(google_project_iam_member.workload_roles), "bifrost:roles/aiplatform.user") &&
       contains(keys(google_project_iam_member.workload_roles), "otel:roles/monitoring.metricWriter") &&
@@ -108,9 +113,13 @@ run "AC1_gke_autopilot_private_gateway_and_workload_identities" {
   assert {
     condition = (
       length(google_kms_crypto_key_iam_member.workload_kms) == 6 &&
-      length(google_storage_bucket_iam_member.workload_storage) == 6
+      length(google_storage_bucket_iam_member.workload_storage) == 6 &&
+      contains(keys(google_storage_bucket_iam_member.workload_storage), "api:blobs") &&
+      contains(keys(google_storage_bucket_iam_member.workload_storage), "api:plugins") &&
+      contains(keys(google_storage_bucket_iam_member.workload_storage), "scheduler:blobs") &&
+      contains(keys(google_storage_bucket_iam_member.workload_storage), "worker:plugins")
     )
-    error_message = "Expected KMS (data, tokens) and bucket-scoped Storage (blobs, plugins) bindings for api, scheduler, and worker."
+    error_message = "Expected KMS (data, tokens) and logically keyed Storage (blobs, plugins) bindings for api, scheduler, and worker."
   }
 }
 

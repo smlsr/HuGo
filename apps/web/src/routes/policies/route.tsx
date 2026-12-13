@@ -6,6 +6,7 @@ import {
   CardDescription,
   CardHeader,
   CardTitle,
+  EntityLabel,
   Input,
   ScreenState,
   StatusPill,
@@ -260,7 +261,13 @@ export function PoliciesRoute() {
                     style={{ borderColor: 'var(--hugo-fill-border)' }}
                   >
                     <td className="py-3 pr-4">
-                      <div className="font-mono font-medium">{rule.rule_id ?? '—'}</div>
+                      <div className="font-medium">
+                        <EntityLabel
+                          id={rule.id ?? rule.rule_id ?? ''}
+                          displayName={rule.rule_id ?? rule.id}
+                          fallbackLabel="Policy rule"
+                        />
+                      </div>
                       {rule.reason && (
                         <div className="text-xs" style={{ color: 'var(--hugo-ink-secondary)' }}>
                           {rule.reason}

@@ -240,7 +240,7 @@ test_AC3_compose_and_helm_plane_separation_and_schema_validation() {
   printf '%s\n' "$rendered" | kubeconform -strict -ignore-missing-schemas - >/dev/null
   assert_contains "$rendered" 'GOOGLE_GEMINI_BACKEND_MODE: "google_vertex"' "Helm rendered ConfigMap"
   assert_contains "$rendered" 'VERTEX_PROJECT_ID: "hugo-517401"' "Helm rendered ConfigMap"
-  assert_contains "$rendered" 'VERTEX_REGION: "us-central1"' "Helm rendered ConfigMap"
+  assert_contains "$rendered" 'VERTEX_REGION: "global"' "Helm rendered ConfigMap"
   assert_contains "$rendered" 'BIFROST_CONFIG_RELOAD_MODE: "reload_or_restart"' "Helm rendered ConfigMap"
 
   # 2. Compose service fragment & local.env.example expose the same keys with zero static keys.

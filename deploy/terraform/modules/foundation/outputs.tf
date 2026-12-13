@@ -100,5 +100,8 @@ output "kms_key_tokens_id" {
 
 output "kms_key_ids" {
   description = "Map of Cloud KMS crypto key name to resource ID."
-  value       = { for k, v in google_kms_crypto_key.keys : k => v.id }
+  value = {
+    data   = google_kms_crypto_key.keys["data"].id
+    tokens = google_kms_crypto_key.keys["tokens"].id
+  }
 }

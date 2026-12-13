@@ -167,12 +167,12 @@ func (h *Handler) SsoStart(w http.ResponseWriter, r *http.Request, params gen.Ss
 	loginHint := strings.TrimSpace(derefParam(params.LoginHint, r.URL.Query().Get("login_hint")))
 
 	if err := validateReturnToSyntax(returnTo); err != nil {
-		h.logEvent(ctx, slog.LevelWarn, "", "start_invalid_return_to")
+		h.logEvent(ctx, slog.LevelInfo, "", "start_invalid_return_to")
 		kit.WriteError(w, r, ssooidc.ErrReturnTo)
 		return
 	}
 	if idp == "" {
-		h.logEvent(ctx, slog.LevelWarn, "", "start_missing_idp")
+		h.logEvent(ctx, slog.LevelInfo, "", "start_missing_idp")
 		httpx.ErrorContext(w, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, httpx.Problem{
 			Status:  http.StatusUnprocessableEntity,
 			Code:    httpx.CodeValidationFailed,
@@ -182,7 +182,7 @@ func (h *Handler) SsoStart(w http.ResponseWriter, r *http.Request, params gen.Ss
 		return
 	}
 	if loginHint != "" && (len(loginHint) > maxLoginHintLength || strings.ContainsAny(loginHint, "\r\n")) {
-		h.logEvent(ctx, slog.LevelWarn, "", "start_invalid_login_hint")
+		h.logEvent(ctx, slog.LevelInfo, "", "start_invalid_login_hint")
 		httpx.ErrorContext(w, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, httpx.Problem{
 			Status:  http.StatusUnprocessableEntity,
 			Code:    httpx.CodeValidationFailed,
@@ -198,12 +198,12 @@ func (h *Handler) SsoStart(w http.ResponseWriter, r *http.Request, params gen.Ss
 	if h.parties != nil {
 		party, err := h.parties.Party(ctx, idp)
 		if err != nil {
-			h.logEvent(ctx, slog.LevelWarn, "", "start_provider_unavailable")
+			h.logEvent(ctx, slog.LevelInfo, "", "start_provider_unavailable")
 			kit.WriteError(w, r, ssooidc.ErrProviderUnavailable)
 			return
 		}
 		if !slices.Contains(party.RedirectURIs, returnTo) {
-			h.logEvent(ctx, slog.LevelWarn, "", "start_return_to_not_allowlisted")
+			h.logEvent(ctx, slog.LevelInfo, "", "start_return_to_not_allowlisted")
 			kit.WriteError(w, r, ssooidc.ErrReturnTo)
 			return
 		}
@@ -224,12 +224,15 @@ func (h *Handler) SsoStart(w http.ResponseWriter, r *http.Request, params gen.Ss
 	authorizeURL, err := h.kit.Start(ctx, idp, redirectURI)
 	if err != nil {
 		outcome := "start_error"
+		level := slog.LevelWarn
 		if errors.Is(err, ssooidc.ErrReturnTo) {
 			outcome = "start_return_to_not_allowlisted"
+			level = slog.LevelInfo
 		} else if errors.Is(err, ssooidc.ErrProviderUnavailable) {
 			outcome = "start_provider_unavailable"
+			level = slog.LevelInfo
 		}
-		h.logEvent(ctx, slog.LevelWarn, "", outcome)
+		h.logEvent(ctx, level, "", outcome)
 		kit.WriteError(w, r, err)
 		return
 	}

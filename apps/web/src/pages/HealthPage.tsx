@@ -66,7 +66,7 @@ function ServiceRow({
       </td>
       <td className="px-3 py-2.5">
         <span
-          className={`inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-semibold ${statusBadge.className}`}
+          className={`inline-flex items-center rounded-full border px-3 py-1 text-xs font-semibold ${statusBadge.className}`}
         >
           {statusBadge.label}
         </span>
@@ -84,8 +84,8 @@ function ServiceRow({
         <span
           className={
             row.versionMatch
-              ? 'inline-flex items-center rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-xs font-semibold text-emerald-300'
-              : 'inline-flex items-center rounded-full border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-xs font-semibold text-amber-200'
+              ? 'inline-flex items-center rounded-full border border-emerald-500/40 bg-emerald-500/15 px-3 py-1 text-xs font-semibold text-emerald-300'
+              : 'inline-flex items-center rounded-full border border-amber-500/40 bg-amber-500/15 px-3 py-1 text-xs font-semibold text-amber-200'
           }
         >
           {row.versionMatch ? 'MATCH' : 'DRIFT'}
@@ -249,7 +249,7 @@ export function HealthPage({
                 <span className="text-xs font-medium uppercase tracking-wide text-slate-400">
                   Web UI Bundle
                 </span>
-                <span className="rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-xs font-semibold text-emerald-300">
+                <span className="inline-flex items-center rounded-full border border-emerald-500/40 bg-emerald-500/15 px-3 py-1 text-xs font-semibold text-emerald-300">
                   UP
                 </span>
               </div>
@@ -270,7 +270,7 @@ export function HealthPage({
                   Backend Fleet Reference
                 </span>
                 <span
-                  className={`rounded-full border px-2 py-0.5 text-xs font-semibold ${fleetBadge.className}`}
+                  className={`inline-flex items-center rounded-full border px-3 py-1 text-xs font-semibold ${fleetBadge.className}`}
                 >
                   {fleetBadge.label}
                 </span>
@@ -295,7 +295,7 @@ export function HealthPage({
                   Computer Image, Plugins &amp; Schema
                 </span>
                 <span
-                  className={`rounded-full border px-2 py-0.5 text-xs font-semibold ${corpusBadge.className}`}
+                  className={`inline-flex items-center rounded-full border px-3 py-1 text-xs font-semibold ${corpusBadge.className}`}
                 >
                   {corpusBadge.label}
                 </span>

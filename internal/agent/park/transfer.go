@@ -601,6 +601,9 @@ func scrubToolCall(tc ports.ToolCall, scrub func(string) string) ports.ToolCall 
 	if len(out.Arguments) > 0 {
 		out.Arguments = scrubJSONRawMessage(out.Arguments, scrub)
 	}
+	if out.ThoughtSignature != "" {
+		out.ThoughtSignature = scrub(out.ThoughtSignature)
+	}
 	return out
 }
 

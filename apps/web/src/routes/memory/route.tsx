@@ -8,6 +8,7 @@ import {
   CardFooter,
   CardHeader,
   CardTitle,
+  EntityLabel,
   Input,
   ScreenState,
   StatusPill,
@@ -847,7 +848,12 @@ export function MemoryRoute({ botId: botIdProp }: MemoryRouteProps = {}) {
                             </div>
                             <div style={{ color: 'var(--hugo-ink-secondary)' }}>
                               {entry.created_at}
-                              {entry.run_id ? ` · Run provenance: ${entry.run_id}` : ''}
+                              {entry.run_id ? (
+                                <>
+                                  {' '}
+                                  · Run provenance: <EntityLabel id={entry.run_id} />
+                                </>
+                              ) : null}
                             </div>
                           </div>
                           <PermissionGate require={{ obj: 'memory', act: 'write' }}>
@@ -925,7 +931,12 @@ export function MemoryRoute({ botId: botIdProp }: MemoryRouteProps = {}) {
                         <div>
                           <div className="font-mono font-medium">
                             rev {rev.rev} · {rev.actor}
-                            {rev.run_id ? ` · run ${rev.run_id}` : ''}
+                            {rev.run_id ? (
+                              <>
+                                {' '}
+                                · run <EntityLabel id={rev.run_id} />
+                              </>
+                            ) : null}
                           </div>
                           <div style={{ color: 'var(--hugo-ink-secondary)' }}>
                             {rev.summary} ({rev.created_at})

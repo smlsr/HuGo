@@ -158,7 +158,7 @@ export function VersionFooter({
           type="button"
           data-testid="about-dialog-open"
           onClick={() => setAboutOpen(true)}
-          className="hugo-focus-ring hugo-transition cursor-pointer border px-2 py-0.5 text-xs font-medium"
+          className="hugo-focus-ring hugo-transition cursor-pointer border px-3 py-1 text-xs font-medium"
           style={{
             borderColor: 'var(--hugo-fill-border, #334155)',
             backgroundColor: 'transparent',
@@ -175,7 +175,7 @@ export function VersionFooter({
           type="button"
           data-testid="ui-version-update"
           onClick={handleReload}
-          className="hugo-focus-ring hugo-transition cursor-pointer border px-2.5 py-1 font-medium"
+          className="hugo-focus-ring hugo-transition cursor-pointer border px-3.5 py-1 font-medium"
           style={{
             borderColor: 'var(--hugo-status-warn, #f59e0b)',
             backgroundColor: 'var(--hugo-status-warn-surface, rgba(245, 158, 11, 0.15))',

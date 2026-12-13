@@ -1,13 +1,14 @@
 locals {
   # One Google service account per deployment with least-privilege roles from docs/spec/INFRA.md.
   # Bucket-scoped Storage object admin (`blobs`, `plugins`) is bound via `var.storage_object_admin_buckets`
+  # using caller-provided static map keys so `for_each` stays statically known before buckets exist.
   # and KMS encrypt/decrypt is bound directly on the `data` and `tokens` crypto keys from foundation.
   workload_specs = {
     api = {
       ksa_name       = "hugo-cloud-api"
       namespace      = "hugo"
       display_name   = "HUGO ${var.env} cloud API"
-      project_roles  = concat(["roles/cloudsql.client"], var.grant_project_secret_accessor ? ["roles/secretmanager.secretAccessor"] : [])
+      project_roles  = concat(["roles/cloudsql.client", "roles/aiplatform.user"], var.grant_project_secret_accessor ? ["roles/secretmanager.secretAccessor"] : [])
       kms_access     = true
       storage_access = true
     }
@@ -31,7 +32,7 @@ locals {
       ksa_name       = "hugo-cloud-worker"
       namespace      = "hugo"
       display_name   = "HUGO ${var.env} worker"
-      project_roles  = concat(["roles/cloudsql.client"], var.grant_project_secret_accessor ? ["roles/secretmanager.secretAccessor"] : [])
+      project_roles  = concat(["roles/cloudsql.client", "roles/aiplatform.user"], var.grant_project_secret_accessor ? ["roles/secretmanager.secretAccessor"] : [])
       kms_access     = true
       storage_access = true
     }
@@ -87,8 +88,8 @@ locals {
 
   workload_storage_bindings = merge([
     for workload_key, spec in local.workload_specs : {
-      for bucket in toset(var.storage_object_admin_buckets) :
-      "${workload_key}:${bucket}" => {
+      for bucket_key, bucket in var.storage_object_admin_buckets :
+      "${workload_key}:${bucket_key}" => {
         workload_key = workload_key
         bucket       = bucket
       }

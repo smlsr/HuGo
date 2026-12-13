@@ -6,6 +6,7 @@ import {
   CardDescription,
   CardHeader,
   CardTitle,
+  EntityLabel,
   Input,
   ScreenState,
   StatusPill,
@@ -572,10 +573,7 @@ export function OperatorRoute() {
                 >
                   <div>
                     <div className="font-medium">
-                      {plan.name}{' '}
-                      <span className="font-mono" style={{ color: 'var(--hugo-ink-muted)' }}>
-                        ({plan.id})
-                      </span>
+                      <EntityLabel id={plan.id} displayName={plan.name} fallbackLabel="Plan" />
                     </div>
                   </div>
                   {canAdmin && (
@@ -890,7 +888,7 @@ export function OperatorRoute() {
                     value={skuKind}
                     disabled={!online || putPriceMutation.isPending}
                     onChange={(e) => setSkuKind(e.target.value)}
-                    className="hugo-focus-ring w-full border px-2 py-2 text-xs"
+                    className="hugo-focus-ring w-full border px-3.5 py-2 text-xs"
                     style={{
                       minHeight: 'var(--hugo-control-height-md)',
                       borderRadius: 'var(--hugo-radius-md)',
@@ -932,7 +930,7 @@ export function OperatorRoute() {
                     value={skuUnitKind}
                     disabled={!online || putPriceMutation.isPending}
                     onChange={(e) => setSkuUnitKind(e.target.value)}
-                    className="hugo-focus-ring w-full border px-2 py-2 text-xs"
+                    className="hugo-focus-ring w-full border px-3.5 py-2 text-xs"
                     style={{
                       minHeight: 'var(--hugo-control-height-md)',
                       borderRadius: 'var(--hugo-radius-md)',
@@ -1429,7 +1427,7 @@ export function OperatorRoute() {
                       value={dirKind}
                       disabled={!online || putDirectoryMutation.isPending}
                       onChange={(e) => setDirKind(e.target.value)}
-                      className="hugo-focus-ring w-full border px-2 py-2 text-xs"
+                      className="hugo-focus-ring w-full border px-3.5 py-2 text-xs"
                       style={{
                         minHeight: 'var(--hugo-control-height-md)',
                         borderRadius: 'var(--hugo-radius-md)',
@@ -1463,7 +1461,7 @@ export function OperatorRoute() {
                       value={dirTransport}
                       disabled={!online || putDirectoryMutation.isPending}
                       onChange={(e) => setDirTransport(e.target.value)}
-                      className="hugo-focus-ring w-full border px-2 py-2 text-xs"
+                      className="hugo-focus-ring w-full border px-3.5 py-2 text-xs"
                       style={{
                         minHeight: 'var(--hugo-control-height-md)',
                         borderRadius: 'var(--hugo-radius-md)',
@@ -1488,7 +1486,7 @@ export function OperatorRoute() {
                       value={dirAuth}
                       disabled={!online || putDirectoryMutation.isPending}
                       onChange={(e) => setDirAuth(e.target.value)}
-                      className="hugo-focus-ring w-full border px-2 py-2 text-xs"
+                      className="hugo-focus-ring w-full border px-3.5 py-2 text-xs"
                       style={{
                         minHeight: 'var(--hugo-control-height-md)',
                         borderRadius: 'var(--hugo-radius-md)',
@@ -1512,7 +1510,7 @@ export function OperatorRoute() {
                       value={dirTrust}
                       disabled={!online || putDirectoryMutation.isPending}
                       onChange={(e) => setDirTrust(e.target.value)}
-                      className="hugo-focus-ring w-full border px-2 py-2 text-xs"
+                      className="hugo-focus-ring w-full border px-3.5 py-2 text-xs"
                       style={{
                         minHeight: 'var(--hugo-control-height-md)',
                         borderRadius: 'var(--hugo-radius-md)',

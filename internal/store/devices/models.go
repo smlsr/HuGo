@@ -99,6 +99,24 @@ const (
 	DeviceKindCompanion = "companion"
 )
 
+// VirtualCloudDeviceIDPrefix prefixes deterministic per-account synthetic
+// cloud-executor device rows used solely to satisfy the device_events FK.
+// Crockford Base32 ULIDs never contain 'L', so real device IDs cannot collide.
+const VirtualCloudDeviceIDPrefix = "01CLD"
+
+// IsVirtualCloudDeviceID reports whether id is a synthetic cloud-executor
+// device row that must stay hidden from user-facing device listings and
+// offline/host device routing.
+func IsVirtualCloudDeviceID(id string) bool {
+	return strings.HasPrefix(strings.TrimSpace(id), VirtualCloudDeviceIDPrefix)
+}
+
+// CloudRunClaimEventType is the internal device_events provenance marker
+// written synchronously when CloudExecutor claims a run so peer API replicas
+// detect cloud runs via SQL. It is not a registered AsyncAPI event type and
+// must be filtered out of user-facing SSE and WebSocket event streams.
+const CloudRunClaimEventType = "cloud.run.claimed"
+
 // IsValidDeviceKind reports whether kind is a permitted devices.kind value.
 func IsValidDeviceKind(kind string) bool {
 	switch kind {

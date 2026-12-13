@@ -5,6 +5,8 @@ import {
   expect,
   loadEdgeCaseUsers,
   loadSeededPersonas,
+  newPersonaContext,
+  readStoredSessionToken,
   test,
 } from './fixtures/personas.js';
 import { resolveBaseURL, shouldIgnoreHTTPSErrors } from './playwright.config.js';
@@ -41,10 +43,9 @@ test.describe('smoke: seeded persona login through fake IdP', () => {
 
       expect(fs.existsSync(signIn.storageStatePath)).toBe(true);
 
-      const context = await browser.newContext({
+      const context = await newPersonaContext(browser, signIn.storageStatePath, {
         baseURL: targetBaseURL,
         ignoreHTTPSErrors: shouldIgnoreHTTPSErrors(),
-        storageState: signIn.storageStatePath,
       });
       const pageErrors: string[] = [];
       const page = await context.newPage();
@@ -85,6 +86,15 @@ test.describe('smoke: seeded persona login through fake IdP', () => {
 
         if (signIn.authMode === 'oidc-sso') {
           const meResp = await context.request.get(`${targetBaseURL}/api/v1/me`);
+          expect(meResp.status()).toBe(200);
+          const me = (await meResp.json()) as { email?: string };
+          expect(me.email?.toLowerCase()).toBe(persona.email);
+        } else if (signIn.authMode === 'dev-token') {
+          const storedToken = readStoredSessionToken(signIn.storageStatePath, targetBaseURL);
+          expect(storedToken?.token).toBeTruthy();
+          const meResp = await context.request.get(`${targetBaseURL}/api/v1/me`, {
+            headers: { Authorization: `Bearer ${storedToken!.token}` },
+          });
           expect(meResp.status()).toBe(200);
           const me = (await meResp.json()) as { email?: string };
           expect(me.email?.toLowerCase()).toBe(persona.email);
