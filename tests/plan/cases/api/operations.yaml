@@ -23,6 +23,11 @@ cases:
 - operationId: passwordLogin
   method: POST
   path: /api/v1/auth/password/login
+  body:
+    identifier: verify-nonexistent@acme.test
+    password: verify-invalid-password
+  expected_statuses:
+  - 401
   allow:
   - anonymous
   deny: []
@@ -2348,13 +2353,19 @@ cases:
 - operationId: changeMyPassword
   method: PUT
   path: /api/v1/me/password
+  body:
+    new_password: short
+  expected_statuses:
+  - 422
   allow:
   - owner
   - admin
   - member
   - viewer
   - approver
-  deny: []
+  - operator
+  deny:
+  - anonymous
   cross_tenant: n/a
 - operationId: listMyAuthMethods
   method: GET
