@@ -23,7 +23,10 @@ CACHE_PREFIX="${CLOUDBUILD_CACHE_PREFIX:-}"
 PLAN_URI="${CLOUDBUILD_PLAN_URI:-}"
 SAVE_CACHE="${CLOUDBUILD_SAVE_CACHE:-true}"
 SKIP_TOOL_SETUP="${CLOUDBUILD_SKIP_TOOL_SETUP:-0}"
-MAX_PARALLEL="${CLOUDBUILD_MAX_PARALLEL:-16}"
+MAX_PARALLEL="${CLOUDBUILD_MAX_PARALLEL:-8}"
+if ! [[ "$MAX_PARALLEL" =~ ^[1-9][0-9]*$ ]]; then
+  MAX_PARALLEL=8
+fi
 UNPACK_LANES="${CLOUDBUILD_UNPACK_LANES:-1}"
 
 while [ $# -gt 0 ]; do
@@ -893,32 +896,46 @@ run_one_segment() {
         if [[ ! "$go_test_timeout" =~ ^[1-9][0-9]*(s|m|h)$ ]]; then
           go_test_timeout="15m"
         fi
-        local avail_cpus="${GOMAXPROCS:-${TOTAL_CPUS:-12}}"
+        local avail_cpus="${GOMAXPROCS:-}"
         if [[ ! "$avail_cpus" =~ ^[1-9][0-9]*$ ]]; then
-          avail_cpus=12
+          local budget_total="${TOTAL_CPUS:-${CLOUDBUILD_TOTAL_CPUS:-$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || printf '4')}}"
+          if [[ ! "$budget_total" =~ ^[1-9][0-9]*$ ]]; then
+            budget_total=4
+          fi
+          local budget_active="${HUGO_CLOUDBUILD_ACTIVE_LANES:-${CONCURRENT_LANES:-1}}"
+          if [[ ! "$budget_active" =~ ^[1-9][0-9]*$ ]]; then
+            budget_active=1
+          fi
+          if [ "$budget_active" -le 1 ]; then
+            avail_cpus="$budget_total"
+          else
+            avail_cpus=$(( budget_total / budget_active ))
+            [ "$avail_cpus" -lt 2 ] && avail_cpus=2
+            [ "$budget_total" -lt "$avail_cpus" ] && avail_cpus="$budget_total"
+          fi
         fi
         local race_gomaxprocs="${CLOUDBUILD_GO_RACE_GOMAXPROCS:-}"
         if [[ ! "$race_gomaxprocs" =~ ^[1-9][0-9]*$ ]]; then
           race_gomaxprocs=""
         fi
         if [ -z "$race_gomaxprocs" ]; then
-          race_gomaxprocs=12
-          [ "$avail_cpus" -lt "$race_gomaxprocs" ] && race_gomaxprocs="$avail_cpus"
+          race_gomaxprocs="$avail_cpus"
         fi
         local race_p="${CLOUDBUILD_GO_RACE_P:-}"
         if [[ ! "$race_p" =~ ^[1-9][0-9]*$ ]]; then
           race_p=""
         fi
         if [ -z "$race_p" ]; then
-          race_p=8
-          [ "$avail_cpus" -lt "$race_p" ] && race_p="$avail_cpus"
+          race_p=$(( avail_cpus / 2 ))
+          [ "$race_p" -lt 1 ] && race_p=1
         fi
         local race_parallel="${CLOUDBUILD_GO_RACE_PARALLEL:-}"
         if [[ ! "$race_parallel" =~ ^[1-9][0-9]*$ ]]; then
           race_parallel=""
         fi
         if [ -z "$race_parallel" ]; then
-          race_parallel=4
+          race_parallel=$(( avail_cpus / 2 ))
+          [ "$race_parallel" -lt 2 ] && race_parallel=2
           [ "$avail_cpus" -lt "$race_parallel" ] && race_parallel="$avail_cpus"
         fi
         local race_flags=(-race -timeout "$go_test_timeout" -p "$race_p" -parallel "$race_parallel")
@@ -940,10 +957,13 @@ run_one_segment() {
         fi
         if [ "${#std_pkgs[@]}" -gt 0 ]; then
           local std_rc=0
-          local std_p=8
-          [ "$avail_cpus" -lt "$std_p" ] && std_p="$avail_cpus"
+          local std_p=$(( avail_cpus / 2 ))
+          [ "$std_p" -lt 1 ] && std_p=1
+          local std_parallel=$(( avail_cpus / 2 ))
+          [ "$std_parallel" -lt 2 ] && std_parallel=2
+          [ "$avail_cpus" -lt "$std_parallel" ] && std_parallel="$avail_cpus"
           set +e
-          "${nice_cmd[@]+"${nice_cmd[@]}"}" go test -timeout "$go_test_timeout" -p "$std_p" -json "${std_pkgs[@]}" >> "$go_json_log"
+          GOMAXPROCS="$avail_cpus" "${nice_cmd[@]+"${nice_cmd[@]}"}" go test -timeout "$go_test_timeout" -p "$std_p" -parallel "$std_parallel" -json "${std_pkgs[@]}" >> "$go_json_log"
           std_rc=$?
           set -e
           if [ "$unit_rc" -eq 0 ] && [ "$std_rc" -ne 0 ]; then
@@ -1029,11 +1049,14 @@ PYEOF
         printf '[web:unit shard %s/%s] 0 vitest files assigned to this shard; skipping\n' "$SHARD_INDEX" "$SHARD_TOTAL"
         write_empty_junit "$JUNIT_FILE" "${SEGMENT}-shard-${SHARD_INDEX}"
       else
-        local vitest_workers="${VITEST_MAX_WORKERS:-${GOMAXPROCS:-4}}"
+        local vitest_workers="${VITEST_MAX_WORKERS:-}"
         if ! [[ "$vitest_workers" =~ ^[1-9][0-9]*$ ]]; then
-          vitest_workers=4
+          vitest_workers="${GOMAXPROCS:-4}"
+          if ! [[ "$vitest_workers" =~ ^[1-9][0-9]*$ ]]; then
+            vitest_workers=4
+          fi
+          [ "$vitest_workers" -gt 8 ] && vitest_workers=8
         fi
-        [ "$vitest_workers" -gt 8 ] && vitest_workers=8
         printf '=== [web:unit shard %s/%s] vitest (%d files, maxWorkers=%s) ===\n' "$SHARD_INDEX" "$SHARD_TOTAL" "${#shard_files[@]}" "$vitest_workers"
         set +e
         pnpm --dir apps/web exec vitest run \
@@ -1314,11 +1337,13 @@ elif disjoint_pin_enabled:
         cpusets.append(f"{start_c}-{end_c}" if end_c > start_c else f"{start_c}")
         cursor = end_c + 1
 else:
-    go_unpinned = min(total_cpus, max(8, total_cpus // 2))
-    other_unpinned = min(total_cpus, max(4, total_cpus // max(1, min(effective_concurrent, 4))))
-    for m in lanes_meta:
+    if effective_concurrent <= 1:
+        cores_per_lane = total_cpus
+    else:
+        cores_per_lane = min(total_cpus, max(2, total_cpus // effective_concurrent))
+    for _m in lanes_meta:
         cpusets.append("-")
-        core_counts.append(go_unpinned if "go" in m[5] else other_unpinned)
+        core_counts.append(cores_per_lane)
 
 with open(idx_path, "w", encoding="utf-8") as idx_fh:
     for (lane_name, lane_slug, lane_json, kinds_csv, _weight, _kinds_set), ncpus, cpuset in zip(lanes_meta, core_counts, cpusets):
@@ -1333,6 +1358,7 @@ fi
 if [ "$CONCURRENT_LANES" -lt 1 ]; then
   CONCURRENT_LANES=1
 fi
+export HUGO_CLOUDBUILD_ACTIVE_LANES="$CONCURRENT_LANES"
 TASKSET_AVAILABLE=0
 if awk -F'\t' '$6 != "-" && $6 != "" { found=1; exit } END { exit (found ? 0 : 1) }' "$LANES_INDEX_TSV" 2>/dev/null; then
   TASKSET_AVAILABLE=1
@@ -1485,14 +1511,13 @@ PYEOF
     set +e
     (
       set -euo pipefail
-      if [ "${CONCURRENT_LANES:-1}" -gt 1 ]; then
-        export GOMAXPROCS="${lane_cpus}"
-        export UV_THREADPOOL_SIZE="${lane_cpus}"
-        if [ "${USE_NICE_FOR_HEAVY:-0}" -eq 1 ] && [ "$seg_kind" != "flutter" ]; then
-          export HUGO_NICE_HEAVY="1"
-        else
-          unset HUGO_NICE_HEAVY
-        fi
+      export HUGO_CLOUDBUILD_ACTIVE_LANES="${CONCURRENT_LANES:-1}"
+      export GOMAXPROCS="${lane_cpus}"
+      export UV_THREADPOOL_SIZE="${lane_cpus}"
+      if [ "${CONCURRENT_LANES:-1}" -gt 1 ] && [ "${USE_NICE_FOR_HEAVY:-0}" -eq 1 ] && [ "$seg_kind" != "flutter" ]; then
+        export HUGO_NICE_HEAVY="1"
+      else
+        unset HUGO_NICE_HEAVY
       fi
       run_one_segment "$lane_dir" "$seg" "$seg_kind" "$seg_shard" "$seg_total" "$cmd_lint" "$cmd_unit" "$cmd_contract"
     ) >> "$lane_log" 2>&1
@@ -1515,9 +1540,9 @@ PYEOF
   return "$lane_rc"
 }
 
-# 4. Launch all planned lanes in parallel across their isolated workspaces and pinned CPU slices.
-printf '[cloudbuild-worker] cpu_budget total_cpus=%s concurrent_lanes=%s taskset=%s taskset_mode=%s isolate_lanes=%s nice_heavy=%s\n' \
-  "$TOTAL_CPUS" "$CONCURRENT_LANES" "$TASKSET_AVAILABLE" "$CLOUDBUILD_TASKSET" "$ISOLATE_LANES" "$USE_NICE_FOR_HEAVY"
+# 4. Launch all planned lanes in bounded waves of MAX_PARALLEL across their isolated workspaces.
+printf '[cloudbuild-worker] cpu_budget total_cpus=%s max_parallel=%s resolved_lanes=%s concurrent_lanes=%s taskset=%s taskset_mode=%s isolate_lanes=%s nice_heavy=%s active_lanes=%s\n' \
+  "$TOTAL_CPUS" "$MAX_PARALLEL" "${RESOLVED_LANE_COUNT:-1}" "$CONCURRENT_LANES" "$TASKSET_AVAILABLE" "$CLOUDBUILD_TASKSET" "$ISOLATE_LANES" "$USE_NICE_FOR_HEAVY" "$HUGO_CLOUDBUILD_ACTIVE_LANES"
 
 LANE_NAMES=()
 LANE_SLUGS=()
