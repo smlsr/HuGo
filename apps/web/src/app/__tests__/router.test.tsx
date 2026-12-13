@@ -553,4 +553,112 @@ describe('UIF-WEB-SHELL router, auth guard, navigation, permissions, and 5 scree
       'true',
     );
   });
+
+  it('Bugbot R1 #9: gates /portal/knowledge on knowledge:admin and /portal/browser-backends on browser_backend:admin or browser_routing:admin', async () => {
+    const stubFetch: typeof fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      if (url.includes('/api/v1/knowledge')) {
+        return new Response(JSON.stringify({ items: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/browser/backends')) {
+        return new Response(JSON.stringify({ items: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/browser/routing')) {
+        return new Response(
+          JSON.stringify({
+            id: 'r1',
+            scope: 'org',
+            mode: 'auto',
+            offline_fallback: 'queue_and_notify',
+            snapshot_first: true,
+            screenshot_mode: 'on_demand',
+            rules: [],
+            version: 1,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify({ status: 'ok', version: '0.1.0', services: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    };
+
+    const bundle = createHugoApiClient({ fetch: stubFetch });
+    const memberAuth = createAuthController({
+      apiClient: bundle.client,
+      tokenStore: createMemoryTokenStore(),
+      initialState: {
+        status: 'authenticated',
+        user: OWNER_USER,
+        permissions: new Set([
+          'knowledge:read',
+          'knowledge:write',
+          'browser_backend:read',
+          'browser_backend:write',
+          'browser_routing:read',
+          'browser_routing:write',
+        ]),
+        permissionsLoaded: true,
+      },
+    });
+
+    // Member without knowledge:admin -> shell-forbidden on /portal/knowledge
+    const kView = render(
+      <WebAppShell
+        buildInfo={STUB_BUILD_INFO}
+        authController={memberAuth}
+        apiClient={bundle.client}
+        queryClient={makeQueryClient()}
+        history={createMemoryHistory({ initialEntries: ['/portal/knowledge'] })}
+      />,
+    );
+    expect(await screen.findByTestId('shell-forbidden')).toBeInTheDocument();
+    expect(screen.queryByTestId('knowledge-layer-filter')).not.toBeInTheDocument();
+    kView.unmount();
+
+    // Member without browser_backend:admin or browser_routing:admin -> shell-forbidden on /portal/browser-backends
+    const bView = render(
+      <WebAppShell
+        buildInfo={STUB_BUILD_INFO}
+        authController={memberAuth}
+        apiClient={bundle.client}
+        queryClient={makeQueryClient()}
+        history={createMemoryHistory({ initialEntries: ['/portal/browser-backends'] })}
+      />,
+    );
+    expect(await screen.findByTestId('shell-forbidden')).toBeInTheDocument();
+    expect(screen.queryByTestId('browser-routing-editor')).not.toBeInTheDocument();
+    bView.unmount();
+
+    // User with browser_routing:admin (even without browser_backend:admin) IS allowed on /portal/browser-backends
+    const routingAdminAuth = createAuthController({
+      apiClient: bundle.client,
+      tokenStore: createMemoryTokenStore(),
+      initialState: {
+        status: 'authenticated',
+        user: OWNER_USER,
+        permissions: new Set(['browser_routing:read', 'browser_routing:admin']),
+        permissionsLoaded: true,
+      },
+    });
+    const allowedView = render(
+      <WebAppShell
+        buildInfo={STUB_BUILD_INFO}
+        authController={routingAdminAuth}
+        apiClient={bundle.client}
+        queryClient={makeQueryClient()}
+        history={createMemoryHistory({ initialEntries: ['/portal/browser-backends'] })}
+      />,
+    );
+    expect(await screen.findByTestId('browser-routing-editor')).toBeInTheDocument();
+    expect(screen.queryByTestId('shell-forbidden')).not.toBeInTheDocument();
+    allowedView.unmount();
+  });
 });

@@ -149,6 +149,51 @@ screens:
   title: Link a device
   clients: FW
   ready: root test id visible and no error state
+- id: S31
+  route: /assignments
+  title: A2A Delegation Board
+  clients: FW
+  ready: root test id visible and no error state
+- id: S32
+  route: /credentials
+  title: Credentials & Saved Logins Vault
+  clients: FW
+  ready: root test id visible and no error state
+- id: S33
+  route: /knowledge
+  title: Knowledge Hub & Learning Proposals
+  clients: FW
+  ready: root test id visible and no error state
+- id: S34
+  route: /browser-backends
+  title: Browser Backends & Routing
+  clients: FW
+  ready: root test id visible and no error state
+- id: S39
+  route: /admin/platform/maintenance
+  title: Platform maintenance
+  clients: W
+  ready: root test id visible and no error state
+- id: S40
+  route: /admin/platform/admins
+  title: Platform Admins
+  clients: W
+  ready: root test id visible and no error state
+- id: S41
+  route: /admin/platform/secrets
+  title: Platform secrets
+  clients: W
+  ready: root test id visible and no error state
+- id: S42
+  route: /admin/platform/otel
+  title: Platform OTel
+  clients: W
+  ready: root test id visible and no error state
+- id: S43
+  route: /admin/platform/bifrost
+  title: Platform Bifrost
+  clients: W
+  ready: root test id visible and no error state
 - id: S44
   route: /settings/profile
   title: User Profile, Linked Auth & Active Tokens

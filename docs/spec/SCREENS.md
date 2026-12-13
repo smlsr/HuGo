@@ -457,7 +457,7 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | --- | --- |
 | `link-code-submit` | device linked message |
 
-## S31 A2A Delegation Board (planned — CR-003)
+## S31 A2A Delegation Board (`CR-003`; Web implemented, Flutter planned)
 
 - Route: `/assignments` · Clients: FW · Tickets: CAP-A2A-FL, CAP-A2A-WEB
 - Job: View agent-to-agent delegation trees, structured payloads and artifacts, authorization trail, and cancel active assignments (`D-042`).
@@ -470,7 +470,7 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | `assignment-row` | opens delegation tree, structured payload/artifact refs, and audit trail |
 | `assignment-cancel` | cancels an active assignment with visible confirmation |
 
-## S32 Credentials & Saved Logins Vault (planned — CR-003)
+## S32 Credentials & Saved Logins Vault (`CR-003`; Web implemented, Flutter planned)
 
 - Route: `/credentials` · Clients: FW · Tickets: CAP-VAULT-FL, CAP-VAULT-WEB
 - Job: Store, rotate, scope (`site_patterns`, `allowed_bot_ids`), and revoke encrypted passwords and site logins without ever displaying saved plaintext (`D-044`).
@@ -485,7 +485,7 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | `credential-grants-save` | saves bot access bindings |
 | `credential-revoke` | marks credential revoked after confirm |
 
-## S33 Knowledge Hub & Learning Proposals (planned — CR-003)
+## S33 Knowledge Hub & Learning Proposals (`CR-003`; Web implemented, Flutter planned)
 
 - Route: `/knowledge` (user/org browse) and `/portal/knowledge` (admin governance) · Clients: FW · Tickets: CAP-KNOWLEDGE-FL, CAP-KNOWLEDGE-WEB
 - Job: Browse, edit, review agent self-learning proposals, promote validated learnings across `agent_knowledge`, `task_knowledge`, and `global_knowledge`, and roll back revisions (`D-043`).
@@ -661,6 +661,7 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | `bifrost-provider-secret-rotate` | rotates a platform-owned upstream provider secret without revealing plaintext |
 | `bifrost-provider-test` | runs a provider health / test-connection probe and shows the result |
 | `bifrost-config-validate` | validates Bifrost routing / fallback config before save |
+| `bifrost-config-save` | atomically saves Bifrost routing / fallback config and updates revision metadata |
 | `bifrost-reload` | requests Bifrost hot reload and shows post-reload health |
 | `bifrost-restart` | performs supervised restart when reload is unavailable and shows post-restart health |
 

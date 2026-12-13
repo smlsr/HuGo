@@ -65,9 +65,20 @@ import {
   type NavSection,
   type ScreenId,
   type ScreenRouteDefinition,
-  type ShellNavItem,
   type ShellTheme,
 } from './routes';
+import type { PermissionCheck } from './auth';
+import { AssignmentsPage } from '../routes/assignments';
+import { BrowserBackendsPage } from '../routes/browser-backends';
+import { CredentialsPage } from '../routes/credentials';
+import { KnowledgePage } from '../routes/knowledge';
+import {
+  PlatformAdminsPage,
+  PlatformBifrostPage,
+  PlatformMaintenancePage,
+  PlatformOtelPage,
+  PlatformSecretsPage,
+} from '../routes/platform-admin';
 import { VersionFooter, fetchFleetHealthFromApi } from './VersionFooter';
 
 export {
@@ -353,10 +364,115 @@ export function ShellScreenView({
   );
 }
 
+interface NavEntry {
+  readonly id: string;
+  readonly label: string;
+  readonly to: string;
+  readonly testId: string;
+  readonly section: NavSection;
+  readonly requiredPermissions: readonly PermissionCheck[];
+}
+
+const CAPABILITY_NAV_ITEMS: readonly NavEntry[] = [
+  {
+    id: 'assignments',
+    label: 'Assignments',
+    to: '/assignments',
+    testId: 'nav-assignments',
+    section: 'workspace',
+    requiredPermissions: [{ obj: 'assignment', act: 'read' }],
+  },
+  {
+    id: 'credentials',
+    label: 'Credentials',
+    to: '/credentials',
+    testId: 'nav-credentials',
+    section: 'workspace',
+    requiredPermissions: [{ obj: 'credential', act: 'read' }],
+  },
+  {
+    id: 'knowledge',
+    label: 'Knowledge',
+    to: '/knowledge',
+    testId: 'nav-knowledge',
+    section: 'workspace',
+    requiredPermissions: [{ obj: 'knowledge', act: 'read' }],
+  },
+  {
+    id: 'browser-backends',
+    label: 'Browser Backends',
+    to: '/browser-backends',
+    testId: 'nav-browser-backends',
+    section: 'workspace',
+    requiredPermissions: [{ obj: 'browser_backend', act: 'read' }],
+  },
+  {
+    id: 'portal-knowledge',
+    label: 'Knowledge Governance',
+    to: '/portal/knowledge',
+    testId: 'nav-portal-knowledge',
+    section: 'portal',
+    requiredPermissions: [{ obj: 'knowledge', act: 'admin' }],
+  },
+  {
+    id: 'portal-browser-backends',
+    label: 'Browser Routing',
+    to: '/portal/browser-backends',
+    testId: 'nav-portal-browser-backends',
+    section: 'portal',
+    requiredPermissions: [
+      { obj: 'browser_backend', act: 'admin' },
+      { obj: 'browser_routing', act: 'admin' },
+    ],
+  },
+  {
+    id: 'platform-maintenance',
+    label: 'Platform Maintenance',
+    to: '/admin/platform/maintenance',
+    testId: 'nav-platform-maintenance',
+    section: 'operator',
+    requiredPermissions: [{ obj: 'platform_maintenance', act: 'read' }],
+  },
+  {
+    id: 'platform-admins',
+    label: 'Platform Admins',
+    to: '/admin/platform/admins',
+    testId: 'nav-platform-admins',
+    section: 'operator',
+    requiredPermissions: [{ obj: 'platform_admin', act: 'read' }],
+  },
+  {
+    id: 'platform-secrets',
+    label: 'Platform Secrets',
+    to: '/admin/platform/secrets',
+    testId: 'nav-platform-secrets',
+    section: 'operator',
+    requiredPermissions: [{ obj: 'platform_secret', act: 'read' }],
+  },
+  {
+    id: 'platform-otel',
+    label: 'Platform OTel',
+    to: '/admin/platform/otel',
+    testId: 'nav-platform-otel',
+    section: 'operator',
+    requiredPermissions: [{ obj: 'platform_otel', act: 'read' }],
+  },
+  {
+    id: 'platform-bifrost',
+    label: 'Platform Bifrost',
+    to: '/admin/platform/bifrost',
+    testId: 'nav-platform-bifrost',
+    section: 'operator',
+    requiredPermissions: [{ obj: 'platform_bifrost', act: 'read' }],
+  },
+] as const;
+
+const ALL_NAV_ITEMS: readonly NavEntry[] = [...SHELL_NAV_ITEMS, ...CAPABILITY_NAV_ITEMS];
+
 function CommandPalette({
   items,
 }: {
-  items: readonly ShellNavItem[];
+  items: readonly NavEntry[];
 }) {
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
@@ -464,7 +580,7 @@ function ProtectedShellLayout({ initialTheme = 'dark' }: { initialTheme?: ShellT
 
   const permittedNavItems = useMemo(
     () =>
-      SHELL_NAV_ITEMS.filter((item) =>
+      ALL_NAV_ITEMS.filter((item) =>
         auth.hasAnyPermission(item.requiredPermissions),
       ),
     [auth],
@@ -683,7 +799,21 @@ export function createAppRouter({
     component: () => <ProtectedShellLayout initialTheme={initialTheme} />,
   });
 
-  const protectedRoutes = WEB_SCREEN_ROUTES.filter((def) => !def.public).map((def) =>
+  const DEDICATED_CAPABILITY_SCREEN_IDS = new Set<ScreenId>([
+    'S31',
+    'S32',
+    'S33',
+    'S34',
+    'S39',
+    'S40',
+    'S41',
+    'S42',
+    'S43',
+  ]);
+
+  const protectedRoutes = WEB_SCREEN_ROUTES.filter(
+    (def) => !def.public && !DEDICATED_CAPABILITY_SCREEN_IDS.has(def.id),
+  ).map((def) =>
     createRoute({
       getParentRoute: () => protectedLayoutRoute,
       path: def.path,
@@ -723,10 +853,157 @@ export function createAppRouter({
     },
   });
 
+  // W17-WEB-07 capability screens (S31, S32, S33, S34, S39-S43)
+  const assignmentsRoute = createRoute({
+    getParentRoute: () => protectedLayoutRoute,
+    path: '/assignments',
+    component: () => <AssignmentsPage />,
+  });
+
+  const credentialsRoute = createRoute({
+    getParentRoute: () => protectedLayoutRoute,
+    path: '/credentials',
+    component: () => <CredentialsPage />,
+  });
+
+  const knowledgeRoute = createRoute({
+    getParentRoute: () => protectedLayoutRoute,
+    path: '/knowledge',
+    component: () => <KnowledgePage mode="workspace" />,
+  });
+
+  const portalKnowledgeRoute = createRoute({
+    getParentRoute: () => protectedLayoutRoute,
+    path: '/portal/knowledge',
+    component: function PortalKnowledgeRouteView() {
+      const perms = usePermissions();
+      if (!perms.permissionsLoaded) {
+        return (
+          <section data-testid="screen-portal-knowledge" className="space-y-4">
+            <ScreenState state="loading" />
+          </section>
+        );
+      }
+      return (
+        <PermissionGate
+          require={{ obj: 'knowledge', act: 'admin' }}
+          fallback={
+            <section data-testid="screen-portal-knowledge" className="space-y-4">
+              <div data-testid="shell-forbidden">
+                <ScreenState
+                  state="error"
+                  errorMessage="Forbidden: knowledge:admin capability is required for Knowledge Governance."
+                />
+              </div>
+            </section>
+          }
+        >
+          <KnowledgePage mode="portal" />
+        </PermissionGate>
+      );
+    },
+  });
+
+  const browserBackendsRoute = createRoute({
+    getParentRoute: () => protectedLayoutRoute,
+    path: '/browser-backends',
+    validateSearch: (search: Record<string, unknown>): { bot?: string } => ({
+      bot: typeof search.bot === 'string' && search.bot.trim() ? search.bot.trim() : undefined,
+    }),
+    component: function BrowserBackendsRouteView() {
+      const search = browserBackendsRoute.useSearch();
+      return <BrowserBackendsPage mode="workspace" initialBotId={search.bot} />;
+    },
+  });
+
+  const portalBrowserBackendsRoute = createRoute({
+    getParentRoute: () => protectedLayoutRoute,
+    path: '/portal/browser-backends',
+    validateSearch: (search: Record<string, unknown>): { bot?: string } => ({
+      bot: typeof search.bot === 'string' && search.bot.trim() ? search.bot.trim() : undefined,
+    }),
+    component: function PortalBrowserBackendsRouteView() {
+      const perms = usePermissions();
+      const search = portalBrowserBackendsRoute.useSearch();
+      if (!perms.permissionsLoaded) {
+        return (
+          <section data-testid="screen-portal-browser-backends" className="space-y-5">
+            <ScreenState state="loading" />
+          </section>
+        );
+      }
+      return (
+        <PermissionGate
+          require={[
+            { obj: 'browser_backend', act: 'admin' },
+            { obj: 'browser_routing', act: 'admin' },
+          ]}
+          match="any"
+          fallback={
+            <section data-testid="screen-portal-browser-backends" className="space-y-5">
+              <div data-testid="shell-forbidden">
+                <ScreenState
+                  state="error"
+                  errorMessage="Forbidden: browser_backend:admin or browser_routing:admin capability is required."
+                />
+              </div>
+            </section>
+          }
+        >
+          <BrowserBackendsPage mode="portal" initialBotId={search.bot} />
+        </PermissionGate>
+      );
+    },
+  });
+
+  const platformMaintenanceRoute = createRoute({
+    getParentRoute: () => protectedLayoutRoute,
+    path: '/admin/platform/maintenance',
+    component: () => <PlatformMaintenancePage />,
+  });
+
+  const platformAdminsRoute = createRoute({
+    getParentRoute: () => protectedLayoutRoute,
+    path: '/admin/platform/admins',
+    component: () => <PlatformAdminsPage />,
+  });
+
+  const platformSecretsRoute = createRoute({
+    getParentRoute: () => protectedLayoutRoute,
+    path: '/admin/platform/secrets',
+    component: () => <PlatformSecretsPage />,
+  });
+
+  const platformOtelRoute = createRoute({
+    getParentRoute: () => protectedLayoutRoute,
+    path: '/admin/platform/otel',
+    component: () => <PlatformOtelPage />,
+  });
+
+  const platformBifrostRoute = createRoute({
+    getParentRoute: () => protectedLayoutRoute,
+    path: '/admin/platform/bifrost',
+    component: () => <PlatformBifrostPage />,
+  });
+
   const routeTree = rootRoute.addChildren([
     loginRoute,
     healthRoute,
-    protectedLayoutRoute.addChildren([...protectedRoutes, adminHealthRoute]),
+    protectedLayoutRoute.addChildren([
+      ...protectedRoutes,
+      adminHealthRoute,
+      assignmentsRoute,
+      credentialsRoute,
+      knowledgeRoute,
+      portalKnowledgeRoute,
+      browserBackendsRoute,
+      portalBrowserBackendsRoute,
+      platformMaintenanceRoute,
+      platformAdminsRoute,
+      platformSecretsRoute,
+      platformOtelRoute,
+      platformBifrostRoute,
+    ]),
   ]);
 
   return createRouter({

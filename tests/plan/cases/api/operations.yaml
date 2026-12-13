@@ -2374,3 +2374,135 @@ cases:
   - viewer
   - approver
   cross_tenant: '404'
+- operationId: listBrowserBackends
+  method: GET
+  path: /api/v1/browser/backends
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: n/a
+- operationId: createBrowserBackend
+  method: POST
+  path: /api/v1/browser/backends
+  allow:
+  - owner
+  - admin
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: getBrowserBackend
+  method: GET
+  path: /api/v1/browser/backends/{backendId}
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: '404'
+- operationId: updateBrowserBackend
+  method: PATCH
+  path: /api/v1/browser/backends/{backendId}
+  allow:
+  - owner
+  - admin
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: deleteBrowserBackend
+  method: DELETE
+  path: /api/v1/browser/backends/{backendId}
+  allow:
+  - owner
+  - admin
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: testBrowserBackend
+  method: POST
+  path: /api/v1/browser/backends/{backendId}/test
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: getOrgBrowserRouting
+  method: GET
+  path: /api/v1/browser/routing
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: n/a
+- operationId: putOrgBrowserRouting
+  method: PUT
+  path: /api/v1/browser/routing
+  allow:
+  - owner
+  - admin
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: previewBrowserRouting
+  method: POST
+  path: /api/v1/browser/routing/preview
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: '404'
+- operationId: getBotBrowserRouting
+  method: GET
+  path: /api/v1/bots/{botId}/browser-routing
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: '404'
+- operationId: putBotBrowserRouting
+  method: PUT
+  path: /api/v1/bots/{botId}/browser-routing
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: deleteBotBrowserRouting
+  method: DELETE
+  path: /api/v1/bots/{botId}/browser-routing
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'

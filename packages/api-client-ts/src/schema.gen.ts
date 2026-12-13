@@ -1301,6 +1301,212 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/bots/{botId}/browser-routing": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get per-bot browser routing override
+         * @description Returns the per-bot browser routing override policy and rules for `botId`, or
+         *     the effective org default marked with `inherits_org_default: true` and `version: 0`
+         *     when no bot override exists. Cross-tenant `botId` returns `404 not_found`.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: browser_routing, act: read}`).
+         */
+        get: operations["getBotBrowserRouting"];
+        /**
+         * Upsert per-bot browser routing override
+         * @description Replaces the per-bot browser routing override policy and rules for `botId` with
+         *     optimistic `version` checking (`409 conflict` on mismatch). Rejects `local_only`
+         *     combined with `fallback_cloud_stealth`, private/VPN patterns with
+         *     `fallback_cloud_stealth`, and any rule attempting to weaken an org `locked: true`
+         *     rule (`422 validation_failed`). Appends an `audit_events` row.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: browser_routing, act: write}`).
+         *     - Cross-tenant `botId` returns `404 not_found`.
+         *     - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+         */
+        put: operations["putBotBrowserRouting"];
+        post?: never;
+        /**
+         * Delete per-bot browser routing override
+         * @description Removes the per-bot browser routing override so `botId` falls back to the org
+         *     default policy. Appends an `audit_events` row. Cross-tenant `botId` returns
+         *     `404 not_found`.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: browser_routing, act: write}`).
+         *     - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+         */
+        delete: operations["deleteBotBrowserRouting"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/browser/backends": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List browser backends
+         * @description Returns a cursor-paginated list of tenant-scoped Browser MCP backends
+         *     configured for the caller's active account (`CR-007`, `D-045`..`D-047`).
+         *     Never returns encrypted or plaintext BYOK credentials (`has_secret` only).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: browser_backend, act: read}`).
+         *     - Supports optional exact-match filters (`kind`, `runs_on`, `health`, `enabled`, `name`).
+         */
+        get: operations["listBrowserBackends"];
+        put?: never;
+        /**
+         * Create browser backend
+         * @description Creates a tenant-scoped Browser MCP backend configuration (`browser_backends`),
+         *     envelope-encrypting optional write-only BYOK `secret` material via KMS (`KMS_KEY_TOKENS`)
+         *     without ever returning plaintext secrets. Appends an `audit_events` row on write.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: browser_backend, act: admin}`).
+         *     - Rejects non-loopback `chrome-devtools-mcp` endpoints or non-`host` placement with `422 validation_failed`.
+         *     - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+         */
+        post: operations["createBrowserBackend"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/browser/backends/{backendId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get browser backend
+         * @description Returns non-secret metadata for a single browser backend owned by the caller's
+         *     tenant account. Cross-tenant IDs return `404 not_found` without existence leaks.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: browser_backend, act: read}`).
+         */
+        get: operations["getBrowserBackend"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete browser backend
+         * @description Deletes a tenant-scoped Browser MCP backend configuration and appends an
+         *     `audit_events` row. Cross-tenant `backendId` returns `404 not_found`.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: browser_backend, act: admin}`).
+         *     - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+         */
+        delete: operations["deleteBrowserBackend"];
+        options?: never;
+        head?: never;
+        /**
+         * Update browser backend
+         * @description Updates a tenant-scoped Browser MCP backend with optimistic concurrency checking
+         *     on `version` (`409 conflict` on mismatch). Optional write-only `secret` updates
+         *     the KMS-encrypted BYOK ciphertext without ever returning plaintext. Appends an
+         *     `audit_events` row on write.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: browser_backend, act: admin}`).
+         *     - Cross-tenant `backendId` returns `404 not_found`.
+         *     - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+         */
+        patch: operations["updateBrowserBackend"];
+        trace?: never;
+    };
+    "/api/v1/browser/backends/{backendId}/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Test browser backend health
+         * @description Probes the health of a configured Browser MCP backend, updates `health` and
+         *     `last_probed_at` on the persisted record, appends an `audit_events` row, and
+         *     returns non-secret probe diagnostics (never returning API keys or credentials).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: browser_backend, act: write}`).
+         *     - Cross-tenant `backendId` returns `404 not_found`.
+         */
+        post: operations["testBrowserBackend"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/browser/routing": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get organization default browser routing policy
+         * @description Returns the tenant account's organization-default browser routing policy and
+         *     ordered domain-pattern rules (`CR-007`, `D-046`). Returns default `auto` policy
+         *     with `version: 0` when no policy has been persisted yet.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: browser_routing, act: read}`).
+         */
+        get: operations["getOrgBrowserRouting"];
+        /**
+         * Upsert organization default browser routing policy
+         * @description Replaces the organization-default browser routing policy and its ordered domain
+         *     routing rules using optimistic concurrency checking on `version` (`0` for initial
+         *     write; current `version` for subsequent updates, returning `409 conflict` on
+         *     mismatch). Rejects `local_only` or private/VPN patterns combined with
+         *     `fallback_cloud_stealth` (`422 validation_failed`). Appends an `audit_events` row.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: browser_routing, act: admin}`).
+         *     - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+         */
+        put: operations["putOrgBrowserRouting"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/browser/routing/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preview browser routing decision for a URL
+         * @description Evaluates hierarchical org/bot/domain browser routing rules and host online/offline
+         *     state without mutating state or opening a browser session (`CR-007`, `D-046`).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: browser_routing, act: read}`).
+         *     - Cross-tenant `bot_id` returns `404 not_found`.
+         */
+        post: operations["previewBrowserRouting"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/bots/{botId}/conversations": {
         parameters: {
             query?: never;
@@ -9324,6 +9530,165 @@ export interface components {
         NotificationEndpointList: {
             items: components["schemas"]["NotificationEndpoint"][];
         };
+        /** @enum {string} */
+        BrowserBackendKind: "box-chromedp" | "playwright-mcp" | "playwright-persistent-mcp" | "chrome-devtools-mcp" | "browserbase-mcp" | "kernel-mcp" | "custom-mcp-browser";
+        /** @enum {string} */
+        BrowserTier: "tier1_stateless" | "tier2_local_portal" | "tier3_cloud_stealth";
+        /** @enum {string} */
+        BrowserRunsOn: "host" | "computer" | "cloud" | "gateway";
+        /** @enum {string} */
+        BrowserCredentialSource: "none" | "platform_secret" | "byok" | "vault_ref";
+        /** @enum {string} */
+        BrowserBackendHealthState: "unknown" | "healthy" | "degraded" | "unhealthy" | "disabled";
+        /** @enum {string} */
+        BrowserRoutingMode: "auto" | "local_only" | "cloud_stateless" | "cloud_stealth";
+        /** @enum {string} */
+        BrowserOfflineFallback: "queue_and_notify" | "fail_host_offline" | "fallback_cloud_stealth";
+        /** @enum {string} */
+        BrowserScreenshotMode: "on_demand" | "disabled" | "always";
+        /** @description Non-secret projection of table `browser_backends` (`secret_enc` and tenant columns never returned). */
+        BrowserBackend: {
+            id: string;
+            name: string;
+            kind: components["schemas"]["BrowserBackendKind"];
+            tier: components["schemas"]["BrowserTier"];
+            runs_on: components["schemas"]["BrowserRunsOn"];
+            enabled: boolean;
+            endpoint_url?: string;
+            config?: {
+                [key: string]: unknown;
+            };
+            credential_source: components["schemas"]["BrowserCredentialSource"];
+            secret_ref?: string;
+            has_secret: boolean;
+            health: components["schemas"]["BrowserBackendHealthState"];
+            /** Format: date-time */
+            last_probed_at?: string;
+            /** Format: int64 */
+            version: number;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        /** @description Request payload to create a tenant-scoped Browser MCP backend configuration. */
+        CreateBrowserBackendRequest: {
+            id?: string;
+            name: string;
+            kind: components["schemas"]["BrowserBackendKind"];
+            runs_on?: components["schemas"]["BrowserRunsOn"];
+            enabled?: boolean;
+            endpoint_url?: string;
+            config?: {
+                [key: string]: unknown;
+            };
+            credential_source?: components["schemas"]["BrowserCredentialSource"];
+            secret_ref?: string;
+            /** @description Optional write-only BYOK provider secret encrypted via KMS on write and never returned. */
+            secret?: string;
+        };
+        /** @description Request payload to update a Browser MCP backend with optimistic concurrency checking on `version`. */
+        UpdateBrowserBackendRequest: {
+            /** Format: int64 */
+            version: number;
+            name?: string;
+            runs_on?: components["schemas"]["BrowserRunsOn"];
+            enabled?: boolean;
+            endpoint_url?: string;
+            config?: {
+                [key: string]: unknown;
+            };
+            credential_source?: components["schemas"]["BrowserCredentialSource"];
+            secret_ref?: string;
+            /** @description Optional write-only BYOK provider secret replacing the KMS-encrypted ciphertext; never returned. */
+            secret?: string;
+            /** @description When true, clears any stored KMS-encrypted BYOK secret on this backend. */
+            clear_secret?: boolean;
+        };
+        /** @description Non-secret health probe result returned by `POST /api/v1/browser/backends/{backendId}/test`. */
+        BrowserBackendTestResult: {
+            backend_id: string;
+            kind: components["schemas"]["BrowserBackendKind"];
+            ok: boolean;
+            health: components["schemas"]["BrowserBackendHealthState"];
+            /** Format: int64 */
+            latency_ms?: number;
+            message?: string;
+            /** Format: date-time */
+            checked_at: string;
+        };
+        /** @description Ordered domain-pattern routing rule attached to a `BrowserRoutingPolicy`. */
+        BrowserRoutingRule: {
+            id?: string;
+            priority: number;
+            domain_pattern: string;
+            mode: components["schemas"]["BrowserRoutingMode"];
+            backend_order?: components["schemas"]["BrowserBackendKind"][];
+            offline_fallback: components["schemas"]["BrowserOfflineFallback"];
+            sticky_proxy?: boolean;
+            proxy_country?: string;
+            persistent_context?: boolean;
+            locked?: boolean;
+            /** Format: date-time */
+            created_at?: string;
+        };
+        /** @description Organization-default or per-bot browser routing policy and ordered domain rules. */
+        BrowserRoutingPolicy: {
+            id: string;
+            /** @enum {string} */
+            scope: "org" | "bot";
+            bot_id?: string;
+            mode: components["schemas"]["BrowserRoutingMode"];
+            backend_order?: components["schemas"]["BrowserBackendKind"][];
+            offline_fallback: components["schemas"]["BrowserOfflineFallback"];
+            snapshot_first: boolean;
+            screenshot_mode: components["schemas"]["BrowserScreenshotMode"];
+            rules: components["schemas"]["BrowserRoutingRule"][];
+            inherits_org_default?: boolean;
+            /** Format: int64 */
+            version: number;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        /** @description Upsert payload for organization-default or per-bot browser routing policy and rules. */
+        PutBrowserRoutingRequest: {
+            mode: components["schemas"]["BrowserRoutingMode"];
+            backend_order?: components["schemas"]["BrowserBackendKind"][];
+            offline_fallback: components["schemas"]["BrowserOfflineFallback"];
+            snapshot_first?: boolean;
+            screenshot_mode?: components["schemas"]["BrowserScreenshotMode"];
+            rules?: components["schemas"]["BrowserRoutingRule"][];
+            /** Format: int64 */
+            version: number;
+        };
+        /** @description Dry-run request for `POST /api/v1/browser/routing/preview`. */
+        BrowserRoutingPreviewRequest: {
+            url: string;
+            bot_id?: string;
+            run_origin?: string;
+            placement?: string;
+            host_online?: boolean;
+            preferred_backend?: components["schemas"]["BrowserBackendKind"];
+        };
+        /** @description Deterministic routing decision returned by `POST /api/v1/browser/routing/preview`. */
+        BrowserRoutingPreviewResponse: {
+            tier: components["schemas"]["BrowserTier"];
+            mode: components["schemas"]["BrowserRoutingMode"];
+            backend_kind: components["schemas"]["BrowserBackendKind"];
+            backend_id?: string;
+            fallback_order?: components["schemas"]["BrowserBackendKind"][];
+            runs_on: components["schemas"]["BrowserRunsOn"];
+            offline_action?: components["schemas"]["BrowserOfflineFallback"];
+            matched_rule_id?: string;
+            matched_scope?: string;
+            locked?: boolean;
+            snapshot_first: boolean;
+            screenshot_mode: components["schemas"]["BrowserScreenshotMode"];
+            sticky_proxy?: boolean;
+            proxy_country?: string;
+            persistent_context?: boolean;
+            reason?: string;
+        };
     };
     responses: {
         /** @description Bad request */
@@ -12582,6 +12947,767 @@ export interface operations {
                      *     }
                      */
                     "application/json": components["schemas"]["Bot"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getBotBrowserRouting: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Bot ULID. */
+                botId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000602",
+                     *       "scope": "bot",
+                     *       "bot_id": "01J00000000000000000000101",
+                     *       "mode": "cloud_stealth",
+                     *       "backend_order": [
+                     *         "browserbase-mcp",
+                     *         "kernel-mcp"
+                     *       ],
+                     *       "offline_fallback": "queue_and_notify",
+                     *       "snapshot_first": true,
+                     *       "screenshot_mode": "on_demand",
+                     *       "rules": [],
+                     *       "inherits_org_default": false,
+                     *       "version": 1,
+                     *       "updated_at": "2026-12-12T00:00:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["BrowserRoutingPolicy"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    putBotBrowserRouting: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /** @description Bot ULID. */
+                botId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "mode": "cloud_stealth",
+                 *       "backend_order": [
+                 *         "browserbase-mcp",
+                 *         "kernel-mcp"
+                 *       ],
+                 *       "offline_fallback": "queue_and_notify",
+                 *       "snapshot_first": true,
+                 *       "screenshot_mode": "on_demand",
+                 *       "version": 0,
+                 *       "rules": [
+                 *         {
+                 *           "priority": 20,
+                 *           "domain_pattern": "*.strict-partner.test",
+                 *           "mode": "cloud_stealth",
+                 *           "backend_order": [
+                 *             "browserbase-mcp",
+                 *             "kernel-mcp"
+                 *           ],
+                 *           "offline_fallback": "queue_and_notify",
+                 *           "sticky_proxy": true,
+                 *           "proxy_country": "US",
+                 *           "persistent_context": true,
+                 *           "locked": false
+                 *         }
+                 *       ]
+                 *     }
+                 */
+                "application/json": components["schemas"]["PutBrowserRoutingRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000602",
+                     *       "scope": "bot",
+                     *       "bot_id": "01J00000000000000000000101",
+                     *       "mode": "cloud_stealth",
+                     *       "backend_order": [
+                     *         "browserbase-mcp",
+                     *         "kernel-mcp"
+                     *       ],
+                     *       "offline_fallback": "queue_and_notify",
+                     *       "snapshot_first": true,
+                     *       "screenshot_mode": "on_demand",
+                     *       "rules": [
+                     *         {
+                     *           "id": "01J00000000000000000000621",
+                     *           "priority": 20,
+                     *           "domain_pattern": "*.strict-partner.test",
+                     *           "mode": "cloud_stealth",
+                     *           "backend_order": [
+                     *             "browserbase-mcp",
+                     *             "kernel-mcp"
+                     *           ],
+                     *           "offline_fallback": "queue_and_notify",
+                     *           "sticky_proxy": true,
+                     *           "proxy_country": "US",
+                     *           "persistent_context": true,
+                     *           "locked": false
+                     *         }
+                     *       ],
+                     *       "inherits_org_default": false,
+                     *       "version": 1,
+                     *       "updated_at": "2026-12-12T00:00:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["BrowserRoutingPolicy"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    deleteBotBrowserRouting: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /** @description Bot ULID. */
+                botId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listBrowserBackends: {
+        parameters: {
+            query?: {
+                cursor?: components["parameters"]["Cursor"];
+                limit?: components["parameters"]["Limit"];
+                /** @description Optional filter on browser backend kind. */
+                kind?: components["schemas"]["BrowserBackendKind"];
+                /** @description Optional filter on execution placement. */
+                runs_on?: components["schemas"]["BrowserRunsOn"];
+                /** @description Optional filter on last probed health state. */
+                health?: components["schemas"]["BrowserBackendHealthState"];
+                /** @description Optional filter on enabled flag. */
+                enabled?: boolean;
+                /** @description Optional exact-match filter on backend display name. */
+                name?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Optional RFC 8288 pagination link (`<...>; rel="next"`). */
+                    Link?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "items": [
+                     *         {
+                     *           "id": "01J00000000000000000000501",
+                     *           "name": "acme-browserbase",
+                     *           "kind": "browserbase-mcp",
+                     *           "tier": "tier3_cloud_stealth",
+                     *           "runs_on": "gateway",
+                     *           "enabled": true,
+                     *           "endpoint_url": "https://hugo.localtest.me/fake/browser-mcp/browserbase",
+                     *           "config": {
+                     *             "sticky_proxy": true,
+                     *             "proxy_country": "US"
+                     *           },
+                     *           "credential_source": "byok",
+                     *           "has_secret": true,
+                     *           "health": "healthy",
+                     *           "version": 1,
+                     *           "created_at": "2026-12-12T00:00:00Z",
+                     *           "updated_at": "2026-12-12T00:00:00Z"
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": {
+                        items: components["schemas"]["BrowserBackend"][];
+                        next_cursor?: string;
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    createBrowserBackend: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "name": "acme-browserbase",
+                 *       "kind": "browserbase-mcp",
+                 *       "runs_on": "gateway",
+                 *       "enabled": true,
+                 *       "endpoint_url": "https://hugo.localtest.me/fake/browser-mcp/browserbase",
+                 *       "config": {
+                 *         "sticky_proxy": true,
+                 *         "proxy_country": "US"
+                 *       },
+                 *       "credential_source": "byok",
+                 *       "secret": "bb_live_example_write_only"
+                 *     }
+                 */
+                "application/json": components["schemas"]["CreateBrowserBackendRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000501",
+                     *       "name": "acme-browserbase",
+                     *       "kind": "browserbase-mcp",
+                     *       "tier": "tier3_cloud_stealth",
+                     *       "runs_on": "gateway",
+                     *       "enabled": true,
+                     *       "endpoint_url": "https://hugo.localtest.me/fake/browser-mcp/browserbase",
+                     *       "config": {
+                     *         "sticky_proxy": true,
+                     *         "proxy_country": "US"
+                     *       },
+                     *       "credential_source": "byok",
+                     *       "has_secret": true,
+                     *       "health": "unknown",
+                     *       "version": 1,
+                     *       "created_at": "2026-12-12T00:00:00Z",
+                     *       "updated_at": "2026-12-12T00:00:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["BrowserBackend"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getBrowserBackend: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Browser backend ULID. */
+                backendId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000501",
+                     *       "name": "acme-browserbase",
+                     *       "kind": "browserbase-mcp",
+                     *       "tier": "tier3_cloud_stealth",
+                     *       "runs_on": "gateway",
+                     *       "enabled": true,
+                     *       "endpoint_url": "https://hugo.localtest.me/fake/browser-mcp/browserbase",
+                     *       "config": {
+                     *         "sticky_proxy": true,
+                     *         "proxy_country": "US"
+                     *       },
+                     *       "credential_source": "byok",
+                     *       "has_secret": true,
+                     *       "health": "healthy",
+                     *       "version": 1,
+                     *       "created_at": "2026-12-12T00:00:00Z",
+                     *       "updated_at": "2026-12-12T00:00:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["BrowserBackend"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    deleteBrowserBackend: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /** @description Browser backend ULID. */
+                backendId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    updateBrowserBackend: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /** @description Browser backend ULID. */
+                backendId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "version": 1,
+                 *       "enabled": true,
+                 *       "config": {
+                 *         "sticky_proxy": true,
+                 *         "proxy_country": "GB"
+                 *       }
+                 *     }
+                 */
+                "application/json": components["schemas"]["UpdateBrowserBackendRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000501",
+                     *       "name": "acme-browserbase",
+                     *       "kind": "browserbase-mcp",
+                     *       "tier": "tier3_cloud_stealth",
+                     *       "runs_on": "gateway",
+                     *       "enabled": true,
+                     *       "endpoint_url": "https://hugo.localtest.me/fake/browser-mcp/browserbase",
+                     *       "config": {
+                     *         "sticky_proxy": true,
+                     *         "proxy_country": "GB"
+                     *       },
+                     *       "credential_source": "byok",
+                     *       "has_secret": true,
+                     *       "health": "healthy",
+                     *       "version": 2,
+                     *       "created_at": "2026-12-12T00:00:00Z",
+                     *       "updated_at": "2026-12-12T00:01:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["BrowserBackend"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    testBrowserBackend: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Browser backend ULID. */
+                backendId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "backend_id": "01J00000000000000000000501",
+                     *       "kind": "browserbase-mcp",
+                     *       "ok": true,
+                     *       "health": "healthy",
+                     *       "latency_ms": 18,
+                     *       "message": "probe succeeded",
+                     *       "checked_at": "2026-12-12T00:02:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["BrowserBackendTestResult"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getOrgBrowserRouting: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000601",
+                     *       "scope": "org",
+                     *       "mode": "auto",
+                     *       "backend_order": [
+                     *         "playwright-mcp",
+                     *         "playwright-persistent-mcp",
+                     *         "browserbase-mcp",
+                     *         "kernel-mcp"
+                     *       ],
+                     *       "offline_fallback": "queue_and_notify",
+                     *       "snapshot_first": true,
+                     *       "screenshot_mode": "on_demand",
+                     *       "rules": [
+                     *         {
+                     *           "id": "01J00000000000000000000611",
+                     *           "priority": 10,
+                     *           "domain_pattern": "*.corp.acme.test",
+                     *           "mode": "local_only",
+                     *           "backend_order": [
+                     *             "playwright-persistent-mcp"
+                     *           ],
+                     *           "offline_fallback": "queue_and_notify",
+                     *           "sticky_proxy": false,
+                     *           "persistent_context": true,
+                     *           "locked": true
+                     *         }
+                     *       ],
+                     *       "version": 1,
+                     *       "updated_at": "2026-12-12T00:00:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["BrowserRoutingPolicy"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    putOrgBrowserRouting: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "mode": "auto",
+                 *       "backend_order": [
+                 *         "playwright-mcp",
+                 *         "playwright-persistent-mcp",
+                 *         "browserbase-mcp",
+                 *         "kernel-mcp"
+                 *       ],
+                 *       "offline_fallback": "queue_and_notify",
+                 *       "snapshot_first": true,
+                 *       "screenshot_mode": "on_demand",
+                 *       "version": 0,
+                 *       "rules": [
+                 *         {
+                 *           "priority": 10,
+                 *           "domain_pattern": "*.corp.acme.test",
+                 *           "mode": "local_only",
+                 *           "backend_order": [
+                 *             "playwright-persistent-mcp"
+                 *           ],
+                 *           "offline_fallback": "queue_and_notify",
+                 *           "sticky_proxy": false,
+                 *           "persistent_context": true,
+                 *           "locked": true
+                 *         }
+                 *       ]
+                 *     }
+                 */
+                "application/json": components["schemas"]["PutBrowserRoutingRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000601",
+                     *       "scope": "org",
+                     *       "mode": "auto",
+                     *       "backend_order": [
+                     *         "playwright-mcp",
+                     *         "playwright-persistent-mcp",
+                     *         "browserbase-mcp",
+                     *         "kernel-mcp"
+                     *       ],
+                     *       "offline_fallback": "queue_and_notify",
+                     *       "snapshot_first": true,
+                     *       "screenshot_mode": "on_demand",
+                     *       "rules": [
+                     *         {
+                     *           "id": "01J00000000000000000000611",
+                     *           "priority": 10,
+                     *           "domain_pattern": "*.corp.acme.test",
+                     *           "mode": "local_only",
+                     *           "backend_order": [
+                     *             "playwright-persistent-mcp"
+                     *           ],
+                     *           "offline_fallback": "queue_and_notify",
+                     *           "sticky_proxy": false,
+                     *           "persistent_context": true,
+                     *           "locked": true
+                     *         }
+                     *       ],
+                     *       "version": 1,
+                     *       "updated_at": "2026-12-12T00:00:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["BrowserRoutingPolicy"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    previewBrowserRouting: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "url": "https://intranet.corp.acme.test",
+                 *       "host_online": false
+                 *     }
+                 */
+                "application/json": components["schemas"]["BrowserRoutingPreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "tier": "tier2_local_portal",
+                     *       "mode": "local_only",
+                     *       "backend_kind": "playwright-persistent-mcp",
+                     *       "fallback_order": [
+                     *         "playwright-persistent-mcp"
+                     *       ],
+                     *       "runs_on": "host",
+                     *       "offline_action": "queue_and_notify",
+                     *       "matched_rule_id": "01J00000000000000000000611",
+                     *       "matched_scope": "org_locked_rule",
+                     *       "locked": true,
+                     *       "snapshot_first": true,
+                     *       "screenshot_mode": "on_demand",
+                     *       "reason": "host_offline_local_only"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["BrowserRoutingPreviewResponse"];
                 };
             };
             400: components["responses"]["BadRequest"];

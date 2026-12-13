@@ -21,6 +21,12 @@ import 'package:hugo_api/src/model/audit_event_export.dart';
 import 'package:hugo_api/src/model/blob.dart';
 import 'package:hugo_api/src/model/bot.dart';
 import 'package:hugo_api/src/model/bot_grant.dart';
+import 'package:hugo_api/src/model/browser_backend.dart';
+import 'package:hugo_api/src/model/browser_backend_test_result.dart';
+import 'package:hugo_api/src/model/browser_routing_policy.dart';
+import 'package:hugo_api/src/model/browser_routing_preview_request.dart';
+import 'package:hugo_api/src/model/browser_routing_preview_response.dart';
+import 'package:hugo_api/src/model/browser_routing_rule.dart';
 import 'package:hugo_api/src/model/bot_skill_attachment.dart';
 import 'package:hugo_api/src/model/cancel_assignment_request.dart';
 import 'package:hugo_api/src/model/channel.dart';
@@ -40,6 +46,7 @@ import 'package:hugo_api/src/model/computer_file_write_response.dart';
 import 'package:hugo_api/src/model/computer_process.dart';
 import 'package:hugo_api/src/model/computer_process_kill_response.dart';
 import 'package:hugo_api/src/model/conversation.dart';
+import 'package:hugo_api/src/model/create_browser_backend_request.dart';
 import 'package:hugo_api/src/model/create_api_key_request.dart';
 import 'package:hugo_api/src/model/create_assignment_request.dart';
 import 'package:hugo_api/src/model/create_credential_request.dart';
@@ -81,6 +88,7 @@ import 'package:hugo_api/src/model/linked_auth_method_list.dart';
 import 'package:hugo_api/src/model/list_approvals200_response.dart';
 import 'package:hugo_api/src/model/list_audit_events200_response.dart';
 import 'package:hugo_api/src/model/list_bots200_response.dart';
+import 'package:hugo_api/src/model/list_browser_backends200_response.dart';
 import 'package:hugo_api/src/model/list_channels200_response.dart';
 import 'package:hugo_api/src/model/list_computer_files200_response.dart';
 import 'package:hugo_api/src/model/list_computer_processes200_response.dart';
@@ -189,6 +197,7 @@ import 'package:hugo_api/src/model/public_service_parity.dart';
 import 'package:hugo_api/src/model/public_service_status.dart';
 import 'package:hugo_api/src/model/publisher_key_info.dart';
 import 'package:hugo_api/src/model/push_token.dart';
+import 'package:hugo_api/src/model/put_browser_routing_request.dart';
 import 'package:hugo_api/src/model/put_client_version_policy_request.dart';
 import 'package:hugo_api/src/model/put_credential_grants_request.dart';
 import 'package:hugo_api/src/model/put_entitlement_overrides_request.dart';
@@ -275,6 +284,7 @@ import 'package:hugo_api/src/model/storage_summary.dart';
 import 'package:hugo_api/src/model/storage_tier.dart';
 import 'package:hugo_api/src/model/teach_draft.dart';
 import 'package:hugo_api/src/model/teach_session.dart';
+import 'package:hugo_api/src/model/update_browser_backend_request.dart';
 import 'package:hugo_api/src/model/token_class.dart';
 import 'package:hugo_api/src/model/token_policy.dart';
 import 'package:hugo_api/src/model/token_policy_list.dart';
@@ -380,6 +390,42 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return Bot.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'BotGrant':
           return BotGrant.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'BrowserBackend':
+          return BrowserBackend.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'BrowserBackendHealthState':
+          
+          
+        case 'BrowserBackendKind':
+          
+          
+        case 'BrowserBackendTestResult':
+          return BrowserBackendTestResult.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'BrowserCredentialSource':
+          
+          
+        case 'BrowserOfflineFallback':
+          
+          
+        case 'BrowserRoutingMode':
+          
+          
+        case 'BrowserRoutingPolicy':
+          return BrowserRoutingPolicy.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'BrowserRoutingPreviewRequest':
+          return BrowserRoutingPreviewRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'BrowserRoutingPreviewResponse':
+          return BrowserRoutingPreviewResponse.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'BrowserRoutingRule':
+          return BrowserRoutingRule.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'BrowserRunsOn':
+          
+          
+        case 'BrowserScreenshotMode':
+          
+          
+        case 'BrowserTier':
+          
+          
         case 'BotSkillAttachment':
           return BotSkillAttachment.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'CancelAssignmentRequest':
@@ -425,6 +471,8 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return ComputerProcessKillResponse.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Conversation':
           return Conversation.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'CreateBrowserBackendRequest':
+          return CreateBrowserBackendRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'CreateApiKeyRequest':
           return CreateApiKeyRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'CreateAssignmentRequest':
@@ -535,6 +583,8 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return ListAuditEvents200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ListBots200Response':
           return ListBots200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ListBrowserBackends200Response':
+          return ListBrowserBackends200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ListChannels200Response':
           return ListChannels200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ListComputerFiles200Response':
@@ -814,6 +864,8 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return PublisherKeyInfo.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PushToken':
           return PushToken.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PutBrowserRoutingRequest':
+          return PutBrowserRoutingRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PutClientVersionPolicyRequest':
           return PutClientVersionPolicyRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PutCredentialGrantsRequest':
@@ -1021,6 +1073,8 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return TeachDraft.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'TeachSession':
           return TeachSession.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'UpdateBrowserBackendRequest':
+          return UpdateBrowserBackendRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'TokenClass':
           if (value is TokenClass) {
             return value as ReturnType;

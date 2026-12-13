@@ -610,7 +610,7 @@ func TestAC1_AllOperationsMatchOpenAPIContract(t *testing.T) {
 			if item.HandoffMode == nil || *item.HandoffMode != gen.SignInRequestHandoffModeProviderLiveView {
 				t.Errorf("handoff_mode = %v, want provider_live_view", item.HandoffMode)
 			}
-			if item.BackendKind == nil || *item.BackendKind != gen.BrowserbaseMcp {
+			if item.BackendKind == nil || *item.BackendKind != gen.SignInRequestBackendKindBrowserbaseMcp {
 				t.Errorf("backend_kind = %v, want browserbase-mcp", item.BackendKind)
 			}
 			if item.LiveViewExpiresAt == nil || !item.LiveViewExpiresAt.Equal(expiresAt) {
