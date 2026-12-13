@@ -5,12 +5,13 @@ OPENAPI_GENERATOR ?= openapi-generator-cli
 DART ?= dart
 
 OPENAPI_SPEC ?= api/openapi/hugo.v1.yaml
+OPENAPI_INTERNAL_SPEC ?= api/openapi/internal.yaml
 OAPI_CODEGEN_CONFIG ?= api/oapi-codegen.yaml
-GEN_CHECK_PATHS += api/gen packages/api-client-ts/src packages/hugo_api/lib packages/hugo_api/build.yaml packages/hugo_api/README.md
+GEN_CHECK_PATHS += api/gen api/openapi/dist/hugo.external.v1.json api/openapi/dist/hugo.external.v1.yaml api/openapi/dist/hugo.private.v1.json api/openapi/dist/hugo.private.v1.yaml packages/api-client-ts/src packages/hugo_api/lib packages/hugo_api/build.yaml packages/hugo_api/README.md
 
-.PHONY: gen gen-go gen-ts gen-dart gen-check
+.PHONY: gen gen-go gen-ts gen-dart gen-openapi-dist gen-check
 
-gen: check-go gen-go gen-ts gen-dart ## Generate Go server, TypeScript client, and Dart client from OpenAPI
+gen: check-go gen-go gen-ts gen-dart gen-openapi-dist ## Generate Go server, TypeScript client, Dart client, and bundled OpenAPI 3.1 dist specs
 
 gen-go: check-go ## Generate Go Chi strict server, types, and client into api/gen/server.gen.go
 	@set -euo pipefail; \
@@ -52,6 +53,13 @@ gen-dart: ## Generate Dart (dio) client into packages/hugo_api/
 		fi && \
 		$(DART) run tool/postgen.dart && \
 		$(DART) run build_runner build --delete-conflicting-outputs) >"$$tmp/dart-build.log" 2>&1 || { cat "$$tmp/dart-build.log" >&2; exit 1; }
+
+gen-openapi-dist: check-go ## Bundle standalone external and private OpenAPI 3.1 specs into api/openapi/dist/
+	@set -euo pipefail; \
+	tmp="$$(mktemp -d)"; \
+	trap 'rm -rf "$$tmp"' EXIT; \
+	$(REDOCLY) bundle $(OPENAPI_SPEC) -o "$$tmp/hugo.v1.bundled.yaml" >"$$tmp/redocly.log" 2>&1 || { cat "$$tmp/redocly.log" >&2; exit 1; }; \
+	$(GO) run ./scripts/openapi/bundle -primary "$$tmp/hugo.v1.bundled.yaml" -internal $(OPENAPI_INTERNAL_SPEC) -out-dir api/openapi/dist
 
 gen-check: check-go ## Run code generators and fail if any generated file changed or tree is dirty
 	@set -euo pipefail; \

@@ -1,0 +1,20 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
+  "name": "hugo-postgres",
+  "version": "1.0.0",
+  "description": "Version-pinned stdio PostgreSQL MCP server configured with a read-only default for safe schema inspection and SELECT queries.",
+  "author": {
+    "name": "HuGo",
+    "url": "https://hugo.ai"
+  },
+  "license": "Apache-2.0",
+  "keywords": [
+    "postgres",
+    "postgresql",
+    "sql",
+    "mcp",
+    "stdio",
+    "read-only",
+    "first-party"
+  ]
+}

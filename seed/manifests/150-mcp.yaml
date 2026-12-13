@@ -1,0 +1,78 @@
+# Seeded MCP servers, gateway connection, and bot grant (`SEED-BOTS`, docs/spec/SEED.md).
+# Creates two MCP servers in `acme`:
+#   - `fixture` (fake MCP Streamable HTTP at https://hugo.localtest.me/fake/mcp,
+#     health=healthy, granted to `atlas` via bot_grants kind='mcp')
+#   - `fixture-oauth` (gateway placement at https://hugo.localtest.me/fake/mcp?auth=oauth,
+#     health=auth_required, with an unauthenticated mcp_gateway_connections row;
+#     zero secret tokens stored in YAML)
+# Loaded after 020-accounts, 110-bots; idempotent natural-key upserts.
+version: 1
+name: 150-mcp
+depends_on:
+  - 020-accounts
+  - 110-bots
+sections:
+  - entity: mcp_servers
+    natural_key: [account_id, name]
+    tenant_scoped: true
+    records:
+      - id: 01J0SEED000000000000MCP001
+        account_id: 01J0000000000000000000ACME
+        name: fixture
+        transport: streamable-http
+        command: null
+        args: null
+        url: https://hugo.localtest.me/fake/mcp
+        runs_on: cloud
+        scope: account
+        source: user
+        enabled: true
+        sampling: false
+        tools:
+          echo: allow
+          create_note: allow
+          send_note: ask
+          big_result: allow
+        health: healthy
+        version: 1
+
+      - id: 01J0SEED000000000000MCP002
+        account_id: 01J0000000000000000000ACME
+        name: fixture-oauth
+        transport: streamable-http
+        command: null
+        args: null
+        url: https://hugo.localtest.me/fake/mcp?auth=oauth
+        runs_on: gateway
+        scope: account
+        source: user
+        enabled: true
+        sampling: false
+        tools:
+          echo: allow
+          create_note: allow
+          send_note: ask
+          big_result: allow
+        health: auth_required
+        version: 1
+
+  - entity: mcp_gateway_connections
+    natural_key: [account_id, server_id]
+    tenant_scoped: true
+    records:
+      - id: 01J0SEED000000000000MGW001
+        account_id: 01J0000000000000000000ACME
+        server_id: 01J0SEED000000000000MCP002
+        token_ciphertext: null
+        expires_at: null
+        status: auth_required
+
+  - entity: bot_grants
+    natural_key: [account_id, bot_id, kind, ref]
+    tenant_scoped: true
+    records:
+      - id: 01J0SEED000000000000GRT001
+        account_id: 01J0000000000000000000ACME
+        bot_id: 01J0SEED0000000000000B0T01
+        kind: mcp
+        ref: fixture

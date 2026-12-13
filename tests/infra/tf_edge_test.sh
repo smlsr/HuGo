@@ -137,6 +137,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self._send(200, json.dumps({"service": "hugo-web", "status": "ok"}), "application/json", {"Cache-Control": "no-store"})
         elif self.path == "/api/v1/healthz":
             self._send(200, json.dumps({"service": "hugo-cloud-api", "status": "ok"}), "application/json")
+        elif self.path == "/api/v1/public/platform-status":
+            self._send(200, json.dumps({"schemaVersion": 1, "cloud": {"status": "operational"}}), "application/json")
         elif self.path == "/api/v1/bots":
             self._send(planned_code, json.dumps({"code": "not_implemented" if planned_code == 501 else "unauthorized"}), "application/problem+json")
         elif self.path == "/scim/v2/Users":
@@ -272,6 +274,12 @@ assert api_rt["spec"]["hostnames"] == ["api.dev.hugo.example.com"]
 api_paths = {m["path"]["value"] for r in api_rt["spec"]["rules"] for m in r["matches"]}
 assert {"/api/", "/scim/"}.issubset(api_paths), api_paths
 
+portal_api_rt = by_key[("HTTPRoute", "hugo-portal-api-route")]
+assert portal_api_rt["spec"]["hostnames"] == ["app.dev.hugo.example.com"]
+portal_api_paths = {m["path"]["value"] for r in portal_api_rt["spec"]["rules"] for m in r["matches"]}
+assert "/api/" in portal_api_paths, portal_api_paths
+assert portal_api_rt["spec"]["rules"][0]["backendRefs"][0] == {"name": "hugo-cloud-api", "port": 8080}
+
 hub_rt = by_key[("HTTPRoute", "hugo-hub-tunnel-route")]
 assert hub_rt["spec"]["hostnames"] == ["api.dev.hugo.example.com"]
 hub_paths = {m["path"]["value"] for r in hub_rt["spec"]["rules"] for m in r["matches"]}
@@ -348,7 +356,7 @@ PY
 import json, sys
 rows = [json.loads(line) for line in sys.argv[1].strip().splitlines() if line.strip()]
 by_id = {r["id"]: r for r in rows}
-expected = {"edge-tls", "web", "web-health-page", "web-healthz", "api-healthz", "api-planned", "scim", "tunnel", "otlp"}
+expected = {"edge-tls", "web", "web-health-page", "web-healthz", "portal-public-status", "api-healthz", "api-planned", "scim", "tunnel", "otlp"}
 assert set(by_id.keys()) == expected, f"unexpected check ids: {set(by_id.keys())}"
 for cid in expected:
     assert by_id[cid]["ok"] is True, f"check {cid} failed: {by_id[cid]}"

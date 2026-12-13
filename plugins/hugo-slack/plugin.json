@@ -1,0 +1,19 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
+  "name": "hugo-slack",
+  "version": "1.0.0",
+  "description": "Slack MCP server integration with a channel summary skill for digesting threads, decisions, and open action items.",
+  "author": {
+    "name": "HuGo",
+    "url": "https://hugo.ai"
+  },
+  "license": "Apache-2.0",
+  "keywords": [
+    "slack",
+    "mcp",
+    "summary",
+    "channels",
+    "communication",
+    "first-party"
+  ]
+}

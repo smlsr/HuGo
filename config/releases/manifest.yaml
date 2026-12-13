@@ -1,0 +1,162 @@
+# HUGO public client release catalog & changelog manifest (CR-016).
+# Placeholders ({{VERSION}}, {{BASE_VERSION}}, {{BUILD}}, {{SHORT_HASH}},
+# {{BUILT_AT}}, {{RELEASE_DATE}}, {{DOWNLOADS_BASE_URL}}, {{PORTAL_URL}}) are
+# stamped dynamically at runtime from internal/buildinfo and public URL config.
+corpus:
+  computerImageVersion: "{{VERSION}}"
+  pluginsBundleHash: "{{SHORT_HASH}}"
+  builtAt: "{{BUILT_AT}}"
+
+clients:
+  macos:
+    platform: macos
+    channel: stable
+    version: "{{VERSION}}"
+    baseVersion: "{{BASE_VERSION}}"
+    releasedAt: "{{BUILT_AT}}"
+    buildNumber: "{{BUILD}}"
+    minSupportedVersion: "{{BASE_VERSION}}"
+    requirements: "macOS 14.0+ (Apple Silicon & Intel)"
+    signing: "Apple Developer ID + Notarized"
+    appcastUrl: "{{DOWNLOADS_BASE_URL}}/macos/appcast.xml"
+    downloads:
+      - label: "macOS Universal (DMG)"
+        kind: dmg
+        arch: universal
+        url: "{{DOWNLOADS_BASE_URL}}/releases/{{BASE_VERSION}}/HuGo-{{BASE_VERSION}}-universal.dmg"
+        sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        sizeBytes: 94371840
+      - label: "macOS Apple Silicon (ZIP)"
+        kind: zip
+        arch: arm64
+        url: "{{DOWNLOADS_BASE_URL}}/releases/{{BASE_VERSION}}/HuGo-{{BASE_VERSION}}-darwin-arm64.zip"
+        sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        sizeBytes: 89128960
+  windows:
+    platform: windows
+    channel: stable
+    version: "{{VERSION}}"
+    baseVersion: "{{BASE_VERSION}}"
+    releasedAt: "{{BUILT_AT}}"
+    buildNumber: "{{BUILD}}"
+    minSupportedVersion: "{{BASE_VERSION}}"
+    requirements: "Windows 11 / 10 (64-bit)"
+    signing: "Authenticode EV"
+    downloads:
+      - label: "Windows x64 (MSIX)"
+        kind: msix
+        arch: x64
+        url: "{{DOWNLOADS_BASE_URL}}/releases/{{BASE_VERSION}}/HuGo-{{BASE_VERSION}}-x64.msix"
+        sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        sizeBytes: 88080384
+  linux:
+    platform: linux
+    channel: stable
+    version: "{{VERSION}}"
+    baseVersion: "{{BASE_VERSION}}"
+    releasedAt: "{{BUILT_AT}}"
+    buildNumber: "{{BUILD}}"
+    minSupportedVersion: "{{BASE_VERSION}}"
+    requirements: "Linux x86_64 or arm64 (glibc 2.31+)"
+    downloads:
+      - label: "Linux x64 (AppImage)"
+        kind: appimage
+        arch: x64
+        url: "{{DOWNLOADS_BASE_URL}}/releases/{{BASE_VERSION}}/HuGo-{{BASE_VERSION}}-x86_64.AppImage"
+        sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        sizeBytes: 91226112
+      - label: "Linux arm64 (tar.gz)"
+        kind: tarball
+        arch: arm64
+        url: "{{DOWNLOADS_BASE_URL}}/releases/{{BASE_VERSION}}/HuGo-{{BASE_VERSION}}-linux-arm64.tar.gz"
+        sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        sizeBytes: 84934656
+  ios:
+    platform: ios
+    channel: testflight
+    version: "{{VERSION}}"
+    baseVersion: "{{BASE_VERSION}}"
+    releasedAt: "{{BUILT_AT}}"
+    buildNumber: "{{BUILD}}"
+    minSupportedVersion: "{{BASE_VERSION}}"
+    requirements: "iOS 17.0+"
+    signing: "Apple App Store Distribution"
+    downloads:
+      - label: "iOS TestFlight"
+        kind: testflight
+        arch: arm64
+        url: "{{DOWNLOADS_BASE_URL}}/ios/testflight"
+        sha256: ""
+        sizeBytes: 0
+  android:
+    platform: android
+    channel: beta
+    version: "{{VERSION}}"
+    baseVersion: "{{BASE_VERSION}}"
+    releasedAt: "{{BUILT_AT}}"
+    buildNumber: "{{BUILD}}"
+    minSupportedVersion: "{{BASE_VERSION}}"
+    requirements: "Android 13+ (API 33+)"
+    signing: "Google Play App Signing"
+    downloads:
+      - label: "Android arm64 (APK)"
+        kind: apk
+        arch: arm64
+        url: "{{DOWNLOADS_BASE_URL}}/releases/{{BASE_VERSION}}/HuGo-{{BASE_VERSION}}-arm64.apk"
+        sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        sizeBytes: 62914560
+  extension:
+    platform: extension
+    channel: early_access
+    version: "{{VERSION}}"
+    baseVersion: "{{BASE_VERSION}}"
+    releasedAt: "{{BUILT_AT}}"
+    buildNumber: "{{BUILD}}"
+    minSupportedVersion: "{{BASE_VERSION}}"
+    requirements: "Chrome / Chromium / Edge 124+"
+    downloads:
+      - label: "Browser Companion Extension (ZIP)"
+        kind: zip
+        arch: any
+        url: "{{DOWNLOADS_BASE_URL}}/releases/{{BASE_VERSION}}/HuGo-Extension-{{BASE_VERSION}}.zip"
+        sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        sizeBytes: 4194304
+  cli:
+    platform: cli
+    channel: stable
+    version: "{{VERSION}}"
+    baseVersion: "{{BASE_VERSION}}"
+    releasedAt: "{{BUILT_AT}}"
+    buildNumber: "{{BUILD}}"
+    minSupportedVersion: "{{BASE_VERSION}}"
+    requirements: "macOS, Linux, or Windows"
+    installCommand: "curl -fsSL {{DOWNLOADS_BASE_URL}}/install.sh | sh"
+    downloads:
+      - label: "CLI macOS arm64 (tar.gz)"
+        kind: tarball
+        arch: arm64
+        url: "{{DOWNLOADS_BASE_URL}}/releases/{{BASE_VERSION}}/hugo-cli-{{BASE_VERSION}}-darwin-arm64.tar.gz"
+        sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        sizeBytes: 18874368
+      - label: "CLI Linux x64 (tar.gz)"
+        kind: tarball
+        arch: x64
+        url: "{{DOWNLOADS_BASE_URL}}/releases/{{BASE_VERSION}}/hugo-cli-{{BASE_VERSION}}-linux-amd64.tar.gz"
+        sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        sizeBytes: 19922944
+      - label: "CLI Windows x64 (zip)"
+        kind: zip
+        arch: x64
+        url: "{{DOWNLOADS_BASE_URL}}/releases/{{BASE_VERSION}}/hugo-cli-{{BASE_VERSION}}-windows-amd64.zip"
+        sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        sizeBytes: 20447232
+
+changelog:
+  - version: "{{BASE_VERSION}}"
+    date: "{{RELEASE_DATE}}"
+    channel: stable
+    title: "HUGO Cloud Platform & Client Releases"
+    highlights:
+      - "Live public platform status feed with fleet service health and version parity"
+      - "Standalone bundled OpenAPI 3.1 contracts for external developers and platform operators"
+      - "Unified client release metadata across macOS, Windows, Linux, iOS, Android, Browser Extension, and CLI"

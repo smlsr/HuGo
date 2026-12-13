@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/hugo-ai/hugo/cmd/hugo-fakes/browsermcp"
+	"github.com/hugo-ai/hugo/cmd/hugo-fakes/discovery"
 	"github.com/hugo-ai/hugo/cmd/hugo-fakes/idp"
 	"github.com/hugo-ai/hugo/cmd/hugo-fakes/integrations"
 	"github.com/hugo-ai/hugo/cmd/hugo-fakes/llm"
@@ -50,5 +51,11 @@ func registerFakes(mux *http.ServeMux, fixturesDir string) error {
 		return err
 	}
 	mountFake(mux, "integrations", integrationsHandler)
+
+	discoveryHandler, err := discovery.NewHandlerFromDir(fixturesDir)
+	if err != nil {
+		return err
+	}
+	mountFake(mux, "discovery", discoveryHandler)
 	return nil
 }

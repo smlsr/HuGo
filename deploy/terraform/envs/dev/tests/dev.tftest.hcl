@@ -120,8 +120,8 @@ run "AC1_dev_env_composes_foundation_data_and_gke_modules" {
   }
 
   assert {
-    condition     = length(output.secret_ids) == 14 && output.secret_ids["DATABASE_URL"] == "hugo-database-url" && output.secret_ids["REDIS_URL"] == "hugo-redis-url"
-    error_message = "Expected dev environment to provision all 14 cloud Secret Manager shells from scripts/secrets/manifest.yaml."
+    condition     = length(output.secret_ids) == 15 && output.secret_ids["DATABASE_URL"] == "hugo-database-url" && output.secret_ids["REDIS_URL"] == "hugo-redis-url"
+    error_message = "Expected dev environment to provision all 15 cloud Secret Manager shells from scripts/secrets/manifest.yaml."
   }
 
   assert {

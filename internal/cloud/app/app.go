@@ -115,8 +115,10 @@ type App struct {
 	StrictServer      gen.StrictServerInterface
 	StrictMiddlewares []gen.StrictMiddlewareFunc
 	APIMiddlewares    []gen.MiddlewareFunc
+	RouterMiddlewares []func(http.Handler) http.Handler
 	PlannedSpec       *openapi3.T
 	HubHandler        http.Handler
+	HubHopHandler     http.Handler
 
 	mu              sync.RWMutex
 	readinessChecks map[string]ReadinessCheck
@@ -470,6 +472,11 @@ func (a *App) buildRouter() chi.Router {
 		r.Use(a.Telemetry.Middleware())
 	}
 	r.Use(httpx.RecoverWithLogger(a.Logger))
+	for _, mw := range a.RouterMiddlewares {
+		if mw != nil {
+			r.Use(mw)
+		}
+	}
 
 	healthzHandler := buildinfo.Handler(a.Config.ServiceName)
 	readyzHandler := a.readyzHandler()
@@ -568,6 +575,9 @@ func (a *App) buildRouter() chi.Router {
 			r.Method(http.MethodGet, "/api/v1/tunnel", http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 				gen.WriteNotImplemented(w, req, tunnelOp)
 			}))
+		}
+		if a.HubHopHandler != nil {
+			r.Handle("/internal/tunnel/hop", a.HubHopHandler)
 		}
 
 	case RoleScheduler, RoleWorker:

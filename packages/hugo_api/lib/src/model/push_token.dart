@@ -3,6 +3,7 @@
 //
 
 // ignore_for_file: unused_element
+import 'package:hugo_api/src/model/notification_endpoint_kind.dart';
 import 'package:copy_with_extension/copy_with_extension.dart';
 import 'package:json_annotation/json_annotation.dart';
 
@@ -27,6 +28,16 @@ class PushToken {
     required  this.platform,
 
     required  this.createdAt,
+
+     this.endpointKind,
+
+     this.deviceId,
+
+     this.deviceName,
+
+     this.notificationsEnabled,
+
+     this.appVersion,
   });
 
       /// Canonical push token record ULID.
@@ -81,6 +92,70 @@ class PushToken {
 
 
 
+  @JsonKey(
+    
+    name: r'endpoint_kind',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final NotificationEndpointKind? endpointKind;
+
+
+
+      /// Optional bound device ULID.
+  @JsonKey(
+    
+    name: r'device_id',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? deviceId;
+
+
+
+      /// Optional human-readable device label.
+  @JsonKey(
+    
+    name: r'device_name',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? deviceName;
+
+
+
+      /// Whether this endpoint accepts universal notifications (`false` for `companion` endpoints).
+  @JsonKey(
+    
+    name: r'notifications_enabled',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final bool? notificationsEnabled;
+
+
+
+      /// Last reported 5-part client build version.
+  @JsonKey(
+    
+    name: r'app_version',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? appVersion;
+
+
+
 
 
     @override
@@ -88,14 +163,24 @@ class PushToken {
       other.id == id &&
       other.userId == userId &&
       other.platform == platform &&
-      other.createdAt == createdAt;
+      other.createdAt == createdAt &&
+      other.endpointKind == endpointKind &&
+      other.deviceId == deviceId &&
+      other.deviceName == deviceName &&
+      other.notificationsEnabled == notificationsEnabled &&
+      other.appVersion == appVersion;
 
     @override
     int get hashCode =>
         id.hashCode +
         userId.hashCode +
         platform.hashCode +
-        createdAt.hashCode;
+        createdAt.hashCode +
+        endpointKind.hashCode +
+        deviceId.hashCode +
+        deviceName.hashCode +
+        notificationsEnabled.hashCode +
+        appVersion.hashCode;
 
   factory PushToken.fromJson(Map<String, dynamic> json) => _$PushTokenFromJson(json);
 

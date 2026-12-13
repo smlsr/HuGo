@@ -20,11 +20,11 @@ class ConversationsApi {
   const ConversationsApi(this._dio);
 
   /// Create conversation
-  /// 
+  /// Creates a new conversation for a bot in the caller&#39;s tenant account. Supports optional &#x60;kind&#x60; (&#x60;direct&#x60;, &#x60;channel&#x60;, &#x60;thread&#x60;, &#x60;routine&#x60;), &#x60;title&#x60;, &#x60;channel_id&#x60;, &#x60;parent_id&#x60;, and CR-010 model selection (&#x60;selection&#x60; inline override or &#x60;selection_id&#x60; staged reference). Queues a command and returns &#x60;202&#x60; when a host-placed bot is offline and command queueing is active.
   ///
   /// Parameters:
-  /// * [botId] 
-  /// * [requestBody] 
+  /// * [botId] - Bot ULID owned by the caller's account.
+  /// * [requestBody] - Conversation creation payload (`kind`, `title`, `channel_id`, `parent_id`, optional CR-010 `selection` or `selection_id`).
   /// * [idempotencyKey] 
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
   /// * [headers] - Can be used to add additional headers to the request
@@ -126,10 +126,10 @@ _responseData = rawData == null ? null : deserialize<Conversation, Conversation>
   }
 
   /// Get conversation
-  /// 
+  /// Fetches one conversation by ULID within the caller&#39;s tenant account. Cross-tenant IDs return 404 without leaking existence.
   ///
   /// Parameters:
-  /// * [conversationId] 
+  /// * [conversationId] - Conversation ULID owned by the caller's account.
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
   /// * [headers] - Can be used to add additional headers to the request
   /// * [extras] - Can be used to add flags to the request
@@ -208,10 +208,10 @@ _responseData = rawData == null ? null : deserialize<Conversation, Conversation>
   }
 
   /// List conversations
-  /// 
+  /// Lists conversations belonging to a bot in the caller&#39;s tenant account with cursor pagination and RFC 8288 Link headers.
   ///
   /// Parameters:
-  /// * [botId] 
+  /// * [botId] - Bot ULID owned by the caller's account.
   /// * [cursor] 
   /// * [limit] 
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
@@ -300,10 +300,10 @@ _responseData = rawData == null ? null : deserialize<ListConversations200Respons
   }
 
   /// List messages
-  /// 
+  /// Lists persisted messages in a conversation in chronological order with cursor pagination and RFC 8288 Link headers.
   ///
   /// Parameters:
-  /// * [conversationId] 
+  /// * [conversationId] - Conversation ULID owned by the caller's account.
   /// * [cursor] 
   /// * [limit] 
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
@@ -392,11 +392,11 @@ _responseData = rawData == null ? null : deserialize<ListConversations200Respons
   }
 
   /// Send message
-  /// 
+  /// Persists a user message and queued run on a conversation, forwarding to the active bot or queueing a command (&#x60;202&#x60;) when offline. Supports either inline message payload (&#x60;blocks&#x60; or &#x60;text&#x60;/&#x60;content&#x60;, optional CR-010 &#x60;selection&#x60; override) OR CR-010 &#x60;{selection_id}&#x60; alone to consume a staged encrypted prompt payload with zero re-upload (&#x60;410 stage_expired&#x60; / &#x60;410 stage_already_consumed&#x60; on expiry or replay).
   ///
   /// Parameters:
-  /// * [conversationId] 
-  /// * [requestBody] 
+  /// * [conversationId] - Conversation ULID owned by the caller's account.
+  /// * [requestBody] - Message submission payload (`blocks` or `text`/`content`, optional `origin`, `parent_run`, and CR-010 `selection`) OR `{selection_id}` referencing a pre-staged prompt.
   /// * [idempotencyKey] 
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
   /// * [headers] - Can be used to add additional headers to the request

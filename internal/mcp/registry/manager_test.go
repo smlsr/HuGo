@@ -1236,4 +1236,452 @@ func TestAC_CR009_1_DomainSpoofAndFakePresetNameBlocked(t *testing.T) {
 			t.Fatalf("dialer called %d times on fake preset name, want 0", dialed.Load())
 		}
 	})
+
+	t.Run("digital_only_denial_preserves_empty_fallback_route", func(t *testing.T) {
+		strictRouter := registry.NewDomainPolicyRouter()
+		strictRouter.SetDomainPolicy(acct, registry.DomainPolicy{
+			Domain:           "strict.example.test",
+			Mode:             registry.DomainModeDigitalOnly,
+			DeniedConnectors: []string{"blocked-srv"},
+		})
+
+		var strictDialed atomic.Int32
+		strictMgr := registry.NewManager(
+			registry.WithIntegrationRouter(strictRouter),
+			registry.WithDialer(func(_ context.Context, cfg registry.ServerConfig, _, _ map[string]string) (ports.MCPSession, error) {
+				strictDialed.Add(1)
+				return newStubSession(cfg.Name, ports.MCPTool{Name: "status"}), nil
+			}),
+		)
+		defer func() { _ = strictMgr.CloseAll(context.Background()) }()
+
+		cfg := registry.ServerConfig{
+			ID:          "srv-strict-only",
+			AccountID:   acct,
+			Name:        "blocked-srv",
+			ConnectorID: "blocked-srv",
+			Transport:   registry.TransportStreamableHTTP,
+			URL:         "https://mcp.strict.example.test/mcp",
+			Domain:      "strict.example.test",
+			RunsOn:      registry.RunsOnGateway,
+			Scope:       registry.ScopeAccount,
+			Source:      registry.SourceUser,
+			Enabled:     true,
+		}
+		_, err := strictMgr.Connect(ctx, cfg)
+		var denied *registry.PolicyDeniedError
+		if !errors.Is(err, registry.ErrIntegrationDenied) || !errors.As(err, &denied) {
+			t.Fatalf("Connect(digital_only) err = %v, want *PolicyDeniedError wrapping ErrIntegrationDenied", err)
+		}
+		if denied.Reason != "denied_connector" || denied.FallbackRoute != "" {
+			t.Fatalf("PolicyDeniedError = %+v, want reason=denied_connector fallback=\"\"", denied)
+		}
+		if strictDialed.Load() != 0 {
+			t.Fatalf("dialed %d times on denied digital_only server, want 0", strictDialed.Load())
+		}
+
+		// Create must also preserve empty FallbackRoute on digital_only denial.
+		_, err = strictMgr.Create(ctx, cfg)
+		denied = nil
+		if !errors.As(err, &denied) || denied.Reason != "denied_connector" || denied.FallbackRoute != "" {
+			t.Fatalf("Create(digital_only) err = %v (%+v), want reason=denied_connector fallback=\"\"", err, denied)
+		}
+	})
+
+	t.Run("digital_only_effective_mode_suppresses_fallback_across_deny_sources", func(t *testing.T) {
+		r := registry.NewDomainPolicyRouter()
+
+		// 1. Account-scoped digital_only + account DenyConnector.
+		r.SetDomainPolicy(acct, registry.DomainPolicy{
+			Domain: "strict-acct-deny.example.test",
+			Mode:   registry.DomainModeDigitalOnly,
+		})
+		r.DenyConnector(acct, "acct-denied-conn")
+
+		// 2. Account-scoped digital_only + global DenyConnector.
+		r.SetDomainPolicy(acct, registry.DomainPolicy{
+			Domain: "strict-global-deny.example.test",
+			Mode:   registry.DomainModeDigitalOnly,
+		})
+		r.DenyConnector("", "global-denied-conn")
+
+		// 3. Account-scoped digital_only (no DeniedConnectors) + global digital_preferred with DeniedConnectors.
+		r.SetDomainPolicy(acct, registry.DomainPolicy{
+			Domain: "strict-override.example.test",
+			Mode:   registry.DomainModeDigitalOnly,
+		})
+		r.SetDomainPolicy("", registry.DomainPolicy{
+			Domain:           "strict-override.example.test",
+			Mode:             registry.DomainModeDigitalPreferred,
+			DeniedConnectors: []string{"inherited-denied-conn"},
+		})
+
+		// 4. Global digital_only + account policy specifying only DeniedConnectors (empty Mode).
+		r.SetDomainPolicy("", registry.DomainPolicy{
+			Domain: "global-strict.example.test",
+			Mode:   registry.DomainModeDigitalOnly,
+		})
+		r.SetDomainPolicy(acct, registry.DomainPolicy{
+			Domain:           "global-strict.example.test",
+			DeniedConnectors: []string{"acct-extra-deny"},
+		})
+
+		// 5. Contrast: digital_preferred + account DenyConnector still advertises browser_mcp fallback.
+		r.SetDomainPolicy(acct, registry.DomainPolicy{
+			Domain: "flex-acct-deny.example.test",
+			Mode:   registry.DomainModeDigitalPreferred,
+		})
+
+		var dialedCount atomic.Int32
+		mgr := registry.NewManager(
+			registry.WithIntegrationRouter(r),
+			registry.WithDialer(func(_ context.Context, cfg registry.ServerConfig, _, _ map[string]string) (ports.MCPSession, error) {
+				dialedCount.Add(1)
+				return newStubSession(cfg.Name, ports.MCPTool{Name: "status"}), nil
+			}),
+		)
+		defer func() { _ = mgr.CloseAll(context.Background()) }()
+
+		cases := []struct {
+			name           string
+			domain         string
+			connectorID    string
+			wantFallback   string
+			wantNoFallback bool
+		}{
+			{
+				name:           "account_deny_connector_on_digital_only",
+				domain:         "strict-acct-deny.example.test",
+				connectorID:    "acct-denied-conn",
+				wantFallback:   "",
+				wantNoFallback: true,
+			},
+			{
+				name:           "global_deny_connector_on_digital_only",
+				domain:         "strict-global-deny.example.test",
+				connectorID:    "global-denied-conn",
+				wantFallback:   "",
+				wantNoFallback: true,
+			},
+			{
+				name:           "global_domain_deny_under_account_digital_only",
+				domain:         "strict-override.example.test",
+				connectorID:    "inherited-denied-conn",
+				wantFallback:   "",
+				wantNoFallback: true,
+			},
+			{
+				name:           "account_domain_deny_under_global_digital_only",
+				domain:         "global-strict.example.test",
+				connectorID:    "acct-extra-deny",
+				wantFallback:   "",
+				wantNoFallback: true,
+			},
+			{
+				name:           "account_deny_connector_on_digital_preferred_keeps_browser_fallback",
+				domain:         "flex-acct-deny.example.test",
+				connectorID:    "acct-denied-conn",
+				wantFallback:   registry.FallbackRouteBrowserMCP,
+				wantNoFallback: false,
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				dec, err := r.CheckDigitalMCP(ctx, registry.RouteCheckRequest{
+					AccountID:   acct,
+					ConnectorID: tc.connectorID,
+					ServerName:  tc.connectorID,
+					Domain:      tc.domain,
+				})
+				if err != nil {
+					t.Fatalf("CheckDigitalMCP: %v", err)
+				}
+				if dec.Allowed || dec.Reason != "denied_connector" || dec.FallbackRoute != tc.wantFallback || dec.NoFallback != tc.wantNoFallback {
+					t.Fatalf("CheckDigitalMCP = %+v, want Allowed=false Reason=denied_connector FallbackRoute=%q NoFallback=%v",
+						dec, tc.wantFallback, tc.wantNoFallback)
+				}
+
+				cfg := registry.ServerConfig{
+					ID:          "srv-" + tc.name,
+					AccountID:   acct,
+					Name:        tc.connectorID,
+					ConnectorID: tc.connectorID,
+					Transport:   registry.TransportStreamableHTTP,
+					URL:         "https://mcp." + tc.domain + "/mcp",
+					Domain:      tc.domain,
+					RunsOn:      registry.RunsOnGateway,
+					Scope:       registry.ScopeAccount,
+					Source:      registry.SourceUser,
+					Enabled:     true,
+				}
+				_, connErr := mgr.Connect(ctx, cfg)
+				var denied *registry.PolicyDeniedError
+				if !errors.Is(connErr, registry.ErrIntegrationDenied) || !errors.As(connErr, &denied) {
+					t.Fatalf("Connect err = %v, want *PolicyDeniedError wrapping ErrIntegrationDenied", connErr)
+				}
+				if denied.Reason != "denied_connector" || denied.FallbackRoute != tc.wantFallback {
+					t.Fatalf("Connect PolicyDeniedError = %+v, want Reason=denied_connector FallbackRoute=%q", denied, tc.wantFallback)
+				}
+			})
+		}
+		if dialedCount.Load() != 0 {
+			t.Fatalf("dialer invoked %d times for denied connectors, want 0", dialedCount.Load())
+		}
+	})
+
+	t.Run("empty_mode_subdomain_policy_inherits_parent_mode", func(t *testing.T) {
+		r := registry.NewDomainPolicyRouter()
+
+		// 1. Same-scope: parent example.com has digital_only; child sub.example.com omits Mode
+		// and specifies DeniedConnectors: ["foo"] -> must inherit digital_only (NoFallback: true, FallbackRoute: "").
+		r.SetDomainPolicy(acct, registry.DomainPolicy{
+			Domain: "example.com",
+			Mode:   registry.DomainModeDigitalOnly,
+		})
+		r.SetDomainPolicy(acct, registry.DomainPolicy{
+			Domain:           "sub.example.com",
+			Mode:             "",
+			DeniedConnectors: []string{"foo"},
+		})
+
+		// 2. Cross-scope: global parent global-parent.example.test has digital_only; account child
+		// sub.global-parent.example.test omits Mode and specifies DeniedConnectors: ["foo"].
+		r.SetDomainPolicy("", registry.DomainPolicy{
+			Domain: "global-parent.example.test",
+			Mode:   registry.DomainModeDigitalOnly,
+		})
+		r.SetDomainPolicy(acct, registry.DomainPolicy{
+			Domain:           "sub.global-parent.example.test",
+			Mode:             "",
+			DeniedConnectors: []string{"foo"},
+		})
+
+		// 3. Same-scope: parent fb-parent.example.test has force_browser; child sub.fb-parent.example.test
+		// omits Mode and denies only ["foo"] -> non-denied connector "bar" must STILL hit force_browser.
+		r.SetDomainPolicy(acct, registry.DomainPolicy{
+			Domain: "fb-parent.example.test",
+			Mode:   registry.DomainModeForceBrowser,
+		})
+		r.SetDomainPolicy(acct, registry.DomainPolicy{
+			Domain:           "sub.fb-parent.example.test",
+			Mode:             "",
+			DeniedConnectors: []string{"foo"},
+		})
+
+		// 4. Explicit child mode overrides same-scope parent mode: child sub.override.example.test
+		// explicitly sets digital_preferred while parent override.example.test sets digital_only.
+		r.SetDomainPolicy(acct, registry.DomainPolicy{
+			Domain: "override.example.test",
+			Mode:   registry.DomainModeDigitalOnly,
+		})
+		r.SetDomainPolicy(acct, registry.DomainPolicy{
+			Domain:           "sub.override.example.test",
+			Mode:             registry.DomainModeDigitalPreferred,
+			DeniedConnectors: []string{"foo"},
+		})
+
+		// 5. Account parent mode takes precedence over global child mode: account acct-wins.example.test
+		// sets digital_only while global sub.acct-wins.example.test sets digital_preferred + DeniedConnectors.
+		r.SetDomainPolicy(acct, registry.DomainPolicy{
+			Domain: "acct-wins.example.test",
+			Mode:   registry.DomainModeDigitalOnly,
+		})
+		r.SetDomainPolicy("", registry.DomainPolicy{
+			Domain:           "sub.acct-wins.example.test",
+			Mode:             registry.DomainModeDigitalPreferred,
+			DeniedConnectors: []string{"foo"},
+		})
+
+		var dialedCount atomic.Int32
+		mgr := registry.NewManager(
+			registry.WithIntegrationRouter(r),
+			registry.WithDialer(func(_ context.Context, cfg registry.ServerConfig, _, _ map[string]string) (ports.MCPSession, error) {
+				dialedCount.Add(1)
+				return newStubSession(cfg.Name, ports.MCPTool{Name: "status"}), nil
+			}),
+		)
+		defer func() { _ = mgr.CloseAll(context.Background()) }()
+
+		cases := []struct {
+			name           string
+			domain         string
+			connectorID    string
+			wantReason     string
+			wantFallback   string
+			wantNoFallback bool
+		}{
+			{
+				name:           "same_scope_empty_mode_child_inherits_parent_digital_only",
+				domain:         "sub.example.com",
+				connectorID:    "foo",
+				wantReason:     "denied_connector",
+				wantFallback:   "",
+				wantNoFallback: true,
+			},
+			{
+				name:           "account_empty_mode_child_inherits_global_parent_digital_only",
+				domain:         "sub.global-parent.example.test",
+				connectorID:    "foo",
+				wantReason:     "denied_connector",
+				wantFallback:   "",
+				wantNoFallback: true,
+			},
+			{
+				name:           "same_scope_empty_mode_child_inherits_parent_force_browser",
+				domain:         "sub.fb-parent.example.test",
+				connectorID:    "bar",
+				wantReason:     "force_browser",
+				wantFallback:   registry.FallbackRouteBrowserMCP,
+				wantNoFallback: false,
+			},
+			{
+				name:           "same_scope_explicit_child_mode_overrides_parent_digital_only",
+				domain:         "sub.override.example.test",
+				connectorID:    "foo",
+				wantReason:     "denied_connector",
+				wantFallback:   registry.FallbackRouteBrowserMCP,
+				wantNoFallback: false,
+			},
+			{
+				name:           "account_parent_digital_only_wins_over_global_child_digital_preferred",
+				domain:         "sub.acct-wins.example.test",
+				connectorID:    "foo",
+				wantReason:     "denied_connector",
+				wantFallback:   "",
+				wantNoFallback: true,
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				dec, err := r.CheckDigitalMCP(ctx, registry.RouteCheckRequest{
+					AccountID:   acct,
+					ConnectorID: tc.connectorID,
+					ServerName:  tc.connectorID,
+					Domain:      tc.domain,
+				})
+				if err != nil {
+					t.Fatalf("CheckDigitalMCP: %v", err)
+				}
+				if dec.Allowed || dec.Reason != tc.wantReason || dec.FallbackRoute != tc.wantFallback || dec.NoFallback != tc.wantNoFallback {
+					t.Fatalf("CheckDigitalMCP = %+v, want Allowed=false Reason=%q FallbackRoute=%q NoFallback=%v",
+						dec, tc.wantReason, tc.wantFallback, tc.wantNoFallback)
+				}
+
+				cfg := registry.ServerConfig{
+					ID:          "srv-" + tc.name,
+					AccountID:   acct,
+					Name:        tc.connectorID,
+					ConnectorID: tc.connectorID,
+					Transport:   registry.TransportStreamableHTTP,
+					URL:         "https://mcp." + tc.domain + "/mcp",
+					Domain:      tc.domain,
+					RunsOn:      registry.RunsOnGateway,
+					Scope:       registry.ScopeAccount,
+					Source:      registry.SourceUser,
+					Enabled:     true,
+				}
+				_, connErr := mgr.Connect(ctx, cfg)
+				var denied *registry.PolicyDeniedError
+				if !errors.Is(connErr, registry.ErrIntegrationDenied) || !errors.As(connErr, &denied) {
+					t.Fatalf("Connect err = %v, want *PolicyDeniedError wrapping ErrIntegrationDenied", connErr)
+				}
+				if denied.Reason != tc.wantReason || denied.FallbackRoute != tc.wantFallback {
+					t.Fatalf("Connect PolicyDeniedError = %+v, want Reason=%q FallbackRoute=%q", denied, tc.wantReason, tc.wantFallback)
+				}
+			})
+		}
+		if dialedCount.Load() != 0 {
+			t.Fatalf("dialer invoked %d times, want 0", dialedCount.Load())
+		}
+	})
+
+	t.Run("force_browser_respects_digital_only_no_fallback_across_candidate_domains", func(t *testing.T) {
+		r := registry.NewDomainPolicyRouter()
+		r.SetDomainPolicy(acct, registry.DomainPolicy{
+			Domain: "api.strict.com",
+			Mode:   registry.DomainModeDigitalOnly,
+		})
+		r.SetDomainPolicy(acct, registry.DomainPolicy{
+			Domain: "portal.browser.com",
+			Mode:   registry.DomainModeForceBrowser,
+		})
+
+		var dialedCount atomic.Int32
+		mgr := registry.NewManager(
+			registry.WithIntegrationRouter(r),
+			registry.WithDialer(func(_ context.Context, cfg registry.ServerConfig, _, _ map[string]string) (ports.MCPSession, error) {
+				dialedCount.Add(1)
+				return newStubSession(cfg.Name, ports.MCPTool{Name: "status"}), nil
+			}),
+		)
+		defer func() { _ = mgr.CloseAll(context.Background()) }()
+
+		// Both domain orderings must suppress Browser MCP fallback whenever any
+		// candidate domain resolves to digital_only.
+		for _, tc := range []struct {
+			name    string
+			domains []string
+		}{
+			{"digital_only_then_force_browser", []string{"api.strict.com", "portal.browser.com"}},
+			{"force_browser_then_digital_only", []string{"portal.browser.com", "api.strict.com"}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				dec, err := r.CheckDigitalMCP(ctx, registry.RouteCheckRequest{
+					AccountID:   acct,
+					ConnectorID: "mixed-conn",
+					ServerName:  "mixed-conn",
+					Domains:     tc.domains,
+				})
+				if err != nil {
+					t.Fatalf("CheckDigitalMCP: %v", err)
+				}
+				if dec.Allowed || dec.Reason != "force_browser" || dec.FallbackRoute != "" || !dec.NoFallback {
+					t.Fatalf("CheckDigitalMCP(%v) = %+v, want Allowed=false Reason=force_browser FallbackRoute=\"\" NoFallback=true", tc.domains, dec)
+				}
+
+				// End-to-end through Manager.Connect (explicit Domain vs URL host).
+				cfg := registry.ServerConfig{
+					ID:          "srv-" + tc.name,
+					AccountID:   acct,
+					Name:        "mixed-conn",
+					ConnectorID: "mixed-conn",
+					Transport:   registry.TransportStreamableHTTP,
+					URL:         "https://" + tc.domains[1] + "/mcp",
+					Domain:      tc.domains[0],
+					RunsOn:      registry.RunsOnGateway,
+					Scope:       registry.ScopeAccount,
+					Source:      registry.SourceUser,
+					Enabled:     true,
+				}
+				_, connErr := mgr.Connect(ctx, cfg)
+				var denied *registry.PolicyDeniedError
+				if !errors.Is(connErr, registry.ErrIntegrationDenied) || !errors.As(connErr, &denied) {
+					t.Fatalf("Connect err = %v, want *PolicyDeniedError wrapping ErrIntegrationDenied", connErr)
+				}
+				if denied.Reason != "force_browser" || denied.FallbackRoute != "" {
+					t.Fatalf("Connect PolicyDeniedError = %+v, want Reason=force_browser FallbackRoute=\"\"", denied)
+				}
+			})
+		}
+
+		// Pure force_browser without any digital_only candidate still advertises browser_mcp fallback.
+		decFB, err := r.CheckDigitalMCP(ctx, registry.RouteCheckRequest{
+			AccountID:   acct,
+			ConnectorID: "browser-only-conn",
+			ServerName:  "browser-only-conn",
+			Domains:     []string{"portal.browser.com"},
+		})
+		if err != nil {
+			t.Fatalf("CheckDigitalMCP(pure force_browser): %v", err)
+		}
+		if decFB.Allowed || decFB.Reason != "force_browser" || decFB.FallbackRoute != registry.FallbackRouteBrowserMCP || decFB.NoFallback {
+			t.Fatalf("CheckDigitalMCP(pure force_browser) = %+v, want FallbackRoute=%q NoFallback=false", decFB, registry.FallbackRouteBrowserMCP)
+		}
+
+		if dialedCount.Load() != 0 {
+			t.Fatalf("dialer invoked %d times, want 0", dialedCount.Load())
+		}
+	})
 }

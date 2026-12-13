@@ -2159,10 +2159,10 @@ func TestAC1_BugbotFix5_WireAppWithoutEnforcerOrVaultFailsClosedWith503(t *testi
 	}
 
 	// Verify planned routes still return 501 problem+json untouched.
-	plannedReq := httptest.NewRequest(http.MethodGet, "/api/v1/admin/plans?limit=10", nil)
+	plannedReq := httptest.NewRequest(http.MethodGet, "/api/v1/billing/balance", nil)
 	plannedRec := httptest.NewRecorder()
 	cloudApp.Router.ServeHTTP(plannedRec, plannedReq)
 	if plannedRec.Code != http.StatusNotImplemented {
-		t.Fatalf("planned GET /api/v1/admin/plans status = %d, want 501; body=%s", plannedRec.Code, plannedRec.Body.String())
+		t.Fatalf("planned GET /api/v1/billing/balance status = %d, want 501; body=%s", plannedRec.Code, plannedRec.Body.String())
 	}
 }

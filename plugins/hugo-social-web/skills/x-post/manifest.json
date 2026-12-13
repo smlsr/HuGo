@@ -1,0 +1,35 @@
+{
+  "id": "x-post",
+  "version": "1.0.0",
+  "triggerTerms": [
+    "post on x",
+    "x post",
+    "tweet",
+    "publish to x"
+  ],
+  "requiredCapabilities": [
+    "browser"
+  ],
+  "sites": [
+    "x.com"
+  ],
+  "actionKinds": [
+    "publish"
+  ],
+  "parameters": {
+    "type": "object",
+    "required": [
+      "text"
+    ],
+    "properties": {
+      "text": {
+        "type": "string",
+        "maxLength": 280
+      }
+    }
+  },
+  "pace": {
+    "minDelayMs": 900,
+    "maxActionsPerMinute": 18
+  }
+}

@@ -9,18 +9,31 @@ Precedence: flag > environment > `config/<env>.env` > default. Secrets come only
 | `DATABASE_URL` | compose Postgres | cloud | yes |
 | `REDIS_URL` | compose Redis | cloud | yes |
 | `BLOBS_BUCKET`, `RELEASES_BUCKET`, `PLUGINS_BUCKET` | local fake-gcs buckets | cloud | no |
-| `KMS_KEY_DATA`, `KMS_KEY_TOKENS` | local static keys | cloud | yes (local only) |
+| `KMS_KEY_DATA`, `KMS_KEY_TOKENS` | local static keys (`hugod` reads `env:KMS_KEY_TOKENS` for `sign_in_requests.live_view_url_enc` and fails closed when unset/invalid) | cloud / bot | yes (local only) |
 | `SESSION_SIGNING_KEY` | generated | cloud | yes |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | `http://hugo-otel-collector:4317` | all | no |
 | `health.public_detail` | `true` (dev, qa, staging, uat), `false` (prod) | cloud | no |
 | `fleet.endpoints` | internal service names (JSON service → base URL) | cloud | no |
+| `HUGO_PUBLIC_PORTAL_URL` | `https://hugoai.smldev.net` (CR-016) | cloud | no |
+| `HUGO_PUBLIC_DOWNLOADS_BASE_URL` | `https://downloads.hugoai.smldev.net` (CR-016) | cloud | no |
+| `HUGO_PUBLIC_CORS_ORIGINS` | `https://hugo.smldev.net` (non-prod also allows `https://*.pages.dev`; CR-016) | cloud | no |
+| `HUGO_RELEASES_MANIFEST_PATH` | embedded `config/releases/manifest.yaml` when unset (CR-016) | cloud | no |
 | `BUILD_NUMBER`, `COMMIT_HASH`, `RELEASE_SHA`, `BUILD_DATE` | build env only (VERSIONING.md) | build | no |
 | `inference.bifrost_url` | `http://hugo-bifrost:8080` | cloud | no |
 | `inference.vk_header` | `x-bf-vk` (verified on `maximhq/bifrost:v2.9.0`, `D-021`) | cloud | no |
+| `inference.router_model` (`INFERENCE_ROUTER_MODEL`) | `hugo/router-fast` | cloud | no |
+| `inference.router_timeout_ms` (`INFERENCE_ROUTER_TIMEOUT_MS`) | `800` | cloud | no |
 | `inference.stage_ttl_seconds` (`INFERENCE_STAGE_TTL_SECONDS`) | `120` (clamped `30..300`) | cloud | no |
 | `inference.stage_max_bytes` (`INFERENCE_STAGE_MAX_BYTES`) | `1048576` (`1 MiB`) | cloud | no |
 | `BIFROST_ADMIN_KEY` | generated | cloud | yes |
 | `BIFROST_LOCAL_DEV_VK` | bootstrapped into `config/local.env` by `scripts/stack/bifrost_bootstrap.sh` | local | yes |
+| `GOOGLE_GEMINI_BACKEND_MODE` | `google_vertex` | cloud / bot | no |
+| `VERTEX_PROJECT_ID`, `OTEL_GCP_PROJECT_ID` | `hugo-517401` | cloud / bot | no |
+| `VERTEX_REGION` | `us-central1` | cloud / bot | no |
+| `VERTEX_REGIONS` | `us-central1` | cloud | no |
+| `GEMINI_API_KEY` | none (`google_ai_studio`; fake locally) | cloud / bot | yes |
+| `OTEL_CONFIG_RELOAD_MODE` | `sighup_then_restart` | cloud | no |
+| `BIFROST_CONFIG_RELOAD_MODE` | `reload_or_restart` | cloud | no |
 | `XAI_API_KEY` | none (faked locally via `/fake/xai`; optional BYOK or cloud Bifrost `xai` route, `hugo-xai-api-key`) | cloud / bot | yes |
 | `XAI_BASE_URL` | `https://api.x.ai/v1` (local/CI tests override to `/fake/xai`) | cloud / bot | no |
 | `engine.acp.<provider>.enabled` | `false` | bot | no |
@@ -50,7 +63,7 @@ Every secret key in the table above is declared in the append-only manifest `scr
 - **Supported environments**: `local`, `ci`, `dev`, `qa`, `uat`, `staging`, `prod` (any unknown `ENV` is rejected with exit `2`).
 - **Local (`ENV=local`)**: writes missing generated keys (or unreplaced `__GENERATE*__` placeholders) to `config/local.env` with mode `0600`, preserving existing non-empty values on re-run.
 - **Cloud (`ENV=ci|dev|qa|uat|staging|prod`)**: ensures Secret Manager secret shells exist (impersonating `hugo-installer` from `deploy/terraform/envs/<env>/backend.hcl` when present) and adds an initial version via stdin (`--data-file=-`) only when 0 enabled versions exist. A second run creates 0 versions.
-- **Optional BYOK keys (`scope: byok`)**: `XAI_API_KEY` (`secret_id: hugo-xai-api-key`, `required_in: []`, consumers `[hugod, hugo-bifrost]`) is registered in `scripts/secrets/manifest.yaml` under `CAP-ENG-GROK` so secret redaction (`scripts/deploy/redact.py`) and BYOK credential resolution cover `XAI_API_KEY` without blocking local/dev/ci stacks that run against `/fake/xai`.
+- **Optional BYOK keys (`scope: byok`)**: `XAI_API_KEY` (`secret_id: hugo-xai-api-key`, `required_in: []`, consumers `[hugod, hugo-bifrost]`) and `GEMINI_API_KEY` (`google_ai_studio`; tenant BYOK or platform-managed, depending on the selected control plane) are registered so secret redaction (`scripts/deploy/redact.py`) and BYOK credential resolution cover both without blocking local/dev/ci stacks that run against offline fakes. `CR-014` keeps tenant/user BYOK refs in the tenant vault plane and platform-managed Bifrost / OTel refs in `platform_secrets`; the two stores never share rows or quotas.
 - **Missing required `provided` secret**: exits with status `2`, naming the missing key and the exact `gcloud secrets versions add` (or local env) command to populate it, printing zero secret values.
 - **Generator formats (`D-011`)**: `random32` (32 random bytes as 64 lowercase hex chars), `ed25519` (32-byte Ed25519 seed as 64 lowercase hex chars, matching `ed25519.NewKeyFromSeed`, `make up` `preflight.sh`, and `INF-TOKENS`), `rsa-jwk` (single-line compact RFC 7517 RSA-2048 private JWK JSON with `alg=RS256` and SHA-256 `kid`), and `provided` (supplied externally).
 - **Runtime adapters**: `internal/secrets/gsm` implements `ports.Secrets` over Google Cloud Secret Manager with a thread-safe 5-minute TTL cache; `internal/secrets/env` implements `ports.Secrets` over process environment variables and `config/local.env`.
@@ -74,25 +87,19 @@ Non-secret configuration and public verification keys introduced in Wave 11..13 
 
 | Key | Purpose | Default (local/dev) | Owner ticket |
 | --- | --- | --- | --- |
-| `HUGO_ENFORCE_CLIENT_VERSION` | Enable server-side `426` / WS `4426` minimum-version enforcement middleware | `false` (`true` in staging/prod) | `CAP-UPDATE-GATE` |
-| `HUGO_VERSION_POLICY_CACHE_TTL` | In-memory TTL for `client_version_policies` lookups | `30s` | `CAP-UPDATE-GATE` |
-| `HUGO_DIRECTORY_VERIFY_PUBKEY` | Ed25519 public key (base64) verifying signed Cloud Known Connector Directory feed | dev test pubkey | `CAP-MCP-DISCOVERY` |
+| `HUGO_ENFORCE_CLIENT_VERSION` | Enable server-side `426` / WS `4426` minimum-version enforcement middleware (`internal/cloud/versiongate/`) | `false` (`true` in staging/prod) | `CAP-UPDATE-GATE` (shipped) |
+| `HUGO_VERSION_POLICY_CACHE_TTL` | In-memory TTL for `client_version_policies` lookups (immediate invalidation on operator PUT + bus fan-out) | `15s` | `CAP-UPDATE-GATE` (shipped) |
+| `HUGO_SELFUPDATE_URL` / `HUGO_SELFUPDATE_ENABLED` / `HUGO_SELFUPDATE_POLL_INTERVAL` / `HUGO_SELFUPDATE_PUBKEY` | Configure `hugod` background policy poller (`internal/bot/selfupdate/`) and Ed25519 release-manifest verification key | disabled (`5m` poll when enabled) | `CAP-UPDATE-GATE` (shipped) |
+| `HUGO_DIRECTORY_SIGNING_KEY` | Ed25519 private signing seed (`provided`, optional in local/ci/dev via `/fake/discovery/directory.json`, `secret_id: hugo-directory-signing-key`) signing the Cloud Known Connector Directory feed (`scripts/secrets/manifest.yaml`) | none (offline fixture key locally) | `CAP-MCP-DISCOVERY` |
+| `HUGO_DIRECTORY_VERIFY_PUBKEY` | Ed25519 public key (hex/base64) verifying signed Cloud Known Connector Directory feed | dev test pubkey (`fixtures/data/discovery/directory-pubkey.json`) | `CAP-MCP-DISCOVERY` |
 | `HUGO_DISCOVERY_DNS_ENABLED` | Enable DNS `TXT`/`SRV` (`_mcp`, `_poppy`, `_agent`) integration discovery | `true` | `CAP-MCP-DISCOVERY` |
 | `HUGO_DISCOVERY_WELLKNOWN_TIMEOUT` | Hard timeout for `/.well-known` and `Link: rel="mcp"` probes | `5s` | `CAP-MCP-DISCOVERY` |
 | `HUGO_RESEARCH_MAX_SOURCES` | Max parallel sources gathered per Research Mode bundle | `40` | `CAP-RESEARCH-GATHERER` |
 | `HUGO_ROUTINE_DAG_MAX_PARALLEL` | Max concurrent DAG steps dispatched per routine fire | `8` | `CAP-RTN-ORCHESTRATOR` |
 | `HUGO_MFA_OTP_MAX_WINDOW_SEC` | Upper bound for opt-in scoped Mail/SMS OTP matcher lookback window | `120` | `CAP-MFA-BROKER` |
+| `HUGO_STORAGE_DEFAULT_TIER` | Default write storage tier override (`cloud` or `host`; defaults to `cloud` on companions and `host` on primary Desktop hosts) | `cloud` (companion) / `host` (desktop) | `CAP-STORAGE-CORE` |
 | `HUGO_STORAGE_COMPANION_CAP_BYTES` | Default local cache cap for companion devices | `2147483648` (2 GiB) | `CAP-STORAGE-CORE` |
 | `HUGO_STORAGE_HOST_CAP_BYTES` | Default local cache cap for primary Desktop hosts | `10737418240` (10 GiB) | `CAP-STORAGE-CORE` |
-
-## Planned model selection & staging keys (`CR-010`, `D-065..D-069`)
-
-Non-secret configuration keys added to `config/local.env.example` when `CAP-MDL-SELECTOR` lands (kept separate from the active table above until wired):
-
-| Key | Default | Scope | Secret | Owner ticket |
-| --- | --- | --- | --- | --- |
-| `inference.router_model` (`INFERENCE_ROUTER_MODEL`) | `hugo/router-fast` | cloud | no | `CAP-MDL-SELECTOR` |
-| `inference.router_timeout_ms` (`INFERENCE_ROUTER_TIMEOUT_MS`) | `800` | cloud | no | `CAP-MDL-SELECTOR` |
 
 ## Planned usage metering & budget keys (`CR-012`, `D-070`..`D-073`)
 
@@ -103,3 +110,22 @@ Non-secret configuration keys added to `config/local.env.example` when `CAP-BIL-
 | `billing.default_markup_bps` (`BILLING_DEFAULT_MARKUP_BPS`) | `0` | cloud | no | `CAP-BIL-METER` |
 | `billing.compute_heartbeat_sec` (`BILLING_COMPUTE_HEARTBEAT_SEC`) | `60` | cloud | no | `SYNC-INGEST` |
 | `billing.recon_drift_pct` (`BILLING_RECON_DRIFT_PCT`) | `1.0` | cloud | no | `INFER-CREDITS` |
+
+## Planned platform-admin, Bifrost, and clean-log keys (`CR-014`, `D-075`, `D-076`)
+
+Non-secret and secret configuration keys reserved for the `CR-014` implementation tickets (added to `config/local.env.example` and `scripts/secrets/manifest.yaml` by their owning tickets; kept separate from the shipped baseline table until wired):
+
+| Key | Default | Scope | Secret | Owner ticket / notes |
+| --- | --- | --- | --- | --- |
+| `GOOGLE_GEMINI_BACKEND_MODE` | `google_vertex` | cloud / bot | no | `CAP-PLAT-BIFROST-VERTEX`; explicit `google_vertex` vs `google_ai_studio` selector for platform Bifrost and local `hugod` |
+| `VERTEX_PROJECT_ID` | `hugo-517401` | cloud / bot | no | `CAP-PLAT-BIFROST-VERTEX`; startup provisioning target project for Vertex AI |
+| `VERTEX_REGION`, `VERTEX_REGIONS` | `us-central1`, `us-central1` | cloud / bot | no | `CAP-PLAT-BIFROST-VERTEX`; cloud `make vertex` discovery + local ADC parity |
+| `GEMINI_API_KEY` | none | cloud / bot | yes | `CAP-PLAT-BIFROST-VERTEX`; used only when backend mode is `google_ai_studio` in the relevant secret plane |
+| `OTEL_GCP_PROJECT_ID` | `hugo-517401` | cloud | no | `CAP-PLAT-OTEL-SUPERVISOR`; default managed collector export project |
+| `OTEL_CONFIG_RELOAD_MODE` | `sighup_then_restart` | cloud | no | `CAP-PLAT-OTEL-SUPERVISOR`; hot reload first, supervised restart fallback |
+| `BIFROST_CONFIG_RELOAD_MODE` | `reload_or_restart` | cloud | no | `CAP-PLAT-BIFROST-VERTEX`; hot reload first, supervised restart fallback |
+| `CLEAN_LOGS_ALLOWLIST` | empty | all | no | `CAP-CLEAN-LOG-SWEEP`; newline / regex allowlist for explicitly accepted WARN / ERROR signatures (empty by default, fail-closed) |
+| `CLEAN_LOGS_ALLOWLIST_FILE` | empty | all | no | `CAP-CLEAN-LOG-SWEEP`; optional path(s) to explicit YAML, JSON, or line-delimited allowlist manifests (fail-closed if missing or invalid) |
+| `CLEAN_LOGS_OTEL_FILE` | `.local/otel/logs.jsonl` | local | no | `CAP-CLEAN-LOG-SWEEP`; override path for local OTel collector JSONL log inspection |
+| `CLEAN_LOGS_SINCE_SECONDS` | `900` | all | no | `CAP-CLEAN-LOG-SWEEP`; lookback window for startup, seed, and smoke log inspection |
+| `VERIFY_CLEAN_LOGS_ALLOWLIST_FILE` | empty | all | no | `CAP-CLEAN-LOG-SWEEP`; Make variable forwarding `--allowlist-file` into `verify-clean-logs`, `verify-smoke`, and `verify` |

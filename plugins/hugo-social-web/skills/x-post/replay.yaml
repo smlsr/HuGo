@@ -1,0 +1,24 @@
+version: 1
+start_url: https://x.com/home
+steps:
+  - id: focus-composer
+    do: click
+    find:
+      - {role: textbox, name_contains: "Post text"}
+      - {role: textbox, name_contains: "What is happening"}
+    expect: {role: textbox, name_contains: "Post text", within_ms: 5000}
+  - id: write
+    do: type
+    find:
+      - {role: textbox, name_contains: "Post text"}
+      - {role: textbox, name_contains: "What is happening"}
+    value: "{{ text | truncate(280) }}"
+  - id: confirm
+    do: approve
+    summary: "Post to X: {{ text | truncate(80) }}"
+  - id: post
+    do: click
+    find:
+      - {role: button, name: "Post"}
+    expect: {text_contains: "Your post was sent", within_ms: 10000}
+    no_retry: true

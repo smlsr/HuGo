@@ -1,0 +1,133 @@
+# Seeded routines, triggers, webhook endpoint, run history, and remembered items (`SEED-BOTS`, docs/spec/SEED.md).
+# Creates two routines for `atlas` in `acme`:
+#   - `morning-brief` (`schedule` trigger: weekdays 09:00 America/New_York)
+#   - `build-watch` (`webhook` trigger + hashed webhook_endpoints row; zero plaintext secrets)
+# Includes deterministic fire_id run history matching internal/routines/fire.FireID
+# and remembered item deduplication keys.
+# Loaded after 020-accounts, 110-bots; idempotent natural-key upserts.
+version: 1
+name: 140-routines
+depends_on:
+  - 020-accounts
+  - 110-bots
+sections:
+  - entity: routines
+    natural_key: [account_id, bot_id, name]
+    tenant_scoped: true
+    records:
+      - id: 01J0SEED000000000000RTN001
+        account_id: 01J0000000000000000000ACME
+        bot_id: 01J0SEED0000000000000B0T01
+        name: morning-brief
+        instruction: Summarize overnight CRM leads, open approval cards, and #ops highlights into a concise morning brief.
+        model:
+          engine: fake
+          model: fake-smart
+        enabled: true
+        remember_items: true
+        retry: safe
+        version: 1
+
+      - id: 01J0SEED000000000000RTN002
+        account_id: 01J0000000000000000000ACME
+        bot_id: 01J0SEED0000000000000B0T01
+        name: build-watch
+        instruction: Inspect incoming CI webhook payloads for failed builds, skip previously reported commits, and post a concise triage summary.
+        model:
+          engine: fake
+          model: fake-smart
+        enabled: true
+        remember_items: true
+        retry: none
+        version: 1
+
+  - entity: routine_triggers
+    natural_key: [account_id, routine_id, kind]
+    tenant_scoped: true
+    records:
+      - id: 01J0SEED000000000000TRG001
+        account_id: 01J0000000000000000000ACME
+        routine_id: 01J0SEED000000000000RTN001
+        kind: schedule
+        spec:
+          cron: "0 9 * * 1-5"
+          tz: America/New_York
+          lateness_window: 1h
+
+      - id: 01J0SEED000000000000TRG002
+        account_id: 01J0000000000000000000ACME
+        routine_id: 01J0SEED000000000000RTN002
+        kind: webhook
+        spec:
+          header: X-Hugo-Signature
+          source: ci-build
+
+  - entity: webhook_endpoints
+    natural_key: [account_id, routine_id]
+    tenant_scoped: true
+    records:
+      - id: 01J0SEED000000000000WHK001
+        account_id: 01J0000000000000000000ACME
+        routine_id: 01J0SEED000000000000RTN002
+        secret_hash: sha256:c3908e0dbab53e12dd73a293938f6d6bc9dc5faaf660765c6e6b22d57dfb1f05
+        created_at: "2026-01-03T00:00:00Z"
+
+  - entity: routine_runs
+    natural_key: [fire_id]
+    tenant_scoped: true
+    records:
+      # morning-brief schedule history (fire_id = fire.FireID(routineID, triggerID, scheduledAt, ""))
+      - fire_id: ea2535336b5404f958fd58f601c50a0d
+        account_id: 01J0000000000000000000ACME
+        routine_id: 01J0SEED000000000000RTN001
+        trigger_id: 01J0SEED000000000000TRG001
+        scheduled_at: "2026-01-06T14:00:00Z"
+        status: done
+        run_id: null
+        device_id: null
+        created_at: "2026-01-06T14:00:01Z"
+
+      - fire_id: d9dd11c52cfea7b808d800dfbf9d504b
+        account_id: 01J0000000000000000000ACME
+        routine_id: 01J0SEED000000000000RTN001
+        trigger_id: 01J0SEED000000000000TRG001
+        scheduled_at: "2026-01-07T14:00:00Z"
+        status: done
+        run_id: null
+        device_id: null
+        created_at: "2026-01-07T14:00:01Z"
+
+      # build-watch webhook history (fire_id = fire.FireID(routineID, triggerID, scheduledAt, eventID))
+      - fire_id: 0dbf5e905c98dadbe2ca5aed342eeb72
+        account_id: 01J0000000000000000000ACME
+        routine_id: 01J0SEED000000000000RTN002
+        trigger_id: 01J0SEED000000000000TRG002
+        scheduled_at: "2026-01-06T18:15:00Z"
+        status: done
+        run_id: null
+        device_id: null
+        created_at: "2026-01-06T18:15:02Z"
+
+      - fire_id: 94d6a0121195853d873796454b539523
+        account_id: 01J0000000000000000000ACME
+        routine_id: 01J0SEED000000000000RTN002
+        trigger_id: 01J0SEED000000000000TRG002
+        scheduled_at: "2026-01-07T11:30:00Z"
+        status: no_changes
+        run_id: null
+        device_id: null
+        created_at: "2026-01-07T11:30:02Z"
+
+  - entity: routine_items
+    natural_key: [routine_id, item_key]
+    tenant_scoped: true
+    records:
+      - routine_id: 01J0SEED000000000000RTN001
+        item_key: lead:acme-2026-w01
+        account_id: 01J0000000000000000000ACME
+        seen_at: "2026-01-07T14:00:05Z"
+
+      - routine_id: 01J0SEED000000000000RTN002
+        item_key: build:sha-9f86d08
+        account_id: 01J0000000000000000000ACME
+        seen_at: "2026-01-06T18:15:05Z"

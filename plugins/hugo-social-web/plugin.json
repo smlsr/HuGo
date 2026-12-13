@@ -1,0 +1,21 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
+  "name": "hugo-social-web",
+  "version": "1.0.0",
+  "description": "First-party browser site skills for LinkedIn, Facebook Pages, and X with deterministic replay plans, pace limits, and mandatory publish approvals.",
+  "author": {
+    "name": "HuGo",
+    "url": "https://hugo.ai"
+  },
+  "license": "Apache-2.0",
+  "keywords": [
+    "social",
+    "linkedin",
+    "facebook",
+    "x",
+    "browser",
+    "site-skills",
+    "replay",
+    "first-party"
+  ]
+}

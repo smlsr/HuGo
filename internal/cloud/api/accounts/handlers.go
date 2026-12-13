@@ -86,15 +86,15 @@ var (
 	}
 
 	validAuthTypes = map[string]gen.AccountAuthType{
-		string(gen.Local): gen.Local,
-		string(gen.Oidc):  gen.Oidc,
-		string(gen.Scim):  gen.Scim,
+		string(gen.AccountAuthTypeLocal): gen.AccountAuthTypeLocal,
+		string(gen.AccountAuthTypeOidc):  gen.AccountAuthTypeOidc,
+		string(gen.AccountAuthTypeScim):  gen.AccountAuthTypeScim,
 	}
 
 	validUserStatuses = map[string]gen.AccountStatus{
-		string(gen.Active):   gen.Active,
-		string(gen.Invited):  gen.Invited,
-		string(gen.Disabled): gen.Disabled,
+		string(gen.AccountStatusActive):   gen.AccountStatusActive,
+		string(gen.AccountStatusInvited):  gen.AccountStatusInvited,
+		string(gen.AccountStatusDisabled): gen.AccountStatusDisabled,
 	}
 )
 
@@ -557,7 +557,7 @@ func (h *Handler) InviteMember(ctx context.Context, request gen.InviteMemberRequ
 					Email:       parsed.email,
 					DisplayName: displayName,
 					AuthType:    string(parsed.authType),
-					Status:      string(gen.Invited),
+					Status:      string(gen.AccountStatusInvited),
 					CreatedAt:   now,
 				}
 				if putErr := h.users.Put(tenantTxCtx, memberUser); putErr != nil {
@@ -1499,7 +1499,7 @@ func parseInviteMemberBody(body *gen.InviteMemberJSONRequestBody) (parsedInvite,
 	out := parsedInvite{
 		email:    email,
 		role:     role,
-		authType: gen.Oidc,
+		authType: gen.AccountAuthTypeOidc,
 	}
 
 	if rawDN, hasDN := (*body)["display_name"]; hasDN && rawDN != nil {

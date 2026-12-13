@@ -1,0 +1,173 @@
+# Seeded role grants and SSO group mappings (`SEED-CORE`, docs/spec/SEED.md, docs/spec/AUTH-TENANCY.md).
+# Tenant personas use `granted_by: sso:fake` matching ssokit's group sync, while
+# `operator@hugo.test` uses `granted_by: seed` in platform domain `*` (SSO group
+# mappings are never permitted to target `*` or `operator` per ScopePolicy).
+# Casbin `g` rows are synchronized idempotently from `grants` via AUTH-GRANT-SYNC
+# (`grants.BackfillSQL`) without touching `p` rows.
+version: 1
+name: 040-grants
+depends_on:
+  - 020-accounts
+  - 030-users
+sections:
+  - entity: grants
+    natural_key: [account_id, user_id, role, scope_type, scope_id, granted_by]
+    tenant_scoped: true
+    records:
+      # --- Account: acme ---
+      - account_id: 01J0000000000000000000ACME
+        user_id: 01J00000000000000000ACME01
+        role: owner
+        scope_type: acct
+        scope_id: 01J0000000000000000000ACME
+        granted_by: sso:fake
+        created_at: "2026-01-01T00:00:00Z"
+      - account_id: 01J0000000000000000000ACME
+        user_id: 01J00000000000000000ACME02
+        role: admin
+        scope_type: acct
+        scope_id: 01J0000000000000000000ACME
+        granted_by: sso:fake
+        created_at: "2026-01-01T00:00:00Z"
+      - account_id: 01J0000000000000000000ACME
+        user_id: 01J00000000000000000ACME03
+        role: member
+        scope_type: acct
+        scope_id: 01J0000000000000000000ACME
+        granted_by: sso:fake
+        created_at: "2026-01-01T00:00:00Z"
+      - account_id: 01J0000000000000000000ACME
+        user_id: 01J00000000000000000ACME04
+        role: viewer
+        scope_type: acct
+        scope_id: 01J0000000000000000000ACME
+        granted_by: sso:fake
+        created_at: "2026-01-01T00:00:00Z"
+      - account_id: 01J0000000000000000000ACME
+        user_id: 01J00000000000000000ACME05
+        role: approver
+        scope_type: acct
+        scope_id: 01J0000000000000000000ACME
+        granted_by: sso:fake
+        created_at: "2026-01-01T00:00:00Z"
+
+      # --- Account: globex ---
+      - account_id: 01J0000000000000000000GLOB
+        user_id: 01J00000000000000000GLOB01
+        role: owner
+        scope_type: acct
+        scope_id: 01J0000000000000000000GLOB
+        granted_by: sso:fake
+        created_at: "2026-01-01T00:00:00Z"
+      - account_id: 01J0000000000000000000GLOB
+        user_id: 01J00000000000000000GLOB02
+        role: admin
+        scope_type: acct
+        scope_id: 01J0000000000000000000GLOB
+        granted_by: sso:fake
+        created_at: "2026-01-01T00:00:00Z"
+      - account_id: 01J0000000000000000000GLOB
+        user_id: 01J00000000000000000GLOB03
+        role: member
+        scope_type: acct
+        scope_id: 01J0000000000000000000GLOB
+        granted_by: sso:fake
+        created_at: "2026-01-01T00:00:00Z"
+      - account_id: 01J0000000000000000000GLOB
+        user_id: 01J00000000000000000GLOB04
+        role: viewer
+        scope_type: acct
+        scope_id: 01J0000000000000000000GLOB
+        granted_by: sso:fake
+        created_at: "2026-01-01T00:00:00Z"
+      - account_id: 01J0000000000000000000GLOB
+        user_id: 01J00000000000000000GLOB05
+        role: approver
+        scope_type: acct
+        scope_id: 01J0000000000000000000GLOB
+        granted_by: sso:fake
+        created_at: "2026-01-01T00:00:00Z"
+
+      # --- Platform operator (domain `*` for cross-tenant checks + platform session domain; never synced from SSO groups) ---
+      - account_id: 01J0000000000000000000PLAT
+        user_id: 01J00000000000000000PLAT01
+        role: operator
+        scope_type: platform
+        scope_id: "*"
+        granted_by: seed
+        created_at: "2026-01-01T00:00:00Z"
+      - account_id: 01J0000000000000000000PLAT
+        user_id: 01J00000000000000000PLAT01
+        role: operator
+        scope_type: acct
+        scope_id: 01J0000000000000000000PLAT
+        granted_by: seed
+        created_at: "2026-01-01T00:00:00Z"
+
+  - entity: sso_group_mappings
+    natural_key: [account_id, idp, idp_group, role, scope_type, scope_id]
+    tenant_scoped: true
+    records:
+      # --- Account: acme ---
+      - account_id: 01J0000000000000000000ACME
+        idp: fake
+        idp_group: hugo-owners
+        role: owner
+        scope_type: acct
+        scope_id: 01J0000000000000000000ACME
+      - account_id: 01J0000000000000000000ACME
+        idp: fake
+        idp_group: hugo-admins
+        role: admin
+        scope_type: acct
+        scope_id: 01J0000000000000000000ACME
+      - account_id: 01J0000000000000000000ACME
+        idp: fake
+        idp_group: hugo-members
+        role: member
+        scope_type: acct
+        scope_id: 01J0000000000000000000ACME
+      - account_id: 01J0000000000000000000ACME
+        idp: fake
+        idp_group: hugo-viewers
+        role: viewer
+        scope_type: acct
+        scope_id: 01J0000000000000000000ACME
+      - account_id: 01J0000000000000000000ACME
+        idp: fake
+        idp_group: hugo-approvers
+        role: approver
+        scope_type: acct
+        scope_id: 01J0000000000000000000ACME
+
+      # --- Account: globex ---
+      - account_id: 01J0000000000000000000GLOB
+        idp: fake
+        idp_group: hugo-owners
+        role: owner
+        scope_type: acct
+        scope_id: 01J0000000000000000000GLOB
+      - account_id: 01J0000000000000000000GLOB
+        idp: fake
+        idp_group: hugo-admins
+        role: admin
+        scope_type: acct
+        scope_id: 01J0000000000000000000GLOB
+      - account_id: 01J0000000000000000000GLOB
+        idp: fake
+        idp_group: hugo-members
+        role: member
+        scope_type: acct
+        scope_id: 01J0000000000000000000GLOB
+      - account_id: 01J0000000000000000000GLOB
+        idp: fake
+        idp_group: hugo-viewers
+        role: viewer
+        scope_type: acct
+        scope_id: 01J0000000000000000000GLOB
+      - account_id: 01J0000000000000000000GLOB
+        idp: fake
+        idp_group: hugo-approvers
+        role: approver
+        scope_type: acct
+        scope_id: 01J0000000000000000000GLOB

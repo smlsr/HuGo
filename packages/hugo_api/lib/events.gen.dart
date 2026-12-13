@@ -15,6 +15,9 @@ class UnknownEventException implements Exception {
 const List<String> hugoEventTypes = <String>[
   'approval.answered',
   'approval.requested',
+  'assignment.completed',
+  'assignment.created',
+  'assignment.updated',
   'audit.appended',
   'bot.activate',
   'bot.presence',
@@ -30,6 +33,9 @@ const List<String> hugoEventTypes = <String>[
   'credential.used',
   'device.revoked',
   'fleet.drift',
+  'knowledge.approved',
+  'knowledge.proposed',
+  'knowledge.updated',
   'lease.granted',
   'mcp.reconnect.needed',
   'mcp.server.health',
@@ -65,6 +71,9 @@ const List<String> hugoEventTypes = <String>[
 const Set<String> _hugoEventTypeSet = <String>{
   'approval.answered',
   'approval.requested',
+  'assignment.completed',
+  'assignment.created',
+  'assignment.updated',
   'audit.appended',
   'bot.activate',
   'bot.presence',
@@ -80,6 +89,9 @@ const Set<String> _hugoEventTypeSet = <String>{
   'credential.used',
   'device.revoked',
   'fleet.drift',
+  'knowledge.approved',
+  'knowledge.proposed',
+  'knowledge.updated',
   'lease.granted',
   'mcp.reconnect.needed',
   'mcp.server.health',
@@ -192,6 +204,42 @@ sealed class HugoEvent {
           conversationId: conversationId,
           runId: runId,
           data: ApprovalRequestedData.fromJson(rawData),
+        );
+      case 'assignment.completed':
+        return AssignmentCompletedEvent(
+          accountId: accountId,
+          deviceId: deviceId,
+          seq: seq,
+          fence: fence,
+          at: at,
+          botId: botId,
+          conversationId: conversationId,
+          runId: runId,
+          data: AssignmentCompletedData.fromJson(rawData),
+        );
+      case 'assignment.created':
+        return AssignmentCreatedEvent(
+          accountId: accountId,
+          deviceId: deviceId,
+          seq: seq,
+          fence: fence,
+          at: at,
+          botId: botId,
+          conversationId: conversationId,
+          runId: runId,
+          data: AssignmentCreatedData.fromJson(rawData),
+        );
+      case 'assignment.updated':
+        return AssignmentUpdatedEvent(
+          accountId: accountId,
+          deviceId: deviceId,
+          seq: seq,
+          fence: fence,
+          at: at,
+          botId: botId,
+          conversationId: conversationId,
+          runId: runId,
+          data: AssignmentUpdatedData.fromJson(rawData),
         );
       case 'audit.appended':
         return AuditAppendedEvent(
@@ -372,6 +420,42 @@ sealed class HugoEvent {
           conversationId: conversationId,
           runId: runId,
           data: FleetDriftData.fromJson(rawData),
+        );
+      case 'knowledge.approved':
+        return KnowledgeApprovedEvent(
+          accountId: accountId,
+          deviceId: deviceId,
+          seq: seq,
+          fence: fence,
+          at: at,
+          botId: botId,
+          conversationId: conversationId,
+          runId: runId,
+          data: KnowledgeApprovedData.fromJson(rawData),
+        );
+      case 'knowledge.proposed':
+        return KnowledgeProposedEvent(
+          accountId: accountId,
+          deviceId: deviceId,
+          seq: seq,
+          fence: fence,
+          at: at,
+          botId: botId,
+          conversationId: conversationId,
+          runId: runId,
+          data: KnowledgeProposedData.fromJson(rawData),
+        );
+      case 'knowledge.updated':
+        return KnowledgeUpdatedEvent(
+          accountId: accountId,
+          deviceId: deviceId,
+          seq: seq,
+          fence: fence,
+          at: at,
+          botId: botId,
+          conversationId: conversationId,
+          runId: runId,
+          data: KnowledgeUpdatedData.fromJson(rawData),
         );
       case 'lease.granted':
         return LeaseGrantedEvent(
@@ -922,6 +1006,250 @@ final class ApprovalRequestedEvent extends HugoEvent {
   String get type => eventType;
 
   final ApprovalRequestedData data;
+
+  @override
+  Map<String, Object?> dataToJson() => data.toJson();
+}
+
+class AssignmentCompletedData {
+  const AssignmentCompletedData({
+    required this.assignmentId,
+    required this.rootId,
+    required this.depth,
+    required this.requesterBotId,
+    required this.assigneeBotId,
+    required this.mode,
+    required this.status,
+    required this.artifactCount,
+    this.endedAt,
+    this.parentId,
+    this.resultArtifactCount,
+  });
+
+  final String assignmentId;
+  final String rootId;
+  final int depth;
+  final String requesterBotId;
+  final String assigneeBotId;
+  final String mode;
+  final String status;
+  final int artifactCount;
+  final String? endedAt;
+  final String? parentId;
+  final int? resultArtifactCount;
+
+  factory AssignmentCompletedData.fromJson(Map<String, dynamic> json) => AssignmentCompletedData(
+        assignmentId: _reqString(json, 'assignment_id'),
+        rootId: _reqString(json, 'root_id'),
+        depth: _reqInt(json, 'depth'),
+        requesterBotId: _reqString(json, 'requester_bot_id'),
+        assigneeBotId: _reqString(json, 'assignee_bot_id'),
+        mode: _reqString(json, 'mode'),
+        status: _reqString(json, 'status'),
+        artifactCount: _reqInt(json, 'artifact_count'),
+        endedAt: _optString(json, 'ended_at'),
+        parentId: _optString(json, 'parent_id'),
+        resultArtifactCount: _optInt(json, 'result_artifact_count'),
+      );
+
+  Map<String, Object?> toJson() => <String, Object?>{
+        'assignment_id': assignmentId,
+        'root_id': rootId,
+        'depth': depth,
+        'requester_bot_id': requesterBotId,
+        'assignee_bot_id': assigneeBotId,
+        'mode': mode,
+        'status': status,
+        'artifact_count': artifactCount,
+        if (endedAt != null) 'ended_at': endedAt,
+        if (parentId != null) 'parent_id': parentId,
+        if (resultArtifactCount != null) 'result_artifact_count': resultArtifactCount,
+      };
+}
+
+final class AssignmentCompletedEvent extends HugoEvent {
+  const AssignmentCompletedEvent({
+    required super.accountId,
+    required super.deviceId,
+    required super.seq,
+    required super.fence,
+    required super.at,
+    super.botId,
+    super.conversationId,
+    super.runId,
+    required this.data,
+  });
+
+  static const String eventType = 'assignment.completed';
+
+  @override
+  String get type => eventType;
+
+  final AssignmentCompletedData data;
+
+  @override
+  Map<String, Object?> dataToJson() => data.toJson();
+}
+
+class AssignmentCreatedData {
+  const AssignmentCreatedData({
+    required this.assignmentId,
+    required this.rootId,
+    required this.depth,
+    required this.requesterBotId,
+    required this.assigneeBotId,
+    required this.mode,
+    required this.status,
+    required this.artifactCount,
+    this.origin,
+    this.parentId,
+    this.routedDeviceId,
+  });
+
+  final String assignmentId;
+  final String rootId;
+  final int depth;
+  final String requesterBotId;
+  final String assigneeBotId;
+  final String mode;
+  final String status;
+  final int artifactCount;
+  final String? origin;
+  final String? parentId;
+  final String? routedDeviceId;
+
+  factory AssignmentCreatedData.fromJson(Map<String, dynamic> json) => AssignmentCreatedData(
+        assignmentId: _reqString(json, 'assignment_id'),
+        rootId: _reqString(json, 'root_id'),
+        depth: _reqInt(json, 'depth'),
+        requesterBotId: _reqString(json, 'requester_bot_id'),
+        assigneeBotId: _reqString(json, 'assignee_bot_id'),
+        mode: _reqString(json, 'mode'),
+        status: _reqString(json, 'status'),
+        artifactCount: _reqInt(json, 'artifact_count'),
+        origin: _optString(json, 'origin'),
+        parentId: _optString(json, 'parent_id'),
+        routedDeviceId: _optString(json, 'routed_device_id'),
+      );
+
+  Map<String, Object?> toJson() => <String, Object?>{
+        'assignment_id': assignmentId,
+        'root_id': rootId,
+        'depth': depth,
+        'requester_bot_id': requesterBotId,
+        'assignee_bot_id': assigneeBotId,
+        'mode': mode,
+        'status': status,
+        'artifact_count': artifactCount,
+        if (origin != null) 'origin': origin,
+        if (parentId != null) 'parent_id': parentId,
+        if (routedDeviceId != null) 'routed_device_id': routedDeviceId,
+      };
+}
+
+final class AssignmentCreatedEvent extends HugoEvent {
+  const AssignmentCreatedEvent({
+    required super.accountId,
+    required super.deviceId,
+    required super.seq,
+    required super.fence,
+    required super.at,
+    super.botId,
+    super.conversationId,
+    super.runId,
+    required this.data,
+  });
+
+  static const String eventType = 'assignment.created';
+
+  @override
+  String get type => eventType;
+
+  final AssignmentCreatedData data;
+
+  @override
+  Map<String, Object?> dataToJson() => data.toJson();
+}
+
+class AssignmentUpdatedData {
+  const AssignmentUpdatedData({
+    required this.assignmentId,
+    required this.rootId,
+    required this.depth,
+    required this.requesterBotId,
+    required this.assigneeBotId,
+    required this.mode,
+    required this.status,
+    required this.artifactCount,
+    this.parentId,
+    this.previousStatus,
+    this.reason,
+    this.routedDeviceId,
+  });
+
+  final String assignmentId;
+  final String rootId;
+  final int depth;
+  final String requesterBotId;
+  final String assigneeBotId;
+  final String mode;
+  final String status;
+  final int artifactCount;
+  final String? parentId;
+  final String? previousStatus;
+  final String? reason;
+  final String? routedDeviceId;
+
+  factory AssignmentUpdatedData.fromJson(Map<String, dynamic> json) => AssignmentUpdatedData(
+        assignmentId: _reqString(json, 'assignment_id'),
+        rootId: _reqString(json, 'root_id'),
+        depth: _reqInt(json, 'depth'),
+        requesterBotId: _reqString(json, 'requester_bot_id'),
+        assigneeBotId: _reqString(json, 'assignee_bot_id'),
+        mode: _reqString(json, 'mode'),
+        status: _reqString(json, 'status'),
+        artifactCount: _reqInt(json, 'artifact_count'),
+        parentId: _optString(json, 'parent_id'),
+        previousStatus: _optString(json, 'previous_status'),
+        reason: _optString(json, 'reason'),
+        routedDeviceId: _optString(json, 'routed_device_id'),
+      );
+
+  Map<String, Object?> toJson() => <String, Object?>{
+        'assignment_id': assignmentId,
+        'root_id': rootId,
+        'depth': depth,
+        'requester_bot_id': requesterBotId,
+        'assignee_bot_id': assigneeBotId,
+        'mode': mode,
+        'status': status,
+        'artifact_count': artifactCount,
+        if (parentId != null) 'parent_id': parentId,
+        if (previousStatus != null) 'previous_status': previousStatus,
+        if (reason != null) 'reason': reason,
+        if (routedDeviceId != null) 'routed_device_id': routedDeviceId,
+      };
+}
+
+final class AssignmentUpdatedEvent extends HugoEvent {
+  const AssignmentUpdatedEvent({
+    required super.accountId,
+    required super.deviceId,
+    required super.seq,
+    required super.fence,
+    required super.at,
+    super.botId,
+    super.conversationId,
+    super.runId,
+    required this.data,
+  });
+
+  static const String eventType = 'assignment.updated';
+
+  @override
+  String get type => eventType;
+
+  final AssignmentUpdatedData data;
 
   @override
   Map<String, Object?> dataToJson() => data.toJson();
@@ -1858,6 +2186,262 @@ final class FleetDriftEvent extends HugoEvent {
   String get type => eventType;
 
   final FleetDriftData data;
+
+  @override
+  Map<String, Object?> dataToJson() => data.toJson();
+}
+
+class KnowledgeApprovedData {
+  const KnowledgeApprovedData({
+    required this.entryId,
+    required this.layer,
+    required this.scopeId,
+    required this.key,
+    required this.rev,
+    required this.status,
+    required this.summary,
+    required this.actor,
+    this.approvedAt,
+    this.approvedBy,
+    this.botId,
+    this.revisionId,
+    this.runId,
+  });
+
+  final String entryId;
+  final String layer;
+  final String scopeId;
+  final String key;
+  final int rev;
+  final String status;
+  final String summary;
+  final String actor;
+  final String? approvedAt;
+  final String? approvedBy;
+  final String? botId;
+  final String? revisionId;
+  final String? runId;
+
+  factory KnowledgeApprovedData.fromJson(Map<String, dynamic> json) => KnowledgeApprovedData(
+        entryId: _reqString(json, 'entry_id'),
+        layer: _reqString(json, 'layer'),
+        scopeId: _reqString(json, 'scope_id'),
+        key: _reqString(json, 'key'),
+        rev: _reqInt(json, 'rev'),
+        status: _reqString(json, 'status'),
+        summary: _reqString(json, 'summary'),
+        actor: _reqString(json, 'actor'),
+        approvedAt: _optString(json, 'approved_at'),
+        approvedBy: _optString(json, 'approved_by'),
+        botId: _optString(json, 'bot_id'),
+        revisionId: _optString(json, 'revision_id'),
+        runId: _optString(json, 'run_id'),
+      );
+
+  Map<String, Object?> toJson() => <String, Object?>{
+        'entry_id': entryId,
+        'layer': layer,
+        'scope_id': scopeId,
+        'key': key,
+        'rev': rev,
+        'status': status,
+        'summary': summary,
+        'actor': actor,
+        if (approvedAt != null) 'approved_at': approvedAt,
+        if (approvedBy != null) 'approved_by': approvedBy,
+        if (botId != null) 'bot_id': botId,
+        if (revisionId != null) 'revision_id': revisionId,
+        if (runId != null) 'run_id': runId,
+      };
+}
+
+final class KnowledgeApprovedEvent extends HugoEvent {
+  const KnowledgeApprovedEvent({
+    required super.accountId,
+    required super.deviceId,
+    required super.seq,
+    required super.fence,
+    required super.at,
+    super.botId,
+    super.conversationId,
+    super.runId,
+    required this.data,
+  });
+
+  static const String eventType = 'knowledge.approved';
+
+  @override
+  String get type => eventType;
+
+  final KnowledgeApprovedData data;
+
+  @override
+  Map<String, Object?> dataToJson() => data.toJson();
+}
+
+class KnowledgeProposedData {
+  const KnowledgeProposedData({
+    required this.entryId,
+    required this.layer,
+    required this.scopeId,
+    required this.key,
+    required this.rev,
+    required this.status,
+    required this.summary,
+    required this.actor,
+    this.botId,
+    this.proposedAt,
+    this.revisionId,
+    this.runId,
+  });
+
+  final String entryId;
+  final String layer;
+  final String scopeId;
+  final String key;
+  final int rev;
+  final String status;
+  final String summary;
+  final String actor;
+  final String? botId;
+  final String? proposedAt;
+  final String? revisionId;
+  final String? runId;
+
+  factory KnowledgeProposedData.fromJson(Map<String, dynamic> json) => KnowledgeProposedData(
+        entryId: _reqString(json, 'entry_id'),
+        layer: _reqString(json, 'layer'),
+        scopeId: _reqString(json, 'scope_id'),
+        key: _reqString(json, 'key'),
+        rev: _reqInt(json, 'rev'),
+        status: _reqString(json, 'status'),
+        summary: _reqString(json, 'summary'),
+        actor: _reqString(json, 'actor'),
+        botId: _optString(json, 'bot_id'),
+        proposedAt: _optString(json, 'proposed_at'),
+        revisionId: _optString(json, 'revision_id'),
+        runId: _optString(json, 'run_id'),
+      );
+
+  Map<String, Object?> toJson() => <String, Object?>{
+        'entry_id': entryId,
+        'layer': layer,
+        'scope_id': scopeId,
+        'key': key,
+        'rev': rev,
+        'status': status,
+        'summary': summary,
+        'actor': actor,
+        if (botId != null) 'bot_id': botId,
+        if (proposedAt != null) 'proposed_at': proposedAt,
+        if (revisionId != null) 'revision_id': revisionId,
+        if (runId != null) 'run_id': runId,
+      };
+}
+
+final class KnowledgeProposedEvent extends HugoEvent {
+  const KnowledgeProposedEvent({
+    required super.accountId,
+    required super.deviceId,
+    required super.seq,
+    required super.fence,
+    required super.at,
+    super.botId,
+    super.conversationId,
+    super.runId,
+    required this.data,
+  });
+
+  static const String eventType = 'knowledge.proposed';
+
+  @override
+  String get type => eventType;
+
+  final KnowledgeProposedData data;
+
+  @override
+  Map<String, Object?> dataToJson() => data.toJson();
+}
+
+class KnowledgeUpdatedData {
+  const KnowledgeUpdatedData({
+    required this.entryId,
+    required this.layer,
+    required this.scopeId,
+    required this.key,
+    required this.rev,
+    required this.status,
+    required this.summary,
+    required this.actor,
+    this.botId,
+    this.revisionId,
+    this.runId,
+    this.updatedAt,
+  });
+
+  final String entryId;
+  final String layer;
+  final String scopeId;
+  final String key;
+  final int rev;
+  final String status;
+  final String summary;
+  final String actor;
+  final String? botId;
+  final String? revisionId;
+  final String? runId;
+  final String? updatedAt;
+
+  factory KnowledgeUpdatedData.fromJson(Map<String, dynamic> json) => KnowledgeUpdatedData(
+        entryId: _reqString(json, 'entry_id'),
+        layer: _reqString(json, 'layer'),
+        scopeId: _reqString(json, 'scope_id'),
+        key: _reqString(json, 'key'),
+        rev: _reqInt(json, 'rev'),
+        status: _reqString(json, 'status'),
+        summary: _reqString(json, 'summary'),
+        actor: _reqString(json, 'actor'),
+        botId: _optString(json, 'bot_id'),
+        revisionId: _optString(json, 'revision_id'),
+        runId: _optString(json, 'run_id'),
+        updatedAt: _optString(json, 'updated_at'),
+      );
+
+  Map<String, Object?> toJson() => <String, Object?>{
+        'entry_id': entryId,
+        'layer': layer,
+        'scope_id': scopeId,
+        'key': key,
+        'rev': rev,
+        'status': status,
+        'summary': summary,
+        'actor': actor,
+        if (botId != null) 'bot_id': botId,
+        if (revisionId != null) 'revision_id': revisionId,
+        if (runId != null) 'run_id': runId,
+        if (updatedAt != null) 'updated_at': updatedAt,
+      };
+}
+
+final class KnowledgeUpdatedEvent extends HugoEvent {
+  const KnowledgeUpdatedEvent({
+    required super.accountId,
+    required super.deviceId,
+    required super.seq,
+    required super.fence,
+    required super.at,
+    super.botId,
+    super.conversationId,
+    super.runId,
+    required this.data,
+  });
+
+  static const String eventType = 'knowledge.updated';
+
+  @override
+  String get type => eventType;
+
+  final KnowledgeUpdatedData data;
 
   @override
   Map<String, Object?> dataToJson() => data.toJson();

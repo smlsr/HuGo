@@ -1,0 +1,274 @@
+# AUTH-SCIM-USERS contract cases for RFC 7643/7644 SCIM 2.0 Users provisioning
+# (api/openapi/paths/scim.yaml, x-authz: {obj: scim, act: admin}).
+cases:
+  - id: AUTH-SCIM-USERS-AC4-list-owner-acme
+    name: AC-4/AC-6 scimListUsers allowed for owner@acme.test
+    operationId: scimListUsers
+    area: scim
+    tags: [AUTH-SCIM-USERS, AC-4, AC-6]
+    method: GET
+    path: /scim/v2/Users
+    persona: owner@acme.test
+    account: acme
+    headers:
+      Accept: application/scim+json
+    expected_status: 200
+    validate_schema: true
+
+  - id: AUTH-SCIM-USERS-AC7-list-filter-owner-acme
+    name: AC-7 scimListUsers supports RFC 7644 eq filter on userName
+    operationId: scimListUsers
+    area: scim
+    tags: [AUTH-SCIM-USERS, AC-7]
+    method: GET
+    path: /scim/v2/Users
+    persona: owner@acme.test
+    account: acme
+    query:
+      filter: 'userName eq "owner@acme.test"'
+      startIndex: "1"
+      count: "10"
+    headers:
+      Accept: application/scim+json
+    expected_status: 200
+    validate_schema: true
+
+  - id: AUTH-SCIM-USERS-AC7-list-invalid-filter
+    name: AC-7 scimListUsers rejects unsupported filter syntax with 400 invalidFilter
+    operationId: scimListUsers
+    area: scim
+    tags: [AUTH-SCIM-USERS, AC-7]
+    method: GET
+    path: /scim/v2/Users
+    persona: owner@acme.test
+    account: acme
+    query:
+      filter: 'userName sw "owner"'
+    headers:
+      Accept: application/scim+json
+    expected_status: 400
+    expected_json:
+      scimType: invalidFilter
+      status: "400"
+    validate_schema: true
+
+  - id: AUTH-SCIM-USERS-AC5-list-deny-admin-acme
+    name: AC-5 scimListUsers denied with 403 for admin@acme.test
+    operationId: scimListUsers
+    area: scim
+    tags: [AUTH-SCIM-USERS, AC-5]
+    method: GET
+    path: /scim/v2/Users
+    persona: admin@acme.test
+    account: acme
+    expected_status: 403
+    expected_json:
+      code: forbidden
+    validate_schema: true
+
+  - id: AUTH-SCIM-USERS-AC5-list-deny-member-acme
+    name: AC-5 scimListUsers denied with 403 for member@acme.test
+    operationId: scimListUsers
+    area: scim
+    tags: [AUTH-SCIM-USERS, AC-5]
+    method: GET
+    path: /scim/v2/Users
+    persona: member@acme.test
+    account: acme
+    expected_status: 403
+    expected_json:
+      code: forbidden
+    validate_schema: true
+
+  - id: AUTH-SCIM-USERS-AC5-list-deny-anonymous
+    name: AC-5 scimListUsers rejects unauthenticated caller with 401
+    operationId: scimListUsers
+    area: scim
+    tags: [AUTH-SCIM-USERS, AC-5]
+    method: GET
+    path: /scim/v2/Users
+    persona: anonymous
+    expected_status: 401
+    expected_json:
+      code: invalid_credentials
+    validate_schema: true
+
+  - id: AUTH-SCIM-USERS-AC5-list-cross-tenant-404
+    name: AC-5 scimListUsers cross-tenant acme addressed by owner@globex.test returns 404
+    operationId: scimListUsers
+    area: scim
+    tags: [AUTH-SCIM-USERS, AC-5]
+    method: GET
+    path: /scim/v2/Users
+    persona: owner@globex.test
+    account: globex
+    headers:
+      X-Hugo-Account: acme
+    expected_status: 404
+    expected_json:
+      code: not_found
+    validate_schema: true
+
+  - id: AUTH-SCIM-USERS-AC2-create-duplicate-409
+    name: AC-2 scimCreateUser returns 409 uniqueness for existing userName
+    operationId: scimCreateUser
+    area: scim
+    tags: [AUTH-SCIM-USERS, AC-2]
+    method: POST
+    path: /scim/v2/Users
+    persona: owner@acme.test
+    account: acme
+    headers:
+      Content-Type: application/scim+json
+      Accept: application/scim+json
+    body:
+      schemas:
+        - urn:ietf:params:scim:schemas:core:2.0:User
+      userName: owner@acme.test
+      displayName: Duplicate Owner
+      active: true
+    expected_status: 409
+    expected_json:
+      scimType: uniqueness
+      status: "409"
+    validate_schema: true
+
+  - id: AUTH-SCIM-USERS-AC5-create-deny-admin-acme
+    name: AC-5 scimCreateUser denied with 403 for admin@acme.test
+    operationId: scimCreateUser
+    area: scim
+    tags: [AUTH-SCIM-USERS, AC-5]
+    method: POST
+    path: /scim/v2/Users
+    persona: admin@acme.test
+    account: acme
+    headers:
+      Content-Type: application/scim+json
+    body:
+      schemas:
+        - urn:ietf:params:scim:schemas:core:2.0:User
+      userName: denied-admin@acme.test
+      active: true
+    expected_status: 403
+    expected_json:
+      code: forbidden
+    validate_schema: true
+
+  - id: AUTH-SCIM-USERS-AC5-get-missing-404
+    name: AC-5 scimGetUser returns 404 SCIM error for missing or foreign user ID
+    operationId: scimGetUser
+    area: scim
+    tags: [AUTH-SCIM-USERS, AC-5]
+    method: GET
+    path: /scim/v2/Users/{id}
+    persona: owner@globex.test
+    account: globex
+    path_params:
+      id: 01J00000000000000000009999
+    headers:
+      Accept: application/scim+json
+    expected_status: 404
+    expected_json:
+      status: "404"
+    validate_schema: true
+
+  - id: AUTH-SCIM-USERS-AC5-get-deny-admin-acme
+    name: AC-5 scimGetUser denied with 403 for admin@acme.test
+    operationId: scimGetUser
+    area: scim
+    tags: [AUTH-SCIM-USERS, AC-5]
+    method: GET
+    path: /scim/v2/Users/{id}
+    persona: admin@acme.test
+    account: acme
+    path_params:
+      id: 01J00000000000000000009999
+    expected_status: 403
+    expected_json:
+      code: forbidden
+    validate_schema: true
+
+  - id: AUTH-SCIM-USERS-AC5-patch-deny-admin-acme
+    name: AC-5 scimPatchUser denied with 403 for admin@acme.test
+    operationId: scimPatchUser
+    area: scim
+    tags: [AUTH-SCIM-USERS, AC-5]
+    method: PATCH
+    path: /scim/v2/Users/{id}
+    persona: admin@acme.test
+    account: acme
+    path_params:
+      id: 01J00000000000000000009999
+    headers:
+      Content-Type: application/scim+json
+    body:
+      schemas:
+        - urn:ietf:params:scim:api:messages:2.0:PatchOp
+      Operations:
+        - op: replace
+          path: active
+          value: false
+    expected_status: 403
+    expected_json:
+      code: forbidden
+    validate_schema: true
+
+  - id: AUTH-SCIM-USERS-AC5-patch-cross-tenant-404
+    name: AC-5 scimPatchUser cross-tenant acme addressed by owner@globex.test returns 404
+    operationId: scimPatchUser
+    area: scim
+    tags: [AUTH-SCIM-USERS, AC-5]
+    method: PATCH
+    path: /scim/v2/Users/{id}
+    persona: owner@globex.test
+    account: globex
+    headers:
+      X-Hugo-Account: acme
+      Content-Type: application/scim+json
+    path_params:
+      id: 01J00000000000000000009999
+    body:
+      schemas:
+        - urn:ietf:params:scim:api:messages:2.0:PatchOp
+      Operations:
+        - op: replace
+          path: active
+          value: false
+    expected_status: 404
+    expected_json:
+      code: not_found
+    validate_schema: true
+
+  - id: AUTH-SCIM-USERS-AC5-delete-deny-admin-acme
+    name: AC-5 scimDeleteUser denied with 403 for admin@acme.test
+    operationId: scimDeleteUser
+    area: scim
+    tags: [AUTH-SCIM-USERS, AC-5]
+    method: DELETE
+    path: /scim/v2/Users/{id}
+    persona: admin@acme.test
+    account: acme
+    path_params:
+      id: 01J00000000000000000009999
+    expected_status: 403
+    expected_json:
+      code: forbidden
+    validate_schema: true
+
+  - id: AUTH-SCIM-USERS-AC5-delete-cross-tenant-404
+    name: AC-5 scimDeleteUser cross-tenant acme addressed by owner@globex.test returns 404
+    operationId: scimDeleteUser
+    area: scim
+    tags: [AUTH-SCIM-USERS, AC-5]
+    method: DELETE
+    path: /scim/v2/Users/{id}
+    persona: owner@globex.test
+    account: globex
+    headers:
+      X-Hugo-Account: acme
+    path_params:
+      id: 01J00000000000000000009999
+    expected_status: 404
+    expected_json:
+      code: not_found
+    validate_schema: true

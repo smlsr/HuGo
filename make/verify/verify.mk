@@ -10,8 +10,25 @@ VERIFY_ALLOW_PLANNED ?= 0
 VERIFY_DATA_JSON ?=
 VERIFY_SKIP_PLAYWRIGHT ?= 0
 VERIFY_SKIP_API ?= 0
+VERIFY_SKIP_CLEAN_LOGS ?= 0
+VERIFY_CLEAN_LOGS_ALLOWLIST_FILE ?=
+VERIFY_CLEAN_LOGS_ARGS ?=
 
-.PHONY: verify verify-smoke
+.PHONY: verify verify-smoke verify-clean-logs
+
+verify-clean-logs: ## Run clean-log verification gate across Compose + OTel file logs or Cloud Logging
+	@set -euo pipefail; \
+	env_name="$(ENV)"; \
+	if [ -z "$$env_name" ]; then env_name="$${HUGO_ENV:-local}"; fi; \
+	cmd=(python3 scripts/stack/clean_logs_check.py --env="$$env_name"); \
+	if [ -n "$(VERIFY_CLEAN_LOGS_ALLOWLIST_FILE)" ]; then \
+		cmd+=(--allowlist-file="$(VERIFY_CLEAN_LOGS_ALLOWLIST_FILE)"); \
+	fi; \
+	if [ -n "$(VERIFY_CLEAN_LOGS_ARGS)" ]; then \
+		read -r -a extra_clean_args <<<"$(VERIFY_CLEAN_LOGS_ARGS)"; \
+		cmd+=("$${extra_clean_args[@]}"); \
+	fi; \
+	ENV="$$env_name" HUGO_ENV="$$env_name" "$${cmd[@]}"
 
 verify-smoke: check-go ## Run smoke verification (all 11 seeded persona logins + ingress/IdP checks) -> verification/report.{json,html}
 	@set -euo pipefail; \
@@ -78,8 +95,21 @@ verify-smoke: check-go ## Run smoke verification (all 11 seeded persona logins +
 	fi; \
 	verify_rc=0; \
 	HUGO_ENV="$$env_name" HUGO_BASE_URL="$$base_url" "$${verify_cmd[@]}" || verify_rc=$$?; \
+	clean_logs_rc=0; \
+	if [ "$(VERIFY_SKIP_CLEAN_LOGS)" != "1" ] && [ -z "$(AREA)" ] && [ -z "$(SHARD)" ]; then \
+		clean_cmd=(python3 scripts/stack/clean_logs_check.py --env="$$env_name" --verify-report="$$out_dir/report.json"); \
+		if [ -n "$(VERIFY_CLEAN_LOGS_ALLOWLIST_FILE)" ]; then \
+			clean_cmd+=(--allowlist-file="$(VERIFY_CLEAN_LOGS_ALLOWLIST_FILE)"); \
+		fi; \
+		if [ -n "$(VERIFY_CLEAN_LOGS_ARGS)" ]; then \
+			read -r -a extra_clean_args <<<"$(VERIFY_CLEAN_LOGS_ARGS)"; \
+			clean_cmd+=("$${extra_clean_args[@]}"); \
+		fi; \
+		ENV="$$env_name" HUGO_ENV="$$env_name" HUGO_BASE_URL="$$base_url" "$${clean_cmd[@]}" || clean_logs_rc=$$?; \
+	fi; \
 	rm -rf "$$pw_json" "$$pw_artifacts"; \
-	exit "$$verify_rc"
+	if [ "$$verify_rc" -ne 0 ]; then exit "$$verify_rc"; fi; \
+	exit "$$clean_logs_rc"
 
 verify: check-go ## Run full verification suite [ENV=] [AREA=web|api|data|flutter|<tag>] [SHARD=i/n] -> verification/report.{json,html}
 	@set -euo pipefail; \
@@ -170,5 +200,18 @@ verify: check-go ## Run full verification suite [ENV=] [AREA=web|api|data|flutte
 	fi; \
 	verify_rc=0; \
 	HUGO_ENV="$$env_name" HUGO_BASE_URL="$$base_url" "$${verify_cmd[@]}" || verify_rc=$$?; \
+	clean_logs_rc=0; \
+	if [ "$(VERIFY_SKIP_CLEAN_LOGS)" != "1" ] && [ -z "$(SHARD)" ] && { [ -z "$$area_name" ] || [ "$$area_name" = "all" ] || [ "$$area_name" = "data" ]; }; then \
+		clean_cmd=(python3 scripts/stack/clean_logs_check.py --env="$$env_name" --verify-report="$$out_dir/report.json"); \
+		if [ -n "$(VERIFY_CLEAN_LOGS_ALLOWLIST_FILE)" ]; then \
+			clean_cmd+=(--allowlist-file="$(VERIFY_CLEAN_LOGS_ALLOWLIST_FILE)"); \
+		fi; \
+		if [ -n "$(VERIFY_CLEAN_LOGS_ARGS)" ]; then \
+			read -r -a extra_clean_args <<<"$(VERIFY_CLEAN_LOGS_ARGS)"; \
+			clean_cmd+=("$${extra_clean_args[@]}"); \
+		fi; \
+		ENV="$$env_name" HUGO_ENV="$$env_name" HUGO_BASE_URL="$$base_url" "$${clean_cmd[@]}" || clean_logs_rc=$$?; \
+	fi; \
 	rm -rf "$$pw_json" "$$pw_artifacts"; \
-	exit "$$verify_rc"
+	if [ "$$verify_rc" -ne 0 ]; then exit "$$verify_rc"; fi; \
+	exit "$$clean_logs_rc"

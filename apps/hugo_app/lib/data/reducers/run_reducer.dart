@@ -827,6 +827,9 @@ class RunStreamState {
           },
         );
 
+      case AssignmentCompletedEvent():
+      case AssignmentCreatedEvent():
+      case AssignmentUpdatedEvent():
       case AuditAppendedEvent():
       case BotActivateEvent():
       case BotPresenceEvent():
@@ -842,6 +845,9 @@ class RunStreamState {
       case CredentialUsedEvent():
       case DeviceRevokedEvent():
       case FleetDriftEvent():
+      case KnowledgeApprovedEvent():
+      case KnowledgeProposedEvent():
+      case KnowledgeUpdatedEvent():
       case LeaseGrantedEvent():
       case McpReconnectNeededEvent():
       case McpServerHealthEvent():

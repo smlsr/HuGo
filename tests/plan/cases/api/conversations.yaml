@@ -1,0 +1,147 @@
+# Contract test cases for Cloud API: conversations (API-CONVERSATIONS, 5 operations + CR-010 model selection).
+# Executed by tests/harness/api/runner.go against https://hugo.localtest.me or an in-process test server.
+cases:
+  - id: conversations-list-matrix
+    name: listConversations allows all tenant personas and returns 404 cross-tenant
+    operationId: listConversations
+    area: conversations
+    tags: [conversations, API-CONVERSATIONS, AC-1, AC-3, AC-4, AC-5, AC-6]
+    method: GET
+    path: /api/v1/bots/{botId}/conversations
+    query:
+      limit: "20"
+    allow:
+      - owner@acme.test
+      - admin@acme.test
+      - member@acme.test
+      - viewer@acme.test
+      - approver@acme.test
+    deny: []
+    cross_tenant: "404"
+    expected_status: 200
+    validate_schema: true
+
+  - id: conversations-create-matrix
+    name: createConversation allows tenant writers (200 live or 202 queued), denies viewer/approver, and returns 404 cross-tenant
+    operationId: createConversation
+    area: conversations
+    tags: [conversations, API-CONVERSATIONS, AC-1, AC-2, AC-3, AC-5]
+    method: POST
+    path: /api/v1/bots/{botId}/conversations
+    body:
+      kind: direct
+      title: Q4 Planning
+      selection:
+        mode: cloud
+        reasoning_effort: auto
+    allow:
+      - owner@acme.test
+      - admin@acme.test
+      - member@acme.test
+    deny:
+      - viewer@acme.test
+      - approver@acme.test
+    cross_tenant: "404"
+    expected_statuses:
+      - 200
+      - 202
+    validate_schema: true
+
+  - id: conversations-create-validation-invalid-kind
+    name: createConversation rejects invalid kind enum with 422 problem+json and JSON pointer
+    operationId: createConversation
+    area: conversations
+    tags: [conversations, API-CONVERSATIONS, AC-2]
+    method: POST
+    path: /api/v1/bots/{botId}/conversations
+    persona: owner@acme.test
+    account: acme
+    body:
+      kind: invalid_kind
+    expected_status: 422
+    expected_json:
+      code: validation_failed
+      pointer: /kind
+    validate_schema: true
+
+  - id: conversations-get-matrix
+    name: getConversation allows all tenant personas and returns 404 cross-tenant
+    operationId: getConversation
+    area: conversations
+    tags: [conversations, API-CONVERSATIONS, AC-1, AC-3, AC-4, AC-5]
+    method: GET
+    path: /api/v1/conversations/{conversationId}
+    allow:
+      - owner@acme.test
+      - admin@acme.test
+      - member@acme.test
+      - viewer@acme.test
+      - approver@acme.test
+    deny: []
+    cross_tenant: "404"
+    expected_status: 200
+    validate_schema: true
+
+  - id: conversations-messages-list-matrix
+    name: listMessages allows all tenant personas and returns 404 cross-tenant
+    operationId: listMessages
+    area: conversations
+    tags: [conversations, API-CONVERSATIONS, AC-1, AC-3, AC-4, AC-5]
+    method: GET
+    path: /api/v1/conversations/{conversationId}/messages
+    query:
+      limit: "20"
+    allow:
+      - owner@acme.test
+      - admin@acme.test
+      - member@acme.test
+      - viewer@acme.test
+      - approver@acme.test
+    deny: []
+    cross_tenant: "404"
+    expected_status: 200
+    validate_schema: true
+
+  - id: conversations-message-send-matrix
+    name: sendMessage allows tenant writers (200 live or 202 queued), denies viewer/approver, and returns 404 cross-tenant
+    operationId: sendMessage
+    area: conversations
+    tags: [conversations, API-CONVERSATIONS, AC-1, AC-2, AC-3, AC-5, AC-7]
+    method: POST
+    path: /api/v1/conversations/{conversationId}/messages
+    body:
+      blocks:
+        - kind: text
+          text: Summarize Q4 metrics
+      selection:
+        mode: cloud
+        reasoning_effort: auto
+    allow:
+      - owner@acme.test
+      - admin@acme.test
+      - member@acme.test
+    deny:
+      - viewer@acme.test
+      - approver@acme.test
+    cross_tenant: "404"
+    expected_statuses:
+      - 200
+      - 202
+    validate_schema: true
+
+  - id: conversations-message-send-validation-empty-blocks
+    name: sendMessage rejects empty blocks array with 422 problem+json and JSON pointer
+    operationId: sendMessage
+    area: conversations
+    tags: [conversations, API-CONVERSATIONS, AC-2]
+    method: POST
+    path: /api/v1/conversations/{conversationId}/messages
+    persona: owner@acme.test
+    account: acme
+    body:
+      blocks: []
+    expected_status: 422
+    expected_json:
+      code: validation_failed
+      pointer: /blocks
+    validate_schema: true

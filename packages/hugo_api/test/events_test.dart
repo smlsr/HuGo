@@ -6,6 +6,12 @@ import 'package:test/test.dart';
 String _exhaustiveEventTag(HugoEvent event) => switch (event) {
       ApprovalAnsweredEvent(:final data) => 'approval.answered:${data.answer}',
       ApprovalRequestedEvent(:final data) => 'approval.requested:${data.kind}',
+      AssignmentCompletedEvent(:final data) =>
+        'assignment.completed:${data.status}',
+      AssignmentCreatedEvent(:final data) =>
+        'assignment.created:${data.assignmentId}',
+      AssignmentUpdatedEvent(:final data) =>
+        'assignment.updated:${data.status}',
       AuditAppendedEvent(:final data) => 'audit.appended:${data.outcome}',
       BotActivateEvent(:final data) => 'bot.activate:${data.fence}',
       BotPresenceEvent(:final data) => 'bot.presence:${data.online}',
@@ -29,6 +35,12 @@ String _exhaustiveEventTag(HugoEvent event) => switch (event) {
         'credential.used:${data.credentialId}',
       DeviceRevokedEvent(:final data) => 'device.revoked:${data.deviceId}',
       FleetDriftEvent(:final data) => 'fleet.drift:${data.service}',
+      KnowledgeApprovedEvent(:final data) =>
+        'knowledge.approved:${data.entryId}:${data.rev}',
+      KnowledgeProposedEvent(:final data) =>
+        'knowledge.proposed:${data.entryId}:${data.rev}',
+      KnowledgeUpdatedEvent(:final data) =>
+        'knowledge.updated:${data.entryId}:${data.rev}',
       LeaseGrantedEvent(:final data) => 'lease.granted:${data.fence}',
       McpReconnectNeededEvent(:final data) =>
         'mcp.reconnect.needed:${data.serverId}',
@@ -67,8 +79,8 @@ String _exhaustiveEventTag(HugoEvent event) => switch (event) {
 
 void main() {
   group('HugoEvent generated Dart union', () {
-    test('registers all 47 sorted AsyncAPI event types', () {
-      expect(hugoEventTypes.length, equals(47));
+    test('registers all 53 sorted AsyncAPI event types', () {
+      expect(hugoEventTypes.length, equals(53));
       final sorted = List<String>.from(hugoEventTypes)..sort();
       expect(hugoEventTypes, equals(sorted));
     });
@@ -314,6 +326,26 @@ void main() {
             health: 'degraded',
             previousHealth: 'healthy',
             latencyMs: 480,
+          ),
+        ),
+        AssignmentCreatedEvent(
+          accountId: '01J000000000000000000000AA',
+          deviceId: '01J000000000000000000000BB',
+          seq: 16,
+          fence: 4,
+          at: at,
+          data: const AssignmentCreatedData(
+            assignmentId: '01J00000000000000000000A01',
+            rootId: '01J00000000000000000000R01',
+            depth: 1,
+            requesterBotId: '01J00000000000000000000B01',
+            assigneeBotId: '01J00000000000000000000B02',
+            mode: 'work',
+            status: 'open',
+            artifactCount: 1,
+            origin: 'person',
+            parentId: null,
+            routedDeviceId: '01J00000000000000000000D02',
           ),
         ),
       ];

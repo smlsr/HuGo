@@ -1,0 +1,34 @@
+{
+  "hugo": "1",
+  "minHugoVersion": "0.1.0",
+  "permissions": {
+    "sites": [
+      "slack.com",
+      "api.slack.com",
+      "mcp.slack.com"
+    ],
+    "actionKinds": [
+      "read",
+      "send"
+    ],
+    "stdioServers": [],
+    "secrets": [
+      {
+        "name": "SLACK_BOT_TOKEN",
+        "label": "Slack Workspace Bot Token",
+        "help": "Slack App OAuth & Permissions (scopes: channels:read, channels:history, search:read, chat:write)."
+      }
+    ]
+  },
+  "routines": [],
+  "botTemplates": [],
+  "policies": [
+    "policies/slack-send.cel.yaml"
+  ],
+  "pageRules": [
+    {
+      "match": "https://app.slack.com/client/*",
+      "offerSkill": "channel-summary"
+    }
+  ]
+}

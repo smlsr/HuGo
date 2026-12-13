@@ -1,6 +1,7 @@
 package seed
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/base64"
@@ -23,14 +24,49 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
 
+	casbinconfig "github.com/hugo-ai/hugo/config/casbin"
+	authzgrants "github.com/hugo-ai/hugo/internal/authz/grants"
+	authzload "github.com/hugo-ai/hugo/internal/authz/load"
+	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	"github.com/hugo-ai/hugo/internal/store/migrate"
 )
 
-const redactedPostgresDSN = "[REDACTED-DSN]"
+const (
+	redactedPostgresDSN         = "[REDACTED-DSN]"
+	casbinPolicyAdvisoryLockKey = int64(0x4855474f43415342) // matches internal/authz/load "HUGOCASB"
+	casbinGrantsBackfillLockKey = "hugo:casbin_g_backfill"  // matches internal/authz/grants
+)
 
 var sqlStateRe = regexp.MustCompile(`^[0-9A-Z]{5}$`)
 
 type pgTxContextKey struct{}
+
+type pgTxState struct {
+	tx          *sql.Tx
+	mu          sync.Mutex
+	resetTables map[string]bool
+}
+
+func (st *pgTxState) markReset(table string) {
+	if st == nil {
+		return
+	}
+	st.mu.Lock()
+	if st.resetTables == nil {
+		st.resetTables = make(map[string]bool)
+	}
+	st.resetTables[table] = true
+	st.mu.Unlock()
+}
+
+func (st *pgTxState) wasReset(table string) bool {
+	if st == nil {
+		return false
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.resetTables[table]
+}
 
 type pgColumnMeta struct {
 	name       string
@@ -97,6 +133,287 @@ func (s *PostgresStore) Close() error {
 	return s.db.Close()
 }
 
+// AfterSeed reconciles Casbin policy (`p`) rows from config/casbin/policy.csv
+// and grouping (`g`) rows from `grants` atomically inside the active seed
+// transaction whenever `grants` was seeded or cleared by a `--reset` FK cascade.
+// Both operations are idempotent, leave `p` rows intact across `--reset`, and
+// classify all database errors through classifyConnError.
+func (s *PostgresStore) AfterSeed(ctx context.Context, report Report) error {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	seededGrants := false
+	for _, m := range report.Manifests {
+		if slices.Contains(m.Entities, "grants") {
+			seededGrants = true
+			break
+		}
+	}
+	state, _ := ctx.Value(pgTxContextKey{}).(*pgTxState)
+	resetGrants := state.wasReset("grants")
+	if !seededGrants && !resetGrants {
+		return nil
+	}
+
+	runSync := func(txCtx context.Context, tx *sql.Tx) error {
+		var policyChanged, grantsChanged bool
+		if seededGrants {
+			var err error
+			policyChanged, err = syncCasbinPolicyTx(txCtx, tx)
+			if err != nil {
+				return classifyAfterSeedError("load casbin policy rows", err)
+			}
+		}
+		var err error
+		grantsChanged, err = syncCasbinGrantsTx(txCtx, tx)
+		if err != nil {
+			return classifyAfterSeedError("backfill casbin g rows", err)
+		}
+		if policyChanged || grantsChanged {
+			if _, err := tx.ExecContext(txCtx, "SELECT pg_notify($1, $2)", authzgrants.DefaultNotifyChannel, "seed_backfill:"+corestore.NewULID()); err != nil {
+				return classifyAfterSeedError("notify casbin policy change", err)
+			}
+		}
+		return nil
+	}
+
+	if state != nil && state.tx != nil {
+		return runSync(ctx, state.tx)
+	}
+	return s.InTx(ctx, func(txCtx context.Context) error {
+		txState, _ := txCtx.Value(pgTxContextKey{}).(*pgTxState)
+		return runSync(txCtx, txState.tx)
+	})
+}
+
+type casbinPolicyTuple struct {
+	v0, v1, v2, v3, v4, v5 string
+}
+
+func syncCasbinPolicyTx(ctx context.Context, tx *sql.Tx) (bool, error) {
+	rows, err := authzload.ParsePolicy(strings.NewReader(casbinconfig.PolicyCSV))
+	if err != nil {
+		return false, err
+	}
+	if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock($1)", casbinPolicyAdvisoryLockKey); err != nil {
+		return false, err
+	}
+
+	sqlRows, err := tx.QueryContext(ctx, `
+		SELECT COALESCE(v0, ''), COALESCE(v1, ''), COALESCE(v2, ''), COALESCE(v3, ''), COALESCE(v4, ''), COALESCE(v5, '')
+		FROM casbin_rule
+		WHERE ptype = 'p'
+		ORDER BY id ASC
+	`)
+	if err != nil {
+		return false, err
+	}
+	var existing []casbinPolicyTuple
+	for sqlRows.Next() {
+		var t casbinPolicyTuple
+		if err := sqlRows.Scan(&t.v0, &t.v1, &t.v2, &t.v3, &t.v4, &t.v5); err != nil {
+			_ = sqlRows.Close()
+			return false, err
+		}
+		existing = append(existing, t)
+	}
+	if err := sqlRows.Err(); err != nil {
+		_ = sqlRows.Close()
+		return false, err
+	}
+	_ = sqlRows.Close()
+
+	if casbinPolicyTuplesMatch(existing, rows) {
+		return false, nil
+	}
+
+	if _, err := tx.ExecContext(ctx, "DELETE FROM casbin_rule WHERE ptype = 'p'"); err != nil {
+		return false, err
+	}
+	stmt, err := tx.PrepareContext(ctx, "INSERT INTO casbin_rule (ptype, v0, v1, v2, v3, v4, v5) VALUES ('p', $1, $2, $3, $4, $5, NULL)")
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = stmt.Close() }()
+
+	for _, row := range rows {
+		if _, err := stmt.ExecContext(ctx, row.Sub, row.Dom, row.Obj, row.Act, row.Eft); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+func casbinPolicyTuplesMatch(existing []casbinPolicyTuple, desired []authzload.PolicyRow) bool {
+	if len(existing) != len(desired) {
+		return false
+	}
+	counts := make(map[casbinPolicyTuple]int, len(desired))
+	for _, r := range desired {
+		t := casbinPolicyTuple{v0: r.Sub, v1: r.Dom, v2: r.Obj, v3: r.Act, v4: r.Eft}
+		counts[t]++
+	}
+	for _, got := range existing {
+		c, ok := counts[got]
+		if !ok || c == 0 {
+			return false
+		}
+		counts[got] = c - 1
+	}
+	for _, rem := range counts {
+		if rem != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func syncCasbinGrantsTx(ctx context.Context, tx *sql.Tx) (bool, error) {
+	if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", casbinGrantsBackfillLockKey); err != nil {
+		return false, err
+	}
+
+	grantRows, err := tx.QueryContext(ctx, `
+		SELECT id, account_id, user_id, role, scope_type, scope_id, granted_by
+		FROM grants
+		ORDER BY account_id ASC, user_id ASC, role ASC, scope_type ASC, scope_id ASC, id ASC
+	`)
+	if err != nil {
+		return false, err
+	}
+	desired := make(map[authzgrants.Rule]struct{})
+	for grantRows.Next() {
+		var g corestore.Grant
+		if err := grantRows.Scan(&g.ID, &g.AccountID, &g.UserID, &g.Role, &g.ScopeType, &g.ScopeID, &g.GrantedBy); err != nil {
+			_ = grantRows.Close()
+			return false, err
+		}
+		rule, err := authzgrants.RuleForGrant(g)
+		if err != nil {
+			_ = grantRows.Close()
+			return false, err
+		}
+		desired[rule] = struct{}{}
+	}
+	if err := grantRows.Err(); err != nil {
+		_ = grantRows.Close()
+		return false, err
+	}
+	_ = grantRows.Close()
+
+	existingRows, err := tx.QueryContext(ctx, `
+		SELECT id, COALESCE(v0, ''), COALESCE(v1, ''), COALESCE(v2, ''), COALESCE(v3, ''), COALESCE(v4, ''), COALESCE(v5, '')
+		FROM casbin_rule
+		WHERE ptype = 'g'
+		ORDER BY id ASC
+	`)
+	if err != nil {
+		return false, err
+	}
+	kept := make(map[authzgrants.Rule]struct{}, len(desired))
+	var deleteIDs []int64
+	for existingRows.Next() {
+		var (
+			id                     int64
+			v0, v1, v2, v3, v4, v5 string
+		)
+		if err := existingRows.Scan(&id, &v0, &v1, &v2, &v3, &v4, &v5); err != nil {
+			_ = existingRows.Close()
+			return false, err
+		}
+		v0, v1, v2 = strings.TrimSpace(v0), strings.TrimSpace(v1), strings.TrimSpace(v2)
+		if v0 == "" || v1 == "" || v2 == "" || strings.TrimSpace(v3) != "" || strings.TrimSpace(v4) != "" || strings.TrimSpace(v5) != "" {
+			deleteIDs = append(deleteIDs, id)
+			continue
+		}
+		rule := authzgrants.Rule{Subject: v0, Role: v1, Domain: v2}
+		if _, want := desired[rule]; !want {
+			deleteIDs = append(deleteIDs, id)
+			continue
+		}
+		if _, alreadyKept := kept[rule]; alreadyKept {
+			deleteIDs = append(deleteIDs, id)
+			continue
+		}
+		kept[rule] = struct{}{}
+	}
+	if err := existingRows.Err(); err != nil {
+		_ = existingRows.Close()
+		return false, err
+	}
+	_ = existingRows.Close()
+
+	toInsert := make([]authzgrants.Rule, 0, len(desired))
+	for rule := range desired {
+		if _, ok := kept[rule]; !ok {
+			toInsert = append(toInsert, rule)
+		}
+	}
+	slices.SortFunc(toInsert, func(a, b authzgrants.Rule) int {
+		if c := cmp.Compare(a.Subject, b.Subject); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.Role, b.Role); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.Domain, b.Domain)
+	})
+
+	changed := false
+	if len(deleteIDs) > 0 {
+		delStmt, err := tx.PrepareContext(ctx, "DELETE FROM casbin_rule WHERE ptype = 'g' AND id = $1")
+		if err != nil {
+			return false, err
+		}
+		defer func() { _ = delStmt.Close() }()
+		for _, id := range deleteIDs {
+			res, err := delStmt.ExecContext(ctx, id)
+			if err != nil {
+				return false, err
+			}
+			if n, _ := res.RowsAffected(); n > 0 {
+				changed = true
+			}
+		}
+	}
+
+	if len(toInsert) > 0 {
+		insStmt, err := tx.PrepareContext(ctx, "INSERT INTO casbin_rule (ptype, v0, v1, v2, v3, v4, v5) VALUES ('g', $1, $2, $3, NULL, NULL, NULL)")
+		if err != nil {
+			return false, err
+		}
+		defer func() { _ = insStmt.Close() }()
+		for _, rule := range toInsert {
+			if _, err := insStmt.ExecContext(ctx, rule.Subject, rule.Role, rule.Domain); err != nil {
+				return false, err
+			}
+			changed = true
+		}
+	}
+
+	return changed, nil
+}
+
+func classifyAfterSeedError(op string, err error) error {
+	if err == nil {
+		return nil
+	}
+	switch {
+	case errors.Is(err, authzgrants.ErrInvalidGrant):
+		return fmt.Errorf("seed: %s: %w", op, authzgrants.ErrInvalidGrant)
+	case errors.Is(err, authzload.ErrUnknownRole):
+		return fmt.Errorf("seed: %s: %w", op, authzload.ErrUnknownRole)
+	case errors.Is(err, authzload.ErrInvalidPolicyRow):
+		return fmt.Errorf("seed: %s: %w", op, authzload.ErrInvalidPolicyRow)
+	case errors.Is(err, authzload.ErrDuplicatePolicyRow):
+		return fmt.Errorf("seed: %s: %w", op, authzload.ErrDuplicatePolicyRow)
+	case errors.Is(err, authzload.ErrEmptyPolicy):
+		return fmt.Errorf("seed: %s: %w", op, authzload.ErrEmptyPolicy)
+	default:
+		return fmt.Errorf("seed: %s: %w", op, classifyConnError(err))
+	}
+}
+
 // InTx runs fn inside a single PostgreSQL transaction, committing on nil error
 // and rolling back on error or panic.
 func (s *PostgresStore) InTx(ctx context.Context, fn func(ctx context.Context) error) (retErr error) {
@@ -113,7 +430,10 @@ func (s *PostgresStore) InTx(ctx context.Context, fn func(ctx context.Context) e
 			_ = tx.Rollback()
 		}
 	}()
-	txCtx := context.WithValue(ctx, pgTxContextKey{}, tx)
+	txCtx := context.WithValue(ctx, pgTxContextKey{}, &pgTxState{
+		tx:          tx,
+		resetTables: make(map[string]bool),
+	})
 	if err := fn(txCtx); err != nil {
 		return err
 	}
@@ -130,8 +450,8 @@ type sqlExecQuerier interface {
 }
 
 func (s *PostgresStore) querier(ctx context.Context) sqlExecQuerier {
-	if tx, ok := ctx.Value(pgTxContextKey{}).(*sql.Tx); ok && tx != nil {
-		return tx
+	if state, ok := ctx.Value(pgTxContextKey{}).(*pgTxState); ok && state != nil && state.tx != nil {
+		return state.tx
 	}
 	return s.db
 }
@@ -150,6 +470,7 @@ func (s *PostgresStore) Reset(ctx context.Context, entity string, _ bool) (int, 
 	if err != nil {
 		return 0, err
 	}
+	state, _ := ctx.Value(pgTxContextKey{}).(*pgTxState)
 	totalDeleted := 0
 	for _, tbl := range tables {
 		q := fmt.Sprintf("DELETE FROM %s", quoteIdent(tbl))
@@ -157,6 +478,7 @@ func (s *PostgresStore) Reset(ctx context.Context, entity string, _ bool) (int, 
 		if err != nil {
 			return totalDeleted, fmt.Errorf("delete from %s: %w", tbl, classifyConnError(err))
 		}
+		state.markReset(tbl)
 		if n, err := res.RowsAffected(); err == nil {
 			totalDeleted += int(n)
 		}

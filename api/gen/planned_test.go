@@ -76,39 +76,32 @@ func TestPlannedRouterReturns501ProblemJSON(t *testing.T) {
 		wantTicketID string
 	}{
 		{
-			name:         "listComputers",
+			name:         "listInvoices",
 			method:       http.MethodGet,
-			target:       "/api/v1/computers",
-			wantOpID:     "ListComputers",
-			wantTicketID: "API-COMPUTERS",
+			target:       "/api/v1/billing/invoices",
+			wantOpID:     "ListInvoices",
+			wantTicketID: "INFER-CREDITS",
 		},
 		{
-			name:         "createComputer_empty_body",
+			name:         "createCheckout_empty_body",
 			method:       http.MethodPost,
-			target:       "/api/v1/computers",
-			wantOpID:     "CreateComputer",
-			wantTicketID: "API-COMPUTERS",
+			target:       "/api/v1/billing/checkout",
+			wantOpID:     "CreateCheckout",
+			wantTicketID: "INFER-CREDITS",
 		},
 		{
-			name:         "getComputer_with_path_param",
+			name:         "getNotification_with_path_param",
 			method:       http.MethodGet,
-			target:       "/api/v1/computers/01J00000000000000000000000",
-			wantOpID:     "GetComputer",
-			wantTicketID: "API-COMPUTERS",
+			target:       "/api/v1/notifications/01J00000000000000000000000",
+			wantOpID:     "GetNotification",
+			wantTicketID: "CAP-NOTIFY-UNIVERSAL",
 		},
 		{
-			name:         "deleteComputer",
+			name:         "revokeMyToken",
 			method:       http.MethodDelete,
-			target:       "/api/v1/computers/01J00000000000000000000000",
-			wantOpID:     "DeleteComputer",
-			wantTicketID: "API-COMPUTERS",
-		},
-		{
-			name:         "colon_action_oidc_test",
-			method:       http.MethodPost,
-			target:       "/api/v1/oidc-providers/01J00000000000000000000000:test",
-			wantOpID:     "TestOidcProvider",
-			wantTicketID: "AUTH-PROVIDER-API",
+			target:       "/api/v1/me/tokens/01J00000000000000000000000",
+			wantOpID:     "RevokeMyToken",
+			wantTicketID: "CAP-USER-PROFILE",
 		},
 		{
 			name:         "colon_action_webhook_rotate",
@@ -118,18 +111,11 @@ func TestPlannedRouterReturns501ProblemJSON(t *testing.T) {
 			wantTicketID: "RTN-WEBHOOK",
 		},
 		{
-			name:         "scim_list_users",
+			name:         "billing_balance",
 			method:       http.MethodGet,
-			target:       "/scim/v2/Users",
-			wantOpID:     "ScimListUsers",
-			wantTicketID: "AUTH-SCIM-USERS",
-		},
-		{
-			name:         "admin_plans_with_query",
-			method:       http.MethodGet,
-			target:       "/api/v1/admin/plans?limit=10",
-			wantOpID:     "ListPlans",
-			wantTicketID: "API-PLATFORM",
+			target:       "/api/v1/billing/balance",
+			wantOpID:     "GetBalance",
+			wantTicketID: "INFER-CREDITS",
 		},
 	}
 
@@ -229,7 +215,7 @@ func TestPlannedRouterMountedSubrouterAndMiddlewareOrder(t *testing.T) {
 	parent.Mount("/", NewPlannedRouter())
 
 	rec := httptest.NewRecorder()
-	parent.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/computers", nil))
+	parent.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/channels", nil))
 	if !mwRan {
 		t.Fatalf("expected outer router middleware to run before planned fallback")
 	}
@@ -244,9 +230,9 @@ func TestPlannedRouterMountedSubrouterAndMiddlewareOrder(t *testing.T) {
 	prefixed := chi.NewRouter()
 	prefixed.Mount("/edge", NewPlannedRouter())
 	recPrefixed := httptest.NewRecorder()
-	prefixed.ServeHTTP(recPrefixed, httptest.NewRequest(http.MethodGet, "/edge/api/v1/computers", nil))
+	prefixed.ServeHTTP(recPrefixed, httptest.NewRequest(http.MethodGet, "/edge/api/v1/channels", nil))
 	if recPrefixed.Code != http.StatusNotImplemented {
-		t.Fatalf("mounted /edge/api/v1/computers status = %d, want 501; body=%s", recPrefixed.Code, recPrefixed.Body.String())
+		t.Fatalf("mounted /edge/api/v1/channels status = %d, want 501; body=%s", recPrefixed.Code, recPrefixed.Body.String())
 	}
 }
 
@@ -376,7 +362,7 @@ func TestPlannedRouterMiddlewaresRunInOrderBeforeParamBinding(t *testing.T) {
 
 		// Unauthenticated request to a planned route must also hit auth middleware (401) before 501 PlannedMiddleware.
 		recPlannedUnauth := httptest.NewRecorder()
-		r.ServeHTTP(recPlannedUnauth, httptest.NewRequest(http.MethodPost, "/api/v1/computers", nil))
+		r.ServeHTTP(recPlannedUnauth, httptest.NewRequest(http.MethodPost, "/api/v1/billing/checkout", nil))
 		if recPlannedUnauth.Code != http.StatusUnauthorized {
 			t.Fatalf("unauthenticated planned route status = %d, want 401; body=%s", recPlannedUnauth.Code, recPlannedUnauth.Body.String())
 		}
@@ -394,7 +380,7 @@ func TestPlannedRouterMiddlewaresRunInOrderBeforeParamBinding(t *testing.T) {
 	t.Run("planned_middleware_runs_before_param_binding_on_planned_route", func(t *testing.T) {
 		r := NewPlannedRouter()
 		rec := httptest.NewRecorder()
-		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/computers?limit=not-an-integer", nil))
+		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/billing/invoices?limit=not-an-integer", nil))
 		if rec.Code != http.StatusNotImplemented {
 			t.Fatalf("planned route with bad query status = %d, want 501; body=%s", rec.Code, rec.Body.String())
 		}

@@ -3,6 +3,9 @@
 export const EVENT_TYPES = [
   'approval.answered',
   'approval.requested',
+  'assignment.completed',
+  'assignment.created',
+  'assignment.updated',
   'audit.appended',
   'bot.activate',
   'bot.presence',
@@ -18,6 +21,9 @@ export const EVENT_TYPES = [
   'credential.used',
   'device.revoked',
   'fleet.drift',
+  'knowledge.approved',
+  'knowledge.proposed',
+  'knowledge.updated',
   'lease.granted',
   'mcp.reconnect.needed',
   'mcp.server.health',
@@ -122,6 +128,64 @@ export interface ApprovalRequestedData {
 export interface ApprovalRequestedEvent extends EventEnvelopeBase {
   readonly type: 'approval.requested';
   data: ApprovalRequestedData;
+}
+
+export interface AssignmentCompletedData {
+  assignment_id: string;
+  root_id: string;
+  depth: number;
+  requester_bot_id: string;
+  assignee_bot_id: string;
+  mode: 'work' | 'consult' | 'notify';
+  status: 'open' | 'working' | 'waiting' | 'done' | 'failed' | 'cancelled';
+  artifact_count: number;
+  ended_at?: string | null;
+  parent_id?: string | null;
+  result_artifact_count?: number;
+}
+
+export interface AssignmentCompletedEvent extends EventEnvelopeBase {
+  readonly type: 'assignment.completed';
+  data: AssignmentCompletedData;
+}
+
+export interface AssignmentCreatedData {
+  assignment_id: string;
+  root_id: string;
+  depth: number;
+  requester_bot_id: string;
+  assignee_bot_id: string;
+  mode: 'work' | 'consult' | 'notify';
+  status: 'open' | 'working' | 'waiting' | 'done' | 'failed' | 'cancelled';
+  artifact_count: number;
+  origin?: 'person' | 'routine' | 'outside';
+  parent_id?: string | null;
+  routed_device_id?: string | null;
+}
+
+export interface AssignmentCreatedEvent extends EventEnvelopeBase {
+  readonly type: 'assignment.created';
+  data: AssignmentCreatedData;
+}
+
+export interface AssignmentUpdatedData {
+  assignment_id: string;
+  root_id: string;
+  depth: number;
+  requester_bot_id: string;
+  assignee_bot_id: string;
+  mode: 'work' | 'consult' | 'notify';
+  status: 'open' | 'working' | 'waiting' | 'done' | 'failed' | 'cancelled';
+  artifact_count: number;
+  parent_id?: string | null;
+  previous_status?: 'open' | 'working' | 'waiting' | 'done' | 'failed' | 'cancelled';
+  reason?: string | null;
+  routed_device_id?: string | null;
+}
+
+export interface AssignmentUpdatedEvent extends EventEnvelopeBase {
+  readonly type: 'assignment.updated';
+  data: AssignmentUpdatedData;
 }
 
 export interface AuditAppendedData {
@@ -341,6 +405,67 @@ export interface FleetDriftData {
 export interface FleetDriftEvent extends EventEnvelopeBase {
   readonly type: 'fleet.drift';
   data: FleetDriftData;
+}
+
+export interface KnowledgeApprovedData {
+  entry_id: string;
+  layer: 'agent_knowledge' | 'task_knowledge' | 'global_knowledge';
+  scope_id: string;
+  key: string;
+  rev: number;
+  status: 'active' | 'proposed' | 'rejected' | 'archived';
+  summary: string;
+  actor: string;
+  approved_at?: string;
+  approved_by?: string;
+  bot_id?: string;
+  revision_id?: string;
+  run_id?: string;
+}
+
+export interface KnowledgeApprovedEvent extends EventEnvelopeBase {
+  readonly type: 'knowledge.approved';
+  data: KnowledgeApprovedData;
+}
+
+export interface KnowledgeProposedData {
+  entry_id: string;
+  layer: 'agent_knowledge' | 'task_knowledge' | 'global_knowledge';
+  scope_id: string;
+  key: string;
+  rev: number;
+  status: 'active' | 'proposed' | 'rejected' | 'archived';
+  summary: string;
+  actor: string;
+  bot_id?: string;
+  proposed_at?: string;
+  revision_id?: string;
+  run_id?: string;
+}
+
+export interface KnowledgeProposedEvent extends EventEnvelopeBase {
+  readonly type: 'knowledge.proposed';
+  data: KnowledgeProposedData;
+}
+
+export interface KnowledgeUpdatedData {
+  entry_id: string;
+  layer: 'agent_knowledge' | 'task_knowledge' | 'global_knowledge';
+  scope_id: string;
+  key: string;
+  rev: number;
+  status: 'active' | 'proposed' | 'rejected' | 'archived';
+  summary: string;
+  actor: string;
+  bot_id?: string;
+  revision_id?: string;
+  run_id?: string;
+  updated_at?: string;
+}
+
+export interface KnowledgeUpdatedEvent extends EventEnvelopeBase {
+  readonly type: 'knowledge.updated';
+  data: KnowledgeUpdatedData;
 }
 
 export interface LeaseGrantedData {
@@ -750,6 +875,9 @@ export interface UsageRecordedEvent extends EventEnvelopeBase {
 export type HugoEvent =
   | ApprovalAnsweredEvent
   | ApprovalRequestedEvent
+  | AssignmentCompletedEvent
+  | AssignmentCreatedEvent
+  | AssignmentUpdatedEvent
   | AuditAppendedEvent
   | BotActivateEvent
   | BotPresenceEvent
@@ -765,6 +893,9 @@ export type HugoEvent =
   | CredentialUsedEvent
   | DeviceRevokedEvent
   | FleetDriftEvent
+  | KnowledgeApprovedEvent
+  | KnowledgeProposedEvent
+  | KnowledgeUpdatedEvent
   | LeaseGrantedEvent
   | McpReconnectNeededEvent
   | McpServerHealthEvent
@@ -799,6 +930,9 @@ export type HugoEvent =
 export interface EventDataByType {
   'approval.answered': ApprovalAnsweredData;
   'approval.requested': ApprovalRequestedData;
+  'assignment.completed': AssignmentCompletedData;
+  'assignment.created': AssignmentCreatedData;
+  'assignment.updated': AssignmentUpdatedData;
   'audit.appended': AuditAppendedData;
   'bot.activate': BotActivateData;
   'bot.presence': BotPresenceData;
@@ -814,6 +948,9 @@ export interface EventDataByType {
   'credential.used': CredentialUsedData;
   'device.revoked': DeviceRevokedData;
   'fleet.drift': FleetDriftData;
+  'knowledge.approved': KnowledgeApprovedData;
+  'knowledge.proposed': KnowledgeProposedData;
+  'knowledge.updated': KnowledgeUpdatedData;
   'lease.granted': LeaseGrantedData;
   'mcp.reconnect.needed': McpReconnectNeededData;
   'mcp.server.health': McpServerHealthData;
@@ -860,6 +997,12 @@ export function matchHugoEvent<R>(event: HugoEvent, handlers: HugoEventHandlers<
       return handlers['approval.answered'](event);
     case 'approval.requested':
       return handlers['approval.requested'](event);
+    case 'assignment.completed':
+      return handlers['assignment.completed'](event);
+    case 'assignment.created':
+      return handlers['assignment.created'](event);
+    case 'assignment.updated':
+      return handlers['assignment.updated'](event);
     case 'audit.appended':
       return handlers['audit.appended'](event);
     case 'bot.activate':
@@ -890,6 +1033,12 @@ export function matchHugoEvent<R>(event: HugoEvent, handlers: HugoEventHandlers<
       return handlers['device.revoked'](event);
     case 'fleet.drift':
       return handlers['fleet.drift'](event);
+    case 'knowledge.approved':
+      return handlers['knowledge.approved'](event);
+    case 'knowledge.proposed':
+      return handlers['knowledge.proposed'](event);
+    case 'knowledge.updated':
+      return handlers['knowledge.updated'](event);
     case 'lease.granted':
       return handlers['lease.granted'](event);
     case 'mcp.reconnect.needed':

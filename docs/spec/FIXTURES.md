@@ -97,10 +97,18 @@ Mounted at `/fake/integrations` via append-only `cmd/hugo-fakes/wire.go` (`cmd/h
 - **Streamable-HTTP MCP JSON-RPC 2.0 (`POST /fake/integrations/{id}` / `POST /fake/integrations/{id}/mcp`):** supports `initialize` (`Mcp-Session-Id` header), `notifications/initialized` (`202`), `ping`, `tools/list`, and `tools/call` (deterministic `sample_result` wrapped as MCP text + `structuredContent`, `-32602` on unknown tool), optional SSE framing (`Accept: text/event-stream` or `?stream=sse`), and `DELETE` session teardown (`204`).
 - **Headers, auth & fault injection:** every response stamps `X-Hugo-Version`, `X-Hugo-Commit`, and `Cache-Control: no-store`, never echoes `Authorization` / `X-Api-Key` / `Cookie` values, and supports `?auth=bearer|oauth|api_key` (`401` on missing or negative tokens `invalid`/`expired`/`revoked`/`bad`) and `?fault=429|503`.
 
+## Multi-Protocol Discovery Offline Doubles (`/fake/discovery/*`, `CR-009`, `CAP-MCP-DISCOVERY`, `D-058`)
+
+Mounted at `/fake/discovery` via append-only `cmd/hugo-fakes/wire.go` (`cmd/hugo-fakes/discovery/`) and backed by deterministic JSON fixtures in `fixtures/data/discovery/` with zero outbound network calls and zero private keys on disk:
+
+- **Signed Cloud Known Directory (`GET /fake/discovery/directory.json`, `GET /fake/discovery/directory-pubkey`):** serves `fixtures/data/discovery/directory.json` signed with a deterministic offline Ed25519 key whose public key lives in `directory-pubkey.json` (`key_id: hugo-dir-offline-2026`), covering `verified_first_party` (`linear.app`, `stripe.com`, `github.com`), `verified_vendor` (`notion.so`, `*.atlassian.net`), and `community` (`community-crm.example.test`). Supports `?mode=tampered` (`directory-tampered.json`), `?mode=expired` (`directory-expired.json`), and `?mode=wrong_key` (`directory-wrong-key.json`) for fail-closed signature/expiry/key negative tests.
+- **DNS TXT/SRV/Poppy/Agent double (`GET /fake/discovery/dns`, `FakeDNSResolver`, `HTTPDNSResolver`):** serves `fixtures/data/discovery/dns.json` with DNSSEC flags for valid `_mcp.`, `_mcp._tcp.`, `_poppy.`, and `_agent.` records (`poppy-demo.example.test`, `github.com`) alongside negative spoofed cross-origin (`evil.example`), SSRF/metadata (`169.254.169.254`, `::ffff:169.254.169.254`, `10.0.0.5`, `127.0.0.1`), and insecure HTTP/port-80 records.
+- **Well-Known & HTTP `Link` double (`GET|HEAD /fake/discovery/wellknown/{domain}[/...]`):** serves `fixtures/data/discovery/wellknown.json` covering valid `/.well-known/{mcp.json,mcp,agent.json,openapi.json}` and `Link: <...>; rel="mcp"` (`wellknown-demo.example.test`, `wellknown-alt.example.test`) plus negative spoofed cross-origin/IMDS bodies (`spoofed-wellknown.example.test`), oversize >512 KiB synthesis (`oversize-wellknown.example.test`), redirect-to-IMDS (`redirect-ssrf.example.test`), redirect-to-cross-origin (`redirect-evil.example.test`), and redirect-loop (`redirect-loop.example.test`).
+- **Headers:** every response stamps `X-Hugo-Version`, `X-Hugo-Commit`, and `Cache-Control: no-store`.
+
 ## Planned CR-009 offline doubles (`D-054`, `D-056`, `D-058`)
 
 Added under `cmd/hugo-fakes/` and `fixtures/data/` with zero live vendor calls:
-- `cmd/hugo-fakes/discovery/` (`/fake/discovery/directory.json`, `/fake/discovery/dns`, `/fake/discovery/wellknown/{domain}`): signed Cloud Known Directory feed, deterministic DNS `TXT`/`SRV` records (`_mcp.*`, `_poppy.*`, `_agent.*`), and `/.well-known/{mcp.json,agent.json,openapi.json}` + `Link: rel="mcp"` responses including SSRF/origin-mismatch negative test cases (`fixtures/data/discovery/*.json`, `CAP-MCP-DISCOVERY`).
 - `fixtures/data/mfa/`: RFC 6238 test vectors, fake Mail/SMS OTP fixture envelopes (allowed sender vs. spoofed sender vs. expired >120s), and sign-in takeover challenge pages (`CAP-MFA-BROKER`).
 - `fixtures/data/research/`: multi-source Gatherer web/MCP/doc snapshots containing both agreeing and contradicting claims for offline synthesis and citation verification (`CAP-RESEARCH-GATHERER`).
 
@@ -126,3 +134,18 @@ Deterministic Agent Client Protocol (ACP) JSON-RPC 2.0 NDJSON fixtures driven by
   - Local BYOK and Ollama/vLLM runs under `hosted_by = byok` and `hosted_by = local` asserting `billed_cost_micros = 0` and zero `credit_balances` debit while recording `estimated_provider_cost_micros` for BYOK.
   - Fly/E2B compute runtime windows (`seconds`), Browserbase/Kernel cloud stealth vs. BYOK browser sessions, cloud routine DAG steps, GCS blob storage/egress bytes, monthly `usage_budgets` threshold + `402 budget_exceeded` hard-stop cases, and multi-kind nightly reconciliation drift (`<= 1%` pass vs. `> 1%` alert).
   - Concrete fixture files shipped by `CAP-BIL-METER`: `fixtures/data/billing/price_list.json` (15 global SKUs covering OpenAI, Anthropic, Google, xAI, `hugo/router-fast`, embeddings, multimodal audio/image, Fly/E2B compute, Browserbase/Kernel browser, routine DAG steps, GCS egress/standard storage, and MCP gateway calls) and `fixtures/data/billing/usage_vectors.json` (14 per-bucket normalization/costing vectors + 2 reconciliation drift vectors verified in `internal/billing/meter`).
+
+## Social-web site skill fixtures (`fixtures/data/sites/social-web/`, `PLG-FIRSTPARTY`)
+
+Deterministic offline accessibility-tree state-machine fixtures exercised by `internal/plugins/firstparty/firstparty_test.go` through `TCH-REPLAY` (`replay.Runner`) with zero live vendor calls:
+- `linkedin-feed.json`: LinkedIn feed → post composer dialog (`Text editor for creating content`, `Add media`, `Post`) → `Post successful` state transitions for `linkedin-post` (verifying mandatory `publish` approval in `ask`, `auto`, and `full` mode plus optional media upload).
+- `linkedin-notifications.json`: LinkedIn notifications region → `All` tab → `Notification list` read-only state transitions for `linkedin-notifications`.
+- `facebook-page.json`: multi-Page Facebook Pages index (`Acme Official`, `Acme Support`) → target Page selection & verification → `Create post` dialog → `Post published` state transitions for `facebook-page-post`.
+- `x-home.json`: X home composer (`Post text`, `Post`) → `Your post was sent` state transitions for `x-post` (verifying 280-character truncation and mandatory `publish` approval).
+## Clean-log gate fixtures (`fixtures/data/clean_logs/`, `CAP-CLEAN-LOG-SWEEP`, `CR-014`)
+
+- Deterministic offline log and allowlist fixtures exercised by `tests/infra/clean_logs_test.sh` (zero live Docker or GCP calls):
+  - `compose_clean.log` / `compose_dirty.log` — Compose container log samples across JSON, zerolog, logfmt, Zap TSV, and nginx formats verifying zero false positives on benign info records and fail-closed detection of unexpected WARN/ERROR records.
+  - `otel_clean.jsonl` / `otel_dirty.jsonl` — OTLP ProtoJSON `LogsData` envelopes and flat JSONL records for `.local/otel/logs.jsonl` verification.
+  - `gcp_clean.json` / `gcp_dirty.json` — Google Cloud Logging JSON arrays proving non-HuGo `kube-system` noise (even mentioning `"hugo"` in `textPayload`) is excluded while HuGo-owned service errors fail with `gcp:<service>` attribution.
+  - `allowlist.yaml` — explicit structured allowlist fixture (`version: 1`, source-scoped `entries`) not loaded by default so the gate stays fail-closed unless opted into via `--allowlist-file` / `CLEAN_LOGS_ALLOWLIST_FILE`.

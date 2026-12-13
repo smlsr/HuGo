@@ -1,0 +1,23 @@
+{
+  "site": "x.com",
+  "start_url": "https://x.com/home",
+  "title": "Home / X (Fixture)",
+  "initial_state": "home",
+  "states": {
+    "home": {
+      "nodes": [
+        { "ref": "e1", "role": "textbox", "name": "Post text" },
+        { "ref": "e2", "role": "button", "name": "Post" }
+      ]
+    },
+    "sent": {
+      "nodes": [
+        { "ref": "e1", "role": "textbox", "name": "Post text" },
+        { "ref": "e10", "role": "status", "name": "Your post was sent" }
+      ]
+    }
+  },
+  "transitions": [
+    { "from": "home", "on_action": "click", "target_ref": "e2", "to": "sent" }
+  ]
+}

@@ -6242,6 +6242,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self._send(200, json.dumps({"service": "hugo-web", "status": "ok"}), "application/json")
         elif self.path == "/api/v1/healthz":
             self._send(200, json.dumps({"status": "ok"}), "application/json")
+        elif self.path == "/api/v1/public/platform-status":
+            self._send(200, json.dumps({"schemaVersion": 1, "cloud": {"status": "operational"}}), "application/json")
         elif self.path in ("/api/v1/bots", "/scim/v2/Users", "/api/v1/tunnel"):
             self._send(401, json.dumps({"error": "unauthorized"}), "application/json")
         else:

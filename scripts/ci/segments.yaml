@@ -51,6 +51,7 @@ segments:
       - "internal/tunnel/**"
       - "db/migrations/**"
       - "config/casbin/**"
+      - "config/releases/**"
       - "seed/**"
       - "fixtures/**"
     commands:

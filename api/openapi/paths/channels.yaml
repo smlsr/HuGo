@@ -4,8 +4,15 @@
     tags:
     - channels
     summary: List channels
+    description: |
+      Returns a cursor-paginated list of channels owned by the authenticated
+      caller's active tenant account, served from the cloud copy so reads
+      succeed while bot devices are offline (`DOMAIN-FLOWS.md` F4).
+
+      - Enforced by Casbin (`x-authz: {obj: channel, act: read}`).
+      - Secret and tenant columns are never returned.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-CHANNELS
     security:
     - session: []
@@ -24,6 +31,10 @@
             $ref: '../hugo.v1.yaml#/components/headers/Version'
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Link:
+            description: Optional RFC 8288 pagination link (`<...>; rel="next"`) when more pages remain.
+            schema:
+              type: string
         content:
           application/json:
             schema:
@@ -37,8 +48,22 @@
                     $ref: '../hugo.v1.yaml#/components/schemas/Channel'
                 next_cursor:
                   type: string
-            example:
-              items: []
+            examples:
+              acmeChannels:
+                summary: Seeded Acme Robotics ops channel page
+                value:
+                  items:
+                  - id: 01J0000000000000000000CH01
+                    name: ops
+                    instructions: Coordinate release checks across Atlas and Scout.
+                    lead_bot_id: 01J0000000000000000000BT01
+                    routing: lead
+                    version: 1
+                    members:
+                    - member_kind: bot
+                      member_id: 01J0000000000000000000BT01
+                    - member_kind: bot
+                      member_id: 01J0000000000000000000BT02
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -62,8 +87,22 @@
     tags:
     - channels
     summary: Create channel
+    description: |
+      Creates a multi-bot channel in the authenticated caller's active tenant
+      account and enqueues a durable `channel.create` command to the target bot
+      device when available (`DOMAIN-FLOWS.md` F4).
+
+      Request fields: `name` (required, 1..120 chars), optional `instructions`,
+      optional `routing` (`auto` | `lead`, default `auto`), optional `lead_bot_id`
+      (ULID; required when `routing` is `lead`), and optional `members`
+      (`[{member_kind: "bot"|"user", member_id: "<ULID>"}]`, 2..6 bot members
+      when provided). Plaintext secret fields are rejected with `422` and a JSON
+      pointer and are never persisted or returned.
+
+      - Supports `Idempotency-Key` for safe retries.
+      - Enforced by Casbin (`x-authz: {obj: channel, act: write}`).
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-CHANNELS
     security:
     - session: []
@@ -80,7 +119,19 @@
           schema:
             type: object
             additionalProperties: true
-          example: {}
+          examples:
+            createLeadChannel:
+              summary: Create a channel with lead routing and two bots
+              value:
+                name: ops
+                instructions: Coordinate release checks across Atlas and Scout.
+                routing: lead
+                lead_bot_id: 01J0000000000000000000BT01
+                members:
+                - member_kind: bot
+                  member_id: 01J0000000000000000000BT01
+                - member_kind: bot
+                  member_id: 01J0000000000000000000BT02
     responses:
       '200':
         description: OK
@@ -93,7 +144,22 @@
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/Channel'
-            example: {}
+            examples:
+              createdChannel:
+                summary: Created ops channel
+                value:
+                  id: 01J0000000000000000000CH01
+                  name: ops
+                  instructions: Coordinate release checks across Atlas and Scout.
+                  lead_bot_id: 01J0000000000000000000BT01
+                  routing: lead
+                  version: 1
+                  conversation_id: 01J0000000000000000000CV01
+                  members:
+                  - member_kind: bot
+                    member_id: 01J0000000000000000000BT01
+                  - member_kind: bot
+                    member_id: 01J0000000000000000000BT02
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -118,8 +184,15 @@
     tags:
     - channels
     summary: Get channel
+    description: |
+      Fetches a single channel owned by the authenticated caller's active tenant
+      account from the cloud copy (`DOMAIN-FLOWS.md` F4).
+
+      - Enforced by Casbin (`x-authz: {obj: channel, act: read}`).
+      - Addressing another tenant's channel returns `404 not_found` with no
+        existence leak.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-CHANNELS
     security:
     - session: []
@@ -131,8 +204,10 @@
     - name: channelId
       in: path
       required: true
+      description: Channel ULID.
       schema:
         type: string
+        example: 01J0000000000000000000CH01
     responses:
       '200':
         description: OK
@@ -145,7 +220,22 @@
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/Channel'
-            example: {}
+            examples:
+              opsChannel:
+                summary: Acme Robotics ops channel
+                value:
+                  id: 01J0000000000000000000CH01
+                  name: ops
+                  instructions: Coordinate release checks across Atlas and Scout.
+                  lead_bot_id: 01J0000000000000000000BT01
+                  routing: lead
+                  version: 1
+                  conversation_id: 01J0000000000000000000CV01
+                  members:
+                  - member_kind: bot
+                    member_id: 01J0000000000000000000BT01
+                  - member_kind: bot
+                    member_id: 01J0000000000000000000BT02
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -169,8 +259,18 @@
     tags:
     - channels
     summary: Update channel
+    description: |
+      Updates mutable configuration fields (`name`, `instructions`, `routing`,
+      `lead_bot_id`) on an existing channel using optimistic-concurrency
+      versioning (`version` mismatch returns `409 conflict`), persists to the
+      cloud copy, and enqueues a durable `channel.update` command for the target
+      bot device (`DOMAIN-FLOWS.md` F4).
+
+      - Supports `Idempotency-Key` for safe retries.
+      - Enforced by Casbin (`x-authz: {obj: channel, act: write}`).
+      - Addressing another tenant's channel returns `404 not_found`.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-CHANNELS
     security:
     - session: []
@@ -182,8 +282,10 @@
     - name: channelId
       in: path
       required: true
+      description: Channel ULID.
       schema:
         type: string
+        example: 01J0000000000000000000CH01
     - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
     requestBody:
       required: true
@@ -192,7 +294,14 @@
           schema:
             type: object
             additionalProperties: true
-          example: {}
+          examples:
+            updateRouting:
+              summary: Switch routing mode and instructions with optimistic concurrency
+              value:
+                name: ops-release
+                instructions: Triage deploy checks and escalate blockers to @user.
+                routing: auto
+                version: 1
     responses:
       '200':
         description: OK
@@ -205,7 +314,18 @@
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/Channel'
-            example: {}
+            examples:
+              updatedChannel:
+                summary: Updated ops-release channel
+                value:
+                  id: 01J0000000000000000000CH01
+                  name: ops-release
+                  instructions: Triage deploy checks and escalate blockers to @user.
+                  lead_bot_id: 01J0000000000000000000BT01
+                  routing: auto
+                  version: 2
+                  queued: true
+                  command_cseq: 4
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -230,8 +350,18 @@
     tags:
     - channels
     summary: Put channel members
+    description: |
+      Atomically replaces the membership list of a channel (`members`: required
+      array of `{member_kind: "bot"|"user", member_id: "<ULID>"}`, enforcing
+      2..6 bot members per `DESIGN.md` §17 and verifying every referenced bot
+      belongs to the caller's tenant), bumps `version`, and enqueues a durable
+      `channel.members.put` command (`DOMAIN-FLOWS.md` F4).
+
+      - Supports `Idempotency-Key` for safe retries.
+      - Enforced by Casbin (`x-authz: {obj: channel, act: write}`).
+      - Addressing another tenant's channel or bot returns `404 not_found`.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-CHANNELS
     security:
     - session: []
@@ -243,8 +373,10 @@
     - name: channelId
       in: path
       required: true
+      description: Channel ULID.
       schema:
         type: string
+        example: 01J0000000000000000000CH01
     - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
     requestBody:
       required: true
@@ -253,7 +385,17 @@
           schema:
             type: object
             additionalProperties: true
-          example: {}
+          examples:
+            replaceMembers:
+              summary: Replace channel membership with two bots and one user
+              value:
+                members:
+                - member_kind: bot
+                  member_id: 01J0000000000000000000BT01
+                - member_kind: bot
+                  member_id: 01J0000000000000000000BT02
+                - member_kind: user
+                  member_id: 01J0000000000000000000VS01
     responses:
       '200':
         description: OK
@@ -266,7 +408,24 @@
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/Channel'
-            example: {}
+            examples:
+              updatedMembers:
+                summary: Channel with replaced members
+                value:
+                  id: 01J0000000000000000000CH01
+                  name: ops
+                  routing: lead
+                  lead_bot_id: 01J0000000000000000000BT01
+                  version: 2
+                  members:
+                  - member_kind: bot
+                    member_id: 01J0000000000000000000BT01
+                  - member_kind: bot
+                    member_id: 01J0000000000000000000BT02
+                  - member_kind: user
+                    member_id: 01J0000000000000000000VS01
+                  queued: true
+                  command_cseq: 5
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -291,8 +450,22 @@
     tags:
     - channels
     summary: Send channel message
+    description: |
+      Posts a message to a multi-bot channel (`text` non-empty string or
+      non-empty `blocks` array). Follows `DOMAIN-FLOWS.md` F4:
+
+      - When the routed bot device is online, forwards the request live through
+        the device tunnel (`ports.Forwarder`) and returns `200 OK`.
+      - When the target bot device is offline and a command queue is configured,
+        persists the message, enqueues a durable `channel.message.send` command
+        (`ports.Commands`), and returns `202 Accepted` (`queued: true`).
+      - When the bot device is offline and no command queue or target device is
+        available, returns `503 Service Unavailable` (`bot_offline`).
+      - Supports `Idempotency-Key` for safe retries.
+      - Enforced by Casbin (`x-authz: {obj: channel, act: write}`).
+      - Addressing another tenant's channel returns `404 not_found`.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-CHANNELS
     security:
     - session: []
@@ -304,8 +477,10 @@
     - name: channelId
       in: path
       required: true
+      description: Channel ULID.
       schema:
         type: string
+        example: 01J0000000000000000000CH01
     - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
     requestBody:
       required: true
@@ -314,10 +489,14 @@
           schema:
             type: object
             additionalProperties: true
-          example: {}
+          examples:
+            sendMessage:
+              summary: Post a message mentioning Atlas
+              value:
+                text: '@atlas summarize today''s release readiness checks.'
     responses:
       '200':
-        description: OK
+        description: OK (forwarded live to the channel bot)
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
@@ -327,7 +506,43 @@
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/Channel'
-            example: {}
+            examples:
+              forwardedMessage:
+                summary: Channel message forwarded live
+                value:
+                  id: 01J0000000000000000000CH01
+                  name: ops
+                  routing: lead
+                  lead_bot_id: 01J0000000000000000000BT01
+                  version: 1
+                  conversation_id: 01J0000000000000000000CV01
+                  message_id: 01J0000000000000000000MG01
+                  run_id: 01J0000000000000000000RN01
+                  queued: false
+      '202':
+        description: Accepted (bot offline; durably queued as a cloud-to-bot command)
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/Channel'
+            examples:
+              queuedMessage:
+                summary: Channel message queued while bot is offline
+                value:
+                  id: 01J0000000000000000000CH01
+                  name: ops
+                  routing: lead
+                  lead_bot_id: 01J0000000000000000000BT01
+                  version: 1
+                  conversation_id: 01J0000000000000000000CV01
+                  message_id: 01J0000000000000000000MG02
+                  queued: true
+                  command_cseq: 6
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':

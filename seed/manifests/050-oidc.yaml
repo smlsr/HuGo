@@ -1,0 +1,33 @@
+# Seeded local fake OIDC provider per tenant account (`SEED-CORE`, docs/spec/SEED.md, docs/spec/AUTH-TENANCY.md).
+# Points at hugo-fakes `/fake/idp` (`https://hugo.localtest.me/fake/idp`) as a
+# public PKCE client (`secret_ref: null`; no client secret stored or logged).
+# AUTH-PROVIDER-STORE enforces at most one enabled provider globally per `idp`
+# slug so pre-auth `EnabledByIDP(ctx, "fake")` resolves unambiguously for all
+# eleven personas; `acme` holds the active enabled `fake` provider while `globex`
+# carries its matching tenant-scoped `fake` record disabled by default.
+version: 1
+name: 050-oidc
+depends_on:
+  - 020-accounts
+entity: oidc_providers
+natural_key: [account_id, idp]
+tenant_scoped: true
+records:
+  - account_id: 01J0000000000000000000ACME
+    idp: fake
+    issuer: https://hugo.localtest.me/fake/idp
+    client_id: hugo-web
+    secret_ref: null
+    redirect_uris:
+      - https://hugo.localtest.me/api/v1/auth/sso/callback
+      - https://hugo.localtest.me/
+    enabled: true
+  - account_id: 01J0000000000000000000GLOB
+    idp: fake
+    issuer: https://hugo.localtest.me/fake/idp
+    client_id: hugo-web
+    secret_ref: null
+    redirect_uris:
+      - https://hugo.localtest.me/api/v1/auth/sso/callback
+      - https://hugo.localtest.me/
+    enabled: false

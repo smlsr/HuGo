@@ -1,0 +1,340 @@
+# Seeded conversations, tool activity, and ops channel (`SEED-BOTS`, docs/spec/SEED.md).
+# Creates:
+#   - channel `ops` in `acme` with three bot members (`atlas`, `scout`, `ledger`)
+#     and lead routing on `atlas`, plus its channel conversation and kickoff run
+#   - three direct conversations for `atlas` with historical runs, messages, and
+#     six recorded tool calls across browser, memory, and fixture MCP tools.
+# Loaded after 020-accounts, 030-users, 110-bots; idempotent natural-key upserts.
+version: 1
+name: 120-conversations
+depends_on:
+  - 020-accounts
+  - 030-users
+  - 110-bots
+sections:
+  - entity: channels
+    natural_key: [account_id, name]
+    tenant_scoped: true
+    records:
+      - id: 01J0SEED0000000000000CH001
+        account_id: 01J0000000000000000000ACME
+        name: ops
+        instructions: Coordinate Acme Robotics operations across Atlas (lead), Scout (leads & research), and Ledger (revenue & reporting).
+        lead_bot_id: 01J0SEED0000000000000B0T01
+        routing: lead
+        version: 1
+
+  - entity: channel_members
+    natural_key: [channel_id, member_kind, member_id]
+    tenant_scoped: true
+    records:
+      - channel_id: 01J0SEED0000000000000CH001
+        member_kind: bot
+        member_id: 01J0SEED0000000000000B0T01
+        account_id: 01J0000000000000000000ACME
+      - channel_id: 01J0SEED0000000000000CH001
+        member_kind: bot
+        member_id: 01J0SEED0000000000000B0T02
+        account_id: 01J0000000000000000000ACME
+      - channel_id: 01J0SEED0000000000000CH001
+        member_kind: bot
+        member_id: 01J0SEED0000000000000B0T03
+        account_id: 01J0000000000000000000ACME
+
+  - entity: conversations
+    natural_key: [account_id, kind, title]
+    tenant_scoped: true
+    records:
+      # Three direct conversations for atlas with tool activity
+      - id: 01J0SEED000000000000C0NV01
+        account_id: 01J0000000000000000000ACME
+        bot_id: 01J0SEED0000000000000B0T01
+        channel_id: null
+        kind: direct
+        title: Weekly CRM lead export
+        parent_id: null
+        created_at: "2026-01-05T09:00:00Z"
+
+      - id: 01J0SEED000000000000C0NV02
+        account_id: 01J0000000000000000000ACME
+        bot_id: 01J0SEED0000000000000B0T01
+        channel_id: null
+        kind: direct
+        title: Q1 revenue & pipeline digest
+        parent_id: null
+        created_at: "2026-01-06T14:00:00Z"
+
+      - id: 01J0SEED000000000000C0NV03
+        account_id: 01J0000000000000000000ACME
+        bot_id: 01J0SEED0000000000000B0T01
+        channel_id: null
+        kind: direct
+        title: Fixture MCP note verification
+        parent_id: null
+        created_at: "2026-01-07T16:30:00Z"
+
+      # Channel conversation for `ops`
+      - id: 01J0SEED000000000000C0NV04
+        account_id: 01J0000000000000000000ACME
+        bot_id: null
+        channel_id: 01J0SEED0000000000000CH001
+        kind: channel
+        title: ops
+        parent_id: null
+        created_at: "2026-01-04T08:00:00Z"
+
+  - entity: runs
+    natural_key: [account_id, id]
+    tenant_scoped: true
+    records:
+      - id: 01J0SEED000000000000RVN001
+        account_id: 01J0000000000000000000ACME
+        bot_id: 01J0SEED0000000000000B0T01
+        conversation_id: 01J0SEED000000000000C0NV01
+        origin: user
+        parent_run: null
+        status: done
+        fence: 1
+        usage:
+          input_tokens: 36
+          output_tokens: 21
+          total_tokens: 57
+        started_at: "2026-01-05T09:00:05Z"
+        ended_at: "2026-01-05T09:00:12Z"
+
+      - id: 01J0SEED000000000000RVN002
+        account_id: 01J0000000000000000000ACME
+        bot_id: 01J0SEED0000000000000B0T01
+        conversation_id: 01J0SEED000000000000C0NV02
+        origin: user
+        parent_run: null
+        status: done
+        fence: 1
+        usage:
+          input_tokens: 24
+          output_tokens: 14
+          total_tokens: 38
+        started_at: "2026-01-06T14:00:05Z"
+        ended_at: "2026-01-06T14:00:10Z"
+
+      - id: 01J0SEED000000000000RVN003
+        account_id: 01J0000000000000000000ACME
+        bot_id: 01J0SEED0000000000000B0T01
+        conversation_id: 01J0SEED000000000000C0NV03
+        origin: user
+        parent_run: null
+        status: done
+        fence: 1
+        usage:
+          input_tokens: 24
+          output_tokens: 14
+          total_tokens: 38
+        started_at: "2026-01-07T16:30:05Z"
+        ended_at: "2026-01-07T16:30:09Z"
+
+      - id: 01J0SEED000000000000RVN004
+        account_id: 01J0000000000000000000ACME
+        bot_id: 01J0SEED0000000000000B0T01
+        conversation_id: 01J0SEED000000000000C0NV04
+        origin: user
+        parent_run: null
+        status: done
+        fence: 1
+        usage:
+          input_tokens: 12
+          output_tokens: 7
+          total_tokens: 19
+        started_at: "2026-01-04T08:01:00Z"
+        ended_at: "2026-01-04T08:01:04Z"
+
+  - entity: messages
+    natural_key: [account_id, id]
+    tenant_scoped: true
+    records:
+      # Conversation 1: Weekly CRM lead export
+      - id: 01J0SEED000000000000MSG001
+        account_id: 01J0000000000000000000ACME
+        conversation_id: 01J0SEED000000000000C0NV01
+        role: user
+        blocks:
+          - kind: text
+            text: Export this week's CRM leads into CSV using the export-leads skill.
+        run_id: 01J0SEED000000000000RVN001
+        created_at: "2026-01-05T09:00:01Z"
+
+      - id: 01J0SEED000000000000MSG002
+        account_id: 01J0000000000000000000ACME
+        conversation_id: 01J0SEED000000000000C0NV01
+        role: tool
+        blocks:
+          - kind: text
+            text: "browser_click(btn-export): exported 25 leads to workspace/leads-2026-w01.csv"
+        run_id: 01J0SEED000000000000RVN001
+        created_at: "2026-01-05T09:00:09Z"
+
+      - id: 01J0SEED000000000000MSG003
+        account_id: 01J0000000000000000000ACME
+        conversation_id: 01J0SEED000000000000C0NV01
+        role: assistant
+        blocks:
+          - kind: text
+            text: Exported 25 qualified leads from Acme CRM to `workspace/leads-2026-w01.csv`.
+        run_id: 01J0SEED000000000000RVN001
+        created_at: "2026-01-05T09:00:12Z"
+
+      # Conversation 2: Q1 revenue & pipeline digest
+      - id: 01J0SEED000000000000MSG004
+        account_id: 01J0000000000000000000ACME
+        conversation_id: 01J0SEED000000000000C0NV02
+        role: user
+        blocks:
+          - kind: text
+            text: Draft our Q1 revenue and pipeline digest using our release cadence notes.
+        run_id: 01J0SEED000000000000RVN002
+        created_at: "2026-01-06T14:00:01Z"
+
+      - id: 01J0SEED000000000000MSG005
+        account_id: 01J0000000000000000000ACME
+        conversation_id: 01J0SEED000000000000C0NV02
+        role: tool
+        blocks:
+          - kind: text
+            text: "memory_read(memory/release-cadence.md): loaded weekly digest template and stakeholder list"
+        run_id: 01J0SEED000000000000RVN002
+        created_at: "2026-01-06T14:00:07Z"
+
+      - id: 01J0SEED000000000000MSG006
+        account_id: 01J0000000000000000000ACME
+        conversation_id: 01J0SEED000000000000C0NV02
+        role: assistant
+        blocks:
+          - kind: text
+            text: "Q1 digest ready: 25 new CRM leads, $420k active pipeline, 0 overdue renewals. Ready to send once approved."
+        run_id: 01J0SEED000000000000RVN002
+        created_at: "2026-01-06T14:00:10Z"
+
+      # Conversation 3: Fixture MCP note verification
+      - id: 01J0SEED000000000000MSG007
+        account_id: 01J0000000000000000000ACME
+        conversation_id: 01J0SEED000000000000C0NV03
+        role: user
+        blocks:
+          - kind: text
+            text: Verify the fixture MCP connection and log a handoff note for ops.
+        run_id: 01J0SEED000000000000RVN003
+        created_at: "2026-01-07T16:30:01Z"
+
+      - id: 01J0SEED000000000000MSG008
+        account_id: 01J0000000000000000000ACME
+        conversation_id: 01J0SEED000000000000C0NV03
+        role: tool
+        blocks:
+          - kind: text
+            text: "fixture__create_note: created note id=note-ops-001"
+        run_id: 01J0SEED000000000000RVN003
+        created_at: "2026-01-07T16:30:07Z"
+
+      - id: 01J0SEED000000000000MSG009
+        account_id: 01J0000000000000000000ACME
+        conversation_id: 01J0SEED000000000000C0NV03
+        role: assistant
+        blocks:
+          - kind: text
+            text: Verified `fixture` MCP server (`echo` healthy) and stored ops handoff note `note-ops-001`.
+        run_id: 01J0SEED000000000000RVN003
+        created_at: "2026-01-07T16:30:09Z"
+
+      # Channel `ops` conversation kickoff
+      - id: 01J0SEED000000000000MSG010
+        account_id: 01J0000000000000000000ACME
+        conversation_id: 01J0SEED000000000000C0NV04
+        role: user
+        blocks:
+          - kind: text
+            text: Welcome to #ops. Atlas leads routing; Scout covers CRM leads and Ledger handles weekly revenue digests.
+        run_id: 01J0SEED000000000000RVN004
+        created_at: "2026-01-04T08:00:30Z"
+
+      - id: 01J0SEED000000000000MSG011
+        account_id: 01J0000000000000000000ACME
+        conversation_id: 01J0SEED000000000000C0NV04
+        role: assistant
+        blocks:
+          - kind: text
+            text: Acknowledged. Atlas is online as lead bot in #ops alongside Scout and Ledger.
+        run_id: 01J0SEED000000000000RVN004
+        created_at: "2026-01-04T08:01:04Z"
+
+  - entity: tool_calls
+    natural_key: [account_id, id]
+    tenant_scoped: true
+    records:
+      # Run 1 tool calls (Weekly CRM lead export)
+      - id: 01J0SEED000000000000TC0001
+        account_id: 01J0000000000000000000ACME
+        run_id: 01J0SEED000000000000RVN001
+        tool: browser_navigate
+        kind: read
+        args:
+          url: https://hugo.localtest.me/fake/sites/crm
+        result_ref: "blob:nav-crm-001"
+        decision: allow
+        duration_ms: 145
+
+      - id: 01J0SEED000000000000TC0002
+        account_id: 01J0000000000000000000ACME
+        run_id: 01J0SEED000000000000RVN001
+        tool: browser_click
+        kind: change
+        args:
+          ref: btn-export
+        result_ref: "blob:export-leads-2026-w01"
+        decision: allow
+        duration_ms: 310
+
+      # Run 2 tool calls (Q1 revenue & pipeline digest)
+      - id: 01J0SEED000000000000TC0003
+        account_id: 01J0000000000000000000ACME
+        run_id: 01J0SEED000000000000RVN002
+        tool: memory_read
+        kind: read
+        args:
+          path: memory/release-cadence.md
+        result_ref: "blob:mem-release-cadence"
+        decision: allow
+        duration_ms: 18
+
+      - id: 01J0SEED000000000000TC0004
+        account_id: 01J0000000000000000000ACME
+        run_id: 01J0SEED000000000000RVN002
+        tool: fixture__echo
+        kind: read
+        args:
+          text: Q1 revenue digest check
+        result_ref: "blob:echo-q1-digest"
+        decision: allow
+        duration_ms: 42
+
+      # Run 3 tool calls (Fixture MCP note verification)
+      - id: 01J0SEED000000000000TC0005
+        account_id: 01J0000000000000000000ACME
+        run_id: 01J0SEED000000000000RVN003
+        tool: fixture__echo
+        kind: read
+        args:
+          text: ping fixture mcp
+        result_ref: "blob:echo-fixture-ping"
+        decision: allow
+        duration_ms: 29
+
+      - id: 01J0SEED000000000000TC0006
+        account_id: 01J0000000000000000000ACME
+        run_id: 01J0SEED000000000000RVN003
+        tool: fixture__create_note
+        kind: change
+        args:
+          title: Ops handoff
+          body: Atlas connected to fixture MCP server and verified note creation.
+        result_ref: "blob:note-ops-001"
+        decision: allow
+        duration_ms: 64

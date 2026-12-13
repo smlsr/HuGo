@@ -3,6 +3,7 @@
 //
 
 // ignore_for_file: unused_element
+import 'package:hugo_api/src/model/teach_draft.dart';
 import 'package:copy_with_extension/copy_with_extension.dart';
 import 'package:json_annotation/json_annotation.dart';
 
@@ -35,8 +36,23 @@ class TeachSession {
      this.startedAt,
 
      this.stoppedAt,
+
+     this.maxDurationSeconds,
+
+     this.targetMode,
+
+     this.startUrl,
+
+     this.deviceId,
+
+     this.commandId,
+
+     this.queued,
+
+     this.draft,
   });
 
+      /// Canonical ULID of the teach session (`teach_recordings.id`).
   @JsonKey(
     
     name: r'id',
@@ -49,6 +65,7 @@ class TeachSession {
 
 
 
+      /// Canonical ULID of the bot being taught.
   @JsonKey(
     
     name: r'bot_id',
@@ -61,6 +78,7 @@ class TeachSession {
 
 
 
+      /// Operator-provided goal statement describing the task being taught.
   @JsonKey(
     
     name: r'goal',
@@ -73,6 +91,7 @@ class TeachSession {
 
 
 
+      /// Lifecycle state of the teach session (`recording`, `compiling`, `drafted`, `saved`, or `expired`).
   @JsonKey(
     
     name: r'status',
@@ -85,6 +104,7 @@ class TeachSession {
 
 
 
+      /// Content-addressed blob reference to the scrubbed recorded teach events, when stopped.
   @JsonKey(
     
     name: r'events_ref',
@@ -97,6 +117,7 @@ class TeachSession {
 
 
 
+      /// Canonical ULID of the saved skill once `saveTeachDraft` completes.
   @JsonKey(
     
     name: r'skill_id',
@@ -109,6 +130,7 @@ class TeachSession {
 
 
 
+      /// UTC timestamp when recording started.
   @JsonKey(
     
     name: r'started_at',
@@ -121,6 +143,7 @@ class TeachSession {
 
 
 
+      /// UTC timestamp when recording stopped or expired.
   @JsonKey(
     
     name: r'stopped_at',
@@ -130,6 +153,98 @@ class TeachSession {
 
 
   final DateTime? stoppedAt;
+
+
+
+      /// Recording time cap in seconds (default and hard maximum 600s / 10 minutes per F6).
+          // minimum: 1
+          // maximum: 600
+  @JsonKey(
+    
+    name: r'max_duration_seconds',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final int? maxDurationSeconds;
+
+
+
+      /// Recording capture target (`bot_browser` or `extension`).
+  @JsonKey(
+    
+    name: r'target_mode',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? targetMode;
+
+
+
+      /// Optional initial HTTP/HTTPS URL for the recording session (credentials never permitted).
+  @JsonKey(
+    
+    name: r'start_url',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? startUrl;
+
+
+
+      /// Target device ULID executing or receiving the teach session command, when resolved.
+  @JsonKey(
+    
+    name: r'device_id',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? deviceId;
+
+
+
+      /// Durable cloud-to-bot command key (`<device_id>:<cseq>`) enqueued for asynchronous bot synchronization (for example `saveTeachDraft`).
+  @JsonKey(
+    
+    name: r'command_id',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? commandId;
+
+
+
+      /// True when the cloud persisted the change and queued a bot-side command for delivery.
+  @JsonKey(
+    
+    name: r'queued',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final bool? queued;
+
+
+
+  @JsonKey(
+    
+    name: r'draft',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final TeachDraft? draft;
 
 
 
@@ -144,7 +259,14 @@ class TeachSession {
       other.eventsRef == eventsRef &&
       other.skillId == skillId &&
       other.startedAt == startedAt &&
-      other.stoppedAt == stoppedAt;
+      other.stoppedAt == stoppedAt &&
+      other.maxDurationSeconds == maxDurationSeconds &&
+      other.targetMode == targetMode &&
+      other.startUrl == startUrl &&
+      other.deviceId == deviceId &&
+      other.commandId == commandId &&
+      other.queued == queued &&
+      other.draft == draft;
 
     @override
     int get hashCode =>
@@ -155,7 +277,14 @@ class TeachSession {
         eventsRef.hashCode +
         skillId.hashCode +
         startedAt.hashCode +
-        stoppedAt.hashCode;
+        stoppedAt.hashCode +
+        maxDurationSeconds.hashCode +
+        targetMode.hashCode +
+        startUrl.hashCode +
+        deviceId.hashCode +
+        commandId.hashCode +
+        queued.hashCode +
+        draft.hashCode;
 
   factory TeachSession.fromJson(Map<String, dynamic> json) => _$TeachSessionFromJson(json);
 

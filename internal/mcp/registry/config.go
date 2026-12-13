@@ -168,7 +168,7 @@ type PolicyDeniedError struct {
 	Reason        string `json:"reason"`
 	Domain        string `json:"domain,omitempty"`
 	ConnectorID   string `json:"connector_id,omitempty"`
-	FallbackRoute string `json:"fallback_route"`
+	FallbackRoute string `json:"fallback_route,omitempty"`
 	Message       string `json:"message"`
 }
 
@@ -177,11 +177,15 @@ func (e *PolicyDeniedError) Error() string {
 	if e == nil {
 		return ErrIntegrationDenied.Error()
 	}
+	fallback := e.FallbackRoute
+	if fallback == "" {
+		fallback = "none"
+	}
 	if e.Message != "" {
-		return fmt.Sprintf("mcp registry: %s (reason=%s, fallback=%s)", e.Message, e.Reason, e.FallbackRoute)
+		return fmt.Sprintf("mcp registry: %s (reason=%s, fallback=%s)", e.Message, e.Reason, fallback)
 	}
 	return fmt.Sprintf("mcp registry: digital mcp denied (reason=%s, domain=%s, connector=%s, fallback=%s)",
-		e.Reason, e.Domain, e.ConnectorID, e.FallbackRoute)
+		e.Reason, e.Domain, e.ConnectorID, fallback)
 }
 
 // Unwrap allows errors.Is(err, ErrIntegrationDenied).

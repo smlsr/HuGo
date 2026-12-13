@@ -8,8 +8,10 @@
 !api/**
 !db/**
 !config/casbin/**
+!config/releases/**
 !seed/**
 !internal/**
 !pkg/**
 !cmd/**
 !fixtures/data/**
+!HUGO/reference/ssokit/ssokit/**

@@ -25,6 +25,9 @@ type EventType string
 const (
 	EventTypeApprovalAnswered         EventType = "approval.answered"
 	EventTypeApprovalRequested        EventType = "approval.requested"
+	EventTypeAssignmentCompleted      EventType = "assignment.completed"
+	EventTypeAssignmentCreated        EventType = "assignment.created"
+	EventTypeAssignmentUpdated        EventType = "assignment.updated"
 	EventTypeAuditAppended            EventType = "audit.appended"
 	EventTypeBotActivate              EventType = "bot.activate"
 	EventTypeBotPresence              EventType = "bot.presence"
@@ -40,6 +43,9 @@ const (
 	EventTypeCredentialUsed           EventType = "credential.used"
 	EventTypeDeviceRevoked            EventType = "device.revoked"
 	EventTypeFleetDrift               EventType = "fleet.drift"
+	EventTypeKnowledgeApproved        EventType = "knowledge.approved"
+	EventTypeKnowledgeProposed        EventType = "knowledge.proposed"
+	EventTypeKnowledgeUpdated         EventType = "knowledge.updated"
 	EventTypeLeaseGranted             EventType = "lease.granted"
 	EventTypeMcpReconnectNeeded       EventType = "mcp.reconnect.needed"
 	EventTypeMcpServerHealth          EventType = "mcp.server.health"
@@ -137,6 +143,61 @@ type ApprovalRequestedEvent struct {
 
 // Type returns the canonical AsyncAPI event type string for ApprovalRequestedEvent.
 func (ApprovalRequestedEvent) Type() string { return "approval.requested" }
+
+// AssignmentCompletedEvent represents the "assignment.completed" event. Emitted by bot or cloud when an A2A assignment completes.
+type AssignmentCompletedEvent struct {
+	AssignmentID        string  `json:"assignment_id"`
+	RootID              string  `json:"root_id"`
+	Depth               int32   `json:"depth"`
+	RequesterBotID      string  `json:"requester_bot_id"`
+	AssigneeBotID       string  `json:"assignee_bot_id"`
+	Mode                string  `json:"mode"`
+	Status              string  `json:"status"`
+	ArtifactCount       int32   `json:"artifact_count"`
+	EndedAt             *string `json:"ended_at,omitempty"`
+	ParentID            *string `json:"parent_id,omitempty"`
+	ResultArtifactCount *int32  `json:"result_artifact_count,omitempty"`
+}
+
+// Type returns the canonical AsyncAPI event type string for AssignmentCompletedEvent.
+func (AssignmentCompletedEvent) Type() string { return "assignment.completed" }
+
+// AssignmentCreatedEvent represents the "assignment.created" event. Emitted by bot or cloud when an A2A assignment is created.
+type AssignmentCreatedEvent struct {
+	AssignmentID   string  `json:"assignment_id"`
+	RootID         string  `json:"root_id"`
+	Depth          int32   `json:"depth"`
+	RequesterBotID string  `json:"requester_bot_id"`
+	AssigneeBotID  string  `json:"assignee_bot_id"`
+	Mode           string  `json:"mode"`
+	Status         string  `json:"status"`
+	ArtifactCount  int32   `json:"artifact_count"`
+	Origin         string  `json:"origin,omitempty"`
+	ParentID       *string `json:"parent_id,omitempty"`
+	RoutedDeviceID *string `json:"routed_device_id,omitempty"`
+}
+
+// Type returns the canonical AsyncAPI event type string for AssignmentCreatedEvent.
+func (AssignmentCreatedEvent) Type() string { return "assignment.created" }
+
+// AssignmentUpdatedEvent represents the "assignment.updated" event. Emitted by bot or cloud when an A2A assignment changes state or is cancelled.
+type AssignmentUpdatedEvent struct {
+	AssignmentID   string  `json:"assignment_id"`
+	RootID         string  `json:"root_id"`
+	Depth          int32   `json:"depth"`
+	RequesterBotID string  `json:"requester_bot_id"`
+	AssigneeBotID  string  `json:"assignee_bot_id"`
+	Mode           string  `json:"mode"`
+	Status         string  `json:"status"`
+	ArtifactCount  int32   `json:"artifact_count"`
+	ParentID       *string `json:"parent_id,omitempty"`
+	PreviousStatus string  `json:"previous_status,omitempty"`
+	Reason         *string `json:"reason,omitempty"`
+	RoutedDeviceID *string `json:"routed_device_id,omitempty"`
+}
+
+// Type returns the canonical AsyncAPI event type string for AssignmentUpdatedEvent.
+func (AssignmentUpdatedEvent) Type() string { return "assignment.updated" }
 
 // AuditAppendedEvent represents the "audit.appended" event. Emitted by bot or cloud when an audit row is written.
 type AuditAppendedEvent struct {
@@ -341,6 +402,64 @@ type FleetDriftEvent struct {
 
 // Type returns the canonical AsyncAPI event type string for FleetDriftEvent.
 func (FleetDriftEvent) Type() string { return "fleet.drift" }
+
+// KnowledgeApprovedEvent represents the "knowledge.approved" event. Emitted by cloud when an org admin or owner approves a proposed knowledge entry into active status.
+type KnowledgeApprovedEvent struct {
+	EntryID    string `json:"entry_id"`
+	Layer      string `json:"layer"`
+	ScopeID    string `json:"scope_id"`
+	Key        string `json:"key"`
+	Rev        int64  `json:"rev"`
+	Status     string `json:"status"`
+	Summary    string `json:"summary"`
+	Actor      string `json:"actor"`
+	ApprovedAt string `json:"approved_at,omitempty"`
+	ApprovedBy string `json:"approved_by,omitempty"`
+	BotID      string `json:"bot_id,omitempty"`
+	RevisionID string `json:"revision_id,omitempty"`
+	RunID      string `json:"run_id,omitempty"`
+}
+
+// Type returns the canonical AsyncAPI event type string for KnowledgeApprovedEvent.
+func (KnowledgeApprovedEvent) Type() string { return "knowledge.approved" }
+
+// KnowledgeProposedEvent represents the "knowledge.proposed" event. Emitted by bot or cloud when a learning proposal enters proposed status awaiting admin approval.
+type KnowledgeProposedEvent struct {
+	EntryID    string `json:"entry_id"`
+	Layer      string `json:"layer"`
+	ScopeID    string `json:"scope_id"`
+	Key        string `json:"key"`
+	Rev        int64  `json:"rev"`
+	Status     string `json:"status"`
+	Summary    string `json:"summary"`
+	Actor      string `json:"actor"`
+	BotID      string `json:"bot_id,omitempty"`
+	ProposedAt string `json:"proposed_at,omitempty"`
+	RevisionID string `json:"revision_id,omitempty"`
+	RunID      string `json:"run_id,omitempty"`
+}
+
+// Type returns the canonical AsyncAPI event type string for KnowledgeProposedEvent.
+func (KnowledgeProposedEvent) Type() string { return "knowledge.proposed" }
+
+// KnowledgeUpdatedEvent represents the "knowledge.updated" event. Emitted by bot or cloud when a layered knowledge entry is created, updated, rejected, rolled back, or deleted.
+type KnowledgeUpdatedEvent struct {
+	EntryID    string `json:"entry_id"`
+	Layer      string `json:"layer"`
+	ScopeID    string `json:"scope_id"`
+	Key        string `json:"key"`
+	Rev        int64  `json:"rev"`
+	Status     string `json:"status"`
+	Summary    string `json:"summary"`
+	Actor      string `json:"actor"`
+	BotID      string `json:"bot_id,omitempty"`
+	RevisionID string `json:"revision_id,omitempty"`
+	RunID      string `json:"run_id,omitempty"`
+	UpdatedAt  string `json:"updated_at,omitempty"`
+}
+
+// Type returns the canonical AsyncAPI event type string for KnowledgeUpdatedEvent.
+func (KnowledgeUpdatedEvent) Type() string { return "knowledge.updated" }
 
 // LeaseGrantedEvent represents the "lease.granted" event. Emitted by cloud when a bot lease is granted or renewed with a fence epoch.
 type LeaseGrantedEvent struct {
@@ -719,6 +838,9 @@ func (UsageRecordedEvent) Type() string { return "usage.recorded" }
 var eventTypeOrder = []string{
 	"approval.answered",
 	"approval.requested",
+	"assignment.completed",
+	"assignment.created",
+	"assignment.updated",
 	"audit.appended",
 	"bot.activate",
 	"bot.presence",
@@ -734,6 +856,9 @@ var eventTypeOrder = []string{
 	"credential.used",
 	"device.revoked",
 	"fleet.drift",
+	"knowledge.approved",
+	"knowledge.proposed",
+	"knowledge.updated",
 	"lease.granted",
 	"mcp.reconnect.needed",
 	"mcp.server.health",
@@ -769,6 +894,9 @@ var eventTypeOrder = []string{
 var eventRegistry = map[string]func() HugoEvent{
 	"approval.answered":          func() HugoEvent { return &ApprovalAnsweredEvent{} },
 	"approval.requested":         func() HugoEvent { return &ApprovalRequestedEvent{} },
+	"assignment.completed":       func() HugoEvent { return &AssignmentCompletedEvent{} },
+	"assignment.created":         func() HugoEvent { return &AssignmentCreatedEvent{} },
+	"assignment.updated":         func() HugoEvent { return &AssignmentUpdatedEvent{} },
 	"audit.appended":             func() HugoEvent { return &AuditAppendedEvent{} },
 	"bot.activate":               func() HugoEvent { return &BotActivateEvent{} },
 	"bot.presence":               func() HugoEvent { return &BotPresenceEvent{} },
@@ -784,6 +912,9 @@ var eventRegistry = map[string]func() HugoEvent{
 	"credential.used":            func() HugoEvent { return &CredentialUsedEvent{} },
 	"device.revoked":             func() HugoEvent { return &DeviceRevokedEvent{} },
 	"fleet.drift":                func() HugoEvent { return &FleetDriftEvent{} },
+	"knowledge.approved":         func() HugoEvent { return &KnowledgeApprovedEvent{} },
+	"knowledge.proposed":         func() HugoEvent { return &KnowledgeProposedEvent{} },
+	"knowledge.updated":          func() HugoEvent { return &KnowledgeUpdatedEvent{} },
 	"lease.granted":              func() HugoEvent { return &LeaseGrantedEvent{} },
 	"mcp.reconnect.needed":       func() HugoEvent { return &McpReconnectNeededEvent{} },
 	"mcp.server.health":          func() HugoEvent { return &McpServerHealthEvent{} },

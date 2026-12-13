@@ -1,0 +1,38 @@
+{
+  "id": "workspace-files",
+  "version": "1.0.0",
+  "triggerTerms": [
+    "list workspace files",
+    "read host files",
+    "search local files"
+  ],
+  "requiredCapabilities": [
+    "mcp:filesystem"
+  ],
+  "actionKinds": [
+    "read",
+    "change"
+  ],
+  "parameters": {
+    "type": "object",
+    "required": [
+      "path"
+    ],
+    "properties": {
+      "path": {
+        "type": "string",
+        "description": "Relative path within an allowed host directory."
+      },
+      "operation": {
+        "type": "string",
+        "enum": [
+          "list",
+          "search",
+          "read",
+          "write"
+        ],
+        "default": "list"
+      }
+    }
+  }
+}

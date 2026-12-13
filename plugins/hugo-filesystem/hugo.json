@@ -1,0 +1,28 @@
+{
+  "hugo": "1",
+  "minHugoVersion": "0.1.0",
+  "permissions": {
+    "sites": [],
+    "actionKinds": [
+      "read",
+      "change"
+    ],
+    "stdioServers": [
+      {
+        "name": "filesystem",
+        "command": "npx",
+        "args": [
+          "-y",
+          "@modelcontextprotocol/server-filesystem@2025.3.28",
+          "."
+        ],
+        "runsOn": "host"
+      }
+    ],
+    "secrets": []
+  },
+  "routines": [],
+  "botTemplates": [],
+  "policies": [],
+  "pageRules": []
+}

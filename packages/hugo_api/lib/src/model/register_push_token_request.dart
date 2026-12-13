@@ -3,6 +3,7 @@
 //
 
 // ignore_for_file: unused_element
+import 'package:hugo_api/src/model/notification_endpoint_kind.dart';
 import 'package:copy_with_extension/copy_with_extension.dart';
 import 'package:json_annotation/json_annotation.dart';
 
@@ -25,6 +26,12 @@ class RegisterPushTokenRequest {
      this.token,
 
      this.deviceId,
+
+     this.endpointKind,
+
+     this.deviceName,
+
+     this.appVersion,
   });
 
       /// Push notification transport platform (`apns`, `fcm`, or `web`).
@@ -66,19 +73,63 @@ class RegisterPushTokenRequest {
 
 
 
+  @JsonKey(
+    
+    name: r'endpoint_kind',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final NotificationEndpointKind? endpointKind;
+
+
+
+      /// Optional human-readable endpoint label (e.g. `Shawn iPhone`, `Shawn MacBook Pro`).
+  @JsonKey(
+    
+    name: r'device_name',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? deviceName;
+
+
+
+      /// Optional 5-part client build version reported at registration time.
+  @JsonKey(
+    
+    name: r'app_version',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? appVersion;
+
+
+
 
 
     @override
     bool operator ==(Object other) => identical(this, other) || other is RegisterPushTokenRequest &&
       other.platform == platform &&
       other.token == token &&
-      other.deviceId == deviceId;
+      other.deviceId == deviceId &&
+      other.endpointKind == endpointKind &&
+      other.deviceName == deviceName &&
+      other.appVersion == appVersion;
 
     @override
     int get hashCode =>
         platform.hashCode +
         token.hashCode +
-        deviceId.hashCode;
+        deviceId.hashCode +
+        endpointKind.hashCode +
+        deviceName.hashCode +
+        appVersion.hashCode;
 
   factory RegisterPushTokenRequest.fromJson(Map<String, dynamic> json) => _$RegisterPushTokenRequestFromJson(json);
 

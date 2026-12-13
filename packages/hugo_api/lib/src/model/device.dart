@@ -3,6 +3,8 @@
 //
 
 // ignore_for_file: unused_element
+import 'package:hugo_api/src/model/token_class.dart';
+import 'package:hugo_api/src/model/notification_endpoint_kind.dart';
 import 'package:copy_with_extension/copy_with_extension.dart';
 import 'package:json_annotation/json_annotation.dart';
 
@@ -33,6 +35,14 @@ class Device {
      this.revokedAt,
 
      this.createdAt,
+
+     this.endpointKind,
+
+     this.tokenClass,
+
+     this.expiresAt,
+
+     this.reauthRequired,
   });
 
       /// Canonical device ULID.
@@ -126,6 +136,56 @@ class Device {
 
 
 
+  @JsonKey(
+    
+    name: r'endpoint_kind',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final NotificationEndpointKind? endpointKind;
+
+
+
+  @JsonKey(
+    
+    name: r'token_class',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final TokenClass? tokenClass;
+
+
+
+      /// Current device credential expiry timestamp (UTC RFC 3339).
+  @JsonKey(
+    
+    name: r'expires_at',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final DateTime? expiresAt;
+
+
+
+      /// True when the device credential requires owner re-authorization (F31).
+  @JsonKey(
+    
+    name: r'reauth_required',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final bool? reauthRequired;
+
+
+
 
 
     @override
@@ -136,7 +196,11 @@ class Device {
       other.version == version &&
       other.lastSeenAt == lastSeenAt &&
       other.revokedAt == revokedAt &&
-      other.createdAt == createdAt;
+      other.createdAt == createdAt &&
+      other.endpointKind == endpointKind &&
+      other.tokenClass == tokenClass &&
+      other.expiresAt == expiresAt &&
+      other.reauthRequired == reauthRequired;
 
     @override
     int get hashCode =>
@@ -146,7 +210,11 @@ class Device {
         version.hashCode +
         lastSeenAt.hashCode +
         revokedAt.hashCode +
-        createdAt.hashCode;
+        createdAt.hashCode +
+        endpointKind.hashCode +
+        tokenClass.hashCode +
+        expiresAt.hashCode +
+        reauthRequired.hashCode;
 
   factory Device.fromJson(Map<String, dynamic> json) => _$DeviceFromJson(json);
 

@@ -13,6 +13,7 @@ Defined in `api/asyncapi/events.v1.yaml`; one generated Go struct, TS union memb
 | `config.conflict` | cloud | version mismatch | both versions | clients |
 | `routine.fired` / `routine.run.finished` / `routine.paused` | cloud or bot | routine lifecycle | fire id, routine id, status | clients |
 | `memory.changed` | bot | memory write or undo | path, rev | cloud projection |
+| `knowledge.updated` / `knowledge.proposed` / `knowledge.approved` | bot or cloud | layered knowledge write, proposal, approval, rejection, rollback, or delete | entry_id, layer, scope_id, key, rev, status, summary, actor | clients, audit |
 | `skill.saved` / `skill.proposed` | bot | skill store | id, revision, digest | clients |
 | `skill.script.executed` | bot | skill script finishes | skill_id, script_path, script_sha256, runtime, exit_code, duration_ms, decision | clients, audit |
 | `teach.started` / `teach.stopped` / `teach.drafted` | bot | teach session | session id | clients |
@@ -27,16 +28,17 @@ Defined in `api/asyncapi/events.v1.yaml`; one generated Go struct, TS union memb
 | `usage.recorded` | cloud | ledger settle | account, model, tokens, cost | billing screens |
 | `fleet.drift` | cloud | version mismatch persists | service, versions | operators |
 | `credential.used` / `credential.rotated` / `credential.revoked` | bot or cloud | domain-verified credential dispatch or vault lifecycle changes | credential id, name, kind, bot id, target origin, action (zero secrets) | clients, audit |
+| `assignment.created` / `assignment.updated` / `assignment.completed` | bot or cloud | A2A delegation lifecycle | assignment_id, root_id, parent_id, depth, requester_bot_id, assignee_bot_id, mode, status, artifact_count | clients, cloud projection |
 
 Outbox rule: an event is written in the same transaction as the state change it describes, then published.
 
 ## Code generation (`make gen` / `make gen-events`, D-030)
 
-`api/asyncapi/events.v1.yaml` (AsyncAPI 3.0.0) defines the canonical `EventEnvelope`, shared helper schemas (`EventMessageBlock`, `EventRunUsage`), and all 47 event types above with typed schemas and non-secret examples. `scripts/events/gen.go` (wired into `make gen` and `make gen-check` via `make/gen/events.mk`) deterministically generates:
+`api/asyncapi/events.v1.yaml` (AsyncAPI 3.0.0) defines the canonical `EventEnvelope`, shared helper schemas (`EventMessageBlock`, `EventRunUsage`), and all 53 event types above with typed schemas and non-secret examples. `scripts/events/gen.go` (wired into `make gen` and `make gen-check` via `make/gen/events.mk`) deterministically generates:
 
 - **Go (`api/gen/events.gen.go`):** `EventEnvelope`, `HugoEvent` interface (`Type() string`), one typed struct per event (`MessageCreatedEvent`, `RunDeltaEvent`, …), sorted `EventTypes()` / `IsKnownEventType`, registry-backed `NewEvent` / `DecodeEventData` / `DecodeEventEnvelope` / `EncodeEventEnvelope`, and sentinel `ErrUnknownEvent` for any unregistered event type.
 - **TypeScript (`packages/api-client-ts/src/events.gen.ts`, re-exported from `@hugo/api-client-ts`):** `EVENT_TYPES`, `EventType`, `isEventType`, per-event payload and envelope interfaces, the `HugoEvent` discriminated union, exhaustive `matchHugoEvent` / `assertNeverEvent`, and runtime `parseHugoEvent` throwing `UnknownEventError`.
-- **Dart (`packages/hugo_api/lib/events.gen.dart`, imported as `package:hugo_api/events.gen.dart`):** `hugoEventTypes`, `sealed class HugoEvent` with 47 `final class` event subclasses and typed data classes for exhaustive Dart 3 `switch` matching, plus `HugoEvent.fromJson` throwing `UnknownEventException`.
+- **Dart (`packages/hugo_api/lib/events.gen.dart`, imported as `package:hugo_api/events.gen.dart`):** `hugoEventTypes`, `sealed class HugoEvent` with 53 `final class` event subclasses and typed data classes for exhaustive Dart 3 `switch` matching, plus `HugoEvent.fromJson` throwing `UnknownEventException`.
 
 ## Bot event log (`RUN-EVENTS`)
 
@@ -48,13 +50,14 @@ Outbox rule: an event is written in the same transaction as the state change it 
 - **Per-bot lease fencing:** `SetFence` / `CurrentFence` enforce strictly monotonic per-bot lease epochs within each account; stale appends or fence regressions return `ErrStaleFence` (wrapping `ports.ErrConflict`).
 - **Local fan-out:** `Subscribe(ctx, Filter)` enforces account scoping via `ports.RequireAccount`, registers the subscriber in `Hub` before SQLite replay from `SinceSeq`, drains overlapping live events with `seq <= lastSeq` deduplication for exact-once ascending delivery, filters by `BotID`/`ConversationID`, and isolates `Append` from slow consumers via a bounded per-subscriber queue (`MaxQueueSize`, terminating with `ErrSlowConsumer`).
 - **Outbox batching & telemetry:** `EventsAfter(ctx, afterSeq, maxCount, maxBytes)` serves unacked, non-folded batches bounded by count (default `500`) and serialized bytes (default `1 MiB`, never stalling on a single large event); `MarkAcked` and `AckedSeq` advance the cloud sync watermark; `RecordSyncLag` records `hugo.sync.lag_seconds` (`Float64Gauge`, unit `s`, zero datapoint attributes) and `run.run_events` structured logs never emit message content or secrets.
+- **Outbox upload pump (`SYNC-OUTBOX`):** `internal/sync/outbox` (`outbox.go`, `blobs.go`) consumes `eventlog.Log` over the bot-opened yamux sync stream (`cmd/hugod/wire.go` `syncoutbox.Wire`), pre-uploads referenced content-addressed blobs to cloud signed URLs (deduping via `SignedURL.Exists` and checking local SHA-256) strictly before sending the citing batch, sends batches of up to `500` events or `1 MiB`, marks `MarkAcked` on validated contiguous cloud `ack` frames (resending idempotently on `(device_id, seq)` after mid-flight drops), and applies jittered exponential backoff (`1s`..`60s`) on errors while logging `tun.sync_outbox` without secrets or message content.
+- **Offline routine fire reconciliation (`RTN-SCHED-LOCAL`):** `internal/routines/local` (`scheduler.go`, `reconcile.go`, wired via `cmd/hugod/wire.go` `localroutines.Wire`) appends `routine.fired` and `routine.run.finished` envelopes (carrying the deterministic `fire_id`, `routine_id`, `trigger_id`, `scheduled_at`, and `status`) to `eventlog.Log` and wakes `sync/outbox.Outbox` on reconnect so `hugo-cloud` records the same `fire_id` (`ReconcileCloudEnvelopes` / `ReconcileCloudFires`) and drops any `pending` duplicate copy before dispatch.
 
 ## Planned capability events (CR-003, D-041..D-044)
 
 The following event types will be added to `api/asyncapi/events.v1.yaml` and the canonical table above (and regenerated via `make gen`) by their owning `CAP-*` tickets (never carrying secret values, passwords, or raw tokens):
 
-- `assignment.created`, `assignment.updated`, `assignment.completed` (`CAP-A2A-API`): publisher `bot` or `cloud`; emitted across the A2A delegation lifecycle; min data `assignment_id`, `root_id`, `parent_id`, `depth`, `requester_bot_id`, `assignee_bot_id`, `mode`, `status`, `artifact_count`.
-- `knowledge.updated`, `knowledge.proposed`, `knowledge.approved` (`CAP-KNOWLEDGE-API`): publisher `bot` or `cloud`; emitted when an agent or user/admin updates, proposes, or approves a knowledge layer entry (`agent_knowledge`, `task_knowledge`, `global_knowledge`); min data `entry_id`, `layer`, `scope_id`, `key`, `rev`, `status`, `summary`, `run_id`, `actor`.
+All four CR-003 capability event families (`skill.script.executed`, `assignment.*`, `credential.*`, and `knowledge.*`) are now shipped in `api/asyncapi/events.v1.yaml` and the canonical table above.
 
 ## Planned browser backend events (`CR-007`, `D-045`..`D-048`)
 
@@ -66,7 +69,7 @@ The following event types will be added to `api/asyncapi/events.v1.yaml` and the
 
 Added to `api/asyncapi/events.v1.yaml` and regenerated via `make gen` by their owning `CAP-*` tickets in Wave 11..13 (never carrying secrets, OTP/TOTP digits, passwords, or raw tokens):
 
-- `client.update.required` (`CAP-UPDATE-GATE`): publisher `cloud`; emitted when HTTP `426` or WS close `4426` triggers a mandatory client update; min data `platform`, `current_version`, `min_supported_version`.
+- `client.update.required` (`CAP-UPDATE-GATE`, runtime `ports.Bus` emission shipped in `internal/cloud/versiongate/` and `internal/bot/selfupdate/`): publisher `cloud` (on HTTP `426` / WS `4426`) or `bot` (`hugod` background policy poller); emitted when mandatory client update enforcement triggers; min data `platform`, `current_version`, `min_supported_version` (plus `update_url`, `message`, `transport`/`source`).
 - `research.bundle.created`, `research.bundle.progress`, `research.bundle.completed`, `research.bundle.failed` (`CAP-RESEARCH-GATHERER`): publisher `bot` or `cloud`; emitted across the Research Mode Gatherer lifecycle; min data `bundle_id`, `status`, `sources_count`, `sub_questions_done`, `artifact_format`.
 - `routine.dag.started`, `routine.step.updated` (canonical step transition event emitted by `internal/routines/orchestrator/briefing.go`, superseding draft name `routine.step.state_changed`), `routine.dag.briefing_compiled` (`CAP-RTN-ORCHESTRATOR`): publisher `bot` or `cloud`; emitted across multi-step Routine DAG waves and final briefing synthesis; min data `routine_id`, `fire_id`, `step_key`, `status`, `attempt` (strictly secret-free metadata).
 - `mfa.challenge.detected`, `mfa.totp.injected`, `mfa.otp.matched`, `mfa.hitl.requested`, `mfa.hitl.submitted`, `mfa.attempt_cap_reached` (`CAP-MFA-BROKER`): publisher `bot` or `cloud`; emitted across the 4-layer MFA/2FA/Passkey broker lifecycle (strictly metadata; zero OTP/TOTP digits or secret values).

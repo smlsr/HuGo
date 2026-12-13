@@ -629,7 +629,9 @@ func (m *Manager) checkIntegrationPolicy(ctx context.Context, cfg ServerConfig) 
 	}
 	if !decision.Allowed {
 		fallback := decision.FallbackRoute
-		if fallback == "" {
+		if decision.NoFallback {
+			fallback = ""
+		} else if fallback == "" {
 			fallback = FallbackRouteBrowserMCP
 		}
 		return &PolicyDeniedError{

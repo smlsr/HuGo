@@ -394,6 +394,13 @@ func WireApp(a *app.App) {
 		a.AddCloser(prober.Close)
 	}
 
+	if a.Repos != nil {
+		a.Repos.Register("fleet.prober", prober)
+		if reg != nil {
+			a.Repos.Register("fleet.registry", reg)
+		}
+	}
+
 	handler := NewHandler(HandlerConfig{
 		Prober:       prober,
 		PublicDetail: a.Config.HealthPublicDetail,

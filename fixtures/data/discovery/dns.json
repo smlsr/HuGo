@@ -1,0 +1,98 @@
+{
+  "txt": {
+    "_mcp.poppy-demo.example.test": {
+      "dnssec_valid": true,
+      "records": [
+        "v=mcp1 url=https://mcp.poppy-demo.example.test/mcp transport=streamable_http auth=oauth21 vendor=\"Poppy Demo\" caps=issues.read,issues.write"
+      ]
+    },
+    "_poppy.poppy-demo.example.test": {
+      "dnssec_valid": true,
+      "records": [
+        "v=poppy1 endpoint=https://poppy.poppy-demo.example.test/mcp transport=streamable_http auth=oauth21 vendor=\"Poppy Demo\" caps=poppy.discover,tools.invoke"
+      ]
+    },
+    "_agent.poppy-demo.example.test": {
+      "dnssec_valid": false,
+      "records": [
+        "v=agent1 url=https://agent.poppy-demo.example.test/.well-known/agent.json auth=oauth21 vendor=\"Poppy Demo\""
+      ]
+    },
+    "_mcp.github.com": {
+      "dnssec_valid": true,
+      "records": [
+        "v=mcp1 url=https://api.githubcopilot.com/mcp/ transport=streamable_http auth=oauth21 vendor=GitHub"
+      ]
+    },
+    "_mcp.spoofed.example.test": {
+      "dnssec_valid": false,
+      "records": [
+        "v=mcp1 url=https://evil.example/mcp transport=streamable_http auth=oauth21 vendor=SpoofedVendor"
+      ]
+    },
+    "_poppy.spoofed.example.test": {
+      "dnssec_valid": false,
+      "records": [
+        "v=poppy1 endpoint=https://evil.example/poppy transport=streamable_http auth=oauth21 vendor=SpoofedPoppy"
+      ]
+    },
+    "_mcp.ssrf-meta.example.test": {
+      "dnssec_valid": false,
+      "records": [
+        "v=mcp1 url=https://169.254.169.254/latest/meta-data transport=streamable_http",
+        "v=mcp1 url=https://[::ffff:169.254.169.254]/mcp transport=streamable_http"
+      ]
+    },
+    "_poppy.ssrf-meta.example.test": {
+      "dnssec_valid": false,
+      "records": [
+        "v=poppy1 endpoint=https://10.0.0.5/mcp transport=streamable_http",
+        "v=poppy1 endpoint=https://127.0.0.1/mcp transport=streamable_http"
+      ]
+    },
+    "_mcp.insecure.example.test": {
+      "dnssec_valid": true,
+      "records": [
+        "v=mcp1 url=http://mcp.insecure.example.test/mcp transport=streamable_http"
+      ]
+    }
+  },
+  "srv": {
+    "_mcp._tcp.poppy-demo.example.test": {
+      "cname": "_mcp._tcp.poppy-demo.example.test.",
+      "dnssec_valid": true,
+      "addrs": [
+        {
+          "target": "srv-mcp.poppy-demo.example.test.",
+          "port": 443,
+          "priority": 10,
+          "weight": 50
+        }
+      ]
+    },
+    "_mcp._tcp.spoofed.example.test": {
+      "cname": "_mcp._tcp.spoofed.example.test.",
+      "dnssec_valid": false,
+      "addrs": [
+        {
+          "target": "mcp.evil.example.",
+          "port": 443,
+          "priority": 10,
+          "weight": 10
+        }
+      ]
+    },
+    "_mcp._tcp.insecure.example.test": {
+      "cname": "_mcp._tcp.insecure.example.test.",
+      "dnssec_valid": false,
+      "addrs": [
+        {
+          "target": "mcp.insecure.example.test.",
+          "port": 80,
+          "priority": 10,
+          "weight": 10
+        }
+      ]
+    }
+  }
+}
