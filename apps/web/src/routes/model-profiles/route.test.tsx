@@ -11,6 +11,7 @@ import { ModelProfilesScreen } from './route';
 import type {
   AccountModelPolicyBundle,
   EffectiveModelPolicy,
+  ModelGovernanceLiveEvent,
   ModelProfile,
   SelectableModelCatalog,
 } from './queries';
@@ -123,11 +124,13 @@ function renderModelProfiles({
   ],
   permissionsLoaded = true,
   initialTab = 'profiles',
+  subscribeToEvents,
 }: {
   fetchImpl: (input: Request) => Promise<Response>;
   permissions?: readonly string[];
   permissionsLoaded?: boolean;
   initialTab?: 'profiles' | 'governance';
+  subscribeToEvents?: (listener: (event: ModelGovernanceLiveEvent) => void) => () => void;
 }) {
   const apiClient = createApiClient({
     baseUrl: 'http://localhost',
@@ -149,7 +152,10 @@ function renderModelProfiles({
     <QueryClientProvider client={queryClient}>
       <ApiClientProvider client={apiClient}>
         <AuthProvider controller={auth} autoLoad={false}>
-          <ModelProfilesScreen initialTab={initialTab} />
+          <ModelProfilesScreen
+            initialTab={initialTab}
+            subscribeToEvents={subscribeToEvents}
+          />
         </AuthProvider>
       </ApiClientProvider>
     </QueryClientProvider>,
@@ -687,5 +693,161 @@ describe('S38 Model Profiles & Governance (CAP-MDL-WEB)', () => {
     });
     expect(putBodies[2]?.default_cloud_model).toBeUndefined();
     expect(putBodies[2]?.version).toBeUndefined();
+  });
+
+  it('AC9: preserves user-entered governance restrictions across override target keystrokes and background refetches', async () => {
+    const user = userEvent.setup();
+    const putBodies: Array<Record<string, unknown>> = [];
+    let policyFetchCount = 0;
+    const listenerRef: { current: ((ev: ModelGovernanceLiveEvent) => void) | null } = {
+      current: null,
+    };
+
+    const existingOverride = {
+      id: 'pol-role-viewer',
+      role_name: 'viewer',
+      lock_mode: 'curated' as const,
+      allowed_modes: ['cloud', 'profile'] as Array<'cloud' | 'profile'>,
+      default_cloud_model: 'cloud:anthropic/claude-haiku-4-5',
+      allowed_cloud_models: ['cloud:anthropic/claude-haiku-4-5'],
+      allow_local_byok: false,
+      allow_custom_profile_text: false,
+      max_reasoning_effort: 'low' as const,
+      max_cost_tier: 'economy' as const,
+      version: 3,
+      updated_at: '2026-12-10T14:00:00Z',
+    };
+
+    renderModelProfiles({
+      initialTab: 'governance',
+      subscribeToEvents: (listener) => {
+        listenerRef.current = listener;
+        return () => {
+          listenerRef.current = null;
+        };
+      },
+      fetchImpl: async (req) => {
+        const url = new URL(req.url);
+        if (req.method === 'GET' && url.pathname === '/api/v1/model-profiles') {
+          return jsonResponse({ items: SAMPLE_PROFILES });
+        }
+        if (req.method === 'GET' && url.pathname === '/api/v1/models/catalog') {
+          return jsonResponse(SAMPLE_CATALOG);
+        }
+        if (req.method === 'GET' && url.pathname === '/api/v1/model-policy') {
+          policyFetchCount += 1;
+          return jsonResponse({
+            default_policy: {
+              ...SAMPLE_POLICY_BUNDLE.default_policy!,
+              version: policyFetchCount,
+              updated_at: `2026-12-10T14:0${policyFetchCount}:00Z`,
+            },
+            items: [
+              {
+                ...SAMPLE_POLICY_BUNDLE.default_policy!,
+                version: policyFetchCount,
+                updated_at: `2026-12-10T14:0${policyFetchCount}:00Z`,
+              },
+              existingOverride,
+            ],
+          });
+        }
+        if (req.method === 'GET' && url.pathname === '/api/v1/model-policy/effective') {
+          return jsonResponse(SAMPLE_EFFECTIVE_POLICY);
+        }
+        if (req.method === 'PUT' && url.pathname === '/api/v1/model-policy') {
+          const body = (await req.json()) as Record<string, unknown>;
+          putBodies.push(body);
+          return jsonResponse({
+            id: 'pol-new-ov',
+            ...body,
+            version: Number(body.version ?? 0) + 1,
+            updated_at: '2026-12-10T15:30:00Z',
+          });
+        }
+        return jsonResponse({ detail: 'not found' }, 404);
+      },
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('policy-lock-mode-pick')).toBeInTheDocument();
+    });
+
+    // Configure strict restrictions BEFORE typing an override target
+    await user.selectOptions(screen.getByTestId('policy-lock-mode-pick'), 'cloud_auto_only');
+    await user.selectOptions(screen.getByTestId('policy-max-effort-select'), 'low');
+    await user.selectOptions(screen.getByTestId('policy-max-cost-select'), 'economy');
+    await user.type(
+      screen.getByTestId('policy-default-cloud-model-input'),
+      'cloud:openai/gpt-5-mini',
+    );
+    await user.type(
+      screen.getByTestId('policy-cloud-allowlist-input'),
+      'cloud:openai/gpt-5-mini',
+    );
+
+    // Type a brand-new override bot ID and role — restrictions must NOT be wiped on keystrokes
+    await user.type(screen.getByTestId('policy-override-bot-input'), '01J0CUSTOMBOT0000000000099');
+    await user.type(screen.getByTestId('policy-override-role-input'), 'member');
+
+    expect(screen.getByTestId('policy-lock-mode-pick')).toHaveValue('cloud_auto_only');
+    expect(screen.getByTestId('policy-max-effort-select')).toHaveValue('low');
+    expect(screen.getByTestId('policy-max-cost-select')).toHaveValue('economy');
+    expect(screen.getByTestId('policy-default-cloud-model-input')).toHaveValue(
+      'cloud:openai/gpt-5-mini',
+    );
+    expect(screen.getByTestId('policy-cloud-allowlist-input')).toHaveValue(
+      'cloud:openai/gpt-5-mini',
+    );
+
+    // Trigger a background refetch via model.policy.changed — dirty draft must survive intact
+    const beforeRefetch = policyFetchCount;
+    listenerRef.current?.({
+      account_id: 'acme',
+      device_id: 'dev1',
+      seq: 77,
+      fence: 1,
+      at: '2026-12-10T14:09:00Z',
+      type: 'model.policy.changed',
+      data: {
+        policy_id: 'pol-default',
+        lock_mode: 'unrestricted',
+        version: beforeRefetch + 1,
+        op: 'upserted',
+      },
+    });
+    await waitFor(() => expect(policyFetchCount).toBeGreaterThan(beforeRefetch));
+
+    expect(screen.getByTestId('policy-lock-mode-pick')).toHaveValue('cloud_auto_only');
+    expect(screen.getByTestId('policy-max-effort-select')).toHaveValue('low');
+    expect(screen.getByTestId('policy-max-cost-select')).toHaveValue('economy');
+    expect(screen.getByTestId('policy-default-cloud-model-input')).toHaveValue(
+      'cloud:openai/gpt-5-mini',
+    );
+
+    // Saving submits all configured restrictions under the new override target
+    await user.click(screen.getByTestId('policy-save'));
+    await waitFor(() => expect(putBodies).toHaveLength(1));
+    expect(putBodies[0]).toMatchObject({
+      bot_id: '01J0CUSTOMBOT0000000000099',
+      role_name: 'member',
+      lock_mode: 'cloud_auto_only',
+      allowed_modes: ['cloud'],
+      max_reasoning_effort: 'low',
+      max_cost_tier: 'economy',
+      default_cloud_model: 'cloud:openai/gpt-5-mini',
+      allowed_cloud_models: ['cloud:openai/gpt-5-mini'],
+      allow_local_byok: false,
+      allow_custom_profile_text: false,
+    });
+    expect(putBodies[0]?.version).toBeUndefined();
+
+    // Explicit scope switch via Edit button loads that override's persisted config
+    await user.click(screen.getByTestId('policy-override-edit-pol-role-viewer'));
+    expect(screen.getByTestId('policy-override-role-input')).toHaveValue('viewer');
+    expect(screen.getByTestId('policy-lock-mode-pick')).toHaveValue('curated');
+    expect(screen.getByTestId('policy-default-cloud-model-input')).toHaveValue(
+      'cloud:anthropic/claude-haiku-4-5',
+    );
   });
 });

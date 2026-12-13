@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import {
   Button,
@@ -207,6 +207,8 @@ export function ModelProfilesScreen({
   const [allowedCloudModelsDraft, setAllowedCloudModelsDraft] = useState<string>('');
   const [overrideBotIdDraft, setOverrideBotIdDraft] = useState<string>('');
   const [overrideRoleDraft, setOverrideRoleDraft] = useState<string>('');
+  const [policyDraftDirty, setPolicyDraftDirty] = useState<boolean>(false);
+  const hydratedPolicyKeyRef = useRef<string | null>(null);
 
   const [notice, setNotice] = useState<string | null>(null);
   const [conflictMessage, setConflictMessage] = useState<string | null>(null);
@@ -285,11 +287,13 @@ export function ModelProfilesScreen({
     );
   }, [isDefaultPolicyScope, defaultPolicy, policyOverrides, cleanOverrideBotId, cleanOverrideRole]);
 
-  useEffect(() => {
-    if (!policyBundleQuery.data) {
-      return;
-    }
-    if (!targetExisting) {
+  const targetPolicyScopeKey = `${cleanOverrideBotId}::${cleanOverrideRole.toLowerCase()}`;
+  const targetPolicyHydrationKey = targetExisting
+    ? `${targetPolicyScopeKey}::${targetExisting.id}@${targetExisting.version}:${targetExisting.updated_at}`
+    : `${targetPolicyScopeKey}::new`;
+
+  const applyPolicyDraft = useCallback((policy: AccountModelPolicy | undefined) => {
+    if (!policy) {
       setLockModeDraft('unrestricted');
       setLockedProfileIdDraft('');
       setAllowLocalDraft(true);
@@ -300,15 +304,32 @@ export function ModelProfilesScreen({
       setAllowedCloudModelsDraft('');
       return;
     }
-    setLockModeDraft(targetExisting.lock_mode);
-    setLockedProfileIdDraft(targetExisting.locked_profile_id ?? '');
-    setAllowLocalDraft(targetExisting.allow_local_byok);
-    setAllowCustomTextDraft(targetExisting.allow_custom_profile_text);
-    setMaxEffortDraft(targetExisting.max_reasoning_effort);
-    setMaxCostTierDraft(targetExisting.max_cost_tier);
-    setDefaultCloudModelDraft(targetExisting.default_cloud_model ?? '');
-    setAllowedCloudModelsDraft((targetExisting.allowed_cloud_models ?? []).join(', '));
-  }, [policyBundleQuery.data, targetExisting, isDefaultPolicyScope]);
+    setLockModeDraft(policy.lock_mode);
+    setLockedProfileIdDraft(policy.locked_profile_id ?? '');
+    setAllowLocalDraft(policy.allow_local_byok);
+    setAllowCustomTextDraft(policy.allow_custom_profile_text);
+    setMaxEffortDraft(policy.max_reasoning_effort);
+    setMaxCostTierDraft(policy.max_cost_tier);
+    setDefaultCloudModelDraft(policy.default_cloud_model ?? '');
+    setAllowedCloudModelsDraft((policy.allowed_cloud_models ?? []).join(', '));
+  }, []);
+
+  useEffect(() => {
+    if (!policyBundleQuery.data || policyDraftDirty) {
+      return;
+    }
+    if (hydratedPolicyKeyRef.current === targetPolicyHydrationKey) {
+      return;
+    }
+    hydratedPolicyKeyRef.current = targetPolicyHydrationKey;
+    applyPolicyDraft(targetExisting);
+  }, [
+    policyBundleQuery.data,
+    policyDraftDirty,
+    targetExisting,
+    targetPolicyHydrationKey,
+    applyPolicyDraft,
+  ]);
 
   const resolvedActiveTab: 'profiles' | 'governance' = useMemo(() => {
     if (activeTab === 'profiles' && !canReadProfiles && canReadPolicy) {
@@ -607,6 +628,8 @@ export function ModelProfilesScreen({
       });
       setOverrideBotIdDraft('');
       setOverrideRoleDraft('');
+      setPolicyDraftDirty(false);
+      hydratedPolicyKeyRef.current = null;
       setNotice(
         `Saved governance policy (${lockModeDisplay(saved.lock_mode).label}, v${saved.version}).`,
       );
@@ -700,6 +723,8 @@ export function ModelProfilesScreen({
             size="sm"
             onClick={() => {
               setConflictMessage(null);
+              setPolicyDraftDirty(false);
+              hydratedPolicyKeyRef.current = null;
               void queryClient.invalidateQueries({ queryKey: modelProfilesKeys.all });
             }}
           >
@@ -1168,6 +1193,35 @@ export function ModelProfilesScreen({
                     <form onSubmit={(e) => void handleSavePolicy(e)} className="space-y-4">
                       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                         <div className="space-y-1">
+                          <label htmlFor="policy-override-bot" className="block text-xs font-medium">
+                            Optional Bot ID override
+                          </label>
+                          <Input
+                            id="policy-override-bot"
+                            data-testid="policy-override-bot-input"
+                            placeholder="Leave blank for account default"
+                            disabled={!canAdminPolicy || !online}
+                            value={overrideBotIdDraft}
+                            onChange={(e) => setOverrideBotIdDraft(e.target.value)}
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <label htmlFor="policy-override-role" className="block text-xs font-medium">
+                            Optional Role override
+                          </label>
+                          <Input
+                            id="policy-override-role"
+                            data-testid="policy-override-role-input"
+                            placeholder="e.g. member or viewer"
+                            disabled={!canAdminPolicy || !online}
+                            value={overrideRoleDraft}
+                            onChange={(e) => setOverrideRoleDraft(e.target.value)}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        <div className="space-y-1">
                           <label htmlFor="policy-lock-mode" className="block text-xs font-medium">
                             Lock mode
                           </label>
@@ -1176,7 +1230,10 @@ export function ModelProfilesScreen({
                             data-testid="policy-lock-mode-pick"
                             disabled={!canAdminPolicy || !online}
                             value={lockModeDraft}
-                            onChange={(e) => setLockModeDraft(e.target.value as ModelLockMode)}
+                            onChange={(e) => {
+                              setLockModeDraft(e.target.value as ModelLockMode);
+                              setPolicyDraftDirty(true);
+                            }}
                             className="w-full border px-2 py-2 text-sm disabled:opacity-50"
                             style={{
                               borderRadius: 'var(--hugo-radius-md)',
@@ -1206,7 +1263,10 @@ export function ModelProfilesScreen({
                               !canAdminPolicy || !online || lockModeDraft !== 'profile_locked'
                             }
                             value={lockedProfileIdDraft}
-                            onChange={(e) => setLockedProfileIdDraft(e.target.value)}
+                            onChange={(e) => {
+                              setLockedProfileIdDraft(e.target.value);
+                              setPolicyDraftDirty(true);
+                            }}
                             className="w-full border px-2 py-2 text-sm disabled:opacity-50"
                             style={{
                               borderRadius: 'var(--hugo-radius-md)',
@@ -1235,9 +1295,10 @@ export function ModelProfilesScreen({
                             data-testid="policy-max-effort-select"
                             disabled={!canAdminPolicy || !online}
                             value={maxEffortDraft}
-                            onChange={(e) =>
-                              setMaxEffortDraft(e.target.value as ModelReasoningEffort)
-                            }
+                            onChange={(e) => {
+                              setMaxEffortDraft(e.target.value as ModelReasoningEffort);
+                              setPolicyDraftDirty(true);
+                            }}
                             className="w-full border px-2 py-2 text-sm disabled:opacity-50"
                             style={{
                               borderRadius: 'var(--hugo-radius-md)',
@@ -1263,7 +1324,10 @@ export function ModelProfilesScreen({
                             data-testid="policy-max-cost-select"
                             disabled={!canAdminPolicy || !online}
                             value={maxCostTierDraft}
-                            onChange={(e) => setMaxCostTierDraft(e.target.value as ModelCostTier)}
+                            onChange={(e) => {
+                              setMaxCostTierDraft(e.target.value as ModelCostTier);
+                              setPolicyDraftDirty(true);
+                            }}
                             className="w-full border px-2 py-2 text-sm disabled:opacity-50"
                             style={{
                               borderRadius: 'var(--hugo-radius-md)',
@@ -1292,7 +1356,10 @@ export function ModelProfilesScreen({
                             placeholder="cloud:anthropic/claude-sonnet-4-5"
                             disabled={!canAdminPolicy || !online}
                             value={defaultCloudModelDraft}
-                            onChange={(e) => setDefaultCloudModelDraft(e.target.value)}
+                            onChange={(e) => {
+                              setDefaultCloudModelDraft(e.target.value);
+                              setPolicyDraftDirty(true);
+                            }}
                           />
                         </div>
 
@@ -1306,7 +1373,10 @@ export function ModelProfilesScreen({
                             placeholder="cloud:anthropic/claude-sonnet-4-5, cloud:openai/gpt-5-mini"
                             disabled={!canAdminPolicy || !online}
                             value={allowedCloudModelsDraft}
-                            onChange={(e) => setAllowedCloudModelsDraft(e.target.value)}
+                            onChange={(e) => {
+                              setAllowedCloudModelsDraft(e.target.value);
+                              setPolicyDraftDirty(true);
+                            }}
                           />
                         </div>
                       </div>
@@ -1317,44 +1387,21 @@ export function ModelProfilesScreen({
                           label="Allow local / BYOK models"
                           checked={allowLocalDraft}
                           disabled={!canAdminPolicy || !online}
-                          onCheckedChange={setAllowLocalDraft}
+                          onCheckedChange={(checked) => {
+                            setAllowLocalDraft(checked);
+                            setPolicyDraftDirty(true);
+                          }}
                         />
                         <Switch
                           data-testid="policy-allow-custom-toggle"
                           label="Allow custom user profile text"
                           checked={allowCustomTextDraft}
                           disabled={!canAdminPolicy || !online}
-                          onCheckedChange={setAllowCustomTextDraft}
+                          onCheckedChange={(checked) => {
+                            setAllowCustomTextDraft(checked);
+                            setPolicyDraftDirty(true);
+                          }}
                         />
-                      </div>
-
-                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                        <div className="space-y-1">
-                          <label htmlFor="policy-override-bot" className="block text-xs font-medium">
-                            Optional Bot ID override
-                          </label>
-                          <Input
-                            id="policy-override-bot"
-                            data-testid="policy-override-bot-input"
-                            placeholder="Leave blank for account default"
-                            disabled={!canAdminPolicy || !online}
-                            value={overrideBotIdDraft}
-                            onChange={(e) => setOverrideBotIdDraft(e.target.value)}
-                          />
-                        </div>
-                        <div className="space-y-1">
-                          <label htmlFor="policy-override-role" className="block text-xs font-medium">
-                            Optional Role override
-                          </label>
-                          <Input
-                            id="policy-override-role"
-                            data-testid="policy-override-role-input"
-                            placeholder="e.g. member or viewer"
-                            disabled={!canAdminPolicy || !online}
-                            value={overrideRoleDraft}
-                            onChange={(e) => setOverrideRoleDraft(e.target.value)}
-                          />
-                        </div>
                       </div>
 
                       <CardFooter className="px-0 pb-0 justify-between">
@@ -1416,14 +1463,34 @@ export function ModelProfilesScreen({
                               />
                             </div>
                             <PermissionGate require={{ obj: 'model_policy', act: 'admin' }}>
-                              <Button
-                                variant="danger"
-                                size="sm"
-                                disabled={!online || deleteOverrideMutation.isPending}
-                                onClick={() => void handleDeleteOverride(ov.id)}
-                              >
-                                Remove
-                              </Button>
+                              <div className="flex items-center gap-2">
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  data-testid={`policy-override-edit-${ov.id}`}
+                                  disabled={!online}
+                                  onClick={() => {
+                                    const nextBotId = ov.bot_id ?? '';
+                                    const nextRole = ov.role_name ?? '';
+                                    const nextKey = `${nextBotId.trim()}::${nextRole.trim().toLowerCase()}::${ov.id}@${ov.version}:${ov.updated_at}`;
+                                    setOverrideBotIdDraft(nextBotId);
+                                    setOverrideRoleDraft(nextRole);
+                                    setPolicyDraftDirty(false);
+                                    hydratedPolicyKeyRef.current = nextKey;
+                                    applyPolicyDraft(ov);
+                                  }}
+                                >
+                                  Edit
+                                </Button>
+                                <Button
+                                  variant="danger"
+                                  size="sm"
+                                  disabled={!online || deleteOverrideMutation.isPending}
+                                  onClick={() => void handleDeleteOverride(ov.id)}
+                                >
+                                  Remove
+                                </Button>
+                              </div>
                             </PermissionGate>
                           </li>
                         ))}
