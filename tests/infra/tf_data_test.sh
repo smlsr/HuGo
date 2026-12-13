@@ -74,14 +74,14 @@ test_AC1_data_plane_resources_manifest_sync_and_graph_ordering() {
   #    foundation APIs, PSA peering, and CMEK IAM bindings before creation.
   sed -i '/backend "gcs" {}/d' "${work}/deploy/terraform/envs/dev/versions.tf"
   terraform -chdir="${work}/deploy/terraform/envs/dev" init -input=false >/dev/null
-  local dot_graph
-  dot_graph="$(terraform -chdir="${work}/deploy/terraform/envs/dev" graph -type=plan)"
+  local dot_graph="${work}/plan.dot"
+  terraform -chdir="${work}/deploy/terraform/envs/dev" graph -type=plan > "$dot_graph"
 
   python3 - "$dot_graph" <<'PY'
 import re, sys
 from collections import defaultdict, deque
 
-dot = sys.argv[1]
+dot = open(sys.argv[1], encoding="utf-8").read()
 edges = defaultdict(set)
 nodes = set()
 

@@ -190,14 +190,14 @@ txt = open(p, encoding="utf-8").read().replace('backend "gcs" {}', 'backend "loc
 open(p, "w", encoding="utf-8").write(txt)
 PY
   terraform -chdir="${work}/deploy/terraform/envs/dev" init -input=false >/dev/null
-  local dot_graph
-  dot_graph="$(terraform -chdir="${work}/deploy/terraform/envs/dev" graph -type=plan)"
+  local dot_graph="${work}/plan.dot"
+  terraform -chdir="${work}/deploy/terraform/envs/dev" graph -type=plan > "$dot_graph"
 
   python3 - "$dot_graph" <<'PY'
 import re, sys
 from collections import defaultdict, deque
 
-dot = sys.argv[1]
+dot = open(sys.argv[1], encoding="utf-8").read()
 edges = defaultdict(set)
 nodes = set()
 for m in re.finditer(r'"([^"]+)"\s*->\s*"([^"]+)"', dot):
@@ -228,6 +228,7 @@ required = [
     ("[root] module.edge.google_certificate_manager_certificate.edge (expand)", "[root] module.edge.google_certificate_manager_dns_authorization.hosts (expand)"),
     ("[root] module.edge.google_certificate_manager_certificate_map_entry.hosts (expand)", "[root] module.edge.google_certificate_manager_certificate.edge (expand)"),
     ("[root] module.edge.google_certificate_manager_certificate_map_entry.hosts (expand)", "[root] module.edge.google_certificate_manager_certificate_map.edge (expand)"),
+    ("[root] module.edge.google_compute_security_policy.edge (expand)", "[root] module.foundation.google_project_service.required (expand)"),
 ]
 
 for src, dst in required:
@@ -246,11 +247,13 @@ if reaches(cert_node, zone_node):
 PY
 
   # 2. Render Helm chart and verify Gateway, HTTPRoutes, and GCPBackendPolicy semantics.
-  local rendered rendered_client_ip
+  local rendered rendered_client_ip rendered_split
   rendered="$(helm template hugo "${work}/deploy/helm/hugo")"
   rendered_client_ip="$(helm template hugo "${work}/deploy/helm/hugo" --set edge.services.hub.sessionAffinity.type=CLIENT_IP)"
+  rendered_split="$(helm template hugo "${work}/deploy/helm/hugo" --set global.siteDomain=hugo.example.org \
+    --set edge.hosts.api=api.hugo.example.org --set edge.hosts.otlp=otlp.hugo.example.org)"
 
-  python3 - "$rendered" "$rendered_client_ip" <<'PY'
+  python3 - "$rendered" "$rendered_client_ip" "$rendered_split" <<'PY'
 import sys, yaml
 
 docs = [d for d in yaml.safe_load_all(sys.argv[1]) if d]
@@ -264,24 +267,25 @@ assert gw["spec"]["addresses"][0] == {"type": "NamedAddress", "value": "hugo-dev
 listener_ports = {l["name"]: l["port"] for l in gw["spec"]["listeners"]}
 assert listener_ports == {"https": 443, "http": 80}, listener_ports
 
+site = "hugoai.smldev.net"
+redirect_rt = by_key[("HTTPRoute", "hugo-https-redirect")]
+assert redirect_rt["spec"]["hostnames"] == [site], redirect_rt["spec"]["hostnames"]
+
 web_rt = by_key[("HTTPRoute", "hugo-web-route")]
-assert web_rt["spec"]["hostnames"] == ["app.dev.hugo.example.com"]
+assert web_rt["spec"]["hostnames"] == [site]
 web_paths = {m["path"]["value"] for r in web_rt["spec"]["rules"] for m in r["matches"]}
 assert {"/", "/health", "/healthz"}.issubset(web_paths), web_paths
 
 api_rt = by_key[("HTTPRoute", "hugo-api-route")]
-assert api_rt["spec"]["hostnames"] == ["api.dev.hugo.example.com"]
+assert api_rt["spec"]["hostnames"] == [site]
 api_paths = {m["path"]["value"] for r in api_rt["spec"]["rules"] for m in r["matches"]}
 assert {"/api/", "/scim/"}.issubset(api_paths), api_paths
 
-portal_api_rt = by_key[("HTTPRoute", "hugo-portal-api-route")]
-assert portal_api_rt["spec"]["hostnames"] == ["app.dev.hugo.example.com"]
-portal_api_paths = {m["path"]["value"] for r in portal_api_rt["spec"]["rules"] for m in r["matches"]}
-assert "/api/" in portal_api_paths, portal_api_paths
-assert portal_api_rt["spec"]["rules"][0]["backendRefs"][0] == {"name": "hugo-cloud-api", "port": 8080}
+# One host: the API route already serves /api/ on the site host, so no duplicate portal route.
+assert ("HTTPRoute", "hugo-portal-api-route") not in by_key
 
 hub_rt = by_key[("HTTPRoute", "hugo-hub-tunnel-route")]
-assert hub_rt["spec"]["hostnames"] == ["api.dev.hugo.example.com"]
+assert hub_rt["spec"]["hostnames"] == [site]
 hub_paths = {m["path"]["value"] for r in hub_rt["spec"]["rules"] for m in r["matches"]}
 assert "/api/v1/tunnel" in hub_paths
 assert hub_rt["spec"]["rules"][0]["backendRefs"][0]["name"] == "hugo-cloud-hub"
@@ -294,9 +298,21 @@ assert hub_pol["spec"]["targetRef"]["name"] == "hugo-cloud-hub"
 
 otlp_rt = by_key[("HTTPRoute", "hugo-otlp-route")]
 assert otlp_rt["metadata"]["namespace"] == "hugo-system"
-assert otlp_rt["spec"]["hostnames"] == ["otlp.dev.hugo.example.com"]
+assert otlp_rt["spec"]["hostnames"] == [site]
 otlp_paths = {m["path"]["value"] for r in otlp_rt["spec"]["rules"] for m in r["matches"]}
-assert "/otlp/" in otlp_paths
+assert {"/otlp/", "/v1/traces", "/v1/metrics", "/v1/logs"}.issubset(otlp_paths), otlp_paths
+assert "/v1/" not in otlp_paths, "a shared host must not send /v1/* outside OTLP to the collector"
+
+assert hub_pol["spec"]["default"]["securityPolicy"] == "hugo-dev-edge-armor"
+for pol_name, pol_ns, svc in (
+    ("hugo-web-armor-policy", "hugo", "hugo-web"),
+    ("hugo-cloud-api-armor-policy", "hugo", "hugo-cloud-api"),
+    ("hugo-otel-collector-armor-policy", "hugo-system", "hugo-otel-collector"),
+):
+    pol = by_key[("GCPBackendPolicy", pol_name)]
+    assert pol["metadata"]["namespace"] == pol_ns, pol
+    assert pol["spec"]["default"]["securityPolicy"] == "hugo-dev-edge-armor", pol
+    assert pol["spec"]["targetRef"]["name"] == svc, pol
 assert otlp_rt["spec"]["rules"][0]["backendRefs"][0] == {"name": "hugo-otel-collector", "port": 4318}
 
 # Verify GKE HealthCheckPolicy (networking.gke.io/v1) for all 4 Gateway backend Services,
@@ -321,6 +337,15 @@ for hc_name, hc_ns, svc_name, hc_port, hc_path in expected_health_checks:
 docs_ip = [d for d in yaml.safe_load_all(sys.argv[2]) if d]
 pol_ip = {(d["kind"], d["metadata"]["name"]): d for d in docs_ip}[("GCPBackendPolicy", "hugo-cloud-hub-policy")]
 assert pol_ip["spec"]["default"]["sessionAffinity"] == {"type": "CLIENT_IP"}, pol_ip["spec"]["default"]["sessionAffinity"]
+
+# Host overrides split the edge back into app/api/otlp hosts.
+split = {(d["kind"], d["metadata"]["name"]): d for d in yaml.safe_load_all(sys.argv[3]) if d}
+assert split[("HTTPRoute", "hugo-web-route")]["spec"]["hostnames"] == ["hugo.example.org"]
+assert split[("HTTPRoute", "hugo-api-route")]["spec"]["hostnames"] == ["api.hugo.example.org"]
+assert split[("HTTPRoute", "hugo-portal-api-route")]["spec"]["hostnames"] == ["hugo.example.org"]
+assert sorted(split[("HTTPRoute", "hugo-https-redirect")]["spec"]["hostnames"]) == ["api.hugo.example.org", "hugo.example.org", "otlp.hugo.example.org"]
+split_otlp = {m["path"]["value"] for r in split[("HTTPRoute", "hugo-otlp-route")]["spec"]["rules"] for m in r["matches"]}
+assert "/v1/" in split_otlp, split_otlp
 PY
 
   # 3. Local ENV=local skips cleanly with exit 0.

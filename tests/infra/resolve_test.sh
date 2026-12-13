@@ -97,7 +97,7 @@ HERMETIC_UNSET_VARS=(
   TF_DIR TF_OUTPUTS TF_BIN TERRAFORM_BIN TF_SKIP_INIT TF_AUTO_APPROVE HUGO_TF_OUTPUT_JSON EDGE_TF_OUTPUTS_JSON
   RELEASE_BUCKET GCP_RELEASES_BUCKET RELEASE_INDEX_LOCAL_DIR REL API_URL WEB_URL EXPECTED_VERSION
   HUGO_BASE_URL HUGO_API_URL HUGO_API_BASE_URL HUGO_OTLP_URL EDGE_BASE_DOMAIN EDGE_APP_URL EDGE_API_URL EDGE_OTLP_URL
-  DEPLOY_SMOKE_CMD SMOKE_CMD SKIP_SMOKE SKIP_HELM SKIP_KUBE SKIP_READY SKIP_SEED VERTEX_MODELS_FILE BIFROST_CONFIG
+  DEPLOY_SMOKE_CMD SMOKE_CMD SKIP_SMOKE SKIP_PUBLIC_SMOKE SKIP_HELM SKIP_KUBE SKIP_READY SKIP_SEED CLOUD_SEED VERTEX_MODELS_FILE BIFROST_CONFIG
   DATABASE_URL REDIS_URL SECRETS_BOOTSTRAP_SCRIPT READY_SCRIPT READY_D_DIR READY_MAKE_BIN CONFIRM_DESTROY_PROD
   MAKEFLAGS MFLAGS MAKEOVERRIDES DRY_RUN ENV HUGO_ENV VERTEX_PROJECT_ID VERTEX_REGION GCP_PROJECT
   HUGO_IMPERSONATE_SA BIFROST_CONFIG_OUT BIFROST_CONFIG_TEMPLATE TF_VAR_project_id TF_VAR_region
@@ -1503,6 +1503,99 @@ assert seen.get("global.namespace") == '"hugo-canary"', seen
 assert seen.get("namespaces.app") == '"hugo-canary"', seen
 assert seen.get("namespaces.system") == '"hugo-system"', seen
 PY
+
+  # CR-019: --site-domain may only restate Terraform's site_domain; a rename goes through
+  # `make set-domain`, so a mismatch exits 2 before Helm runs.
+  python3 - "$tmp/tf-outputs.json" "$tmp/tf-outputs-site.json" <<'PY'
+import json, sys
+doc = json.load(open(sys.argv[1], encoding="utf-8"))
+doc["site_domain"] = {"sensitive": False, "value": "hugoai.smldev.net"}
+doc["edge_hosts"] = {"sensitive": False, "value": {"app": "hugoai.smldev.net", "api": "hugoai.smldev.net", "otlp": "hugoai.smldev.net"}}
+json.dump(doc, open(sys.argv[2], "w", encoding="utf-8"))
+PY
+  local site_rc=0
+  : >"$state/helm.log"
+  MOCK_HELM_STATE_DIR="$state" HELM_BIN="$tmp/bin/helm" KUBECTL_BIN="$tmp/bin/kubectl" \
+    bash scripts/deploy/deploy.sh --env dev --rel 190 --local-dir "$mirror" --tf-outputs "$tmp/tf-outputs-site.json" \
+      --site-domain other.example.org --dry-run >"$tmp/site-mismatch.out" 2>&1 || site_rc=$?
+  [ "$site_rc" -eq 2 ] || { echo "AC1 site-domain mismatch expected exit 2, got $site_rc: $(cat "$tmp/site-mismatch.out")" >&2; return 1; }
+  grep -Fq "run 'make set-domain ENV=dev SITE_DOMAIN=other.example.org'" "$tmp/site-mismatch.out"
+  ! grep -q '^upgrade ' "$state/helm.log" || { echo "helm ran after a site-domain mismatch" >&2; return 1; }
+  : >"$state/helm.log"
+  MOCK_HELM_STATE_DIR="$state" HELM_BIN="$tmp/bin/helm" KUBECTL_BIN="$tmp/bin/kubectl" \
+    bash scripts/deploy/deploy.sh --env dev --rel 190 --local-dir "$mirror" --tf-outputs "$tmp/tf-outputs-site.json" \
+      --site-domain=hugoai.smldev.net --dry-run >"$tmp/site-match.out" 2>&1 \
+    || { echo "AC1 matching --site-domain failed: $(cat "$tmp/site-match.out")" >&2; return 1; }
+  grep -Eq '^ +siteDomain: "?hugoai\.smldev\.net"?$' "$state/values-dry-run.yaml" \
+    || { echo "global.siteDomain missing from rendered values: $(cat "$state/values-dry-run.yaml")" >&2; return 1; }
+
+  # Legacy Terraform state without site_domain still falls back to edge_domain for the mismatch guard.
+  python3 - "$tmp/tf-outputs.json" "$tmp/tf-outputs-legacy-edge.json" <<'PY'
+import json, sys
+doc = json.load(open(sys.argv[1], encoding="utf-8"))
+doc.pop("site_domain", None)
+doc["edge_domain"] = {"sensitive": False, "value": "legacy.example.com"}
+json.dump(doc, open(sys.argv[2], "w", encoding="utf-8"))
+PY
+  local legacy_rc=0
+  : >"$state/helm.log"
+  MOCK_HELM_STATE_DIR="$state" HELM_BIN="$tmp/bin/helm" KUBECTL_BIN="$tmp/bin/kubectl" \
+    bash scripts/deploy/deploy.sh --env dev --rel 190 --local-dir "$mirror" --tf-outputs "$tmp/tf-outputs-legacy-edge.json" \
+      --site-domain other.example.org --dry-run >"$tmp/legacy-mismatch.out" 2>&1 || legacy_rc=$?
+  [ "$legacy_rc" -eq 2 ] || { echo "AC1 legacy edge_domain mismatch expected exit 2, got $legacy_rc: $(cat "$tmp/legacy-mismatch.out")" >&2; return 1; }
+  grep -Fq "differs from Terraform site_domain 'legacy.example.com'" "$tmp/legacy-mismatch.out"
+  ! grep -q '^upgrade ' "$state/helm.log" || { echo "helm ran after legacy edge_domain mismatch" >&2; return 1; }
+
+  # CR-019: --skip-public-smoke / SKIP_PUBLIC_SMOKE=1 verifies in-cluster tier-parity via kubectl
+  # service proxy and skips public HTTPS smoke so pre-DNS/pre-TLS domain cutovers never roll back
+  # when public HTTPS is unreachable, while still rolling back on in-cluster version mismatch.
+  local ps_state="$tmp/public-smoke-state"
+  mkdir -p "$ps_state"
+  cat >"$tmp/bin/curl-fail" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${MOCK_HELM_STATE_DIR}/curl.log"
+echo "curl: (6) Could not resolve host: new.example.org" >&2
+exit 6
+EOF
+  chmod +x "$tmp/bin/curl-fail"
+  cat >"$tmp/bin/kubectl-proxy" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+STATE_DIR="${MOCK_HELM_STATE_DIR:?}"
+printf '%s\n' "$*" >>"$STATE_DIR/kubectl.log"
+if [ "${1:-}" = "get" ] && [ "${2:-}" = "--raw" ]; then
+  if [ "${MOCK_PROXY_MISMATCH:-0}" = "1" ]; then
+    printf '{"allUp":true,"allVersionMatch":false,"version":"0.1.0.190.111111111","services":[{"service":"hugo-cloud-api","status":"ok","version":"0.1.0.184.a1b2c3d4e","versionMatch":false}]}\n'
+  else
+    printf '{"allUp":true,"allVersionMatch":true,"version":"%s","services":[{"service":"hugo-cloud-api","status":"ok","version":"%s","versionMatch":true}]}\n' \
+      "${MOCK_PROXY_VER:?}" "${MOCK_PROXY_VER:?}"
+  fi
+  exit 0
+fi
+exit 0
+EOF
+  chmod +x "$tmp/bin/kubectl-proxy"
+  local rel190_ver
+  rel190_ver="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$tmp/release-190.json")"
+  MOCK_HELM_STATE_DIR="$ps_state" MOCK_PROXY_VER="$rel190_ver" \
+    HELM_BIN="$tmp/bin/helm" KUBECTL_BIN="$tmp/bin/kubectl-proxy" CURL_BIN="$tmp/bin/curl-fail" \
+    bash scripts/deploy/deploy.sh --env dev --rel 190 --local-dir "$mirror" --tf-outputs "$tmp/tf-outputs-site.json" \
+      --site-domain hugoai.smldev.net --skip-public-smoke --parity-timeout 5 --parity-interval 1 \
+      >"$tmp/skip-pub-ok.out" 2>&1 \
+    || { echo "AC1 --skip-public-smoke failed: $(cat "$tmp/skip-pub-ok.out")" >&2; return 1; }
+  grep -Fq "get --raw /api/v1/namespaces/hugo/services/http:hugo-cloud-api:8080/proxy/api/v1/healthz?all=true" "$ps_state/kubectl.log"
+  [ ! -s "$ps_state/curl.log" ] || { echo "curl should not run under --skip-public-smoke: $(cat "$ps_state/curl.log")" >&2; return 1; }
+  grep -Fq "skipping public HTTPS smoke (SKIP_PUBLIC_SMOKE=1" "$tmp/skip-pub-ok.out"
+
+  local mismatch_rc=0
+  MOCK_HELM_STATE_DIR="$ps_state" MOCK_PROXY_VER="$rel190_ver" MOCK_PROXY_MISMATCH=1 \
+    HELM_BIN="$tmp/bin/helm" KUBECTL_BIN="$tmp/bin/kubectl-proxy" CURL_BIN="$tmp/bin/curl-fail" \
+    bash scripts/deploy/deploy.sh --env dev --rel 190 --local-dir "$mirror" --tf-outputs "$tmp/tf-outputs-site.json" \
+      --site-domain hugoai.smldev.net --skip-public-smoke --parity-timeout 1 --parity-interval 1 \
+      >"$tmp/skip-pub-bad.out" 2>&1 || mismatch_rc=$?
+  [ "$mismatch_rc" -eq 1 ] || { echo "AC1 --skip-public-smoke in-cluster mismatch expected exit 1, got $mismatch_rc" >&2; return 1; }
+  grep -Fq "in-cluster" "$tmp/skip-pub-bad.out"
+  grep -Fq "rollback" "$ps_state/helm.log" || { echo "expected rollback on in-cluster mismatch under --skip-public-smoke: $(cat "$ps_state/helm.log")" >&2; return 1; }
 
   # Without a top-level project_id in the Terraform outputs, the guard still knows the target
   # project from values.yaml's global.gcpProjectId.

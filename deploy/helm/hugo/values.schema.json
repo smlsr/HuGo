@@ -364,6 +364,11 @@
         "region": {
           "type": "string"
         },
+        "siteDomain": {
+          "type": "string",
+          "description": "Public site hostname (CR-019); every public URL and edge hostname derives from it.",
+          "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$"
+        },
         "baseUrl": {
           "type": "string"
         },
@@ -505,7 +510,31 @@
     "edge": {
       "type": "object",
       "description": "Optional Gateway API / Cloud Armor edge values owned by INF-TF-EDGE.",
-      "additionalProperties": true
+      "additionalProperties": true,
+      "properties": {
+        "securityPolicyName": {
+          "type": "string"
+        },
+        "hosts": {
+          "type": "object",
+          "description": "Optional dedicated hostnames per role; empty values serve on global.siteDomain.",
+          "additionalProperties": false,
+          "properties": {
+            "app": {
+              "type": "string",
+              "pattern": "^$|^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$"
+            },
+            "api": {
+              "type": "string",
+              "pattern": "^$|^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$"
+            },
+            "otlp": {
+              "type": "string",
+              "pattern": "^$|^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$"
+            }
+          }
+        }
+      }
     },
     "otel": {
       "type": "object",

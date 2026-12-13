@@ -10,31 +10,50 @@ locals {
     var.labels,
   )
 
+  # Every role serves on var.site_domain unless an override names a dedicated host, so one
+  # DNS A record (site_domain -> edge IP) is the only record an external DNS operator adds.
   hosts = {
-    app  = "app.${var.domain}"
-    api  = "api.${var.domain}"
-    otlp = "otlp.${var.domain}"
+    app  = coalesce(trimspace(lookup(var.host_overrides, "app", "")), var.site_domain)
+    api  = coalesce(trimspace(lookup(var.host_overrides, "api", "")), var.site_domain)
+    otlp = coalesce(trimspace(lookup(var.host_overrides, "otlp", "")), var.site_domain)
   }
 
-  sorted_host_keys = sort(keys(local.hosts))
+  unique_hosts = sort(distinct(values(local.hosts)))
 
-  # Deterministic short hashes over replacement-triggering inputs so create_before_destroy
-  # never collides with 409 AlreadyExists when domain or certificate_scope changes.
-  dns_auth_hashes = {
-    for k, host in local.hosts :
-    k => substr(sha256(host), 0, 8)
-  }
-  cert_hash = substr(sha256("${var.domain}:${var.certificate_scope}"), 0, 8)
+  # Hostname-keyed maps with deterministic short hashes so create_before_destroy never collides
+  # with 409 AlreadyExists when site_domain, host overrides, or certificate_scope change.
+  host_hashes = { for host in local.unique_hosts : host => substr(sha256(host), 0, 8) }
+  cert_hash = substr(sha256(join(",", concat(local.unique_hosts, [
+    var.certificate_scope,
+    var.manage_dns_zone ? "dns-auth" : "lb-auth",
+  ]))), 0, 8)
 
-  dns_zone_name = var.create_dns_zone ? google_dns_managed_zone.env[0].name : data.google_dns_managed_zone.existing[0].name
-  dns_zone_name_servers = (
-    var.create_dns_zone
-    ? google_dns_managed_zone.env[0].name_servers
-    : data.google_dns_managed_zone.existing[0].name_servers
+  dns_hosts = var.manage_dns_zone ? local.host_hashes : {}
+
+  dns_zone_domain = coalesce(trimsuffix(trimspace(var.dns_zone_domain), "."), var.site_domain)
+
+  dns_zone_name = (
+    !var.manage_dns_zone ? null :
+    var.create_dns_zone ? google_dns_managed_zone.env[0].name : data.google_dns_managed_zone.existing[0].name
   )
+  dns_zone_name_servers = (
+    !var.manage_dns_zone ? [] :
+    var.create_dns_zone ? google_dns_managed_zone.env[0].name_servers : data.google_dns_managed_zone.existing[0].name_servers
+  )
+
+  required_dns_records = [
+    for host in local.unique_hosts : {
+      type  = "A"
+      name  = host
+      value = google_compute_global_address.edge.address
+      ttl   = var.dns_ttl
+    }
+  ]
 }
 
 # Global external static IPv4 address referenced by the GKE Gateway (gke-l7-global-external-managed).
+# scripts/cloud/provision-edge-ip.sh may reserve it before Terraform runs; scripts/cloud/adopt-edge.sh
+# imports it so the published address never changes.
 resource "google_compute_global_address" "edge" {
   project      = var.project_id
   name         = "${local.name_prefix}-edge-ip"
@@ -43,6 +62,9 @@ resource "google_compute_global_address" "edge" {
   ip_version   = "IPV4"
 
   lifecycle {
+    # Pre-reserved addresses imported by scripts/cloud/adopt-edge.sh must never be replaced on description drift.
+    ignore_changes = [description]
+
     precondition {
       condition     = length(var.enabled_services) == 0 || contains(var.enabled_services, "compute.googleapis.com")
       error_message = "Foundation must enable compute.googleapis.com before reserving the global edge IP address."
@@ -50,13 +72,14 @@ resource "google_compute_global_address" "edge" {
   }
 }
 
-# Public Cloud DNS managed zone for the environment domain (or lookup of an existing zone).
+# Optional Cloud DNS management (manage_dns_zone = true). The default is external DNS, where the
+# operator publishes output.required_dns_records at their own DNS provider.
 resource "google_dns_managed_zone" "env" {
-  count = var.create_dns_zone ? 1 : 0
+  count = var.manage_dns_zone && var.create_dns_zone ? 1 : 0
 
   project       = var.project_id
   name          = "${local.name_prefix}-zone"
-  dns_name      = "${var.domain}."
+  dns_name      = "${local.dns_zone_domain}."
   description   = "Public Cloud DNS zone for HUGO ${var.env} edge hosts."
   visibility    = "public"
   force_destroy = var.env != "prod"
@@ -71,7 +94,7 @@ resource "google_dns_managed_zone" "env" {
 }
 
 data "google_dns_managed_zone" "existing" {
-  count = var.create_dns_zone ? 0 : 1
+  count = var.manage_dns_zone && !var.create_dns_zone ? 1 : 0
 
   project = var.project_id
   name    = var.existing_dns_zone_name
@@ -79,7 +102,7 @@ data "google_dns_managed_zone" "existing" {
   lifecycle {
     precondition {
       condition     = trimspace(var.existing_dns_zone_name) != ""
-      error_message = "existing_dns_zone_name must be provided when create_dns_zone is false."
+      error_message = "existing_dns_zone_name must be provided when manage_dns_zone is true and create_dns_zone is false."
     }
 
     precondition {
@@ -89,27 +112,27 @@ data "google_dns_managed_zone" "existing" {
   }
 }
 
-# Public A records pointing app.<domain>, api.<domain>, and otlp.<domain> at the Gateway static IP.
 resource "google_dns_record_set" "hosts" {
-  for_each = local.hosts
+  for_each = local.dns_hosts
 
   project      = var.project_id
   managed_zone = local.dns_zone_name
-  name         = "${each.value}."
+  name         = "${each.key}."
   type         = "A"
   ttl          = var.dns_ttl
   rrdatas      = [google_compute_global_address.edge.address]
 }
 
-# Per-host Certificate Manager DNS authorizations and their corresponding Cloud DNS CNAME records.
+# DNS authorizations exist only in Cloud DNS mode. In external DNS mode the managed certificate
+# uses load balancer authorization, which needs nothing beyond the A record.
 resource "google_certificate_manager_dns_authorization" "hosts" {
-  for_each = local.hosts
+  for_each = local.dns_hosts
 
   project     = var.project_id
   location    = "global"
-  name        = "${local.name_prefix}-dns-auth-${each.key}-${local.dns_auth_hashes[each.key]}"
-  description = "Certificate Manager DNS authorization for ${each.value}."
-  domain      = each.value
+  name        = "${local.name_prefix}-dns-auth-${each.value}"
+  description = "Certificate Manager DNS authorization for ${each.key}."
+  domain      = each.key
   labels      = local.common_labels
 
   lifecycle {
@@ -123,7 +146,7 @@ resource "google_certificate_manager_dns_authorization" "hosts" {
 }
 
 resource "google_dns_record_set" "cert_auth" {
-  for_each = local.hosts
+  for_each = local.dns_hosts
 
   project      = var.project_id
   managed_zone = local.dns_zone_name
@@ -133,25 +156,29 @@ resource "google_dns_record_set" "cert_auth" {
   rrdatas      = [google_certificate_manager_dns_authorization.hosts[each.key].dns_resource_record[0].data]
 }
 
-# Managed Google Certificate Manager TLS certificate covering app., api., and otlp. SANs.
-# Intentionally does NOT depend on google_dns_record_set.cert_auth so create_before_destroy
-# never propagates upstream into google_dns_managed_zone.env; Certificate Manager polls DNS
-# asynchronously until validation records resolve.
+# Google-managed TLS certificate for every edge hostname. Intentionally does NOT depend on
+# google_dns_record_set.cert_auth so create_before_destroy never propagates upstream into
+# google_dns_managed_zone.env; Certificate Manager validates asynchronously once DNS resolves.
 resource "google_certificate_manager_certificate" "edge" {
   project     = var.project_id
   location    = "global"
   name        = "${local.name_prefix}-edge-cert-${local.cert_hash}"
-  description = "Managed TLS certificate for HUGO ${var.env} public edge hosts (app, api, otlp)."
+  description = "Managed TLS certificate for HUGO ${var.env} public edge hosts (${join(", ", local.unique_hosts)})."
   scope       = var.certificate_scope
   labels      = local.common_labels
 
   managed {
-    domains            = [for k in local.sorted_host_keys : local.hosts[k]]
-    dns_authorizations = [for k in local.sorted_host_keys : google_certificate_manager_dns_authorization.hosts[k].id]
+    domains            = local.unique_hosts
+    dns_authorizations = var.manage_dns_zone ? [for host in local.unique_hosts : google_certificate_manager_dns_authorization.hosts[host].id] : null
   }
 
   lifecycle {
     create_before_destroy = true
+
+    precondition {
+      condition     = var.manage_dns_zone || var.certificate_scope == "DEFAULT"
+      error_message = "External DNS mode uses load balancer authorization, which requires certificate_scope = DEFAULT."
+    }
   }
 }
 
@@ -171,13 +198,75 @@ resource "google_certificate_manager_certificate_map" "edge" {
 }
 
 resource "google_certificate_manager_certificate_map_entry" "hosts" {
-  for_each = local.hosts
+  for_each = local.host_hashes
 
   project      = var.project_id
-  name         = "${local.name_prefix}-cert-entry-${each.key}"
-  description  = "Certificate map entry binding ${each.value} to the managed edge certificate."
+  name         = "${local.name_prefix}-cert-entry-${each.value}"
+  description  = "Certificate map entry binding ${each.key} to the managed edge certificate."
   map          = google_certificate_manager_certificate_map.edge.name
-  hostname     = each.value
+  hostname     = each.key
   certificates = [google_certificate_manager_certificate.edge.id]
   labels       = local.common_labels
+}
+
+# Cloud Armor edge policy attached to every Gateway backend through GCPBackendPolicy
+# (deploy/helm/hugo/templates/routes.yaml, edge.securityPolicyName). No WAF signature rules:
+# agent messages carry arbitrary text that preconfigured SQLi/XSS rules would reject.
+resource "google_compute_security_policy" "edge" {
+  count = var.enable_cloud_armor ? 1 : 0
+
+  project     = var.project_id
+  name        = "${local.name_prefix}-edge-armor"
+  description = "Cloud Armor edge policy for HUGO ${var.env}: per-client-IP throttle and adaptive L7 DDoS defense."
+  type        = "CLOUD_ARMOR"
+
+  adaptive_protection_config {
+    layer_7_ddos_defense_config {
+      enable = true
+    }
+  }
+
+  rule {
+    action      = "throttle"
+    priority    = 1000
+    description = "Throttle each client IP above armor_rate_limit_per_minute requests per minute."
+
+    match {
+      versioned_expr = "SRC_IPS_V1"
+      config {
+        src_ip_ranges = ["*"]
+      }
+    }
+
+    rate_limit_options {
+      conform_action = "allow"
+      exceed_action  = "deny(429)"
+      enforce_on_key = "IP"
+
+      rate_limit_threshold {
+        count        = var.armor_rate_limit_per_minute
+        interval_sec = 60
+      }
+    }
+  }
+
+  rule {
+    action      = "allow"
+    priority    = 2147483647
+    description = "Default allow."
+
+    match {
+      versioned_expr = "SRC_IPS_V1"
+      config {
+        src_ip_ranges = ["*"]
+      }
+    }
+  }
+
+  lifecycle {
+    precondition {
+      condition     = length(var.enabled_services) == 0 || contains(var.enabled_services, "compute.googleapis.com")
+      error_message = "Foundation must enable compute.googleapis.com before creating the Cloud Armor edge policy."
+    }
+  }
 }

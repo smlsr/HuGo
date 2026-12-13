@@ -173,20 +173,38 @@ variable "observability_alert_enabled" {
   default     = true
 }
 
-variable "edge_domain" {
-  description = "Base DNS domain for dev public edge hosts (app.<domain>, api.<domain>, otlp.<domain>)."
+variable "site_domain" {
+  description = "Public site hostname for dev (https://<site_domain> serves the Web UI, /api/, /scim/, the hub tunnel and OTLP). The one value a domain rename changes: set TF_VAR_site_domain / SITE_DOMAIN or run make set-domain."
   type        = string
-  default     = "dev.hugo.example.com"
+  default     = "hugoai.smldev.net"
+}
+
+variable "edge_host_overrides" {
+  description = "Optional dedicated dev hostnames per role (keys app, api, otlp); empty serves every role on site_domain."
+  type        = map(string)
+  default     = {}
+}
+
+variable "edge_manage_dns_zone" {
+  description = "Whether dev manages DNS in Google Cloud DNS (true) or runs in external DNS mode (false, default) where the operator publishes edge_required_dns_records."
+  type        = bool
+  default     = false
 }
 
 variable "edge_create_dns_zone" {
-  description = "Whether dev creates a new Cloud DNS managed zone (true) or reuses edge_existing_dns_zone_name (false)."
+  description = "When edge_manage_dns_zone is true: create a new Cloud DNS managed zone (true) or reuse edge_existing_dns_zone_name (false)."
   type        = bool
   default     = true
 }
 
+variable "edge_dns_zone_domain" {
+  description = "When edge_manage_dns_zone and edge_create_dns_zone are true: DNS name of the Cloud DNS managed zone to create (defaults to site_domain; an optional trailing dot is normalized)."
+  type        = string
+  default     = ""
+}
+
 variable "edge_existing_dns_zone_name" {
-  description = "Existing Cloud DNS managed zone name reused when edge_create_dns_zone is false."
+  description = "Existing Cloud DNS managed zone name reused when edge_manage_dns_zone is true and edge_create_dns_zone is false."
   type        = string
   default     = ""
 }
@@ -195,6 +213,18 @@ variable "edge_dns_ttl" {
   description = "TTL in seconds for dev edge DNS records."
   type        = number
   default     = 300
+}
+
+variable "edge_enable_cloud_armor" {
+  description = "Whether dev attaches the Cloud Armor edge policy hugo-dev-edge-armor to Gateway backends."
+  type        = bool
+  default     = true
+}
+
+variable "edge_armor_rate_limit_per_minute" {
+  description = "Requests per minute allowed per client IP at the dev edge before Cloud Armor answers 429."
+  type        = number
+  default     = 1200
 }
 
 variable "vertex_regions" {
