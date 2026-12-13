@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import {
   Button,
   Card,
@@ -11,9 +11,10 @@ import {
   StatusPill,
   type ScreenLifecycleState,
 } from '../../components/ui';
-import { PermissionGate, useOnlineStatus, usePermissions } from '../../app/auth';
+import { PermissionGate, useAuth, useOnlineStatus, usePermissions } from '../../app/auth';
 import {
   REGISTRY_LISTINGS,
+  publisherScopeKey,
   useAddPublisherKeyMutation,
   useClaimPublisherMutation,
   usePublishPluginMutation,
@@ -23,9 +24,18 @@ import {
   type RegistryPlugin,
 } from './queries';
 
+interface PendingDnsChallenge {
+  namespace: string;
+  domain: string;
+  txtHost: string;
+  txtValue: string;
+}
+
 export function PublisherRoute() {
+  const auth = useAuth();
   const online = useOnlineStatus();
   const { permissionsLoaded, hasPermission, hasAnyPermission } = usePermissions();
+  const authScope = publisherScopeKey(auth.user?.accountId, auth.user?.id);
 
   const canView = hasAnyPermission([
     { obj: 'registry', act: 'read' },
@@ -44,6 +54,7 @@ export function PublisherRoute() {
   // Claim / domain verification form
   const [namespaceInput, setNamespaceInput] = useState('');
   const [domainInput, setDomainInput] = useState('');
+  const [pendingChallenge, setPendingChallenge] = useState<PendingDnsChallenge | null>(null);
 
   // Signing key form
   const [publicKeyInput, setPublicKeyInput] = useState('');
@@ -61,6 +72,12 @@ export function PublisherRoute() {
 
   const [notice, setNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setPendingChallenge(null);
+    setNotice(null);
+    setActionError(null);
+  }, [authScope]);
 
   if (permissionsLoaded && !canView) {
     return (
@@ -80,10 +97,10 @@ export function PublisherRoute() {
   const versionsByPlugin = workspaceQuery.data?.versionsByPlugin ?? {};
 
   let lifecycle: ScreenLifecycleState = 'ready';
-  if (!permissionsLoaded || (workspaceQuery.isPending && !workspaceQuery.data)) {
-    lifecycle = 'loading';
-  } else if (!online && !workspaceQuery.data) {
+  if (!online && !workspaceQuery.data) {
     lifecycle = 'offline';
+  } else if (!permissionsLoaded || (workspaceQuery.isPending && !workspaceQuery.data)) {
+    lifecycle = 'loading';
   } else if (workspaceQuery.isError && !workspaceQuery.data) {
     lifecycle = 'error';
   } else if (!online) {
@@ -92,12 +109,47 @@ export function PublisherRoute() {
     lifecycle = 'empty';
   }
 
+  function applyClaimOutcome(
+    claimed: RegistryPlugin,
+    fallbackNamespace: string,
+    submittedDomain: string,
+  ) {
+    const resolvedNamespace = claimed.namespace ?? fallbackNamespace;
+    if (claimed.verification_txt_host && claimed.verification_txt_value) {
+      const challengeDomain = claimed.verification_domain ?? submittedDomain;
+      setPendingChallenge({
+        namespace: resolvedNamespace,
+        domain: challengeDomain,
+        txtHost: claimed.verification_txt_host,
+        txtValue: claimed.verification_txt_value,
+      });
+      setNotice(
+        `Namespace "${resolvedNamespace}" saved; DNS TXT verification pending for ${challengeDomain || 'your domain'}. Publish the TXT record below and verify.`,
+      );
+      return;
+    }
+    if (
+      claimed.verified &&
+      (!submittedDomain ||
+        (claimed.verified_domain ?? '').toLowerCase() === submittedDomain.toLowerCase())
+    ) {
+      setPendingChallenge(null);
+      setNotice(
+        `Publisher namespace "${resolvedNamespace}" verified${claimed.verified_domain ? ` (${claimed.verified_domain})` : ''}.`,
+      );
+      return;
+    }
+    setPendingChallenge(null);
+    setNotice(`Publisher namespace "${resolvedNamespace}" claimed.`);
+  }
+
   async function handleClaim(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setActionError(null);
     setNotice(null);
 
     const ns = (namespaceInput.trim() || publisher?.namespace || '').toLowerCase();
+    const submittedDomain = domainInput.trim().toLowerCase();
     if (!ns) {
       setActionError('Enter a lowercase publisher namespace (for example "acme").');
       return;
@@ -105,14 +157,29 @@ export function PublisherRoute() {
     try {
       const claimed = await claimMutation.mutateAsync({
         namespace: ns,
-        ...(domainInput.trim() ? { domain: domainInput.trim().toLowerCase() } : {}),
+        ...(submittedDomain ? { domain: submittedDomain } : {}),
       });
       setNamespaceInput('');
-      setNotice(
-        `Publisher namespace "${claimed.namespace ?? ns}" claimed${claimed.verified ? ' (verified)' : ''}.`,
-      );
+      applyClaimOutcome(claimed, ns, submittedDomain);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Could not claim namespace.');
+    }
+  }
+
+  async function handleVerifyChallengeNow(challenge: PendingDnsChallenge) {
+    setActionError(null);
+    setNotice(null);
+    try {
+      const claimed = await claimMutation.mutateAsync({
+        namespace: challenge.namespace,
+        ...(challenge.domain ? { domain: challenge.domain } : {}),
+        verify_domain: true,
+      });
+      applyClaimOutcome(claimed, challenge.namespace, challenge.domain);
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : 'DNS TXT record verification failed.',
+      );
     }
   }
 
@@ -124,7 +191,7 @@ export function PublisherRoute() {
     const publisherId = publisher?.publisher_id ?? '';
     const pk = publicKeyInput.trim();
     if (!publisherId || !pk) {
-      setActionError('Provide an Ed25519 public key (base64 or PEM).');
+      setActionError('Provide an Ed25519 public key (PKIX PEM, raw base64, or 64-char hex).');
       return;
     }
     try {
@@ -176,6 +243,9 @@ export function PublisherRoute() {
   }
 
   async function handleRevoke(pluginName: string, version: string) {
+    if (revokingKey !== null) {
+      return;
+    }
     setActionError(null);
     setNotice(null);
     const trackingId = `${pluginName}@${version}`;
@@ -280,7 +350,7 @@ export function PublisherRoute() {
                               variant="danger"
                               size="sm"
                               data-testid="version-revoke"
-                              disabled={!online || isRevoking}
+                              disabled={!online || revokingKey !== null}
                               onClick={() => void handleRevoke(name, vStr)}
                             >
                               {isRevoking ? 'Revoking…' : 'Revoke'}
@@ -299,6 +369,23 @@ export function PublisherRoute() {
     );
   }
 
+  const activeChallenge: PendingDnsChallenge | null = publisher
+    ? publisher.verification_txt_host && publisher.verification_txt_value
+      ? {
+          namespace: publisher.namespace ?? '',
+          domain: publisher.verification_domain ?? '',
+          txtHost: publisher.verification_txt_host,
+          txtValue: publisher.verification_txt_value,
+        }
+      : pendingChallenge &&
+          pendingChallenge.namespace === publisher.namespace &&
+          (pendingChallenge.domain === '' ||
+            (publisher.verified_domain ?? '').toLowerCase() !==
+              pendingChallenge.domain.toLowerCase())
+        ? pendingChallenge
+        : null
+    : null;
+
   const publisherDetailView = publisher ? (
     <div className="space-y-4">
       <Card data-testid="publisher-profile-card">
@@ -312,17 +399,49 @@ export function PublisherRoute() {
               {publisher.verified_domain ? ` · Domain: ${publisher.verified_domain}` : ''}
             </CardDescription>
           </div>
-          <StatusPill
-            tone={publisher.verified ? 'ok' : 'warn'}
-            label={publisher.verified ? 'Verified' : 'Unverified'}
-          />
+          <div className="flex items-center gap-2">
+            {publisher.verified && <StatusPill tone="ok" label="Verified" />}
+            {activeChallenge ? (
+              <StatusPill tone="warn" label="Verification pending" />
+            ) : !publisher.verified ? (
+              <StatusPill tone="warn" label="Unverified" />
+            ) : null}
+          </div>
         </CardHeader>
-        {publisher.verification_txt_host && publisher.verification_txt_value && (
+        {activeChallenge && (
           <CardContent>
-            <p className="m-0 text-xs" style={{ color: 'var(--hugo-ink-secondary)' }}>
-              DNS TXT record: <span className="font-mono">{publisher.verification_txt_host}</span> ={' '}
-              <span className="font-mono">{publisher.verification_txt_value}</span>
-            </p>
+            <div
+              data-testid="publisher-dns-challenge"
+              className="flex flex-wrap items-center justify-between gap-2 border p-2.5 text-xs"
+              style={{
+                borderRadius: 'var(--hugo-radius-sm)',
+                borderColor: 'var(--hugo-fill-border)',
+                backgroundColor: 'var(--hugo-fill-subtle)',
+                color: 'var(--hugo-ink-secondary)',
+              }}
+            >
+              <div className="space-y-1">
+                <div className="font-medium" style={{ color: 'var(--hugo-ink-primary)' }}>
+                  Pending DNS TXT verification
+                  {activeChallenge.domain ? ` for ${activeChallenge.domain}` : ''}
+                </div>
+                <p className="m-0">
+                  Publish TXT record <span className="font-mono">{activeChallenge.txtHost}</span> ={' '}
+                  <span className="font-mono">{activeChallenge.txtValue}</span>, then verify DNS.
+                </p>
+              </div>
+              {canAdmin && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  data-testid="publisher-verify-now"
+                  disabled={!online || claimMutation.isPending}
+                  onClick={() => void handleVerifyChallengeNow(activeChallenge)}
+                >
+                  {claimMutation.isPending ? 'Verifying…' : 'Verify DNS TXT now'}
+                </Button>
+              )}
+            </div>
           </CardContent>
         )}
       </Card>
@@ -372,14 +491,22 @@ export function PublisherRoute() {
             <PermissionGate require={{ obj: 'registry', act: 'admin' }}>
               <form onSubmit={(e) => void handleAddKey(e)} className="space-y-2 pt-2">
                 <label className="block space-y-1 text-xs font-medium">
-                  <span>Add Ed25519 public key (base64 or PEM)</span>
-                  <Input
+                  <span>Add Ed25519 public key (PKIX PEM, raw base64, or 64-char hex)</span>
+                  <textarea
                     required
-                    placeholder="base64:..."
+                    rows={4}
+                    placeholder={'-----BEGIN PUBLIC KEY-----\n...\n-----END PUBLIC KEY----- or 32-byte base64 / 64-char hex'}
                     data-testid="publisher-key-input"
                     value={publicKeyInput}
                     disabled={!online || addKeyMutation.isPending}
                     onChange={(e) => setPublicKeyInput(e.target.value)}
+                    className="hugo-focus-ring w-full border p-2 font-mono text-xs"
+                    style={{
+                      borderRadius: 'var(--hugo-radius-md)',
+                      borderColor: 'var(--hugo-fill-border-strong)',
+                      backgroundColor: 'var(--hugo-fill-subtle)',
+                      color: 'var(--hugo-ink-primary)',
+                    }}
                   />
                 </label>
                 <Button
@@ -428,10 +555,10 @@ export function PublisherRoute() {
                   />
                 </label>
                 <label className="block space-y-1 text-xs font-medium">
-                  <span>Ed25519 signature</span>
+                  <span>Ed25519 signature (base64, 128-char hex, or JSON envelope)</span>
                   <Input
                     required
-                    placeholder="base64:..."
+                    placeholder="Base64 64-byte signature, 128-char hex, or JSON SignatureEnvelope"
                     data-testid="publish-signature-input"
                     value={signatureInput}
                     disabled={!online || publishMutation.isPending}

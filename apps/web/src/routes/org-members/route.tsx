@@ -17,6 +17,7 @@ import {
 import { PermissionGate, useAuth, useOnlineStatus, usePermissions } from '../../app/auth';
 import {
   MEMBER_ROLES,
+  OrgMembersApiError,
   useInviteMemberMutation,
   useOrgMembersQuery,
   useRemoveMemberMutation,
@@ -101,10 +102,10 @@ export function OrgMembersRoute() {
   const members = membersQuery.data?.items ?? [];
 
   let lifecycle: ScreenLifecycleState = 'ready';
-  if (!permissionsLoaded || (membersQuery.isPending && !membersQuery.data)) {
-    lifecycle = 'loading';
-  } else if (!online && !membersQuery.data) {
+  if (!online && !membersQuery.data) {
     lifecycle = 'offline';
+  } else if (!permissionsLoaded || (membersQuery.isPending && !membersQuery.data)) {
+    lifecycle = 'loading';
   } else if (membersQuery.isError && !membersQuery.data) {
     lifecycle = 'error';
   } else if (!online) {
@@ -195,7 +196,20 @@ export function OrgMembersRoute() {
         tone: 'ok',
         text: `Removed ${target.email ?? target.display_name ?? uid} from the organization.`,
       });
+      if (uid && uid === auth.user?.id) {
+        void auth.refreshAuth();
+      }
     } catch (err) {
+      if (err instanceof OrgMembersApiError && err.status === 404) {
+        setPendingRemoval(null);
+        setActionError(null);
+        setNotice({
+          tone: 'info',
+          text: `${target.email ?? target.display_name ?? uid} was already removed from the organization.`,
+        });
+        void membersQuery.refetch();
+        return;
+      }
       setActionError(err instanceof Error ? err.message : 'Could not remove member.');
     }
   }
@@ -362,7 +376,7 @@ export function OrgMembersRoute() {
         </div>
       )}
 
-      {actionError && (
+      {actionError && pendingRemoval === null && (
         <div
           role="alert"
           data-testid="member-error-banner"
@@ -475,6 +489,7 @@ export function OrgMembersRoute() {
         open={pendingRemoval !== null}
         onOpenChange={(open) => {
           if (!open && !removeMutation.isPending) {
+            setActionError(null);
             setPendingRemoval(null);
           }
         }}
@@ -488,12 +503,31 @@ export function OrgMembersRoute() {
           }
           data-testid="member-remove-confirm-dialog"
         >
+          {actionError && (
+            <div
+              role="alert"
+              data-testid="member-remove-error"
+              className="mt-3 flex items-center gap-2 border px-3 py-2 text-sm"
+              style={{
+                borderRadius: 'var(--hugo-radius-md)',
+                borderColor: 'var(--hugo-status-error)',
+                backgroundColor: 'var(--hugo-status-error-surface)',
+                color: 'var(--hugo-status-error)',
+              }}
+            >
+              <StatusPill tone="error" label="Action failed" />
+              <span>{actionError}</span>
+            </div>
+          )}
           <div className="mt-4 flex justify-end gap-2">
             <Button
               variant="outline"
               data-testid="member-remove-cancel"
               disabled={removeMutation.isPending}
-              onClick={() => setPendingRemoval(null)}
+              onClick={() => {
+                setActionError(null);
+                setPendingRemoval(null);
+              }}
             >
               Cancel
             </Button>

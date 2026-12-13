@@ -6,6 +6,7 @@ import {
   type components,
   type operations,
 } from '../../app/api';
+import { useAuth } from '../../app/auth';
 
 export type RegistryPlugin = components['schemas']['RegistryPlugin'];
 export type PublisherKeyInfo = components['schemas']['PublisherKeyInfo'];
@@ -29,7 +30,23 @@ export const REGISTRY_LISTINGS: readonly RegistryListing[] = [
   'featured',
 ] as const;
 
-export const PUBLISHER_QUERY_KEY = ['hugo', 'publisher', 'me'] as const;
+const REGISTRY_PAGE_LIMIT = 200;
+const MAX_REGISTRY_PAGES = 100;
+
+export function publisherScopeKey(
+  accountId: string | undefined,
+  userId: string | undefined,
+): string {
+  // GET /api/v1/registry/publishers/me resolves strictly from the caller's account.
+  return accountId?.trim() || userId?.trim() || 'anonymous';
+}
+
+export function publisherQueryKey(
+  accountId: string | undefined,
+  userId: string | undefined,
+) {
+  return ['hugo', 'publisher', 'me', publisherScopeKey(accountId, userId)] as const;
+}
 
 export class PublisherApiError extends Error {
   readonly status: number;
@@ -62,6 +79,180 @@ export interface PublisherWorkspaceData {
   versionsByPlugin: Record<string, RegistryPlugin[]>;
 }
 
+async function fetchAllPublisherPlugins(
+  api: ApiClient,
+  namespace: string,
+  signal?: AbortSignal,
+): Promise<RegistryPlugin[]> {
+  const all: RegistryPlugin[] = [];
+  const seenCursors = new Set<string>();
+  let cursor: string | undefined;
+
+  for (let page = 0; page < MAX_REGISTRY_PAGES; page += 1) {
+    const pluginsRes = await api.GET('/api/v1/registry/plugins', {
+      params: {
+        query: {
+          publisher: namespace,
+          limit: REGISTRY_PAGE_LIMIT,
+          ...(cursor ? { cursor } : {}),
+        },
+      },
+      signal,
+    });
+    if (pluginsRes.error || !pluginsRes.data) {
+      throw toApiError(
+        pluginsRes.error,
+        pluginsRes.response.status,
+        'Could not load published plugins.',
+      );
+    }
+    all.push(...(pluginsRes.data.items ?? []));
+    const nextCursor = pluginsRes.data.next_cursor?.trim();
+    if (!nextCursor || seenCursors.has(nextCursor)) {
+      break;
+    }
+    seenCursors.add(nextCursor);
+    cursor = nextCursor;
+  }
+
+  return all;
+}
+
+interface ParsedSemver {
+  major: number;
+  minor: number;
+  patch: number;
+  prerelease: string[];
+}
+
+const SEMVER_RE = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
+const NUMERIC_ID_RE = /^\d+$/;
+
+function parseSemver(raw: string | undefined): ParsedSemver | null {
+  if (!raw) {
+    return null;
+  }
+  const match = SEMVER_RE.exec(raw.trim());
+  if (!match) {
+    return null;
+  }
+  return {
+    major: Number(match[1]),
+    minor: Number(match[2]),
+    patch: Number(match[3]),
+    prerelease: match[4] ? match[4].split('.') : [],
+  };
+}
+
+function comparePrereleaseAsc(a: string[], b: string[]): number {
+  if (a.length === 0 && b.length === 0) return 0;
+  // Per SemVer 2.0.0: a release version has higher precedence than a pre-release.
+  if (a.length === 0) return 1;
+  if (b.length === 0) return -1;
+
+  const len = Math.max(a.length, b.length);
+  for (let i = 0; i < len; i += 1) {
+    const idA = a[i];
+    const idB = b[i];
+    if (idA === undefined) return -1;
+    if (idB === undefined) return 1;
+    if (idA === idB) continue;
+
+    const numA = NUMERIC_ID_RE.test(idA);
+    const numB = NUMERIC_ID_RE.test(idB);
+    if (numA && numB) {
+      const diff = Number(idA) - Number(idB);
+      if (diff !== 0) return diff;
+    } else if (numA) {
+      return -1;
+    } else if (numB) {
+      return 1;
+    } else {
+      return idA < idB ? -1 : 1;
+    }
+  }
+  return 0;
+}
+
+/**
+ * Sorts plugin versions in SemVer descending order (e.g. `2.0.0`, `2.0.0-alpha.1`,
+ * `1.10.0`, `1.9.0`), with `published_at` descending as tie-breaker.
+ * Required because the backend pages versions in lexicographic string order where
+ * `1.10.0` precedes `1.9.0`.
+ */
+export function comparePluginVersionsDesc(a: RegistryPlugin, b: RegistryPlugin): number {
+  const semA = parseSemver(a.version);
+  const semB = parseSemver(b.version);
+
+  if (semA && semB) {
+    if (semA.major !== semB.major) return semB.major - semA.major;
+    if (semA.minor !== semB.minor) return semB.minor - semA.minor;
+    if (semA.patch !== semB.patch) return semB.patch - semA.patch;
+    const preCmp = comparePrereleaseAsc(semB.prerelease, semA.prerelease);
+    if (preCmp !== 0) return preCmp;
+  } else if (semA && !semB) {
+    return -1;
+  } else if (!semA && semB) {
+    return 1;
+  }
+
+  const timeA = a.published_at ? Date.parse(a.published_at) : Number.NaN;
+  const timeB = b.published_at ? Date.parse(b.published_at) : Number.NaN;
+  if (Number.isFinite(timeA) && Number.isFinite(timeB) && timeA !== timeB) {
+    return timeB - timeA;
+  }
+
+  const vA = a.version ?? '';
+  const vB = b.version ?? '';
+  if (vA === vB) return 0;
+  return vB < vA ? -1 : 1;
+}
+
+async function fetchAllPluginVersions(
+  api: ApiClient,
+  name: string,
+  signal?: AbortSignal,
+): Promise<RegistryPlugin[]> {
+  const all: RegistryPlugin[] = [];
+  const seenCursors = new Set<string>();
+  let cursor: string | undefined;
+
+  for (let page = 0; page < MAX_REGISTRY_PAGES; page += 1) {
+    const verRes = await api.GET('/api/v1/registry/plugins/{name}/versions', {
+      params: {
+        path: { name },
+        query: {
+          include_revoked: true,
+          limit: REGISTRY_PAGE_LIMIT,
+          ...(cursor ? { cursor } : {}),
+        },
+      },
+      signal,
+    });
+    // A 404 means the plugin was removed between the plugins list and versions lookup.
+    if (verRes.response.status === 404) {
+      break;
+    }
+    if (verRes.error || !verRes.data) {
+      throw toApiError(
+        verRes.error,
+        verRes.response.status,
+        `Could not load versions for plugin "${name}".`,
+      );
+    }
+    all.push(...(verRes.data.items ?? []));
+    const nextCursor = verRes.data.next_cursor?.trim();
+    if (!nextCursor || seenCursors.has(nextCursor)) {
+      break;
+    }
+    seenCursors.add(nextCursor);
+    cursor = nextCursor;
+  }
+
+  all.sort(comparePluginVersionsDesc);
+  return all;
+}
+
 export async function fetchPublisherWorkspace(
   api: ApiClient,
   signal?: AbortSignal,
@@ -80,11 +271,7 @@ export async function fetchPublisherWorkspace(
     return { publisher, plugins: [], versionsByPlugin: {} };
   }
 
-  const pluginsRes = await api.GET('/api/v1/registry/plugins', {
-    params: { query: { publisher: namespace } },
-    signal,
-  });
-  const plugins = pluginsRes.data?.items ?? [];
+  const plugins = await fetchAllPublisherPlugins(api, namespace, signal);
 
   const versionsByPlugin: Record<string, RegistryPlugin[]> = {};
   await Promise.all(
@@ -93,13 +280,7 @@ export async function fetchPublisherWorkspace(
       if (!name) {
         return;
       }
-      const verRes = await api.GET('/api/v1/registry/plugins/{name}/versions', {
-        params: { path: { name }, query: { include_revoked: true } },
-        signal,
-      });
-      if (verRes.data?.items) {
-        versionsByPlugin[name] = verRes.data.items;
-      }
+      versionsByPlugin[name] = await fetchAllPluginVersions(api, name, signal);
     }),
   );
 
@@ -108,16 +289,20 @@ export async function fetchPublisherWorkspace(
 
 export function usePublisherWorkspaceQuery(enabled: boolean) {
   const api = useApiClient();
+  const auth = useAuth();
+  const queryKey = publisherQueryKey(auth.user?.accountId, auth.user?.id);
   return useQuery<PublisherWorkspaceData>({
-    queryKey: PUBLISHER_QUERY_KEY,
-    enabled,
+    queryKey,
+    enabled: enabled && Boolean(auth.user),
     queryFn: ({ signal }) => fetchPublisherWorkspace(api, signal),
   });
 }
 
 export function useClaimPublisherMutation() {
   const api = useApiClient();
+  const auth = useAuth();
   const queryClient = useQueryClient();
+  const queryKey = publisherQueryKey(auth.user?.accountId, auth.user?.id);
 
   return useMutation<RegistryPlugin, PublisherApiError, ClaimPublisherBody>({
     mutationFn: async (body) => {
@@ -133,14 +318,16 @@ export function useClaimPublisherMutation() {
       return res.data;
     },
     onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: PUBLISHER_QUERY_KEY });
+      await queryClient.invalidateQueries({ queryKey });
     },
   });
 }
 
 export function useAddPublisherKeyMutation() {
   const api = useApiClient();
+  const auth = useAuth();
   const queryClient = useQueryClient();
+  const queryKey = publisherQueryKey(auth.user?.accountId, auth.user?.id);
 
   return useMutation<
     RegistryPlugin,
@@ -161,14 +348,16 @@ export function useAddPublisherKeyMutation() {
       return res.data;
     },
     onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: PUBLISHER_QUERY_KEY });
+      await queryClient.invalidateQueries({ queryKey });
     },
   });
 }
 
 export function usePublishPluginMutation() {
   const api = useApiClient();
+  const auth = useAuth();
   const queryClient = useQueryClient();
+  const queryKey = publisherQueryKey(auth.user?.accountId, auth.user?.id);
 
   return useMutation<RegistryPlugin, PublisherApiError, PublishPluginBody>({
     mutationFn: async (body) => {
@@ -184,14 +373,16 @@ export function usePublishPluginMutation() {
       return res.data;
     },
     onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: PUBLISHER_QUERY_KEY });
+      await queryClient.invalidateQueries({ queryKey });
     },
   });
 }
 
 export function useRevokeVersionMutation() {
   const api = useApiClient();
+  const auth = useAuth();
   const queryClient = useQueryClient();
+  const queryKey = publisherQueryKey(auth.user?.accountId, auth.user?.id);
 
   return useMutation<
     RegistryPlugin,
@@ -212,7 +403,7 @@ export function useRevokeVersionMutation() {
       return res.data;
     },
     onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: PUBLISHER_QUERY_KEY });
+      await queryClient.invalidateQueries({ queryKey });
     },
   });
 }

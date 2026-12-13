@@ -197,6 +197,7 @@ function createDefaultOperatorFetch(overrides?: {
               rate_card_version: 'v1',
               input_per_mtok_micros: 2500000,
               output_per_mtok_micros: 10000000,
+              embedding_per_mtok_micros: 130000,
               enabled: true,
             },
           ],
@@ -222,7 +223,7 @@ function createDefaultOperatorFetch(overrides?: {
           cache_read_per_mtok_micros: Number(body.cache_read_per_mtok_micros ?? 0),
           cache_write_per_mtok_micros: Number(body.cache_write_per_mtok_micros ?? 0),
           reasoning_per_mtok_micros: Number(body.reasoning_per_mtok_micros ?? 0),
-          embedding_per_mtok_micros: 0,
+          embedding_per_mtok_micros: Number(body.embedding_per_mtok_micros ?? 0),
           audio_in_per_min_micros: 0,
           audio_out_per_min_micros: 0,
           image_per_unit_micros: 0,
@@ -280,6 +281,7 @@ function createDefaultOperatorFetch(overrides?: {
               vendor_name: 'GitHub',
               connector_kind: 'mcp',
               endpoint_url: 'https://api.githubcopilot.com/mcp/',
+              auth_methods: ['api_key'],
               trust_tier: 'verified_vendor',
               capabilities: ['issues'],
             },
@@ -426,12 +428,14 @@ describe('WEB-OPERATOR (S29 /operator + CR-012 + CR-009)', () => {
     expect(overrideKey).toMatch(/^entitlement-override-/);
   });
 
-  it('AC-CR012-1: publishes a versioned SKU price_list rate card via sku-price-save', async () => {
+  it('AC-CR012-1: publishes a versioned SKU price_list rate card via sku-price-save, hydrates embedding_per_mtok_micros, and clears omitted catalog fields so stale defaults cannot overwrite stored rates', async () => {
     const user = userEvent.setup();
     let skuKey = '';
+    let lastPriceBody: Record<string, unknown> | null = null;
     const stubFetch = createDefaultOperatorFetch({
       onPutPrice: (req, body) => {
         skuKey = req.headers.get('Idempotency-Key') ?? '';
+        lastPriceBody = body;
         return new Response(
           JSON.stringify({
             model: String(body.model),
@@ -439,16 +443,16 @@ describe('WEB-OPERATOR (S29 /operator + CR-012 + CR-009)', () => {
             provider: String(body.provider),
             upstream_model: String(body.upstream_model),
             unit_kind: String(body.unit_kind),
-            unit_price_micros: 0,
+            unit_price_micros: Number(body.unit_price_micros),
             input_per_mtok_micros: Number(body.input_per_mtok_micros),
             output_per_mtok_micros: Number(body.output_per_mtok_micros),
             cache_read_per_mtok_micros: Number(body.cache_read_per_mtok_micros),
             cache_write_per_mtok_micros: Number(body.cache_write_per_mtok_micros),
             reasoning_per_mtok_micros: Number(body.reasoning_per_mtok_micros),
-            embedding_per_mtok_micros: 0,
-            audio_in_per_min_micros: 0,
-            audio_out_per_min_micros: 0,
-            image_per_unit_micros: 0,
+            embedding_per_mtok_micros: Number(body.embedding_per_mtok_micros),
+            audio_in_per_min_micros: Number(body.audio_in_per_min_micros),
+            audio_out_per_min_micros: Number(body.audio_out_per_min_micros),
+            image_per_unit_micros: Number(body.image_per_unit_micros),
             markup_bps: Number(body.markup_bps),
             rate_card_version: String(body.rate_card_version),
             effective_from: '2026-12-15T00:00:00Z',
@@ -462,27 +466,51 @@ describe('WEB-OPERATOR (S29 /operator + CR-012 + CR-009)', () => {
 
     renderOperatorRoute({
       fetch: stubFetch as unknown as typeof globalThis.fetch,
-      permissions: ['platform:read', 'platform:admin'],
+      permissions: ['platform:read', 'platform:admin', 'inference:use'],
     });
 
     expect(await screen.findByTestId('operator-price-list-table')).toHaveTextContent('gpt-5');
 
-    const verInput = screen.getByTestId('sku-rate-version');
-    await user.clear(verInput);
-    await user.type(verInput, '2026-12-v2');
+    // Loading SKU hydrates embedding_per_mtok_micros and clears fields omitted by GET /inference/models.
+    await user.click(screen.getByRole('button', { name: 'Load' }));
+    expect(screen.getByTestId('sku-embedding-micros')).toHaveValue(130000);
+    expect(screen.getByTestId('sku-catalog-omissions-notice')).toBeInTheDocument();
+    expect(screen.getByTestId('sku-unit-kind-select')).toHaveValue('');
+    expect(screen.getByTestId('sku-markup-bps')).toHaveValue(null);
+    expect(screen.getByTestId('sku-unit-micros')).toHaveValue(null);
+    expect(screen.getByTestId('sku-audio-in-micros')).toHaveValue(null);
+    expect(screen.getByTestId('sku-audio-out-micros')).toHaveValue(null);
+    expect(screen.getByTestId('sku-image-micros')).toHaveValue(null);
+
+    // Explicitly re-enter omitted fields before publishing full-replacement PUT.
+    await user.selectOptions(screen.getByTestId('sku-unit-kind-select'), 'token');
+    await user.type(screen.getByTestId('sku-unit-micros'), '0');
+    await user.type(screen.getByTestId('sku-audio-in-micros'), '500');
+    await user.type(screen.getByTestId('sku-audio-out-micros'), '1000');
+    await user.type(screen.getByTestId('sku-image-micros'), '2500');
+    await user.type(screen.getByTestId('sku-markup-bps'), '1200');
+    await user.type(screen.getByTestId('sku-rate-version'), '2026-12-v2');
     await user.click(screen.getByTestId('sku-price-save'));
 
     const priceResult = await screen.findByTestId('sku-price-result');
     expect(priceResult).toHaveTextContent('Active 2026-12-v2');
     expect(priceResult).toHaveTextContent('archived v1');
+    expect(lastPriceBody).toMatchObject({
+      embedding_per_mtok_micros: 130000,
+      audio_in_per_min_micros: 500,
+      audio_out_per_min_micros: 1000,
+      image_per_unit_micros: 2500,
+      markup_bps: 1200,
+    });
     expect(skuKey).toMatch(/^sku-price-put-/);
   });
 
-  it('AC-CR009-1: toggles force-update, saves client version policy via operator-min-version-save, and saves known directory entry via operator-directory-save', async () => {
+  it('AC-CR009-1: toggles force-update, saves client version policy via operator-min-version-save, hydrates auth_methods while clearing redacted/omitted directory fields on Edit, and saves known directory entry', async () => {
     const user = userEvent.setup();
     let versionKey = '';
     let dirKey = '';
     let sentForceUpdate = false;
+    let lastDirBody: Record<string, unknown> | null = null;
 
     const stubFetch = createDefaultOperatorFetch({
       onPutVersionPolicy: (req, body) => {
@@ -502,6 +530,7 @@ describe('WEB-OPERATOR (S29 /operator + CR-012 + CR-009)', () => {
       },
       onPutDirectory: (req, body) => {
         dirKey = req.headers.get('Idempotency-Key') ?? '';
+        lastDirBody = body;
         return new Response(
           JSON.stringify({
             id: 'github-mcp',
@@ -523,7 +552,7 @@ describe('WEB-OPERATOR (S29 /operator + CR-012 + CR-009)', () => {
 
     renderOperatorRoute({
       fetch: stubFetch as unknown as typeof globalThis.fetch,
-      permissions: ['platform:read', 'platform:admin'],
+      permissions: ['platform:read', 'platform:admin', 'integration_policy:read'],
     });
 
     await screen.findByTestId('operator-version-policy-card');
@@ -544,12 +573,98 @@ describe('WEB-OPERATOR (S29 /operator + CR-012 + CR-009)', () => {
     expect(sentForceUpdate).toBe(true);
     expect(versionKey).toMatch(/^version-policy-put-/);
 
-    // Save known connector directory entry.
+    // Edit directory entry hydrates auth_methods ('api_key') and clears redacted/omitted fields.
+    const dirRow = await screen.findByTestId('operator-directory-row');
+    await user.click(dirRow.querySelector('button')!);
+    expect(screen.getByTestId('operator-directory-auth')).toHaveValue('api_key');
+    expect(screen.getByTestId('operator-directory-redacted-notice')).toHaveTextContent(
+      'https://api.githubcopilot.com/mcp/',
+    );
+    expect(screen.getByTestId('operator-directory-endpoint')).toHaveValue('');
+    expect(screen.getByTestId('operator-directory-transport')).toHaveValue('');
+    expect(screen.getByTestId('operator-directory-signature')).toHaveValue('');
+
+    // Re-enter full unredacted endpoint, transport, and fresh signature before saving.
+    await user.type(
+      screen.getByTestId('operator-directory-endpoint'),
+      'https://api.githubcopilot.com/mcp/?org=acme',
+    );
+    await user.selectOptions(screen.getByTestId('operator-directory-transport'), 'sse');
+    await user.type(screen.getByTestId('operator-directory-signature'), 'ed25519:fresh-sig');
     await user.click(screen.getByTestId('operator-directory-save'));
+
     const dirStatus = await screen.findByTestId('operator-directory-status');
     expect(dirStatus).toHaveTextContent('github-mcp');
     expect(dirStatus).toHaveTextContent('github.com');
+    expect(lastDirBody).toMatchObject({
+      auth_method: 'api_key',
+      endpoint_url: 'https://api.githubcopilot.com/mcp/?org=acme',
+      transport: 'sse',
+      signature: 'ed25519:fresh-sig',
+    });
     expect(dirKey).toMatch(/^directory-entry-put-/);
+  });
+
+  it('AC-AUTHZ-SECONDARY: skips unauthorized inference/directory queries for pure role:operator and surfaces errors when permitted queries fail', async () => {
+    const requestedPaths: string[] = [];
+    const operatorOnlyFetch = vi.fn(async (input: Request): Promise<Response> => {
+      const url = new URL(input.url, 'http://localhost');
+      requestedPaths.push(url.pathname);
+      if (url.pathname === '/api/v1/admin/fleet') {
+        return new Response(JSON.stringify(STUB_FLEET), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.pathname === '/api/v1/admin/plans') {
+        return new Response(JSON.stringify({ items: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.pathname === '/api/v1/client/version-policy') {
+        return new Response(
+          JSON.stringify({
+            platform: 'web',
+            min_supported_version: '0.1.0',
+            recommended_version: '0.1.0',
+            force_update: false,
+            update_url: 'https://hugo.localtest.me/update/web',
+            updated_at: '2026-12-12T00:00:00Z',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify({ detail: 'Forbidden', status: 403 }), {
+        status: 403,
+        headers: { 'Content-Type': 'application/problem+json' },
+      });
+    });
+
+    const firstRender = renderOperatorRoute({
+      fetch: operatorOnlyFetch as unknown as typeof globalThis.fetch,
+      permissions: ['platform:read', 'platform:admin'],
+    });
+
+    expect(await screen.findByTestId('operator-fleet-card')).toBeInTheDocument();
+    expect(screen.getByTestId('operator-price-list-unavailable')).toBeInTheDocument();
+    expect(screen.getByTestId('operator-directory-unavailable')).toBeInTheDocument();
+    expect(requestedPaths).not.toContain('/api/v1/inference/models');
+    expect(requestedPaths).not.toContain('/api/v1/integrations/directory');
+    expect(screen.queryByText('0 active SKUs')).not.toBeInTheDocument();
+    expect(screen.queryByText('0 entries')).not.toBeInTheDocument();
+    firstRender.unmount();
+
+    // When secondary read permissions ARE granted and endpoints fail, explicit errors render instead of 0-count pills.
+    renderOperatorRoute({
+      fetch: operatorOnlyFetch as unknown as typeof globalThis.fetch,
+      permissions: ['platform:read', 'platform:admin', 'inference:use', 'integration_policy:read'],
+    });
+
+    expect(await screen.findByTestId('operator-price-list-error')).toHaveTextContent('Forbidden');
+    expect(await screen.findByTestId('operator-directory-error')).toHaveTextContent('Forbidden');
+    expect(screen.queryByText('0 active SKUs')).not.toBeInTheDocument();
+    expect(screen.queryByText('0 entries')).not.toBeInTheDocument();
   });
 
   it('AC3: renders loading, 403 error+retry, empty, and offline states and AC4/AC6: gates operator console via getMyPermissions', async () => {

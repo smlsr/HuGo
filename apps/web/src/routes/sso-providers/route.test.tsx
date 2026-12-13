@@ -112,7 +112,7 @@ describe('WEB-SSO-PROVIDERS (S26 /portal/sso)', () => {
     expect(container.textContent).not.toContain('okta-client-secret');
   });
 
-  it('AC2: rejects raw client secret values client-side and supports editing an existing provider', async () => {
+  it('AC2: disables/labels unpersisted OIDC controls, rejects raw secrets client-side, edits existing provider, and sends clean allowed_domains: []', async () => {
     const user = userEvent.setup();
     const providers = [
       {
@@ -122,10 +122,10 @@ describe('WEB-SSO-PROVIDERS (S26 /portal/sso)', () => {
         client_id: 'hugo-web',
         redirect_uris: ['https://hugo.localtest.me/api/v1/auth/sso/callback'],
         enabled: true,
-        provider_preset: 'fake',
       },
     ];
     let patchCalled = false;
+    let lastPatchBody: Record<string, unknown> | null = null;
 
     const stubFetch = vi.fn(async (input: Request): Promise<Response> => {
       const url = new URL(input.url, 'http://localhost');
@@ -141,7 +141,11 @@ describe('WEB-SSO-PROVIDERS (S26 /portal/sso)', () => {
       ) {
         patchCalled = true;
         const body = (await input.json()) as Record<string, unknown>;
-        providers[0] = { ...providers[0]!, client_id: String(body.client_id ?? 'hugo-web') };
+        lastPatchBody = body;
+        providers[0] = {
+          ...providers[0]!,
+          client_id: String(body.client_id ?? 'hugo-web'),
+        };
         return new Response(JSON.stringify(providers[0]), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
@@ -158,6 +162,13 @@ describe('WEB-SSO-PROVIDERS (S26 /portal/sso)', () => {
     expect(await screen.findByText('https://hugo.localtest.me/fake/idp')).toBeInTheDocument();
 
     await user.click(screen.getByTestId('oidc-edit'));
+
+    // Unpersisted backend fields (G-048) are disabled and explicitly labelled.
+    expect(screen.getByTestId('oidc-preset')).toBeDisabled();
+    expect(screen.getByTestId('oidc-allowed-domains')).toBeDisabled();
+    expect(screen.getByTestId('oidc-jit-toggle')).toHaveAttribute('aria-disabled', 'true');
+    expect(screen.getByTestId('oidc-form-card')).toHaveTextContent('Not enforced yet');
+
     await user.type(screen.getByTestId('oidc-secret-ref'), 'raw-plaintext-secret');
     await user.click(screen.getByTestId('oidc-save'));
 
@@ -166,7 +177,7 @@ describe('WEB-SSO-PROVIDERS (S26 /portal/sso)', () => {
     );
     expect(patchCalled).toBe(false);
 
-    // Clear secret input and update client_id cleanly.
+    // Clear secret input and update client_id cleanly; PATCH sends clean allowed_domains: [].
     await user.clear(screen.getByTestId('oidc-secret-ref'));
     const clientInput = screen.getByTestId('oidc-client-id');
     await user.clear(clientInput);
@@ -175,11 +186,15 @@ describe('WEB-SSO-PROVIDERS (S26 /portal/sso)', () => {
 
     expect(await screen.findByText('hugo-web-v2')).toBeInTheDocument();
     expect(patchCalled).toBe(true);
+    expect(lastPatchBody).not.toBeNull();
+    expect(lastPatchBody!['allowed_domains']).toEqual([]);
   });
 
-  it('AC3: probes an OIDC provider via oidc-test and handles 403 error/retry plus offline state', async () => {
+  it('AC3: probes an OIDC provider via oidc-test, disables all oidc-test buttons while in flight, and surfaces HTTP 503 unreachable issuer cleanly', async () => {
     const user = userEvent.setup();
     let testKey = '';
+    let probeCalls = 0;
+    let resolveProbe!: (res: Response) => void;
 
     const stubFetch = vi.fn(async (input: Request): Promise<Response> => {
       const url = new URL(input.url, 'http://localhost');
@@ -195,6 +210,14 @@ describe('WEB-SSO-PROVIDERS (S26 /portal/sso)', () => {
                 redirect_uris: ['https://hugo.localtest.me/api/v1/auth/sso/callback'],
                 enabled: true,
               },
+              {
+                id: '01J00000000000000000OIDC02',
+                idp: 'okta',
+                issuer: 'https://unreachable.okta.example/oauth2/default',
+                client_id: 'hugo-okta',
+                redirect_uris: ['https://hugo.localtest.me/api/v1/auth/sso/callback'],
+                enabled: false,
+              },
             ],
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
@@ -204,18 +227,24 @@ describe('WEB-SSO-PROVIDERS (S26 /portal/sso)', () => {
         url.pathname === '/api/v1/oidc-providers/01J00000000000000000OIDC01:test' &&
         input.method === 'POST'
       ) {
+        probeCalls += 1;
         testKey = input.headers.get('Idempotency-Key') ?? '';
+        return new Promise<Response>((resolve) => {
+          resolveProbe = resolve;
+        });
+      }
+      if (
+        url.pathname === '/api/v1/oidc-providers/01J00000000000000000OIDC02:test' &&
+        input.method === 'POST'
+      ) {
+        probeCalls += 1;
         return new Response(
           JSON.stringify({
-            id: '01J00000000000000000OIDC01',
-            idp: 'fake',
-            issuer: 'https://hugo.localtest.me/fake/idp',
-            reachable: true,
-            discovery_reachable: true,
-            jwks_reachable: true,
-            latency_ms: 18,
+            status: 503,
+            code: 'upstream_unavailable',
+            detail: 'oidc provider unavailable',
           }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
+          { status: 503, headers: { 'Content-Type': 'application/problem+json' } },
         );
       }
       return new Response('{}', { status: 404 });
@@ -226,7 +255,35 @@ describe('WEB-SSO-PROVIDERS (S26 /portal/sso)', () => {
       permissions: ['oidc_provider:admin'],
     });
 
-    await user.click(await screen.findByTestId('oidc-test'));
+    const testButtons = await screen.findAllByTestId('oidc-test');
+    expect(testButtons).toHaveLength(2);
+
+    await user.click(testButtons[0]!);
+    await waitFor(() => {
+      expect(resolveProbe).toBeTypeOf('function');
+    });
+
+    // Both providers' test buttons are disabled while probe 1 is in flight.
+    expect(testButtons[0]).toBeDisabled();
+    expect(testButtons[1]).toBeDisabled();
+    expect(probeCalls).toBe(1);
+
+    act(() => {
+      resolveProbe(
+        new Response(
+          JSON.stringify({
+            id: '01J00000000000000000OIDC01',
+            idp: 'fake',
+            issuer: 'https://hugo.localtest.me/fake/idp',
+            reachable: true,
+            discovery_reachable: true,
+            jwks_reachable: true,
+            latency_ms: 18,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+    });
 
     const resultCard = await screen.findByTestId('oidc-test-result');
     expect(resultCard).toHaveTextContent('Reachable');
@@ -234,6 +291,19 @@ describe('WEB-SSO-PROVIDERS (S26 /portal/sso)', () => {
     expect(resultCard).toHaveTextContent('JWKS OK');
     expect(resultCard).toHaveTextContent('18 ms');
     expect(testKey).toMatch(/^oidc-test-/);
+    await waitFor(() => {
+      expect(testButtons[0]).not.toBeDisabled();
+      expect(testButtons[1]).not.toBeDisabled();
+    });
+
+    // Unreachable issuer returns HTTP 503 upstream_unavailable and renders cleanly in oidc-test-result.
+    await user.click(testButtons[1]!);
+    const unreachableCard = await screen.findByTestId('oidc-test-result');
+    expect(unreachableCard).toHaveTextContent('Unreachable');
+    expect(unreachableCard).toHaveTextContent('Discovery failed');
+    expect(unreachableCard).toHaveTextContent('JWKS failed');
+    expect(unreachableCard).toHaveTextContent('HTTP 503');
+    expect(unreachableCard).toHaveTextContent('oidc provider unavailable');
   });
 
   it('AC4: gates screen via oidc_provider:admin permission and AC6: supports loading, 403 error+retry, ready, and offline states', async () => {

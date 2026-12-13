@@ -98,10 +98,10 @@ export function PoliciesRoute() {
   const rules = rulesQuery.data?.items ?? [];
 
   let lifecycle: ScreenLifecycleState = 'ready';
-  if (!permissionsLoaded || (rulesQuery.isPending && !rulesQuery.data)) {
-    lifecycle = 'loading';
-  } else if (!online && !rulesQuery.data) {
+  if (!online && !rulesQuery.data) {
     lifecycle = 'offline';
+  } else if (!permissionsLoaded || (rulesQuery.isPending && !rulesQuery.data)) {
+    lifecycle = 'loading';
   } else if (rulesQuery.isError && !rulesQuery.data) {
     lifecycle = 'error';
   } else if (!online) {

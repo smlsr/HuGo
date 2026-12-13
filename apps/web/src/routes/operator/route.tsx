@@ -67,10 +67,16 @@ export function OperatorRoute() {
 
   const canRead = hasPermission('platform', 'read');
   const canAdmin = hasPermission('platform', 'admin');
+  const canReadPriceList = hasPermission('inference', 'use');
+  const canReadDirectory = hasPermission('integration_policy', 'read');
 
   const coreQuery = useOperatorCoreQuery(permissionsLoaded && canRead);
-  const priceListQuery = useOperatorPriceListQuery(permissionsLoaded && canRead);
-  const directoryQuery = useKnownDirectoryQuery(permissionsLoaded && canRead);
+  const priceListQuery = useOperatorPriceListQuery(
+    permissionsLoaded && canRead && canReadPriceList,
+  );
+  const directoryQuery = useKnownDirectoryQuery(
+    permissionsLoaded && canRead && canReadDirectory,
+  );
 
   // Selected client platform for CR-009 version policy
   const [selectedPlatform, setSelectedPlatform] = useState<ClientPlatform>('web');
@@ -120,11 +126,16 @@ export function OperatorRoute() {
   const [skuCacheReadMicros, setSkuCacheReadMicros] = useState('625000');
   const [skuCacheWriteMicros, setSkuCacheWriteMicros] = useState('3125000');
   const [skuReasoningMicros, setSkuReasoningMicros] = useState('10000000');
+  const [skuEmbeddingMicros, setSkuEmbeddingMicros] = useState('0');
+  const [skuAudioInMicros, setSkuAudioInMicros] = useState('0');
+  const [skuAudioOutMicros, setSkuAudioOutMicros] = useState('0');
+  const [skuImageMicros, setSkuImageMicros] = useState('0');
   const [skuUnitPriceMicros, setSkuUnitPriceMicros] = useState('0');
   const [skuMarkupBps, setSkuMarkupBps] = useState('1500');
   const [skuRateVersion, setSkuRateVersion] = useState('v2');
   const [skuEffectiveFrom, setSkuEffectiveFrom] = useState('');
   const [skuEnabled, setSkuEnabled] = useState(true);
+  const [skuLoadedFromCatalog, setSkuLoadedFromCatalog] = useState(false);
   const [savedPriceEntry, setSavedPriceEntry] = useState<PriceListEntry | null>(null);
 
   // CR-009 Client version policy form state
@@ -149,6 +160,7 @@ export function OperatorRoute() {
   const [dirTrust, setDirTrust] = useState<string>('verified_vendor');
   const [dirCapabilities, setDirCapabilities] = useState('issues, pull_requests');
   const [dirSignature, setDirSignature] = useState('ed25519:operator-signed');
+  const [dirRedactedPreviewUrl, setDirRedactedPreviewUrl] = useState<string | null>(null);
   const [savedDirectoryEntry, setSavedDirectoryEntry] = useState<KnownDirectoryEntry | null>(null);
 
   // Unified feedback banners
@@ -187,10 +199,10 @@ export function OperatorRoute() {
   const directoryItems = directoryQuery.data?.items ?? [];
 
   let lifecycle: ScreenLifecycleState = 'ready';
-  if (!permissionsLoaded || (coreQuery.isPending && !coreQuery.data)) {
-    lifecycle = 'loading';
-  } else if (!online && !coreQuery.data) {
+  if (!online && !coreQuery.data) {
     lifecycle = 'offline';
+  } else if (!permissionsLoaded || (coreQuery.isPending && !coreQuery.data)) {
+    lifecycle = 'loading';
   } else if (coreQuery.isError && !coreQuery.data) {
     lifecycle = 'error';
   } else if (!online) {
@@ -206,6 +218,7 @@ export function OperatorRoute() {
   }
 
   function loadSkuForEdit(model: InferenceModel) {
+    setActionError(null);
     setSkuModel(model.id);
     setSkuKind(model.sku_kind ?? 'llm');
     setSkuProvider(model.provider);
@@ -215,15 +228,38 @@ export function OperatorRoute() {
     setSkuCacheReadMicros(String(model.cache_read_per_mtok_micros ?? 0));
     setSkuCacheWriteMicros(String(model.cache_write_per_mtok_micros ?? 0));
     setSkuReasoningMicros(String(model.reasoning_per_mtok_micros ?? 0));
+    setSkuEmbeddingMicros(String(model.embedding_per_mtok_micros ?? 0));
+    // GET /api/v1/inference/models omits unit_kind, unit_price_micros, markup_bps,
+    // audio/image rates, and effective_from; clear them so full-replacement PUT
+    // cannot silently overwrite stored values with stale defaults (G-049).
+    setSkuUnitKind('');
+    setSkuUnitPriceMicros('');
+    setSkuAudioInMicros('');
+    setSkuAudioOutMicros('');
+    setSkuImageMicros('');
+    setSkuMarkupBps('');
+    setSkuRateVersion('');
+    setSkuEffectiveFrom('');
     setSkuEnabled(model.enabled ?? true);
+    setSkuLoadedFromCatalog(true);
   }
 
   function loadDirectoryForEdit(entry: KnownConnectorDirectoryEntry) {
+    setActionError(null);
     setDirEntryId(entry.id);
     setDirDomain(entry.domain);
     setDirVendor(entry.vendor_name);
     setDirKind(entry.connector_kind);
-    setDirEndpoint(entry.endpoint_url ?? '');
+    // GET /api/v1/integrations/directory strips query/fragment/userinfo from endpoint_url
+    // and omits transport and signature; require explicit re-entry before PUT (G-049).
+    setDirEndpoint('');
+    setDirRedactedPreviewUrl(entry.endpoint_url ?? '');
+    setDirTransport('');
+    setDirSignature('');
+    const hydratedAuth = entry.auth_methods?.find((method) =>
+      (CONNECTOR_AUTH_METHODS as readonly string[]).includes(method),
+    );
+    setDirAuth(hydratedAuth ?? '');
     setDirTrust(entry.trust_tier);
     setDirCapabilities((entry.capabilities ?? []).join(', '));
   }
@@ -309,6 +345,19 @@ export function OperatorRoute() {
       setActionError('SKU model key is required.');
       return;
     }
+    if (
+      !skuUnitKind.trim() ||
+      !skuUnitPriceMicros.trim() ||
+      !skuAudioInMicros.trim() ||
+      !skuAudioOutMicros.trim() ||
+      !skuImageMicros.trim() ||
+      !skuMarkupBps.trim()
+    ) {
+      setActionError(
+        'Confirm unit kind, unit price, audio/image rates, and markup (bps) explicitly before publishing a full-replacement rate card.',
+      );
+      return;
+    }
 
     try {
       const entry = await putPriceMutation.mutateAsync({
@@ -323,11 +372,16 @@ export function OperatorRoute() {
         cache_read_per_mtok_micros: parseNonNegInt(skuCacheReadMicros),
         cache_write_per_mtok_micros: parseNonNegInt(skuCacheWriteMicros),
         reasoning_per_mtok_micros: parseNonNegInt(skuReasoningMicros),
+        embedding_per_mtok_micros: parseNonNegInt(skuEmbeddingMicros),
+        audio_in_per_min_micros: parseNonNegInt(skuAudioInMicros),
+        audio_out_per_min_micros: parseNonNegInt(skuAudioOutMicros),
+        image_per_unit_micros: parseNonNegInt(skuImageMicros),
         markup_bps: parseNonNegInt(skuMarkupBps),
         ...(skuRateVersion.trim() ? { rate_card_version: skuRateVersion.trim() } : {}),
         ...(skuEffectiveFrom.trim() ? { effective_from: skuEffectiveFrom.trim() } : {}),
         enabled: skuEnabled,
       });
+      setSkuLoadedFromCatalog(false);
       setSavedPriceEntry(entry);
       setStatusNotice(
         `Saved rate card ${entry.model}@${entry.rate_card_version} effective ${entry.effective_from}.`,
@@ -374,8 +428,18 @@ export function OperatorRoute() {
     setStatusNotice(null);
 
     const entryId = dirEntryId.trim();
-    if (!entryId || !dirDomain.trim() || !dirVendor.trim() || !dirEndpoint.trim() || !dirSignature.trim()) {
-      setActionError('Entry ID, domain pattern, vendor name, endpoint URL, and signature are required.');
+    if (
+      !entryId ||
+      !dirDomain.trim() ||
+      !dirVendor.trim() ||
+      !dirEndpoint.trim() ||
+      !dirTransport.trim() ||
+      !dirAuth.trim() ||
+      !dirSignature.trim()
+    ) {
+      setActionError(
+        'Entry ID, domain pattern, vendor name, full unredacted endpoint URL, transport, auth method, and signature are required.',
+      );
       return;
     }
 
@@ -399,6 +463,7 @@ export function OperatorRoute() {
           signature: dirSignature.trim(),
         },
       });
+      setDirRedactedPreviewUrl(null);
       setSavedDirectoryEntry(saved);
       setStatusNotice(
         `Saved known connector directory entry "${saved.vendor_name}" (${saved.id}).`,
@@ -687,10 +752,56 @@ export function OperatorRoute() {
               Publish new versioned effective-dated micro-dollar rate cards without mutating historical ledger rows.
             </CardDescription>
           </div>
-          <StatusPill tone="info" label={`${priceItems.length} active SKUs`} />
+          {!canReadPriceList ? (
+            <StatusPill tone="idle" label="Catalog unavailable" />
+          ) : priceListQuery.isError ? (
+            <StatusPill tone="error" label="Load failed" />
+          ) : priceListQuery.isPending ? (
+            <StatusPill tone="idle" label="Loading…" />
+          ) : (
+            <StatusPill tone="info" label={`${priceItems.length} active SKUs`} />
+          )}
         </CardHeader>
         <CardContent className="space-y-4">
-          {priceItems.length > 0 && (
+          {!canReadPriceList && (
+            <p
+              data-testid="operator-price-list-unavailable"
+              className="m-0 text-xs"
+              style={{ color: 'var(--hugo-ink-secondary)' }}
+            >
+              Active catalog preview requires <span className="font-mono">inference:use</span>. You can still publish new versioned SKU rate cards below.
+            </p>
+          )}
+
+          {canReadPriceList && priceListQuery.isError && (
+            <div
+              role="alert"
+              data-testid="operator-price-list-error"
+              className="flex flex-wrap items-center justify-between gap-2 border px-3 py-2 text-xs"
+              style={{
+                borderRadius: 'var(--hugo-radius-sm)',
+                borderColor: 'var(--hugo-status-error)',
+                backgroundColor: 'var(--hugo-status-error-surface)',
+                color: 'var(--hugo-status-error)',
+              }}
+            >
+              <span>
+                {priceListQuery.error instanceof Error
+                  ? priceListQuery.error.message
+                  : 'Could not load SKU price list.'}
+              </span>
+              <Button
+                variant="outline"
+                size="sm"
+                data-testid="operator-price-list-retry"
+                onClick={() => void priceListQuery.refetch()}
+              >
+                Retry
+              </Button>
+            </div>
+          )}
+
+          {canReadPriceList && !priceListQuery.isError && priceItems.length > 0 && (
             <div className="overflow-x-auto">
               <table className="w-full border-collapse text-left text-xs" data-testid="operator-price-list-table">
                 <thead>
@@ -744,6 +855,23 @@ export function OperatorRoute() {
 
           <PermissionGate require={{ obj: 'platform', act: 'admin' }}>
             <form onSubmit={(e) => void handleSkuPriceSave(e)} className="space-y-3">
+              {skuLoadedFromCatalog && (
+                <div
+                  role="note"
+                  data-testid="sku-catalog-omissions-notice"
+                  className="border px-3 py-2 text-xs"
+                  style={{
+                    borderRadius: 'var(--hugo-radius-sm)',
+                    borderColor: 'var(--hugo-fill-border-strong)',
+                    backgroundColor: 'var(--hugo-fill-subtle)',
+                    color: 'var(--hugo-ink-secondary)',
+                  }}
+                >
+                  Loaded from <span className="font-mono">GET /api/v1/inference/models</span> preview.{' '}
+                  <span className="font-mono">unit_kind</span>, <span className="font-mono">unit_price_micros</span>,{' '}
+                  <span className="font-mono">markup_bps</span>, audio/image rates, and zero token rates are omitted by the preview endpoint and were cleared so publishing a full-replacement rate card cannot overwrite stored values with stale defaults (G-049).
+                </div>
+              )}
               <div className="grid grid-cols-1 gap-2.5 md:grid-cols-4">
                 <label className="space-y-1 text-xs font-medium">
                   <span>Model / SKU key</span>
@@ -799,6 +927,7 @@ export function OperatorRoute() {
                 <label className="space-y-1 text-xs font-medium">
                   <span>Unit kind</span>
                   <select
+                    required
                     data-testid="sku-unit-kind-select"
                     value={skuUnitKind}
                     disabled={!online || putPriceMutation.isPending}
@@ -812,6 +941,7 @@ export function OperatorRoute() {
                       color: 'var(--hugo-ink-primary)',
                     }}
                   >
+                    <option value="">Select unit kind…</option>
                     {UNIT_KINDS.map((u) => (
                       <option key={u} value={u}>
                         {u}
@@ -875,8 +1005,56 @@ export function OperatorRoute() {
                   />
                 </label>
                 <label className="space-y-1 text-xs font-medium">
+                  <span>Embedding (µ$/1M)</span>
+                  <Input
+                    type="number"
+                    min={0}
+                    data-testid="sku-embedding-micros"
+                    value={skuEmbeddingMicros}
+                    disabled={!online || putPriceMutation.isPending}
+                    onChange={(e) => setSkuEmbeddingMicros(e.target.value)}
+                  />
+                </label>
+                <label className="space-y-1 text-xs font-medium">
+                  <span>Audio in (µ$/min)</span>
+                  <Input
+                    required
+                    type="number"
+                    min={0}
+                    data-testid="sku-audio-in-micros"
+                    value={skuAudioInMicros}
+                    disabled={!online || putPriceMutation.isPending}
+                    onChange={(e) => setSkuAudioInMicros(e.target.value)}
+                  />
+                </label>
+                <label className="space-y-1 text-xs font-medium">
+                  <span>Audio out (µ$/min)</span>
+                  <Input
+                    required
+                    type="number"
+                    min={0}
+                    data-testid="sku-audio-out-micros"
+                    value={skuAudioOutMicros}
+                    disabled={!online || putPriceMutation.isPending}
+                    onChange={(e) => setSkuAudioOutMicros(e.target.value)}
+                  />
+                </label>
+                <label className="space-y-1 text-xs font-medium">
+                  <span>Image (µ$/unit)</span>
+                  <Input
+                    required
+                    type="number"
+                    min={0}
+                    data-testid="sku-image-micros"
+                    value={skuImageMicros}
+                    disabled={!online || putPriceMutation.isPending}
+                    onChange={(e) => setSkuImageMicros(e.target.value)}
+                  />
+                </label>
+                <label className="space-y-1 text-xs font-medium">
                   <span>Unit price (µ$)</span>
                   <Input
+                    required
                     type="number"
                     min={0}
                     data-testid="sku-unit-micros"
@@ -888,6 +1066,7 @@ export function OperatorRoute() {
                 <label className="space-y-1 text-xs font-medium">
                   <span>Markup (bps)</span>
                   <Input
+                    required
                     type="number"
                     min={0}
                     data-testid="sku-markup-bps"
@@ -1107,10 +1286,57 @@ export function OperatorRoute() {
                 Curate signed connector entries used by zero-touch service discovery.
               </CardDescription>
             </div>
-            <StatusPill tone="info" label={`${directoryItems.length} entries`} />
+            {!canReadDirectory ? (
+              <StatusPill tone="idle" label="Listing unavailable" />
+            ) : directoryQuery.isError ? (
+              <StatusPill tone="error" label="Load failed" />
+            ) : directoryQuery.isPending ? (
+              <StatusPill tone="idle" label="Loading…" />
+            ) : (
+              <StatusPill tone="info" label={`${directoryItems.length} entries`} />
+            )}
           </CardHeader>
           <CardContent className="space-y-3">
-            {directoryItems.length > 0 && (
+            {!canReadDirectory && (
+              <p
+                data-testid="operator-directory-unavailable"
+                className="m-0 text-xs"
+                style={{ color: 'var(--hugo-ink-secondary)' }}
+              >
+                Directory listing requires{' '}
+                <span className="font-mono">integration_policy:read</span>. You can still publish signed directory entries below.
+              </p>
+            )}
+
+            {canReadDirectory && directoryQuery.isError && (
+              <div
+                role="alert"
+                data-testid="operator-directory-error"
+                className="flex flex-wrap items-center justify-between gap-2 border px-3 py-2 text-xs"
+                style={{
+                  borderRadius: 'var(--hugo-radius-sm)',
+                  borderColor: 'var(--hugo-status-error)',
+                  backgroundColor: 'var(--hugo-status-error-surface)',
+                  color: 'var(--hugo-status-error)',
+                }}
+              >
+                <span>
+                  {directoryQuery.error instanceof Error
+                    ? directoryQuery.error.message
+                    : 'Could not load known connector directory.'}
+                </span>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  data-testid="operator-directory-retry"
+                  onClick={() => void directoryQuery.refetch()}
+                >
+                  Retry
+                </Button>
+              </div>
+            )}
+
+            {canReadDirectory && !directoryQuery.isError && directoryItems.length > 0 && (
               <ul className="m-0 list-none space-y-1.5 p-0" data-testid="operator-directory-table">
                 {directoryItems.map((entry) => (
                   <li
@@ -1147,6 +1373,24 @@ export function OperatorRoute() {
 
             <PermissionGate require={{ obj: 'platform', act: 'admin' }}>
               <form onSubmit={(e) => void handleDirectorySave(e)} className="space-y-2">
+                {dirRedactedPreviewUrl !== null && (
+                  <div
+                    role="note"
+                    data-testid="operator-directory-redacted-notice"
+                    className="border px-3 py-2 text-xs"
+                    style={{
+                      borderRadius: 'var(--hugo-radius-sm)',
+                      borderColor: 'var(--hugo-fill-border-strong)',
+                      backgroundColor: 'var(--hugo-fill-subtle)',
+                      color: 'var(--hugo-ink-secondary)',
+                    }}
+                  >
+                    Catalog preview redacted endpoint:{' '}
+                    <span className="font-mono">{dirRedactedPreviewUrl || '—'}</span> (query string, fragment, and userinfo stripped by{' '}
+                    <span className="font-mono">GET /api/v1/integrations/directory</span>;{' '}
+                    <span className="font-mono">transport</span> and <span className="font-mono">signature</span> omitted). Re-enter the full unredacted endpoint URL, transport, and a fresh Ed25519 signature before saving (G-049).
+                  </div>
+                )}
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                   <label className="space-y-1 text-xs font-medium">
                     <span>Entry ID</span>
@@ -1214,6 +1458,7 @@ export function OperatorRoute() {
                   <label className="space-y-1 text-xs font-medium">
                     <span>Transport</span>
                     <select
+                      required
                       data-testid="operator-directory-transport"
                       value={dirTransport}
                       disabled={!online || putDirectoryMutation.isPending}
@@ -1227,6 +1472,7 @@ export function OperatorRoute() {
                         color: 'var(--hugo-ink-primary)',
                       }}
                     >
+                      <option value="">Select transport…</option>
                       {CONNECTOR_TRANSPORTS.map((t) => (
                         <option key={t} value={t}>
                           {t}
@@ -1237,6 +1483,7 @@ export function OperatorRoute() {
                   <label className="space-y-1 text-xs font-medium">
                     <span>Auth method</span>
                     <select
+                      required
                       data-testid="operator-directory-auth"
                       value={dirAuth}
                       disabled={!online || putDirectoryMutation.isPending}
@@ -1250,6 +1497,7 @@ export function OperatorRoute() {
                         color: 'var(--hugo-ink-primary)',
                       }}
                     >
+                      <option value="">Select auth method…</option>
                       {CONNECTOR_AUTH_METHODS.map((a) => (
                         <option key={a} value={a}>
                           {a}

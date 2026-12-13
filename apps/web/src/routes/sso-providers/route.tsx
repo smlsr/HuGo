@@ -18,6 +18,7 @@ import {
 import { PermissionGate, useOnlineStatus, usePermissions } from '../../app/auth';
 import {
   OIDC_PRESETS,
+  SsoProvidersApiError,
   defaultCallbackUri,
   normalizeRedirectUris,
   useCreateOidcProviderMutation,
@@ -100,9 +101,10 @@ function formFromProvider(provider: OidcProvider): ProviderFormState {
     clientId: provider.client_id ?? '',
     redirectUrisText: normalizeRedirectUris(provider.redirect_uris).join('\n'),
     secretRef: '',
-    allowedDomainsText: (provider.allowed_domains ?? []).join(', '),
-    jitProvision: Boolean(provider.jit_provision),
-    jitDefaultPlanId: provider.jit_default_plan_id ?? 'free',
+    // allowed_domains / jit_provision / provider_preset are not persisted by the backend yet (G-048).
+    allowedDomainsText: '',
+    jitProvision: false,
+    jitDefaultPlanId: 'free',
     enabled: Boolean(provider.enabled),
   };
 }
@@ -111,6 +113,8 @@ interface ProbeFeedback {
   providerId: string;
   idp: string;
   ok: boolean;
+  httpStatus?: number;
+  unreachable?: boolean;
   result?: OidcProviderTestResult;
   errorMessage?: string;
 }
@@ -127,6 +131,7 @@ export function SsoProvidersRoute() {
 
   // Form epoch prevents stale in-flight mutations from clobbering a newer Create/Edit draft.
   const formEpochRef = useRef(0);
+  const probeRequestIdRef = useRef(0);
   const [form, setForm] = useState<ProviderFormState | null>(null);
   const [showSecretInput, setShowSecretInput] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
@@ -151,10 +156,10 @@ export function SsoProvidersRoute() {
   const providers = providersQuery.data?.items ?? [];
 
   let lifecycle: ScreenLifecycleState = 'ready';
-  if (!permissionsLoaded || (providersQuery.isPending && !providersQuery.data)) {
-    lifecycle = 'loading';
-  } else if (!online && !providersQuery.data) {
+  if (!online && !providersQuery.data) {
     lifecycle = 'offline';
+  } else if (!permissionsLoaded || (providersQuery.isPending && !providersQuery.data)) {
+    lifecycle = 'loading';
   } else if (providersQuery.isError && !providersQuery.data) {
     lifecycle = 'error';
   } else if (!online) {
@@ -234,12 +239,7 @@ export function SsoProvidersRoute() {
           client_id: clientId,
           redirect_uris: redirectUris,
           enabled: form.enabled,
-          provider_preset: form.preset,
-          jit_provision: form.jitProvision,
-          ...(form.jitDefaultPlanId.trim()
-            ? { jit_default_plan_id: form.jitDefaultPlanId.trim() }
-            : {}),
-          ...(allowedDomains.length > 0 ? { allowed_domains: allowedDomains } : {}),
+          allowed_domains: allowedDomains,
           ...(secretRef ? { secret_ref: secretRef } : {}),
         };
         saved = await updateMutation.mutateAsync({ providerId: form.providerId, body });
@@ -250,12 +250,7 @@ export function SsoProvidersRoute() {
           client_id: clientId,
           redirect_uris: redirectUris,
           enabled: form.enabled,
-          provider_preset: form.preset,
-          jit_provision: form.jitProvision,
-          ...(form.jitDefaultPlanId.trim()
-            ? { jit_default_plan_id: form.jitDefaultPlanId.trim() }
-            : {}),
-          ...(allowedDomains.length > 0 ? { allowed_domains: allowedDomains } : {}),
+          allowed_domains: allowedDomains,
           ...(secretRef ? { secret_ref: secretRef } : {}),
         };
         saved = await createMutation.mutateAsync(body);
@@ -278,13 +273,17 @@ export function SsoProvidersRoute() {
 
   async function handleTestProvider(provider: OidcProvider) {
     const providerId = provider.id ?? '';
-    if (!providerId) {
+    if (!providerId || testingProviderId !== null) {
       return;
     }
+    const requestId = ++probeRequestIdRef.current;
     setTestingProviderId(providerId);
     setProbeFeedback(null);
     try {
       const result = await testMutation.mutateAsync({ providerId });
+      if (probeRequestIdRef.current !== requestId) {
+        return;
+      }
       setProbeFeedback({
         providerId,
         idp: provider.idp ?? providerId,
@@ -292,14 +291,28 @@ export function SsoProvidersRoute() {
         result,
       });
     } catch (err) {
+      if (probeRequestIdRef.current !== requestId) {
+        return;
+      }
+      const isUnreachable503 =
+        err instanceof SsoProvidersApiError &&
+        (err.status === 503 || err.code === 'upstream_unavailable');
       setProbeFeedback({
         providerId,
         idp: provider.idp ?? providerId,
         ok: false,
-        errorMessage: err instanceof Error ? err.message : 'OIDC probe failed.',
+        httpStatus: err instanceof SsoProvidersApiError ? err.status : undefined,
+        unreachable: isUnreachable503,
+        errorMessage: isUnreachable503
+          ? `Issuer discovery or JWKS unreachable (HTTP 503): ${err.message}`
+          : err instanceof Error
+            ? err.message
+            : 'OIDC probe failed.',
       });
     } finally {
-      setTestingProviderId(null);
+      if (probeRequestIdRef.current === requestId) {
+        setTestingProviderId(null);
+      }
     }
   }
 
@@ -349,10 +362,6 @@ export function SsoProvidersRoute() {
                   >
                     <td className="py-3 pr-4">
                       <div className="font-mono font-medium">{provider.idp ?? '—'}</div>
-                      <div className="text-xs" style={{ color: 'var(--hugo-ink-secondary)' }}>
-                        Preset: {provider.provider_preset ?? 'custom'}
-                        {provider.jit_provision ? ' · JIT enabled' : ''}
-                      </div>
                     </td>
                     <td className="py-3 pr-4">
                       <div className="font-mono text-xs break-all">{provider.issuer ?? '—'}</div>
@@ -383,7 +392,7 @@ export function SsoProvidersRoute() {
                           variant="outline"
                           size="sm"
                           data-testid="oidc-test"
-                          disabled={!online || isTestingThis}
+                          disabled={!online || testingProviderId !== null}
                           onClick={() => void handleTestProvider(provider)}
                         >
                           {isTestingThis ? 'Testing…' : 'Test connection'}
@@ -415,7 +424,7 @@ export function SsoProvidersRoute() {
         <div>
           <h1 className="m-0 text-xl font-semibold">SSO providers</h1>
           <p className="mt-1 text-sm" style={{ color: 'var(--hugo-ink-secondary)' }}>
-            Configure OIDC identity providers, allowed domains, and verify discovery and JWKS reachability.
+            Configure OIDC identity providers and verify discovery and JWKS reachability.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -488,9 +497,18 @@ export function SsoProvidersRoute() {
                 )}
               </div>
             ) : (
-              <p className="m-0 text-sm" style={{ color: 'var(--hugo-status-error)' }}>
-                {probeFeedback.errorMessage ?? 'Could not reach issuer discovery or JWKS endpoint.'}
-              </p>
+              <div className="space-y-2">
+                {probeFeedback.unreachable && (
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <StatusPill tone="error" label="Discovery failed" />
+                    <StatusPill tone="error" label="JWKS failed" />
+                    <StatusPill tone="error" label="HTTP 503" />
+                  </div>
+                )}
+                <p className="m-0 text-sm" style={{ color: 'var(--hugo-status-error)' }}>
+                  {probeFeedback.errorMessage ?? 'Could not reach issuer discovery or JWKS endpoint.'}
+                </p>
+              </div>
             )}
           </CardContent>
         </Card>
@@ -577,17 +595,20 @@ export function SsoProvidersRoute() {
             <form onSubmit={(e) => void handleSave(e)} className="space-y-3">
               <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
                 <label className="space-y-1 text-xs font-medium">
-                  <span>Preset</span>
+                  <span className="flex items-center gap-2">
+                    <span>Preset</span>
+                    <StatusPill tone="warn" label="Not persisted yet" />
+                  </span>
                   <select
                     data-testid="oidc-preset"
                     value={form.preset}
-                    disabled={isSaving}
+                    disabled
                     onChange={(e) =>
                       setForm((prev) =>
                         prev ? { ...prev, preset: e.target.value as OidcProviderPreset } : prev,
                       )
                     }
-                    className="hugo-focus-ring w-full border px-3 py-2 text-sm"
+                    className="hugo-focus-ring w-full border px-3 py-2 text-sm opacity-60"
                     style={{
                       minHeight: 'var(--hugo-control-height-md)',
                       borderRadius: 'var(--hugo-radius-md)',
@@ -602,6 +623,9 @@ export function SsoProvidersRoute() {
                       </option>
                     ))}
                   </select>
+                  <p className="m-0 text-xs font-normal" style={{ color: 'var(--hugo-ink-muted)' }}>
+                    Not persisted by the backend yet (G-048); identity provider slug and issuer govern sign-in.
+                  </p>
                 </label>
 
                 <label className="space-y-1 text-xs font-medium">
@@ -702,18 +726,24 @@ export function SsoProvidersRoute() {
                 </div>
 
                 <label className="space-y-1 text-xs font-medium">
-                  <span>Allowed email domains (optional, comma-separated)</span>
+                  <span className="flex items-center gap-2">
+                    <span>Allowed email domains</span>
+                    <StatusPill tone="warn" label="Not enforced yet" />
+                  </span>
                   <Input
-                    placeholder="acme.test, acme.example"
+                    placeholder="Not enforced by backend yet (G-048)"
                     data-testid="oidc-allowed-domains"
                     value={form.allowedDomainsText}
-                    disabled={isSaving}
+                    disabled
                     onChange={(e) =>
                       setForm((prev) =>
                         prev ? { ...prev, allowedDomainsText: e.target.value } : prev,
                       )
                     }
                   />
+                  <p className="m-0 text-xs font-normal" style={{ color: 'var(--hugo-ink-muted)' }}>
+                    Disabled: backend does not persist or enforce domain restrictions yet (G-048).
+                  </p>
                 </label>
               </div>
 
@@ -727,15 +757,18 @@ export function SsoProvidersRoute() {
                     setForm((prev) => (prev ? { ...prev, enabled: checked } : prev))
                   }
                 />
-                <Switch
-                  data-testid="oidc-jit-toggle"
-                  label="JIT workspace provisioning"
-                  checked={form.jitProvision}
-                  disabled={isSaving}
-                  onCheckedChange={(checked) =>
-                    setForm((prev) => (prev ? { ...prev, jitProvision: checked } : prev))
-                  }
-                />
+                <div className="flex flex-wrap items-center gap-2">
+                  <Switch
+                    data-testid="oidc-jit-toggle"
+                    label="JIT workspace provisioning (not enforced yet)"
+                    checked={form.jitProvision}
+                    disabled
+                    onCheckedChange={(checked) =>
+                      setForm((prev) => (prev ? { ...prev, jitProvision: checked } : prev))
+                    }
+                  />
+                  <StatusPill tone="warn" label="Not persisted yet" />
+                </div>
               </div>
 
               <div className="flex flex-wrap items-center justify-end gap-2 pt-2">

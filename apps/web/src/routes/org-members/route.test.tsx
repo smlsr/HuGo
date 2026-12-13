@@ -278,9 +278,39 @@ describe('WEB-ORG-MEMBERS (S25 /portal/members)', () => {
     });
     expect(deleteCount).toBe(0);
 
-    // Confirming calls DELETE and removes member.
+    // If DELETE fails (e.g. 409 last owner), the error renders inside the open confirm dialog.
+    let failNextDelete = true;
+    const prevImpl = stubFetch.getMockImplementation()!;
+    stubFetch.mockImplementation(async (input: Request): Promise<Response> => {
+      const url = new URL(input.url, 'http://localhost');
+      if (
+        failNextDelete &&
+        url.pathname === `/api/v1/accounts/${ACME_ACCOUNT_ID}/members/01J00000000000000000ACME03` &&
+        input.method === 'DELETE'
+      ) {
+        failNextDelete = false;
+        return new Response(
+          JSON.stringify({
+            status: 409,
+            code: 'conflict',
+            detail: 'cannot remove the last owner of an account',
+          }),
+          { status: 409, headers: { 'Content-Type': 'application/problem+json' } },
+        );
+      }
+      return prevImpl(input);
+    });
+
     await user.click(screen.getByTestId('member-remove'));
     await user.click(await screen.findByTestId('member-remove-confirm'));
+    const dialog = screen.getByTestId('member-remove-confirm-dialog');
+    expect(await within(dialog).findByTestId('member-remove-error')).toHaveTextContent(
+      'cannot remove the last owner of an account',
+    );
+    expect(screen.queryByTestId('member-error-banner')).not.toBeInTheDocument();
+
+    // Confirming again succeeds, closes dialog, and removes member.
+    await user.click(screen.getByTestId('member-remove-confirm'));
 
     await waitFor(() => {
       expect(screen.queryByText('member@acme.test')).not.toBeInTheDocument();
@@ -288,6 +318,50 @@ describe('WEB-ORG-MEMBERS (S25 /portal/members)', () => {
     expect(deleteCount).toBe(1);
     expect(deleteKey).toMatch(/^member-remove-/);
     expect(document.querySelector('[data-state="empty"]')).toBeInTheDocument();
+
+    // If DELETE returns 404 (already removed), dialog closes cleanly and list refreshes.
+    members.push({
+      id: '01J00000000000000000ACME99',
+      user_id: '01J00000000000000000ACME99',
+      email: 'gone@acme.test',
+      display_name: 'Already Gone',
+      role: 'member',
+      status: 'active',
+      auth_type: 'oidc',
+    });
+    stubFetch.mockImplementation(async (input: Request): Promise<Response> => {
+      const url = new URL(input.url, 'http://localhost');
+      if (url.pathname === `/api/v1/accounts/${ACME_ACCOUNT_ID}/members` && input.method === 'GET') {
+        return new Response(JSON.stringify({ items: members }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (
+        url.pathname === `/api/v1/accounts/${ACME_ACCOUNT_ID}/members/01J00000000000000000ACME99` &&
+        input.method === 'DELETE'
+      ) {
+        members.length = 0;
+        return new Response(JSON.stringify({ status: 404, detail: 'member not found' }), {
+          status: 404,
+          headers: { 'Content-Type': 'application/problem+json' },
+        });
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    cleanup();
+    renderMembersRoute({
+      fetch: stubFetch as unknown as typeof globalThis.fetch,
+      permissions: ['member:read', 'member:admin'],
+    });
+    expect(await screen.findByText('gone@acme.test')).toBeInTheDocument();
+    await user.click(screen.getByTestId('member-remove'));
+    await user.click(await screen.findByTestId('member-remove-confirm'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('member-remove-confirm-dialog')).not.toBeInTheDocument();
+    });
+    expect(screen.getByTestId('member-status-banner')).toHaveTextContent('already removed');
   });
 
   it('AC4: gates admin controls for viewer@acme.test via getMyPermissions and AC6: renders all 5 screen states (loading, empty, error, ready, offline)', async () => {
