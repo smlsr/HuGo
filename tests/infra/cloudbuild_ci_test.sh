@@ -2110,6 +2110,100 @@ EOF
   (cd "$fl_dir" && PATH="${fl_dir}/bin:${PATH}" FLUTTER_TEST_CONCURRENCY=3 bash scripts/ci/flutter-segment.sh unit)
   assert_contains "$(cat "$fl_calls")" "hugo_app test --concurrency=3" "FLUTTER_TEST_CONCURRENCY override applies to hugo_app"
   assert_contains "$(cat "$fl_calls")" "hugo_chat test --concurrency=3" "FLUTTER_TEST_CONCURRENCY override applies to hugo_chat"
+
+  # 4. openapi-segment.sh contract fail-closed behavior (Bugbot R1 regression tests):
+  #    (4a) else-branch invalid YAML exits non-zero even when breaking.sh would pass,
+  #    (4b) overlap path mirrors dirty broken OpenAPI edits into isolated worktree and fails closed,
+  #    (4c) overlap path preserves errexit inside run_in_isolated_workspace if dirty-tree mirror fails.
+  if python3 -c 'import yaml' >/dev/null 2>&1; then
+    local oa_yaml_dir="${work}/openapi-bad-yaml"
+    mkdir -p "${oa_yaml_dir}/scripts/ci" "${oa_yaml_dir}/scripts/openapi" "${oa_yaml_dir}/api/openapi"
+    cp "${ROOT}/scripts/ci/openapi-segment.sh" "${oa_yaml_dir}/scripts/ci/openapi-segment.sh"
+    printf 'openapi: [unclosed\n' > "${oa_yaml_dir}/api/openapi/broken.yaml"
+    cat > "${oa_yaml_dir}/scripts/openapi/breaking.sh" <<EOF
+#!/usr/bin/env bash
+touch "${oa_yaml_dir}/breaking-ran"
+exit 0
+EOF
+    chmod +x "${oa_yaml_dir}/scripts/openapi/breaking.sh"
+
+    local oa_yaml_rc=0
+    set +e
+    (cd "$oa_yaml_dir" && bash scripts/ci/openapi-segment.sh contract) >/dev/null 2>&1
+    oa_yaml_rc=$?
+    set -e
+    [ "$oa_yaml_rc" -ne 0 ] || fail "openapi-segment.sh contract must fail closed on invalid YAML in else branch"
+    [ ! -e "${oa_yaml_dir}/breaking-ran" ] || fail "breaking.sh must not run after validate_yaml_files fails"
+  fi
+
+  local oa_repo="${work}/openapi-overlap"
+  mkdir -p "${oa_repo}/scripts/ci" "${oa_repo}/scripts/openapi" "${oa_repo}/api/openapi" "${oa_repo}/tests/contract"
+  cp "${ROOT}/scripts/ci/openapi-segment.sh" "${oa_repo}/scripts/ci/openapi-segment.sh"
+  cat > "${oa_repo}/scripts/ci/go-segment.sh" <<'EOF'
+#!/usr/bin/env bash
+echo "[stub-go-segment] ran $*"
+exit 0
+EOF
+  chmod +x "${oa_repo}/scripts/ci/go-segment.sh"
+  printf 'package contract\n' > "${oa_repo}/tests/contract/stub_test.go"
+  printf 'openapi: 3.1.0\ninfo:\n  title: clean\n' > "${oa_repo}/api/openapi/spec.yaml"
+  cat > "${oa_repo}/scripts/openapi/sync.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+if [ -n "${SYNC_SENTINEL:-}" ]; then
+  touch "$SYNC_SENTINEL"
+fi
+if grep -q 'BROKEN_DIRTY_EDIT' api/openapi/spec.yaml; then
+  echo "sync detected broken dirty OpenAPI edit" >&2
+  exit 11
+fi
+echo "sync clean"
+EOF
+  chmod +x "${oa_repo}/scripts/openapi/sync.sh"
+  git -C "$oa_repo" init -q -b main
+  git -C "$oa_repo" config user.email "test@acme.test"
+  git -C "$oa_repo" config user.name "Test"
+  git -C "$oa_repo" add -A
+  git -C "$oa_repo" commit -q -m "base clean openapi"
+
+  # 4b. Uncommitted broken edit is mirrored into isolated worktree and fails contract with exit 11.
+  printf '\n# BROKEN_DIRTY_EDIT\n' >> "${oa_repo}/api/openapi/spec.yaml"
+  local oa_dirty_out="" oa_dirty_rc=0
+  set +e
+  oa_dirty_out="$(cd "$oa_repo" && bash scripts/ci/openapi-segment.sh contract 2>&1)"
+  oa_dirty_rc=$?
+  set -e
+  assert_eq "$oa_dirty_rc" "11" "openapi-segment.sh contract propagates sync.sh failure on dirty OpenAPI edit"
+  assert_contains "$oa_dirty_out" "sync detected broken dirty OpenAPI edit" "dirty edit mirrored into isolated worktree"
+  assert_contains "$oa_dirty_out" "[stub-go-segment] ran contract tests/contract" "overlapped tests/contract log still emitted"
+  assert_eq "$(git -C "$oa_repo" worktree list --porcelain | grep -c '^worktree ')" "1" "isolated worktree cleaned up after dirty-edit failure"
+
+  # 4c. Failure during dirty-tree mirror (git diff) aborts BEFORE running sync.sh (never silently falls back to clean HEAD).
+  local oa_fake_bin="${work}/oa-fake-bin"
+  local real_git
+  real_git="$(command -v git)"
+  mkdir -p "$oa_fake_bin"
+  cat > "${oa_fake_bin}/git" <<EOF
+#!/usr/bin/env bash
+for arg in "\$@"; do
+  if [ "\$arg" = "diff" ]; then
+    echo "synthetic git diff failure during mirror" >&2
+    exit 42
+  fi
+done
+exec "${real_git}" "\$@"
+EOF
+  chmod +x "${oa_fake_bin}/git"
+
+  local oa_mirror_sentinel="${work}/oa-mirror-sync-ran"
+  local oa_mirror_rc=0
+  set +e
+  (cd "$oa_repo" && PATH="${oa_fake_bin}:${PATH}" SYNC_SENTINEL="$oa_mirror_sentinel" bash scripts/ci/openapi-segment.sh contract) >/dev/null 2>&1
+  oa_mirror_rc=$?
+  set -e
+  [ "$oa_mirror_rc" -ne 0 ] || fail "openapi-segment.sh contract must fail closed when dirty-tree mirror fails"
+  [ ! -e "$oa_mirror_sentinel" ] || fail "sync.sh must NOT run against clean HEAD when dirty-tree mirror fails"
+  assert_eq "$(git -C "$oa_repo" worktree list --porcelain | grep -c '^worktree ')" "1" "isolated worktree cleaned up after mirror failure"
 }
 
 run_test test_AC1_cloudbuild_config_bootstrap_submit_artifacts_and_fail_closed

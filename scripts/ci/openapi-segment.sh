@@ -77,9 +77,13 @@ run_in_isolated_workspace() {
   trap 'cleanup_openapi_ws' EXIT INT TERM
 
   if git -C "$repo_root" rev-parse --verify --quiet HEAD >/dev/null 2>&1; then
-    git -C "$repo_root" worktree add --quiet --detach "$OPENAPI_WS_DIR" HEAD
+    if ! git -C "$repo_root" worktree add --quiet --detach "$OPENAPI_WS_DIR" HEAD; then
+      cleanup_openapi_ws
+      trap - EXIT INT TERM
+      return 1
+    fi
 
-    python3 - "$repo_root" "$OPENAPI_WS_DIR" <<'PYEOF'
+    if ! python3 - "$repo_root" "$OPENAPI_WS_DIR" <<'PYEOF'
 import os
 import shutil
 import subprocess
@@ -161,14 +165,23 @@ for rel in paths:
         # Ignore transient files removed concurrently by parallel segments.
         continue
 PYEOF
+    then
+      cleanup_openapi_ws
+      trap - EXIT INT TERM
+      return 1
+    fi
   else
-    mkdir -p "$OPENAPI_WS_DIR"
-    python3 - "$repo_root" "$OPENAPI_WS_DIR" <<'PYEOF'
+    if ! mkdir -p "$OPENAPI_WS_DIR" || ! python3 - "$repo_root" "$OPENAPI_WS_DIR" <<'PYEOF'
 import os, shutil, sys
 src_root, dst_root = sys.argv[1], sys.argv[2]
 IGNORE = shutil.ignore_patterns(".git", "node_modules", ".dart_tool", ".local", "verification", "dist", "RESULT.json", ".tmp")
 shutil.copytree(src_root, dst_root, symlinks=True, ignore=IGNORE, dirs_exist_ok=True)
 PYEOF
+    then
+      cleanup_openapi_ws
+      trap - EXIT INT TERM
+      return 1
+    fi
   fi
 
   local rc=0
@@ -217,46 +230,41 @@ PYEOF
     # Overlap read-only `tests/contract` Go harness with the isolated-worktree `openapi-sync`
     # run when both are present (CR-025): `openapi-sync` executes inside a separate temp worktree,
     # while `tests/contract` copies tracked files into its own `t.TempDir()`.
-    contract_go_pid=""
-    contract_go_log=""
+    # Never wrap function calls in `set +e` (which disables `errexit` inside Bash functions);
+    # run concurrent branches in background subshells with `set -euo pipefail` intact and reap
+    # their exit codes via `wait`.
     if { [ -f make/gen/openapi.mk ] || [ -f scripts/openapi/sync.sh ]; } \
       && [ -d tests/contract ] \
       && [ -n "$(find tests/contract -type f -name '*.go' -print -quit 2>/dev/null)" ]; then
       contract_go_log="$(mktemp "${TMPDIR:-/tmp}/hugo-openapi-contract-go.XXXXXX")"
+      trap 'rm -f "${contract_go_log:-}"' EXIT INT TERM
+
       (
+        set -euo pipefail
         unset CI_BASE BASE_REF
         run_go_dirs_if_present contract tests/contract
       ) > "$contract_go_log" 2>&1 &
       contract_go_pid=$!
-    fi
 
-    sync_rc=0
-    set +e
-    if [ -f make/gen/openapi.mk ]; then
-      run_in_isolated_workspace make --no-print-directory openapi-sync
-      sync_rc=$?
-    elif [ -f scripts/openapi/sync.sh ]; then
-      run_in_isolated_workspace bash scripts/openapi/sync.sh
-      sync_rc=$?
-    else
-      validate_yaml_files api/openapi api/oapi-codegen.yaml
-      if [ -f scripts/openapi/breaking.sh ]; then
-        bash scripts/openapi/breaking.sh
-        sync_rc=$?
-      else
-        echo "[openapi-segment:contract] make/gen/openapi.mk not yet present (owned by CON-OPENAPI-SYNC)"
-      fi
-    fi
-    set -e
+      (
+        set -euo pipefail
+        if [ -f make/gen/openapi.mk ]; then
+          run_in_isolated_workspace make --no-print-directory openapi-sync
+        else
+          run_in_isolated_workspace bash scripts/openapi/sync.sh
+        fi
+      ) &
+      sync_pid=$!
 
-    if [ -n "$contract_go_pid" ]; then
+      sync_rc=0
+      wait "$sync_pid" || sync_rc=$?
       go_rc=0
-      set +e
-      wait "$contract_go_pid"
-      go_rc=$?
-      set -e
+      wait "$contract_go_pid" || go_rc=$?
+
       cat "$contract_go_log"
       rm -f "$contract_go_log"
+      trap - EXIT INT TERM
+
       if [ "$sync_rc" -ne 0 ]; then
         exit "$sync_rc"
       fi
@@ -264,12 +272,23 @@ PYEOF
         exit "$go_rc"
       fi
     else
-      if [ "$sync_rc" -ne 0 ]; then
-        exit "$sync_rc"
+      if [ -f make/gen/openapi.mk ]; then
+        run_in_isolated_workspace make --no-print-directory openapi-sync
+      elif [ -f scripts/openapi/sync.sh ]; then
+        run_in_isolated_workspace bash scripts/openapi/sync.sh
+      else
+        validate_yaml_files api/openapi api/oapi-codegen.yaml
+        if [ -f scripts/openapi/breaking.sh ]; then
+          bash scripts/openapi/breaking.sh
+        else
+          echo "[openapi-segment:contract] make/gen/openapi.mk not yet present (owned by CON-OPENAPI-SYNC)"
+        fi
       fi
+
       # Run the OpenAPI/Redocly contract test harness in the openapi lane (where Node/Redocly/Flutter/OpenAPI CLI
       # are installed), scrubbing CI_BASE/BASE_REF so stageCleanCheckout's single-commit temp repo resolves cleanly.
       (
+        set -euo pipefail
         unset CI_BASE BASE_REF
         run_go_dirs_if_present contract tests/contract
       )
