@@ -84,11 +84,13 @@ export function decodeTerminalChunk(
   decoder?: TextDecoder,
 ): string {
   if (encoding !== 'base64') {
-    return data;
+    const flushed = decoder ? decoder.decode(new Uint8Array(0), { stream: false }) : '';
+    return flushed + data;
   }
   const bytes = decodeBase64ToBytes(data);
   if (!bytes) {
-    return data;
+    const flushed = decoder ? decoder.decode(new Uint8Array(0), { stream: false }) : '';
+    return flushed + data;
   }
   try {
     if (decoder) {
@@ -96,8 +98,37 @@ export function decodeTerminalChunk(
     }
     return new TextDecoder('utf-8').decode(bytes);
   } catch {
-    return data;
+    const flushed = decoder ? decoder.decode(new Uint8Array(0), { stream: false }) : '';
+    return flushed + data;
   }
+}
+
+function hasBinaryBytes(bytes: Uint8Array): boolean {
+  let controlCount = 0;
+  for (let i = 0; i < bytes.length; i += 1) {
+    const b = bytes[i]!;
+    if (b === 0) {
+      return true;
+    }
+    if (b < 0x20 && b !== 0x09 && b !== 0x0a && b !== 0x0d) {
+      controlCount += 1;
+    }
+  }
+  return bytes.length > 0 && controlCount / bytes.length > 0.1;
+}
+
+function hasBinaryTextContent(text: string): boolean {
+  let controlCount = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code === 0) {
+      return true;
+    }
+    if (code < 0x20 && code !== 0x09 && code !== 0x0a && code !== 0x0d) {
+      controlCount += 1;
+    }
+  }
+  return text.length > 0 && controlCount / text.length > 0.1;
 }
 
 export function decodeFilePreviewContent(
@@ -105,23 +136,16 @@ export function decodeFilePreviewContent(
   encoding: string | undefined,
 ): { text: string; isBinary: boolean } {
   if (encoding !== 'base64') {
+    if (hasBinaryTextContent(content)) {
+      return { text: '', isBinary: true };
+    }
     return { text: content, isBinary: false };
   }
   const bytes = decodeBase64ToBytes(content);
   if (!bytes) {
     return { text: content, isBinary: true };
   }
-  let controlCount = 0;
-  for (let i = 0; i < bytes.length; i += 1) {
-    const b = bytes[i]!;
-    if (b === 0) {
-      return { text: '', isBinary: true };
-    }
-    if (b < 0x20 && b !== 0x09 && b !== 0x0a && b !== 0x0d) {
-      controlCount += 1;
-    }
-  }
-  if (bytes.length > 0 && controlCount / bytes.length > 0.1) {
+  if (hasBinaryBytes(bytes)) {
     return { text: '', isBinary: true };
   }
   return {

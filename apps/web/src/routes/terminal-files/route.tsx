@@ -76,6 +76,12 @@ function arrayBufferToBase64(buffer: ArrayBuffer): string {
   return globalThis.btoa(binary);
 }
 
+interface PickedUploadFile {
+  name: string;
+  size: number;
+  base64: string;
+}
+
 export function TerminalFilesScreen({
   computerId,
   webSocketFactory,
@@ -89,8 +95,10 @@ export function TerminalFilesScreen({
 
   const termRef = useRef<LiveTerminalHandle | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const computerIdRef = useRef<string>(computerId);
   const openRequestSeqRef = useRef<number>(0);
+  const pickRequestSeqRef = useRef<number>(0);
 
   useEffect(() => {
     computerIdRef.current = computerId;
@@ -107,7 +115,7 @@ export function TerminalFilesScreen({
 
   const [uploadName, setUploadName] = useState<string>('');
   const [uploadContent, setUploadContent] = useState<string>('');
-  const [uploadEncoding, setUploadEncoding] = useState<'utf8' | 'base64'>('utf8');
+  const [pickedFile, setPickedFile] = useState<PickedUploadFile | null>(null);
   const [uploadPending, setUploadPending] = useState<boolean>(false);
   const [uploadStatus, setUploadStatus] = useState<string | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
@@ -181,6 +189,7 @@ export function TerminalFilesScreen({
     } catch {
       setTermState('disconnected');
       setTermUnreachable(true);
+      setTermError('Unable to open terminal WebSocket stream.');
       return;
     }
     wsRef.current = socket;
@@ -202,6 +211,7 @@ export function TerminalFilesScreen({
         case 'started':
           receivedStarted = true;
           setTermUnreachable(false);
+          setTermError(null);
           setTermState('connected');
           break;
         case 'output':
@@ -244,6 +254,10 @@ export function TerminalFilesScreen({
       setTermState('disconnected');
       if (!receivedStarted) {
         setTermUnreachable(true);
+        setTermError(
+          (prev) =>
+            prev ?? 'Terminal stream disconnected before starting. Retry to reconnect.',
+        );
       }
     };
 
@@ -307,7 +321,7 @@ export function TerminalFilesScreen({
     lifecycle = 'error';
   } else if (!computer) {
     lifecycle = 'empty';
-  } else if (!online || computerOffline || isApiOffline || termUnreachable) {
+  } else if (!online || computerOffline || isApiOffline) {
     lifecycle = 'offline';
   }
 
@@ -343,17 +357,35 @@ export function TerminalFilesScreen({
   };
 
   const handleFilePickerChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const seq = ++pickRequestSeqRef.current;
     const file = event.target.files?.[0];
-    if (!file) return;
+    if (!file) {
+      setPickedFile(null);
+      return;
+    }
     setUploadName(file.name);
     setUploadError(null);
     setUploadStatus(null);
     try {
       const buffer = await file.arrayBuffer();
-      setUploadContent(arrayBufferToBase64(buffer));
-      setUploadEncoding('base64');
+      if (pickRequestSeqRef.current !== seq) return;
+      setPickedFile({
+        name: file.name,
+        size: file.size,
+        base64: arrayBufferToBase64(buffer),
+      });
     } catch {
+      if (pickRequestSeqRef.current !== seq) return;
+      setPickedFile(null);
       setUploadError('Unable to read selected file.');
+    }
+  };
+
+  const handleClearPickedFile = () => {
+    pickRequestSeqRef.current += 1;
+    setPickedFile(null);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
     }
   };
 
@@ -371,8 +403,8 @@ export function TerminalFilesScreen({
     try {
       const res = await writeComputerFileContent(api, computerId, {
         path: targetPath,
-        content: uploadContent,
-        encoding: uploadEncoding,
+        content: pickedFile ? pickedFile.base64 : uploadContent,
+        encoding: pickedFile ? 'base64' : 'utf8',
         create_parents: true,
       });
       if (res.status >= 400 || !res.data) {
@@ -385,7 +417,10 @@ export function TerminalFilesScreen({
         setUploadStatus(`Uploaded ${res.data.path} (${formatBytes(res.data.bytes_written)}).`);
         setUploadName('');
         setUploadContent('');
-        setUploadEncoding('utf8');
+        setPickedFile(null);
+        if (fileInputRef.current) {
+          fileInputRef.current.value = '';
+        }
         await queryClient.invalidateQueries({
           queryKey: terminalFilesQueryKeys.files(computerId, currentDir),
         });
@@ -427,8 +462,15 @@ export function TerminalFilesScreen({
     }
   };
 
+  const handleRetryTerminal = () => {
+    setTermUnreachable(false);
+    setTermError(null);
+    setTermReconnectNonce((n) => n + 1);
+  };
+
   const handleRetryAll = () => {
     setTermUnreachable(false);
+    setTermError(null);
     setTermReconnectNonce((n) => n + 1);
     void computerQuery.refetch();
     if (online && Boolean(loadedComputerId) && !computerOffline) {
@@ -503,11 +545,11 @@ export function TerminalFilesScreen({
           )}
 
           <div className="space-y-2">
-            {termError && (
+            {(termError || termUnreachable) && (
               <div
                 data-testid="term-error"
                 role="alert"
-                className="border px-3 py-2 text-xs"
+                className="flex flex-wrap items-center justify-between gap-2 border px-3 py-2 text-xs"
                 style={{
                   backgroundColor: 'var(--hugo-status-error-surface)',
                   borderColor: 'var(--hugo-status-error)',
@@ -515,7 +557,20 @@ export function TerminalFilesScreen({
                   borderRadius: 'var(--hugo-radius-sm)',
                 }}
               >
-                {termError}
+                <span>
+                  {termError ??
+                    'Terminal stream disconnected before starting. Retry to reconnect.'}
+                </span>
+                {canControl && !isOffline && (
+                  <Button
+                    data-testid="term-retry"
+                    size="sm"
+                    variant="outline"
+                    onClick={handleRetryTerminal}
+                  >
+                    Retry terminal
+                  </Button>
+                )}
               </div>
             )}
             <LiveTerminal
@@ -524,7 +579,7 @@ export function TerminalFilesScreen({
               connectionState={termState}
               onInput={handleTermInput}
               onResize={handleTermResize}
-              readOnly={!canControl || isOffline}
+              readOnly={!canControl || isOffline || termUnreachable}
             />
           </div>
 
@@ -574,6 +629,7 @@ export function TerminalFilesScreen({
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <input
+                          ref={fileInputRef}
                           type="file"
                           data-testid="file-upload-input"
                           aria-label="Choose file to upload"
@@ -581,7 +637,7 @@ export function TerminalFilesScreen({
                           onChange={(e) => void handleFilePickerChange(e)}
                           className="text-xs"
                         />
-                        {uploadEncoding === 'base64' && (
+                        {pickedFile && (
                           <StatusPill
                             data-testid="file-upload-encoding-pill"
                             tone="info"
@@ -609,25 +665,48 @@ export function TerminalFilesScreen({
                             {uploadPending ? 'Uploading…' : 'Upload file'}
                           </Button>
                         </div>
-                        <textarea
-                          data-testid="file-upload-content"
-                          aria-label="Upload file content"
-                          placeholder="File content…"
-                          rows={3}
-                          value={uploadContent}
-                          disabled={!canControl || isOffline || uploadPending}
-                          onChange={(e) => {
-                            setUploadContent(e.target.value);
-                            setUploadEncoding('utf8');
-                          }}
-                          className="hugo-focus-ring w-full border px-3 py-2 text-xs font-mono"
-                          style={{
-                            backgroundColor: 'var(--hugo-fill-control)',
-                            borderColor: 'var(--hugo-fill-border)',
-                            color: 'var(--hugo-ink-primary)',
-                            borderRadius: 'var(--hugo-radius-sm)',
-                          }}
-                        />
+                        {pickedFile ? (
+                          <div
+                            data-testid="file-upload-picked-summary"
+                            className="flex flex-wrap items-center justify-between gap-2 border px-3 py-2 text-xs"
+                            style={{
+                              backgroundColor: 'var(--hugo-fill-control)',
+                              borderColor: 'var(--hugo-fill-border)',
+                              color: 'var(--hugo-ink-primary)',
+                              borderRadius: 'var(--hugo-radius-sm)',
+                            }}
+                          >
+                            <span className="font-mono">
+                              {pickedFile.name} ({formatBytes(pickedFile.size)})
+                            </span>
+                            <Button
+                              data-testid="file-upload-clear"
+                              size="sm"
+                              variant="ghost"
+                              disabled={uploadPending}
+                              onClick={handleClearPickedFile}
+                            >
+                              Clear picked file
+                            </Button>
+                          </div>
+                        ) : (
+                          <textarea
+                            data-testid="file-upload-content"
+                            aria-label="Upload file content"
+                            placeholder="File content…"
+                            rows={3}
+                            value={uploadContent}
+                            disabled={!canControl || isOffline || uploadPending}
+                            onChange={(e) => setUploadContent(e.target.value)}
+                            className="hugo-focus-ring w-full border px-3 py-2 text-xs font-mono"
+                            style={{
+                              backgroundColor: 'var(--hugo-fill-control)',
+                              borderColor: 'var(--hugo-fill-border)',
+                              color: 'var(--hugo-ink-primary)',
+                              borderRadius: 'var(--hugo-radius-sm)',
+                            }}
+                          />
+                        )}
                       </div>
                     </div>
                   </PermissionGate>

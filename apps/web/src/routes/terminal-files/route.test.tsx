@@ -14,7 +14,7 @@ import {
 import {
   TerminalFilesScreen,
 } from './route';
-import { decodeTerminalChunk } from './queries';
+import { decodeFilePreviewContent, decodeTerminalChunk } from './queries';
 
 const OWNER_USER: AuthUser = {
   id: '01J0SEED00000000000000U001',
@@ -638,5 +638,169 @@ describe('WEB-TERMINAL-FILES (S08) terminal, files, and processes', () => {
 
     // #4: WebSocket was never needlessly reopened across file/process refetches
     expect(sockets).toHaveLength(1);
+  });
+
+  it('R2b(#1-#4): keeps files/processes usable when terminal WS closes before started, separates picked binary file from textarea, detects NUL/control bytes on utf8 previews, and flushes TextDecoder across utf8/malformed base64 chunks', async () => {
+    const user = userEvent.setup();
+
+    // R2b #4: incomplete multibyte UTF-8 buffered in streaming decoder is flushed on utf8 / invalid base64 chunks
+    // and never bleeds into a subsequent valid base64 chunk.
+    const decoderA = new TextDecoder('utf-8');
+    expect(decodeTerminalChunk('8J8=', 'base64', decoderA)).toBe('');
+    expect(decodeTerminalChunk('plain', 'utf8', decoderA)).toBe('\uFFFDplain');
+    // Subsequent valid base64 ("b2s=" -> "ok") decodes cleanly with zero bleed.
+    expect(decodeTerminalChunk('b2s=', 'base64', decoderA)).toBe('ok');
+
+    const decoderB = new TextDecoder('utf-8');
+    expect(decodeTerminalChunk('8J8=', 'base64', decoderB)).toBe('');
+    expect(decodeTerminalChunk('!!!not-base64!!!', 'base64', decoderB)).toBe(
+      '\uFFFD!!!not-base64!!!',
+    );
+    expect(decodeTerminalChunk('b2s=', 'base64', decoderB)).toBe('ok');
+
+    // R2b #3: decodeFilePreviewContent flags NUL bytes and excessive control bytes on utf8 responses too
+    expect(decodeFilePreviewContent('abc\u0000def', 'utf8')).toEqual({
+      text: '',
+      isBinary: true,
+    });
+    expect(decodeFilePreviewContent('\u0001\u0002\u0003\u0004hello', 'utf8')).toEqual({
+      text: '',
+      isBinary: true,
+    });
+    expect(decodeFilePreviewContent('hello\tworld\r\nline2', 'utf8')).toEqual({
+      text: 'hello\tworld\r\nline2',
+      isBinary: false,
+    });
+
+    // R2b #1 + #2 + #3 UI: /terminal WS closes before `started` while files & processes succeed
+    const sockets: MockTerminalWebSocket[] = [];
+    const writeBodies: Array<Record<string, unknown>> = [];
+    const stubFetch = vi.fn(async (req: Request) => {
+      const url = new URL(req.url, 'http://localhost');
+      if (url.pathname === '/api/v1/computers/01J0SEED000000000000CMP001') {
+        return new Response(
+          JSON.stringify({
+            id: '01J0SEED000000000000CMP001',
+            name: 'Atlas box',
+            state: 'running',
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.pathname.endsWith('/files')) {
+        return new Response(
+          JSON.stringify({
+            path: '.',
+            items: [
+              {
+                path: 'nul-utf8.dat',
+                name: 'nul-utf8.dat',
+                is_dir: false,
+                size: 10,
+                mode: '0644',
+                mod_time: '2026-12-12T10:00:00Z',
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.pathname.endsWith('/files/content') && req.method === 'GET') {
+        return new Response(
+          JSON.stringify({
+            computer_id: '01J0SEED000000000000CMP001',
+            path: 'nul-utf8.dat',
+            encoding: 'utf8',
+            content: 'HDR\u0000BINARY',
+            size: 10,
+            eof: true,
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.pathname.endsWith('/files/content') && req.method === 'PUT') {
+        const body = (await req.json()) as Record<string, unknown>;
+        writeBodies.push(body);
+        return new Response(
+          JSON.stringify({
+            computer_id: '01J0SEED000000000000CMP001',
+            path: String(body.path ?? ''),
+            bytes_written: 5,
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.pathname.endsWith('/processes')) {
+        return new Response(
+          JSON.stringify({
+            items: [{ pid: 77, user: 'hugo', state: 'S', command: 'sleep 30' }],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    const { container } = renderTerminalFiles({
+      fetchImpl: stubFetch,
+      webSocketFactory: (url) => {
+        const ws = new MockTerminalWebSocket(url);
+        sockets.push(ws);
+        // Simulate policy/origin rejection closing the first WS before `started` arrives
+        if (sockets.length === 1) {
+          queueMicrotask(() => {
+            ws.close();
+          });
+        }
+        return ws as unknown as WebSocket;
+      },
+    });
+
+    // R2b #1: terminal error banner + retry appear, yet screen stays ready and files/processes remain usable
+    expect(await screen.findByTestId('term-error')).toBeInTheDocument();
+    expect(container.querySelector('[data-state="offline"]')).not.toBeInTheDocument();
+    expect(container.querySelector('[data-state="error"]')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('files-offline-notice')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('processes-offline-notice')).not.toBeInTheDocument();
+    expect(await screen.findByTestId('file-list')).toBeInTheDocument();
+    expect(await screen.findByTestId('process-list')).toBeInTheDocument();
+    expect(screen.getByTestId('proc-kill')).not.toBeDisabled();
+
+    // Retry terminal button opens a fresh WebSocket independently
+    await user.click(screen.getByTestId('term-retry'));
+    await waitFor(() => {
+      expect(sockets).toHaveLength(2);
+    });
+
+    // R2b #3 UI: opening a utf8 response containing NUL byte shows binary notice instead of raw content
+    await user.click(screen.getByTestId('file-open'));
+    expect(await screen.findByTestId('file-binary-notice')).toBeInTheDocument();
+    expect(screen.queryByTestId('file-content')).not.toBeInTheDocument();
+
+    // R2b #2: picked binary file hides textarea (never dumps raw base64), supports Clear, and uploads base64 directly
+    await user.type(screen.getByTestId('file-upload-content'), 'draft note');
+    const binaryFile = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x00])], 'pic.png', {
+      type: 'image/png',
+    });
+    await user.upload(screen.getByTestId('file-upload-input'), binaryFile);
+    expect(await screen.findByTestId('file-upload-picked-summary')).toHaveTextContent(
+      'pic.png (5 B)',
+    );
+    expect(screen.queryByTestId('file-upload-content')).not.toBeInTheDocument();
+
+    // Clear restores textarea with original text intact (never overwritten with base64)
+    await user.click(screen.getByTestId('file-upload-clear'));
+    expect(screen.queryByTestId('file-upload-picked-summary')).not.toBeInTheDocument();
+    expect(screen.getByTestId('file-upload-content')).toHaveValue('draft note');
+
+    // Re-pick binary file and upload -> sends raw base64 with encoding: 'base64'
+    await user.upload(screen.getByTestId('file-upload-input'), binaryFile);
+    expect(await screen.findByTestId('file-upload-picked-summary')).toBeInTheDocument();
+    await user.click(screen.getByTestId('file-upload'));
+    await waitFor(() => {
+      expect(writeBodies).toHaveLength(1);
+    });
+    expect(writeBodies[0]?.encoding).toBe('base64');
+    expect(writeBodies[0]?.content).toBe('iVBORwA=');
   });
 });
