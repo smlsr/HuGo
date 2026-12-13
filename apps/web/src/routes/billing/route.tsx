@@ -143,6 +143,7 @@ export function BillingRoute({
   const [budgetHardStop, setBudgetHardStop] = useState<boolean>(false);
   const [isBudgetDirty, setIsBudgetDirty] = useState<boolean>(false);
   const [hydratedBudgetKey, setHydratedBudgetKey] = useState<string | null>(null);
+  const [hydratedBudgetVersion, setHydratedBudgetVersion] = useState<number>(0);
 
   const [checkoutSession, setCheckoutSession] = useState<CheckoutSession | null>(null);
   const [selectedInvoice, setSelectedInvoice] = useState<Invoice | null>(null);
@@ -199,6 +200,7 @@ export function BillingRoute({
   useEffect(() => {
     setIsBudgetDirty(false);
     setHydratedBudgetKey(null);
+    setHydratedBudgetVersion(0);
   }, [accountId]);
 
   useEffect(() => {
@@ -209,10 +211,12 @@ export function BillingRoute({
       setBudgetLimitUsd(formatMicrosForInput(persistedBudget.monthly_limit_micros));
       setBudgetAlertPct(String(persistedBudget.alert_threshold_pct));
       setBudgetHardStop(persistedBudget.hard_stop_enabled);
+      setHydratedBudgetVersion(persistedBudget.version);
     } else {
       setBudgetLimitUsd('');
       setBudgetAlertPct('80');
       setBudgetHardStop(false);
+      setHydratedBudgetVersion(0);
     }
     setHydratedBudgetKey(persistedBudgetKey);
   }, [persistedBudgetKey, persistedBudget, isBudgetDirty, hydratedBudgetKey]);
@@ -245,7 +249,7 @@ export function BillingRoute({
     },
   });
 
-  const budgetReady = !budgetQuery.isPending && !budgetQuery.isError;
+  const budgetReady = !budgetQuery.isPending && !budgetQuery.isError && hydratedBudgetKey !== null;
   const activeBudget = budgetQuery.data?.budget ?? null;
 
   const budgetMutation = useMutation({
@@ -280,7 +284,7 @@ export function BillingRoute({
         monthly_limit_micros: Math.round(parsedUsd * 1_000_000),
         alert_threshold_pct: Math.round(parsedAlert),
         hard_stop_enabled: budgetHardStop,
-        base_version: budgetQuery.data?.budget?.version ?? 0,
+        base_version: hydratedBudgetVersion,
       });
     },
     onSuccess: (saved) => {
@@ -288,6 +292,7 @@ export function BillingRoute({
       setBudgetLimitUsd(formatMicrosForInput(saved.monthly_limit_micros));
       setBudgetAlertPct(String(saved.alert_threshold_pct));
       setBudgetHardStop(saved.hard_stop_enabled);
+      setHydratedBudgetVersion(saved.version);
       setHydratedBudgetKey(budgetConfigKey(accountId, saved));
       queryClient.setQueryData<BillingBudgetResponse | null>(BILLING_BUDGET_KEY, (prev) =>
         prev ? { ...prev, budget: saved } : prev,
@@ -302,6 +307,8 @@ export function BillingRoute({
     },
     onError: (err) => {
       if (err instanceof BillingApiError && err.status === 409) {
+        setIsBudgetDirty(false);
+        setHydratedBudgetKey(null);
         void budgetQuery.refetch();
       }
       setNotice({

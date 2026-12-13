@@ -778,7 +778,7 @@ describe('WEB-BILLING (S23: Billing and usage + CR-012)', () => {
     expect(screen.queryByTestId('budget-save')).not.toBeInTheDocument();
   });
 
-  it('AC-CR012-5: Unsaved budget form edits survive background budgetQuery refetches with updated monthly_cloud_spend_micros', async () => {
+  it('AC-CR012-5: Unsaved budget form edits survive background budgetQuery refetches and preserve hydrated base_version across concurrent server updates', async () => {
     const user = userEvent.setup();
     const budgetPuts: Record<string, unknown>[] = [];
     let budgetGetCount = 0;
@@ -804,12 +804,22 @@ describe('WEB-BILLING (S23: Billing and usage + CR-012)', () => {
       if (url.pathname === '/api/v1/billing/budget' && req.method === 'PUT') {
         const body = (await req.json()) as Record<string, unknown>;
         budgetPuts.push(body);
+        if (Number(body.base_version ?? 0) !== serverBudget.version) {
+          return new Response(
+            JSON.stringify({
+              title: 'Conflict',
+              detail: 'Budget version mismatch',
+              status: 409,
+            }),
+            { status: 409, headers: { 'Content-Type': 'application/problem+json' } },
+          );
+        }
         serverBudget = {
           ...serverBudget,
           monthly_limit_micros: Number(body.monthly_limit_micros),
           alert_threshold_pct: Number(body.alert_threshold_pct),
           hard_stop_enabled: Boolean(body.hard_stop_enabled),
-          version: Number(body.base_version ?? 0) + 1,
+          version: serverBudget.version + 1,
           updated_at: '2026-12-13T06:00:00Z',
         };
         return new Response(JSON.stringify(serverBudget), {
@@ -830,7 +840,7 @@ describe('WEB-BILLING (S23: Billing and usage + CR-012)', () => {
     expect(thresholdInput.value).toBe('80');
     expect(hardStopToggle).toHaveAttribute('aria-checked', 'false');
 
-    // User enters unsaved edits across all three budget form controls.
+    // User enters unsaved edits across all three budget form controls (hydrated from version 3).
     await user.clear(limitInput);
     await user.type(limitInput, '925.75');
     await user.clear(thresholdInput);
@@ -841,28 +851,46 @@ describe('WEB-BILLING (S23: Billing and usage + CR-012)', () => {
     expect(thresholdInput.value).toBe('90');
     expect(hardStopToggle).toHaveAttribute('aria-checked', 'true');
 
-    // Simulate a background refetch with fresh live monthly_cloud_spend_micros.
-    const countBeforeRefetch = budgetGetCount;
+    // 1. Background refetch with fresh live monthly_cloud_spend_micros preserves unsaved edits.
+    const countBeforeSpendRefetch = budgetGetCount;
     monthlySpendMicros = 48_750_000;
     await act(async () => {
       await queryClient.invalidateQueries({ queryKey: ['billing', 'budget'] });
     });
 
     await waitFor(() => {
-      expect(budgetGetCount).toBeGreaterThan(countBeforeRefetch);
+      expect(budgetGetCount).toBeGreaterThan(countBeforeSpendRefetch);
       expect(screen.getByTestId('billing-budget-card')).toHaveTextContent('$48.75');
     });
 
-    // All unsaved user edits must remain intact after the background refetch.
     expect(limitInput.value).toBe('925.75');
     expect(thresholdInput.value).toBe('90');
     expect(hardStopToggle).toHaveAttribute('aria-checked', 'true');
 
-    // Saving commits the edits and resets dirty state so later remote budget updates hydrate cleanly.
+    // 2. Concurrent remote update bumps server version 3 -> 4 while form is dirty.
+    //    Dirty form inputs stay intact AND optimistic concurrency base_version stays pinned at 3.
+    const countBeforeVersionBump = budgetGetCount;
+    serverBudget = {
+      ...serverBudget,
+      monthly_limit_micros: 700_000_000,
+      alert_threshold_pct: 70,
+      hard_stop_enabled: false,
+      version: 4,
+    };
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: ['billing', 'budget'] });
+    });
+    await waitFor(() => expect(budgetGetCount).toBeGreaterThan(countBeforeVersionBump));
+
+    expect(limitInput.value).toBe('925.75');
+    expect(thresholdInput.value).toBe('90');
+    expect(hardStopToggle).toHaveAttribute('aria-checked', 'true');
+
+    // Submitting sends base_version: 3 (not 4), triggering 409 conflict recovery that refreshes v4.
     await user.click(screen.getByTestId('budget-save'));
     await waitFor(() => {
       expect(budgetPuts).toHaveLength(1);
-      expect(screen.getByTestId('billing-notice')).toHaveTextContent(/Budget saved/i);
+      expect(screen.getByTestId('billing-notice')).toHaveTextContent(/Budget version mismatch/i);
     });
     expect(budgetPuts[0]).toMatchObject({
       monthly_limit_micros: 925_750_000,
@@ -871,12 +899,34 @@ describe('WEB-BILLING (S23: Billing and usage + CR-012)', () => {
       base_version: 3,
     });
 
+    await waitFor(() => {
+      expect(limitInput.value).toBe('700');
+      expect(thresholdInput.value).toBe('70');
+      expect(hardStopToggle).toHaveAttribute('aria-checked', 'false');
+    });
+
+    // 3. Re-applying edits against refreshed v4 sends base_version: 4, saves (v5), and resets dirty state.
+    await user.clear(limitInput);
+    await user.type(limitInput, '850');
+    await user.click(screen.getByTestId('budget-save'));
+    await waitFor(() => {
+      expect(budgetPuts).toHaveLength(2);
+      expect(screen.getByTestId('billing-notice')).toHaveTextContent(/Budget saved/i);
+    });
+    expect(budgetPuts[1]).toMatchObject({
+      monthly_limit_micros: 850_000_000,
+      alert_threshold_pct: 70,
+      hard_stop_enabled: false,
+      base_version: 4,
+    });
+
+    // 4. Subsequent remote budget update (v6) hydrates cleanly once form is clean.
     serverBudget = {
       ...serverBudget,
       monthly_limit_micros: 600_000_000,
       alert_threshold_pct: 75,
       hard_stop_enabled: false,
-      version: 5,
+      version: 6,
     };
     await act(async () => {
       await queryClient.invalidateQueries({ queryKey: ['billing', 'budget'] });
