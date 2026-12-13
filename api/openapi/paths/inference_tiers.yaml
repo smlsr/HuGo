@@ -1,0 +1,1261 @@
+/api/v1/platform/bifrost/overview:
+  get:
+    operationId: getPlatformBifrostOverview
+    tags:
+    - platform
+    summary: Get HuGo Inference Service (Platform Bifrost) overview
+    description: |
+      Returns the Platform Admin control-plane overview for the **HuGo Inference
+      Service** — the Cloud Bifrost Router, platform-owned upstream LLM provider
+      pools, offered HuGo Inference catalog models, router health, and metering
+      summary. Explicitly declares that only HuGo Inference traverses the Cloud
+      Bifrost Router while Team BYOK and Personal BYOK connect directly to
+      upstream providers.
+
+      - Enforced by Casbin (`x-authz: {obj: platform_bifrost, act: read}`).
+      - Never exposes plaintext provider keys or tenant BYOK credentials.
+    x-audience: internal
+    x-status: implemented
+    x-ticket: CR-031
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: platform_bifrost
+      act: read
+    responses:
+      '200':
+        description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/PlatformBifrostOverview'
+            example:
+              service_name: HuGo Inference Service
+              routing_plane: cloud_bifrost
+              boundary_policy: Only HuGo Inference traverses the Cloud Bifrost Router; Team BYOK and User Personal BYOK connect directly to upstream providers.
+              router_health: ok
+              google_backend_mode: google_vertex
+              active_provider_pools:
+              - google_vertex
+              - anthropic
+              - openai
+              upstream_providers: []
+              offered_models: []
+              metering:
+                period_days: 30
+                total_requests: 120
+                total_input_tokens: 450000
+                total_output_tokens: 180000
+                total_cost_micros: 12500000
+                active_org_accounts: 2
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+
+/api/v1/team/inference:
+  get:
+    operationId: getTeamInferenceConfig
+    tags:
+    - inference
+    summary: Get Team/Org inference policy, token status, enabled models, and Team BYOK keys
+    description: |
+      Returns the Team/Org Admin inference configuration for an organization
+      account (`accounts.kind == 'org'`): Team/Org HuGo Inference Token
+      availability, Team BYOK enablement, monthly allowance, explicit allowlist
+      of models ENABLED by the Team/Org Admin for Org members, and write-only
+      Team BYOK provider key metadata (never plaintext secrets).
+
+      - Enforced by Casbin (`x-authz: {obj: team_inference, act: read}`).
+      - Standalone `personal` accounts fail closed with `403 team_inference_org_required`.
+    x-audience: external
+    x-status: implemented
+    x-ticket: CR-031
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: team_inference
+      act: read
+    responses:
+      '200':
+        description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/TeamInferenceConfig'
+            example:
+              account_id: 01J0000000000000000000ACME
+              account_name: Acme Robotics
+              account_kind: org
+              team_token_enabled: true
+              team_token_available: true
+              team_byok_enabled: true
+              monthly_budget_micros: 250000000
+              remaining_budget_micros: 250000000
+              enabled_models:
+              - hugo/fast
+              - hugo/smart
+              - anthropic/claude-sonnet-4-5
+              - team_byok:openai/gpt-4.1-mini
+              available_catalog_models: []
+              byok_keys: []
+              version: 1
+              updated_by: 01J00000000000000000ACME01
+              updated_at: '2026-12-13T12:00:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+  put:
+    operationId: putTeamInferenceConfig
+    tags:
+    - inference
+    summary: Update Team/Org inference token, BYOK toggle, budget, and enabled models allowlist
+    description: |
+      Updates an organization's Team/Org Token availability, Team BYOK toggle,
+      monthly budget allowance, and the explicit list of models ENABLED by the
+      Team/Org Admin for Org members.
+
+      - Enforced by Casbin (`x-authz: {obj: team_inference, act: admin}`).
+      - Standalone `personal` accounts fail closed with `403 team_inference_org_required`.
+    x-audience: external
+    x-status: implemented
+    x-ticket: CR-031
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: team_inference
+      act: admin
+    parameters:
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/PutTeamInferenceConfigRequest'
+          example:
+            team_token_enabled: true
+            team_byok_enabled: true
+            monthly_budget_micros: 250000000
+            enabled_models:
+            - hugo/fast
+            - anthropic/claude-sonnet-4-5
+            - team_byok:openai/gpt-4.1-mini
+            expected_version: 1
+    responses:
+      '200':
+        description: Updated
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/TeamInferenceConfig'
+            example:
+              account_id: 01J0000000000000000000ACME
+              account_name: Acme Robotics
+              account_kind: org
+              team_token_enabled: true
+              team_token_available: true
+              team_byok_enabled: true
+              monthly_budget_micros: 250000000
+              remaining_budget_micros: 250000000
+              enabled_models:
+              - hugo/fast
+              - anthropic/claude-sonnet-4-5
+              - team_byok:openai/gpt-4.1-mini
+              available_catalog_models: []
+              byok_keys: []
+              version: 2
+              updated_by: 01J00000000000000000ACME01
+              updated_at: '2026-12-13T12:05:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+
+/api/v1/team/inference/byok-keys:
+  get:
+    operationId: listTeamByokKeys
+    tags:
+    - inference
+    summary: List Team/Org BYOK provider keys (metadata only)
+    description: |
+      Lists write-only Team/Org BYOK provider key metadata and fingerprints for
+      an organization account. Team BYOK keys authenticate directly from the bot
+      runtime to the upstream provider and never traverse the Cloud Bifrost Router.
+
+      - Enforced by Casbin (`x-authz: {obj: team_inference, act: read}`).
+    x-audience: external
+    x-status: implemented
+    x-ticket: CR-031
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: team_inference
+      act: read
+    responses:
+      '200':
+        description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/TeamByokKeyList'
+            example:
+              items:
+              - id: 01J0000000000000000TBK0001
+                account_id: 01J0000000000000000000ACME
+                provider: openai
+                provider_display_name: OpenAI
+                label: Acme Production OpenAI Key
+                routing_plane: direct_provider
+                fingerprint: sha256:acme-team-openai-demo-v1
+                status: active
+                version: 1
+                created_at: '2026-12-13T12:00:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+  post:
+    operationId: createTeamByokKey
+    tags:
+    - inference
+    summary: Add a Team/Org BYOK provider key
+    description: |
+      Seals a write-only Team/Org BYOK provider key with AES-256-GCM envelope
+      encryption and returns metadata and fingerprint only. Never mixes with
+      Platform Bifrost upstream keys.
+
+      - Enforced by Casbin (`x-authz: {obj: team_inference, act: admin}`).
+    x-audience: external
+    x-status: implemented
+    x-ticket: CR-031
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: team_inference
+      act: admin
+    parameters:
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/CreateByokKeyRequest'
+          example:
+            provider: openai
+            label: Acme Production OpenAI Key
+            api_key: sk-fixture-team-openai-key-value
+    responses:
+      '201':
+        description: Created
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/TeamByokKey'
+            example:
+              id: 01J0000000000000000TBK0001
+              account_id: 01J0000000000000000000ACME
+              provider: openai
+              provider_display_name: OpenAI
+              label: Acme Production OpenAI Key
+              routing_plane: direct_provider
+              fingerprint: sha256:9f86d081884c7d65
+              status: active
+              version: 1
+              created_at: '2026-12-13T12:00:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+
+/api/v1/team/inference/byok-keys/{keyId}/rotate:
+  post:
+    operationId: rotateTeamByokKey
+    tags:
+    - inference
+    summary: Rotate a Team/Org BYOK provider key
+    description: |
+      Re-seals an active Team/Org BYOK provider key with a new write-only API
+      key, increments its version, and returns updated metadata without plaintext.
+
+      - Enforced by Casbin (`x-authz: {obj: team_inference, act: admin}`).
+    x-audience: external
+    x-status: implemented
+    x-ticket: CR-031
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: team_inference
+      act: admin
+    parameters:
+    - name: keyId
+      in: path
+      required: true
+      description: ULID of the Team BYOK key.
+      schema:
+        type: string
+        pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+      example: 01J0000000000000000TBK0001
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/RotateByokKeyRequest'
+          example:
+            api_key: sk-fixture-team-openai-key-rotated
+            label: Acme Production OpenAI Key (Rotated)
+    responses:
+      '200':
+        description: Rotated
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/TeamByokKey'
+            example:
+              id: 01J0000000000000000TBK0001
+              account_id: 01J0000000000000000000ACME
+              provider: openai
+              provider_display_name: OpenAI
+              label: Acme Production OpenAI Key (Rotated)
+              routing_plane: direct_provider
+              fingerprint: sha256:abcdef1234567890
+              status: active
+              version: 2
+              created_at: '2026-12-13T12:00:00Z'
+              rotated_at: '2026-12-13T12:10:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+
+/api/v1/team/inference/byok-keys/{keyId}:
+  delete:
+    operationId: revokeTeamByokKey
+    tags:
+    - inference
+    summary: Revoke a Team/Org BYOK provider key
+    description: |
+      Revokes a Team/Org BYOK provider key, scrubs its sealed ciphertext at rest,
+      and records an audit event.
+
+      - Enforced by Casbin (`x-authz: {obj: team_inference, act: admin}`).
+    x-audience: external
+    x-status: implemented
+    x-ticket: CR-031
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: team_inference
+      act: admin
+    parameters:
+    - name: keyId
+      in: path
+      required: true
+      description: ULID of the Team BYOK key.
+      schema:
+        type: string
+        pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+      example: 01J0000000000000000TBK0001
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    responses:
+      '200':
+        description: Revoked
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/TeamByokKey'
+            example:
+              id: 01J0000000000000000TBK0001
+              account_id: 01J0000000000000000000ACME
+              provider: openai
+              provider_display_name: OpenAI
+              label: Acme Production OpenAI Key
+              routing_plane: direct_provider
+              fingerprint: sha256:acme-team-openai-demo-v1
+              status: revoked
+              version: 2
+              created_at: '2026-12-13T12:00:00Z'
+              revoked_at: '2026-12-13T12:15:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+
+/api/v1/me/byok/keys:
+  get:
+    operationId: listMyByokKeys
+    tags:
+    - models
+    summary: List caller's Personal BYOK provider keys (metadata only)
+    description: |
+      Lists write-only Personal BYOK provider keys owned by the authenticated
+      caller in the active account. Personal BYOK keys route directly from the
+      bot runtime to the upstream provider and never traverse the Cloud Bifrost Router.
+
+      - Enforced by Casbin (`x-authz: {obj: user_byok, act: read}`).
+    x-audience: external
+    x-status: implemented
+    x-ticket: CR-031
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: user_byok
+      act: read
+    responses:
+      '200':
+        description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/UserByokKeyList'
+            example:
+              items:
+              - id: 01J0000000000000000UBK0001
+                account_id: 01J0000000000000000000ACME
+                user_id: 01J00000000000000000ACME01
+                provider: anthropic
+                provider_display_name: Anthropic
+                label: My Personal Anthropic Key
+                routing_plane: direct_provider
+                fingerprint: sha256:owner-personal-anthropic-v1
+                status: active
+                version: 1
+                created_at: '2026-12-13T12:00:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+  post:
+    operationId: createMyByokKey
+    tags:
+    - models
+    summary: Add a Personal BYOK provider key
+    description: |
+      Seals a write-only Personal BYOK provider key owned by the authenticated
+      caller for their personal bots. Direct-to-provider only (bypasses Cloud Bifrost).
+
+      - Enforced by Casbin (`x-authz: {obj: user_byok, act: write}`).
+    x-audience: external
+    x-status: implemented
+    x-ticket: CR-031
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: user_byok
+      act: write
+    parameters:
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/CreateByokKeyRequest'
+          example:
+            provider: anthropic
+            label: My Personal Anthropic Key
+            api_key: sk-ant-fixture-personal-key
+    responses:
+      '201':
+        description: Created
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/UserByokKey'
+            example:
+              id: 01J0000000000000000UBK0001
+              account_id: 01J0000000000000000000ACME
+              user_id: 01J00000000000000000ACME01
+              provider: anthropic
+              provider_display_name: Anthropic
+              label: My Personal Anthropic Key
+              routing_plane: direct_provider
+              fingerprint: sha256:1234567890abcdef
+              status: active
+              version: 1
+              created_at: '2026-12-13T12:00:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+
+/api/v1/me/byok/keys/{keyId}/rotate:
+  post:
+    operationId: rotateMyByokKey
+    tags:
+    - models
+    summary: Rotate a Personal BYOK provider key
+    description: |
+      Re-seals an active Personal BYOK provider key owned by the authenticated
+      caller. Returns `404` for keys owned by another user or account.
+
+      - Enforced by Casbin (`x-authz: {obj: user_byok, act: write}`).
+    x-audience: external
+    x-status: implemented
+    x-ticket: CR-031
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: user_byok
+      act: write
+    parameters:
+    - name: keyId
+      in: path
+      required: true
+      description: ULID of the Personal BYOK key.
+      schema:
+        type: string
+        pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+      example: 01J0000000000000000UBK0001
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/RotateByokKeyRequest'
+          example:
+            api_key: sk-ant-fixture-personal-key-v2
+    responses:
+      '200':
+        description: Rotated
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/UserByokKey'
+            example:
+              id: 01J0000000000000000UBK0001
+              account_id: 01J0000000000000000000ACME
+              user_id: 01J00000000000000000ACME01
+              provider: anthropic
+              provider_display_name: Anthropic
+              label: My Personal Anthropic Key
+              routing_plane: direct_provider
+              fingerprint: sha256:fedcba0987654321
+              status: active
+              version: 2
+              created_at: '2026-12-13T12:00:00Z'
+              rotated_at: '2026-12-13T12:10:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+
+/api/v1/me/byok/keys/{keyId}:
+  delete:
+    operationId: revokeMyByokKey
+    tags:
+    - models
+    summary: Revoke a Personal BYOK provider key
+    description: |
+      Revokes a Personal BYOK provider key owned by the caller and scrubs its
+      sealed ciphertext.
+
+      - Enforced by Casbin (`x-authz: {obj: user_byok, act: write}`).
+    x-audience: external
+    x-status: implemented
+    x-ticket: CR-031
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: user_byok
+      act: write
+    parameters:
+    - name: keyId
+      in: path
+      required: true
+      description: ULID of the Personal BYOK key.
+      schema:
+        type: string
+        pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+      example: 01J0000000000000000UBK0001
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    responses:
+      '200':
+        description: Revoked
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/UserByokKey'
+            example:
+              id: 01J0000000000000000UBK0001
+              account_id: 01J0000000000000000000ACME
+              user_id: 01J00000000000000000ACME01
+              provider: anthropic
+              provider_display_name: Anthropic
+              label: My Personal Anthropic Key
+              routing_plane: direct_provider
+              fingerprint: sha256:owner-personal-anthropic-v1
+              status: revoked
+              version: 2
+              created_at: '2026-12-13T12:00:00Z'
+              revoked_at: '2026-12-13T12:15:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+
+/api/v1/me/byok/models:
+  get:
+    operationId: listMyByokModels
+    tags:
+    - models
+    summary: List caller's Personal BYOK models
+    description: |
+      Lists personal models configured by the authenticated caller against their
+      Personal BYOK keys for use on their bots.
+
+      - Enforced by Casbin (`x-authz: {obj: user_byok, act: read}`).
+    x-audience: external
+    x-status: implemented
+    x-ticket: CR-031
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: user_byok
+      act: read
+    responses:
+      '200':
+        description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/UserByokModelList'
+            example:
+              items:
+              - id: 01J0000000000000000UBM0001
+                account_id: 01J0000000000000000000ACME
+                user_id: 01J00000000000000000ACME01
+                key_id: 01J0000000000000000UBK0001
+                key_label: My Personal Anthropic Key
+                provider: anthropic
+                provider_display_name: Anthropic
+                model_id: claude-sonnet-4-5
+                display_name: Claude Sonnet 4.5 (Personal)
+                model_ref: personal_byok:anthropic/claude-sonnet-4-5
+                routing_plane: direct_provider
+                enabled: true
+                supports_tools: true
+                supports_vision: true
+                context_window: 200000
+                created_at: '2026-12-13T12:00:00Z'
+                updated_at: '2026-12-13T12:00:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+  post:
+    operationId: createMyByokModel
+    tags:
+    - models
+    summary: Define a Personal BYOK model for the caller's bots
+    description: |
+      Registers a personal model entry bound to one of the caller's active
+      Personal BYOK keys (`personal_byok:<provider>/<model_id>`). Executed
+      directly from the bot runtime to the upstream provider without Cloud Bifrost.
+
+      - Enforced by Casbin (`x-authz: {obj: user_byok, act: write}`).
+    x-audience: external
+    x-status: implemented
+    x-ticket: CR-031
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: user_byok
+      act: write
+    parameters:
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/CreateUserByokModelRequest'
+          example:
+            key_id: 01J0000000000000000UBK0001
+            model_id: claude-sonnet-4-5
+            display_name: Claude Sonnet 4.5 (Personal)
+            enabled: true
+            supports_tools: true
+            supports_vision: true
+            context_window: 200000
+    responses:
+      '201':
+        description: Created
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/UserByokModel'
+            example:
+              id: 01J0000000000000000UBM0001
+              account_id: 01J0000000000000000000ACME
+              user_id: 01J00000000000000000ACME01
+              key_id: 01J0000000000000000UBK0001
+              key_label: My Personal Anthropic Key
+              provider: anthropic
+              provider_display_name: Anthropic
+              model_id: claude-sonnet-4-5
+              display_name: Claude Sonnet 4.5 (Personal)
+              model_ref: personal_byok:anthropic/claude-sonnet-4-5
+              routing_plane: direct_provider
+              enabled: true
+              supports_tools: true
+              supports_vision: true
+              context_window: 200000
+              created_at: '2026-12-13T12:00:00Z'
+              updated_at: '2026-12-13T12:00:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+
+/api/v1/me/byok/models/{modelId}:
+  patch:
+    operationId: updateMyByokModel
+    tags:
+    - models
+    summary: Update or toggle a Personal BYOK model
+    description: |
+      Updates display metadata, capability flags, or enabled state of a caller's
+      Personal BYOK model. Returns `404` for models owned by another user or account.
+
+      - Enforced by Casbin (`x-authz: {obj: user_byok, act: write}`).
+    x-audience: external
+    x-status: implemented
+    x-ticket: CR-031
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: user_byok
+      act: write
+    parameters:
+    - name: modelId
+      in: path
+      required: true
+      description: ULID of the Personal BYOK model.
+      schema:
+        type: string
+        pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+      example: 01J0000000000000000UBM0001
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/UpdateUserByokModelRequest'
+          example:
+            display_name: Claude Sonnet 4.5 (Personal)
+            enabled: false
+    responses:
+      '200':
+        description: Updated
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/UserByokModel'
+            example:
+              id: 01J0000000000000000UBM0001
+              account_id: 01J0000000000000000000ACME
+              user_id: 01J00000000000000000ACME01
+              key_id: 01J0000000000000000UBK0001
+              key_label: My Personal Anthropic Key
+              provider: anthropic
+              provider_display_name: Anthropic
+              model_id: claude-sonnet-4-5
+              display_name: Claude Sonnet 4.5 (Personal)
+              model_ref: personal_byok:anthropic/claude-sonnet-4-5
+              routing_plane: direct_provider
+              enabled: false
+              supports_tools: true
+              supports_vision: true
+              context_window: 200000
+              created_at: '2026-12-13T12:00:00Z'
+              updated_at: '2026-12-13T12:05:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+  delete:
+    operationId: deleteMyByokModel
+    tags:
+    - models
+    summary: Delete a Personal BYOK model
+    description: |
+      Deletes a caller-owned Personal BYOK model entry. Returns `404` for models
+      owned by another user or account.
+
+      - Enforced by Casbin (`x-authz: {obj: user_byok, act: write}`).
+    x-audience: external
+    x-status: implemented
+    x-ticket: CR-031
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: user_byok
+      act: write
+    parameters:
+    - name: modelId
+      in: path
+      required: true
+      description: ULID of the Personal BYOK model.
+      schema:
+        type: string
+        pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+      example: 01J0000000000000000UBM0001
+    responses:
+      '204':
+        description: Deleted
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+
+/api/v1/me/available-models:
+  get:
+    operationId: listMyAvailableModels
+    tags:
+    - models
+    summary: List caller's bot-selectable models grouped by inference tier
+    description: |
+      Returns all bot-selectable models available to the authenticated caller,
+      grouped cleanly into:
+      1. **HuGo Inference** (`routing_plane: "cloud_bifrost"` — Cloud Bifrost Router)
+      2. **Team / Org Models** (populated only when caller belongs to an `org`
+         account with active Team/Org Token or Team BYOK, strictly filtered to
+         models ENABLED by the Team/Org Admin; empty for standalone `personal` accounts)
+      3. **Personal BYOK Models** (`routing_plane: "direct_provider"` — user's own
+         enabled personal BYOK models bypassing Cloud Bifrost)
+
+      - Enforced by Casbin (`x-authz: {obj: user_byok, act: read}`).
+    x-audience: external
+    x-status: implemented
+    x-ticket: CR-031
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: user_byok
+      act: read
+    responses:
+      '200':
+        description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/AvailableModelsResponse'
+            example:
+              account_id: 01J0000000000000000000ACME
+              account_name: Acme Robotics
+              account_kind: org
+              user_id: 01J00000000000000000ACME03
+              user_display_name: Acme Member
+              team_token_available: true
+              team_byok_available: true
+              bifrost_boundary_note: Only HuGo Inference routes through the Cloud Bifrost Router; Team BYOK and Personal BYOK connect directly to upstream providers.
+              hugo_inference:
+              - model_ref: cloud:hugo/fast
+                display_name: HUGO Fast
+                provider: hugo
+                provider_display_name: HuGo Inference
+                tier: hugo_inference
+                routing_plane: cloud_bifrost
+                credential_owner: platform
+                enabled: true
+                supports_tools: true
+                supports_vision: true
+                context_window: 128000
+              team_org:
+              - model_ref: team_byok:openai/gpt-4.1-mini
+                display_name: GPT-4.1 Mini (Team BYOK)
+                provider: openai
+                provider_display_name: OpenAI
+                tier: team_org
+                routing_plane: direct_provider
+                credential_owner: team_byok
+                enabled: true
+                supports_tools: true
+                supports_vision: true
+                context_window: 128000
+              personal_byok:
+              - model_ref: personal_byok:openai/gpt-4.1
+                display_name: GPT-4.1 (Personal)
+                provider: openai
+                provider_display_name: OpenAI
+                tier: personal_byok
+                routing_plane: direct_provider
+                credential_owner: user_byok
+                enabled: true
+                supports_tools: true
+                supports_vision: true
+                context_window: 128000
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'

@@ -20,6 +20,7 @@ import 'package:hugo_api/src/model/plan.dart';
 import 'package:hugo_api/src/model/platform_admin_list_response.dart';
 import 'package:hugo_api/src/model/platform_admin_record.dart';
 import 'package:hugo_api/src/model/platform_bifrost_config.dart';
+import 'package:hugo_api/src/model/platform_bifrost_overview.dart';
 import 'package:hugo_api/src/model/platform_bifrost_provider.dart';
 import 'package:hugo_api/src/model/platform_bifrost_provider_list_response.dart';
 import 'package:hugo_api/src/model/platform_bifrost_status.dart';
@@ -489,6 +490,86 @@ _responseData = rawData == null ? null : deserialize<PlatformBifrostConfig, Plat
     }
 
     return Response<PlatformBifrostConfig>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
+  /// Get HuGo Inference Service (Platform Bifrost) overview
+  /// Returns the Platform Admin control-plane overview for the **HuGo Inference Service** — the Cloud Bifrost Router, platform-owned upstream LLM provider pools, offered HuGo Inference catalog models, router health, and metering summary. Explicitly declares that only HuGo Inference traverses the Cloud Bifrost Router while Team BYOK and Personal BYOK connect directly to upstream providers.  - Enforced by Casbin (&#x60;x-authz: {obj: platform_bifrost, act: read}&#x60;). - Never exposes plaintext provider keys or tenant BYOK credentials. 
+  ///
+  /// Parameters:
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [PlatformBifrostOverview] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<PlatformBifrostOverview>> getPlatformBifrostOverview({ 
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/platform/bifrost/overview';
+    final _options = Options(
+      method: r'GET',
+      headers: <String, dynamic>{
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      validateStatus: validateStatus,
+    );
+
+    final _response = await _dio.request<Object>(
+      _path,
+      options: _options,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    PlatformBifrostOverview? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<PlatformBifrostOverview, PlatformBifrostOverview>(rawData, 'PlatformBifrostOverview', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<PlatformBifrostOverview>(
       data: _responseData,
       headers: _response.headers,
       isRedirect: _response.isRedirect,

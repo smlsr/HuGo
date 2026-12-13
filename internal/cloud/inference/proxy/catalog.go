@@ -22,6 +22,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/cloud/inference/upstream"
 	"github.com/hugo-ai/hugo/internal/httpx"
 	storebilling "github.com/hugo-ai/hugo/internal/store/billing"
+	"github.com/hugo-ai/hugo/internal/store/inferencetiers"
 	"github.com/hugo-ai/hugo/pkg/ports"
 )
 
@@ -208,7 +209,7 @@ func (c *Catalog) Resolve(ctx context.Context, requestedModel string, now time.T
 		return ResolvedModel{}, fmt.Errorf("%w: model is required", ports.ErrInvalidInput)
 	}
 	lower := strings.ToLower(raw)
-	if strings.HasPrefix(lower, "local:") {
+	if inferencetiers.IsBYOKModelRef(lower) {
 		return ResolvedModel{}, ErrBYOKNotAllowed
 	}
 	lookup := raw
@@ -216,6 +217,9 @@ func (c *Catalog) Resolve(ctx context.Context, requestedModel string, now time.T
 		lookup = strings.TrimSpace(raw[len("cloud:"):])
 		if lookup == "" {
 			return ResolvedModel{}, fmt.Errorf("%w: model is required", ports.ErrInvalidInput)
+		}
+		if inferencetiers.IsBYOKModelRef(lookup) {
+			return ResolvedModel{}, ErrBYOKNotAllowed
 		}
 	}
 	if now.IsZero() {
@@ -891,7 +895,7 @@ func inferCatalogProvider(r catalogRow) gen.InferenceModelProvider {
 			return p
 		}
 	}
-	return gen.Compat
+	return gen.InferenceModelProviderCompat
 }
 
 func inferUpstreamProvider(explicitProvider, upstreamModel, logicalModel string) string {

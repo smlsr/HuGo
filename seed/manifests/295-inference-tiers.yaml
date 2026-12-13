@@ -1,0 +1,149 @@
+# CR-031: Three-tier inference, Team BYOK keys + Org enabled-models allowlist,
+# and User Personal BYOK keys + personal models fixtures (metadata-only, zero plaintext secrets).
+#
+# Loaded after 020-accounts, 030-users, 250-billing, 291-message-boards; idempotent natural-key upserts.
+version: 1
+name: 295-inference-tiers
+depends_on:
+  - 020-accounts
+  - 030-users
+  - 250-billing
+  - 291-message-boards
+sections:
+  - entity: team_inference_policies
+    natural_key: [account_id]
+    tenant_scoped: true
+    records:
+      - account_id: 01J0000000000000000000ACME
+        team_token_enabled: true
+        team_byok_enabled: true
+        monthly_budget_micros: 250000000
+        enabled_models:
+          - hugo/fast
+          - hugo/smart
+          - fake-fast
+          - fake-smart
+          - claude-sonnet-4-6
+          - gemini-2.5-pro
+          - team_byok:openai/gpt-4.1-mini
+        version: 1
+        updated_by: 01J00000000000000000ACME01
+        created_at: "2026-12-13T12:00:00Z"
+        updated_at: "2026-12-13T12:00:00Z"
+
+  - entity: team_byok_keys
+    natural_key: [id]
+    tenant_scoped: true
+    records:
+      - id: 01J0000000000000000TBK0001
+        account_id: 01J0000000000000000000ACME
+        provider: openai
+        label: Acme Production OpenAI Key
+        base_url: ""
+        fingerprint: sha256:acme-team-openai-fixture-v1
+        ciphertext: null
+        dek_wrapped: null
+        kms_key_version: seed-metadata-only
+        status: active
+        created_by: 01J00000000000000000ACME01
+        created_at: "2026-12-13T12:00:00Z"
+        rotated_at: null
+        revoked_at: null
+        version: 1
+
+  - entity: user_byok_keys
+    natural_key: [id]
+    tenant_scoped: true
+    records:
+      - id: 01J0000000000000000UBK0001
+        account_id: 01J0000000000000000000ACME
+        user_id: 01J00000000000000000ACME01
+        provider: anthropic
+        label: Owner Personal Anthropic Key
+        base_url: ""
+        fingerprint: sha256:acme-owner-anthropic-fixture-v1
+        ciphertext: null
+        dek_wrapped: null
+        kms_key_version: seed-metadata-only
+        status: active
+        created_at: "2026-12-13T12:00:00Z"
+        rotated_at: null
+        revoked_at: null
+        version: 1
+      - id: 01J0000000000000000UBK0002
+        account_id: 01J0000000000000000000ACME
+        user_id: 01J00000000000000000ACME03
+        provider: openai
+        label: Member Personal OpenAI Key
+        base_url: ""
+        fingerprint: sha256:acme-member-openai-fixture-v1
+        ciphertext: null
+        dek_wrapped: null
+        kms_key_version: seed-metadata-only
+        status: active
+        created_at: "2026-12-13T12:00:00Z"
+        rotated_at: null
+        revoked_at: null
+        version: 1
+      - id: 01J0000000000000000UBK0003
+        account_id: 01J0000000000000000000GLOB
+        user_id: 01J00000000000000000GLOB01
+        provider: openai
+        label: Globex Personal OpenAI Key
+        base_url: ""
+        fingerprint: sha256:globex-owner-openai-fixture-v1
+        ciphertext: null
+        dek_wrapped: null
+        kms_key_version: seed-metadata-only
+        status: active
+        created_at: "2026-12-13T12:00:00Z"
+        rotated_at: null
+        revoked_at: null
+        version: 1
+
+  - entity: user_byok_models
+    natural_key: [account_id, user_id, model_ref]
+    tenant_scoped: true
+    records:
+      - id: 01J0000000000000000UBM0001
+        account_id: 01J0000000000000000000ACME
+        user_id: 01J00000000000000000ACME01
+        key_id: 01J0000000000000000UBK0001
+        provider: anthropic
+        model_id: claude-sonnet-4-6
+        display_name: Claude Sonnet 4.6 (Personal)
+        model_ref: personal_byok:anthropic/claude-sonnet-4-6
+        enabled: true
+        supports_tools: true
+        supports_vision: true
+        context_window: 200000
+        created_at: "2026-12-13T12:00:00Z"
+        updated_at: "2026-12-13T12:00:00Z"
+      - id: 01J0000000000000000UBM0002
+        account_id: 01J0000000000000000000ACME
+        user_id: 01J00000000000000000ACME03
+        key_id: 01J0000000000000000UBK0002
+        provider: openai
+        model_id: gpt-4.1
+        display_name: GPT-4.1 (Personal)
+        model_ref: personal_byok:openai/gpt-4.1
+        enabled: true
+        supports_tools: true
+        supports_vision: true
+        context_window: 128000
+        created_at: "2026-12-13T12:00:00Z"
+        updated_at: "2026-12-13T12:00:00Z"
+      - id: 01J0000000000000000UBM0003
+        account_id: 01J0000000000000000000GLOB
+        user_id: 01J00000000000000000GLOB01
+        key_id: 01J0000000000000000UBK0003
+        provider: openai
+        model_id: gpt-4.1-mini
+        display_name: GPT-4.1 Mini (Personal)
+        model_ref: personal_byok:openai/gpt-4.1-mini
+        enabled: true
+        supports_tools: true
+        supports_vision: false
+        context_window: 128000
+        created_at: "2026-12-13T12:00:00Z"
+        updated_at: "2026-12-13T12:00:00Z"

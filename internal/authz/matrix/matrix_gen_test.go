@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	generatedMatrixPairCount = 126
+	generatedMatrixPairCount = 130
 	generatedMatrixRoleCount = 6
 )
 
@@ -145,8 +145,12 @@ var generatedMatrixCells = []Cell{
 	{Role: "owner", Obj: "storage", Act: "write", Allow: true},
 	{Role: "owner", Obj: "teach", Act: "read", Allow: true},
 	{Role: "owner", Obj: "teach", Act: "write", Allow: true},
+	{Role: "owner", Obj: "team_inference", Act: "admin", Allow: true},
+	{Role: "owner", Obj: "team_inference", Act: "read", Allow: true},
 	{Role: "owner", Obj: "token_policy", Act: "admin", Allow: true},
 	{Role: "owner", Obj: "token_policy", Act: "read", Allow: true},
+	{Role: "owner", Obj: "user_byok", Act: "read", Allow: true},
+	{Role: "owner", Obj: "user_byok", Act: "write", Allow: true},
 	{Role: "admin", Obj: "account", Act: "admin", Allow: true},
 	{Role: "admin", Obj: "account", Act: "read", Allow: true},
 	{Role: "admin", Obj: "api_key", Act: "admin", Allow: true},
@@ -271,8 +275,12 @@ var generatedMatrixCells = []Cell{
 	{Role: "admin", Obj: "storage", Act: "write", Allow: true},
 	{Role: "admin", Obj: "teach", Act: "read", Allow: true},
 	{Role: "admin", Obj: "teach", Act: "write", Allow: true},
+	{Role: "admin", Obj: "team_inference", Act: "admin", Allow: true},
+	{Role: "admin", Obj: "team_inference", Act: "read", Allow: true},
 	{Role: "admin", Obj: "token_policy", Act: "admin", Allow: true},
 	{Role: "admin", Obj: "token_policy", Act: "read", Allow: true},
+	{Role: "admin", Obj: "user_byok", Act: "read", Allow: true},
+	{Role: "admin", Obj: "user_byok", Act: "write", Allow: true},
 	{Role: "member", Obj: "account", Act: "admin", Allow: false},
 	{Role: "member", Obj: "account", Act: "read", Allow: true},
 	{Role: "member", Obj: "api_key", Act: "admin", Allow: false},
@@ -397,8 +405,12 @@ var generatedMatrixCells = []Cell{
 	{Role: "member", Obj: "storage", Act: "write", Allow: true},
 	{Role: "member", Obj: "teach", Act: "read", Allow: true},
 	{Role: "member", Obj: "teach", Act: "write", Allow: true},
+	{Role: "member", Obj: "team_inference", Act: "admin", Allow: false},
+	{Role: "member", Obj: "team_inference", Act: "read", Allow: true},
 	{Role: "member", Obj: "token_policy", Act: "admin", Allow: false},
 	{Role: "member", Obj: "token_policy", Act: "read", Allow: true},
+	{Role: "member", Obj: "user_byok", Act: "read", Allow: true},
+	{Role: "member", Obj: "user_byok", Act: "write", Allow: true},
 	{Role: "viewer", Obj: "account", Act: "admin", Allow: false},
 	{Role: "viewer", Obj: "account", Act: "read", Allow: true},
 	{Role: "viewer", Obj: "api_key", Act: "admin", Allow: false},
@@ -523,8 +535,12 @@ var generatedMatrixCells = []Cell{
 	{Role: "viewer", Obj: "storage", Act: "write", Allow: false},
 	{Role: "viewer", Obj: "teach", Act: "read", Allow: true},
 	{Role: "viewer", Obj: "teach", Act: "write", Allow: false},
+	{Role: "viewer", Obj: "team_inference", Act: "admin", Allow: false},
+	{Role: "viewer", Obj: "team_inference", Act: "read", Allow: true},
 	{Role: "viewer", Obj: "token_policy", Act: "admin", Allow: false},
 	{Role: "viewer", Obj: "token_policy", Act: "read", Allow: true},
+	{Role: "viewer", Obj: "user_byok", Act: "read", Allow: true},
+	{Role: "viewer", Obj: "user_byok", Act: "write", Allow: true},
 	{Role: "approver", Obj: "account", Act: "admin", Allow: false},
 	{Role: "approver", Obj: "account", Act: "read", Allow: false},
 	{Role: "approver", Obj: "api_key", Act: "admin", Allow: false},
@@ -649,8 +665,12 @@ var generatedMatrixCells = []Cell{
 	{Role: "approver", Obj: "storage", Act: "write", Allow: false},
 	{Role: "approver", Obj: "teach", Act: "read", Allow: false},
 	{Role: "approver", Obj: "teach", Act: "write", Allow: false},
+	{Role: "approver", Obj: "team_inference", Act: "admin", Allow: false},
+	{Role: "approver", Obj: "team_inference", Act: "read", Allow: false},
 	{Role: "approver", Obj: "token_policy", Act: "admin", Allow: false},
 	{Role: "approver", Obj: "token_policy", Act: "read", Allow: false},
+	{Role: "approver", Obj: "user_byok", Act: "read", Allow: true},
+	{Role: "approver", Obj: "user_byok", Act: "write", Allow: true},
 	{Role: "operator", Obj: "account", Act: "admin", Allow: false},
 	{Role: "operator", Obj: "account", Act: "read", Allow: false},
 	{Role: "operator", Obj: "api_key", Act: "admin", Allow: false},
@@ -775,8 +795,12 @@ var generatedMatrixCells = []Cell{
 	{Role: "operator", Obj: "storage", Act: "write", Allow: false},
 	{Role: "operator", Obj: "teach", Act: "read", Allow: false},
 	{Role: "operator", Obj: "teach", Act: "write", Allow: false},
+	{Role: "operator", Obj: "team_inference", Act: "admin", Allow: false},
+	{Role: "operator", Obj: "team_inference", Act: "read", Allow: false},
 	{Role: "operator", Obj: "token_policy", Act: "admin", Allow: false},
 	{Role: "operator", Obj: "token_policy", Act: "read", Allow: false},
+	{Role: "operator", Obj: "user_byok", Act: "read", Allow: false},
+	{Role: "operator", Obj: "user_byok", Act: "write", Allow: false},
 }
 
 // TestAC1_PolicyMatrixEveryRoleAndCell covers AC-1:

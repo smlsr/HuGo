@@ -36,6 +36,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/store/approvals"
 	storebilling "github.com/hugo-ai/hugo/internal/store/billing"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
+	"github.com/hugo-ai/hugo/internal/store/inferencetiers"
 	"github.com/hugo-ai/hugo/internal/telemetry"
 	"github.com/hugo-ai/hugo/pkg/ports"
 	"github.com/hugo-ai/hugo/pkg/ports/modelselect"
@@ -59,16 +60,21 @@ const (
 	headerCredentialSource = "X-Hugo-Credential-Source"
 	headerHostedBy         = "X-Hugo-Hosted-By"
 	headerBillingMode      = "X-Hugo-Billing-Mode"
+	headerRoutingPlane     = "X-Hugo-Routing-Plane"
 	headerUpstreamReqID    = "X-Upstream-Request-Id"
 	headerRateRemaining    = "X-RateLimit-Remaining"
 	headerIdempotencyMode  = "X-Hugo-Idempotency-Mode"
 )
 
-// forbiddenBYOKHeaders are client headers that attempt to inject tenant BYOK
-// provider keys or spoof a Bifrost virtual key on the platform-managed proxy.
+// forbiddenBYOKHeaders are client headers that attempt to inject tenant/team/user
+// BYOK provider keys or spoof a Bifrost virtual key on the platform-managed proxy.
 var forbiddenBYOKHeaders = []string{
 	"X-Bf-Vk",
 	"X-Hugo-Byok-Key",
+	"X-Hugo-Byok-Key-Id",
+	"X-Hugo-Team-Byok-Key",
+	"X-Hugo-User-Byok-Key",
+	"X-Hugo-Personal-Byok-Key",
 	"X-Provider-Api-Key",
 	"X-Openai-Api-Key",
 	"X-Anthropic-Api-Key",
@@ -82,6 +88,11 @@ var forbiddenBYOKHeaders = []string{
 var forbiddenBYOKBodyFields = []string{
 	"api_key",
 	"byok_key",
+	"byok_key_id",
+	"team_byok_key",
+	"org_byok_key",
+	"user_byok_key",
+	"personal_byok_key",
 	"provider_api_key",
 	"virtual_key",
 }
@@ -93,12 +104,19 @@ var hugoInternalBodyFields = []string{
 	"credential_source",
 	"hosted_by",
 	"billing_mode",
+	"routing_plane",
 	"account_id",
 	"bot_id",
 	"conversation_id",
 	"run_id",
 	"root_run_id",
 	"call_kind",
+}
+
+// OrgAccessEvaluator enforces CR-031 Team/Org Token availability and Org Admin
+// enabled-models allowlists on Cloud Bifrost HuGo Inference requests.
+type OrgAccessEvaluator interface {
+	EvaluateOrgInferenceAccess(ctx context.Context, accountID, modelRef string, aliases []string) error
 }
 
 // AccountForwarder executes an inference request for an account using its
@@ -141,6 +159,8 @@ type Config struct {
 	DefaultMarkupBPS       int
 	SettlementTimeout      time.Duration
 	DisconnectDrainTimeout time.Duration
+	OrgAccess              OrgAccessEvaluator
+	OrgAccessLookup        func() OrgAccessEvaluator
 }
 
 // Handler serves /api/v1/inference/models, /chat/completions, /responses, and
@@ -165,6 +185,8 @@ type Handler struct {
 	defaultMarkupBPS       int
 	settlementTimeout      time.Duration
 	disconnectDrainTimeout time.Duration
+	orgAccess              OrgAccessEvaluator
+	orgAccessLookup        func() OrgAccessEvaluator
 }
 
 // New constructs a validated inference proxy Handler.
@@ -244,7 +266,22 @@ func New(cfg Config) (*Handler, error) {
 		defaultMarkupBPS:       cfg.DefaultMarkupBPS,
 		settlementTimeout:      settleTimeout,
 		disconnectDrainTimeout: drainTimeout,
+		orgAccess:              cfg.OrgAccess,
+		orgAccessLookup:        cfg.OrgAccessLookup,
 	}, nil
+}
+
+func (h *Handler) resolveOrgAccess() OrgAccessEvaluator {
+	if h == nil {
+		return nil
+	}
+	if h.orgAccess != nil {
+		return h.orgAccess
+	}
+	if h.orgAccessLookup != nil {
+		return h.orgAccessLookup()
+	}
+	return nil
 }
 
 // WrapServer wraps base so all four /api/v1/inference/* ServerInterface
@@ -425,6 +462,18 @@ func WireApp(a *app.App) {
 		}
 	}
 
+	if a.Repos != nil {
+		repos := a.Repos
+		cfg.OrgAccessLookup = func() OrgAccessEvaluator {
+			if raw, ok := repos.Lookup("inferencetiers.store"); ok {
+				if eval, ok := raw.(OrgAccessEvaluator); ok && eval != nil {
+					return eval
+				}
+			}
+			return nil
+		}
+	}
+
 	h, err := New(cfg)
 	if err != nil {
 		return
@@ -465,6 +514,19 @@ func (h *Handler) ListInferenceModels(w http.ResponseWriter, r *http.Request, pa
 		h.logEvent(ctx, slog.LevelWarn, principal.AccountID, "", "", "", "", "", "catalog_error", 0)
 		httpx.FromError(w, r, err)
 		return
+	}
+	if orgEval := h.resolveOrgAccess(); orgEval != nil && strings.TrimSpace(principal.AccountID) != "" {
+		filtered := make([]gen.InferenceModel, 0, len(items))
+		for _, item := range items {
+			var aliases []string
+			if item.Aliases != nil {
+				aliases = *item.Aliases
+			}
+			if evalErr := orgEval.EvaluateOrgInferenceAccess(ctx, principal.AccountID, item.Id, aliases); evalErr == nil {
+				filtered = append(filtered, item)
+			}
+		}
+		items = filtered
 	}
 
 	h.logEvent(ctx, slog.LevelInfo, principal.AccountID, "", "", "", "", "", "ok", 0)
@@ -651,7 +713,7 @@ func (h *Handler) proxyEndpoint(w http.ResponseWriter, r *http.Request, spec end
 	}
 
 	requestedModel := stringField(payload, "model")
-	if requestedModel != "" && strings.HasPrefix(strings.ToLower(requestedModel), "local:") {
+	if requestedModel != "" && inferencetiers.IsBYOKModelRef(requestedModel) {
 		h.logEvent(acctCtx, slog.LevelWarn, acctID, attr.botID, attr.runID, attr.selectionID, requestedModel, "", "byok_rejected", 0)
 		httpx.FromError(w, r, &httpx.FieldError{
 			Field:   "/model",
@@ -706,7 +768,7 @@ func (h *Handler) proxyEndpoint(w http.ResponseWriter, r *http.Request, spec end
 			httpx.FromError(w, r, &httpx.FieldError{Field: "/model", Message: "model is required"})
 			return
 		}
-		if strings.HasPrefix(strings.ToLower(requestedModel), "local:") {
+		if inferencetiers.IsBYOKModelRef(requestedModel) {
 			h.logEvent(acctCtx, slog.LevelWarn, acctID, attr.botID, attr.runID, attr.selectionID, requestedModel, "", "byok_rejected", 0)
 			httpx.FromError(w, r, &httpx.FieldError{
 				Field:   "/model",
@@ -743,6 +805,28 @@ func (h *Handler) proxyEndpoint(w http.ResponseWriter, r *http.Request, spec end
 		}
 		httpx.FromError(w, r, err)
 		return
+	}
+
+	// Step 8b: Enforce CR-031 Tier 2 Team/Org Token availability and Org Admin enabled-models allowlist.
+	if orgEval := h.resolveOrgAccess(); orgEval != nil {
+		var aliases []string
+		if resolved.CatalogModel.Aliases != nil {
+			aliases = *resolved.CatalogModel.Aliases
+		}
+		if resolved.UpstreamModel != "" {
+			aliases = append(aliases, resolved.UpstreamModel)
+		}
+		if evalErr := orgEval.EvaluateOrgInferenceAccess(acctCtx, acctID, resolved.LogicalModel, aliases); evalErr != nil {
+			h.logEvent(acctCtx, slog.LevelWarn, acctID, attr.botID, attr.runID, attr.selectionID, resolved.LogicalModel, resolved.Provider, "org_model_denied", 0)
+			code := "model_not_enabled_by_org_admin"
+			if errors.Is(evalErr, inferencetiers.ErrTeamTokenDisabled) {
+				code = "team_token_disabled"
+			} else if errors.Is(evalErr, inferencetiers.ErrOrgRequired) {
+				code = "team_inference_org_required"
+			}
+			httpx.ErrorContext(w, acctCtx, http.StatusForbidden, code, evalErr)
+			return
+		}
 	}
 
 	// Prepare clean OpenAI-compatible outbound payload for Bifrost.
@@ -1180,6 +1264,9 @@ func checkBYOKHeaders(r *http.Request) (field, msg string, rejected bool) {
 			return "/headers", ErrBYOKNotAllowed.Error(), true
 		}
 	}
+	if plane := strings.ToLower(strings.TrimSpace(r.Header.Get(headerRoutingPlane))); plane != "" && plane != inferencetiers.RoutingPlaneCloudBifrost {
+		return "/headers", ErrBYOKNotAllowed.Error(), true
+	}
 	return "", "", false
 }
 
@@ -1202,6 +1289,9 @@ func checkBYOKBody(payload map[string]any) (field, msg string, rejected bool) {
 		default:
 			return "/" + k, ErrBYOKNotAllowed.Error(), true
 		}
+	}
+	if plane := strings.ToLower(stringField(payload, "routing_plane")); plane != "" && plane != inferencetiers.RoutingPlaneCloudBifrost {
+		return "/routing_plane", ErrBYOKNotAllowed.Error(), true
 	}
 	return "", "", false
 }

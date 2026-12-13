@@ -688,11 +688,11 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | `otel-reload` | requests hot reload / `SIGHUP` and reports post-reload health |
 | `otel-restart` | performs supervised restart when hot reload is unavailable and reports post-restart health |
 
-## S43 Platform Bifrost (`CR-014`, `D-076`)
+## S43 Platform Bifrost — HuGo Inference Service (`CR-014`, `D-076`, `CR-031`)
 
-- Route: `/admin/platform/bifrost` · Clients: W · Tickets: CAP-PLAT-ADMIN-WEB
-- Job: Inspect live Bifrost router health, provider pools, routing / fallback / circuit-breaker state, manage platform-owned upstream provider keys, and choose the platform Gemini backend mode (`google_vertex` vs `google_ai_studio`).
-- Binds to: `getPlatformBifrostStatus`, `getPlatformBifrostConfig`, `putPlatformBifrostConfig`, `validatePlatformBifrostConfig`, `reloadPlatformBifrostConfig`, `restartPlatformBifrost`, `listPlatformBifrostProviders`, `putPlatformBifrostProviderSecret`, `revokePlatformBifrostProviderSecret`, `testPlatformBifrostProvider`
+- Route: `/admin/platform/bifrost` (and `/platform/bifrost` alias) · Clients: W · Tickets: CAP-PLAT-ADMIN-WEB, CR-031
+- Job: Manage the **HuGo Inference Service** (Cloud Bifrost Router, platform-owned upstream provider keys, platform-offered HuGo Inference models, routing / fallback / circuit-breaker state, Gemini backend mode `google_vertex` vs `google_ai_studio`, health, and metering). Enforces and clearly communicates that ONLY HuGo Inference traverses the Cloud Bifrost Router while Team BYOK and Personal BYOK connect directly to upstream providers.
+- Binds to: `getPlatformBifrostOverview`, `getPlatformBifrostStatus`, `getPlatformBifrostConfig`, `putPlatformBifrostConfig`, `validatePlatformBifrostConfig`, `reloadPlatformBifrostConfig`, `restartPlatformBifrost`, `listPlatformBifrostProviders`, `putPlatformBifrostProviderSecret`, `revokePlatformBifrostProviderSecret`, `testPlatformBifrostProvider`
 - States: loading, empty, error, ready, offline
 
 | Clickable (test id) | Result |
@@ -886,6 +886,40 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | `routine-output-open` | shows the fire's output summary, sentinel and attachments via `getRoutineRunOutput` (gated on `attachment:read`; Routine ID is a ULID, Fire ID is the 32-char lowercase hex `fire_id`) |
 | `routine-attachments-file` | selects a real local file (`<input type="file">`) to add to a routine's standing context files |
 | `routine-attachments-save` | merges uploaded files with existing standing files (max 20) and saves via `putRoutineAttachments` (gated on `attachment:write`) |
+
+## S52 Team / Org Inference & BYOK (`CR-031`)
+
+- Route: `/portal/team-inference` · Clients: W · Tickets: CR-031
+- Job: Configure Org-level inference access for Team/Org Admins (`accounts.kind == 'org'`): toggle Team/Org Token availability and monthly allowance, add/rotate/revoke write-only Team BYOK provider keys (direct-to-provider, bypassing Cloud Bifrost), and explicitly toggle which models are ENABLED by the Team/Org Admin for Org members. Displays human-readable display names with click/hover ID reveal.
+- Binds to: `getTeamInferenceConfig`, `putTeamInferenceConfig`, `listTeamByokKeys`, `createTeamByokKey`, `rotateTeamByokKey`, `revokeTeamByokKey`, `getMyPermissions`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `team-token-toggle` | enables or disables Org member access to the Team/Org HuGo Inference Token (`team_inference:admin`) |
+| `team-byok-toggle` | enables or disables Org member access to Team BYOK provider keys (`team_inference:admin`) |
+| `team-model-toggle-<model>` | toggles whether a specific HuGo Inference or Team BYOK model is ENABLED for Org members (`team_inference:admin`) |
+| `team-inference-save` | saves Team/Org Token settings, budget allowance, and enabled-models allowlist via `putTeamInferenceConfig` |
+| `team-byok-add` | adds a write-only Team BYOK provider key via `createTeamByokKey` (never displays plaintext; routes direct-to-provider) |
+| `team-byok-rotate-<keyId>` | rotates an active Team BYOK provider key via `rotateTeamByokKey` |
+| `team-byok-revoke-<keyId>` | revokes a Team BYOK provider key via `revokeTeamByokKey` and scrubs ciphertext |
+
+## S53 Personal BYOK & Models (`CR-031`)
+
+- Route: `/settings/models` (also exported as reusable `<PersonalByokModelsPanel />` and linked from `S17` `/models` and `S38` `/models/profiles`) · Clients: W · Tickets: CR-031
+- Job: Allow any authenticated user (standalone `personal` or Org `member`) to manage their own write-only Personal BYOK provider keys and custom Personal Models for their bots (direct-to-provider, bypassing Cloud Bifrost), and inspect all bot-selectable models grouped cleanly into **HuGo Inference (Cloud Bifrost)**, **Team / Org Models (Org Admin Enabled)**, and **Personal BYOK Models (Direct to Provider)**. Displays human-readable display names with click/hover ID reveal.
+- Binds to: `listMyByokKeys`, `createMyByokKey`, `rotateMyByokKey`, `revokeMyByokKey`, `listMyByokModels`, `createMyByokModel`, `updateMyByokModel`, `deleteMyByokModel`, `listMyAvailableModels`, `getMyPermissions`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `personal-byok-key-add` | adds a write-only Personal BYOK provider key via `createMyByokKey` |
+| `personal-byok-key-rotate-<keyId>` | rotates a Personal BYOK provider key via `rotateMyByokKey` |
+| `personal-byok-key-revoke-<keyId>` | revokes a Personal BYOK provider key via `revokeMyByokKey` |
+| `personal-byok-model-add` | defines a new Personal BYOK model bound to an active personal key via `createMyByokModel` |
+| `personal-byok-model-toggle-<modelId>` | enables or disables a Personal BYOK model via `updateMyByokModel` |
+| `personal-byok-model-delete-<modelId>` | deletes a Personal BYOK model via `deleteMyByokModel` |
+| `available-models-source-tab-<tier>` | filters or inspects grouped bot-selectable models (`all`, `hugo_inference`, `team_org`, `personal_byok`) |
 
 ## Additive Clickables on Existing Screens (`CR-018`)
 

@@ -16,8 +16,10 @@ import {
   type ScreenLifecycleState,
   type StatusTone,
 } from '../../components/ui';
+import { OVAL_INPUT_STYLE, PILL_PADDING_STYLE, RevealableIdLabel } from '../byok/RevealableIdLabel';
 
 type PlatformBifrostConfig = components['schemas']['PlatformBifrostConfig'];
+type PlatformBifrostOverview = components['schemas']['PlatformBifrostOverview'];
 type PlatformBifrostProvider = components['schemas']['PlatformBifrostProvider'];
 type PlatformBifrostStatus = components['schemas']['PlatformBifrostStatus'];
 type PlatformConfigValidationResult = components['schemas']['PlatformConfigValidationResult'];
@@ -31,6 +33,28 @@ type SaveConfigAction =
 const BIFROST_STATUS_KEY = ['platform', 'bifrost', 'status'] as const;
 const BIFROST_CONFIG_KEY = ['platform', 'bifrost', 'config'] as const;
 const BIFROST_PROVIDERS_KEY = ['platform', 'bifrost', 'providers'] as const;
+const BIFROST_OVERVIEW_KEY = ['platform', 'bifrost', 'overview'] as const;
+
+function providerDisplayName(raw: string): string {
+  switch (raw.trim().toLowerCase()) {
+    case 'openai':
+      return 'OpenAI';
+    case 'anthropic':
+      return 'Anthropic';
+    case 'google':
+    case 'vertex':
+    case 'gemini':
+      return 'Google Gemini';
+    case 'xai':
+      return 'xAI (Grok)';
+    case 'hugo':
+      return 'HuGo Inference';
+    case 'compat':
+      return 'OpenAI-Compatible';
+    default:
+      return raw;
+  }
+}
 
 function googleModeLabel(mode: string): string {
   switch (mode) {
@@ -151,8 +175,32 @@ export function PlatformBifrostPage() {
     },
   });
 
+  const overviewQuery = useQuery({
+    queryKey: BIFROST_OVERVIEW_KEY,
+    enabled: canRead && online,
+    retry: false,
+    queryFn: async (): Promise<PlatformBifrostOverview | null> => {
+      try {
+        const { data, response } = await api.GET('/api/v1/platform/bifrost/overview');
+        if (
+          !response.ok ||
+          !data ||
+          !Array.isArray(data.offered_models) ||
+          !data.metering ||
+          typeof data.metering.total_requests !== 'number'
+        ) {
+          return null;
+        }
+        return data;
+      } catch {
+        return null;
+      }
+    },
+  });
+
   const status = canRead ? statusQuery.data : undefined;
   const cfg = canRead ? configQuery.data : undefined;
+  const overview = canRead ? (overviewQuery.data ?? null) : null;
   const providers = useMemo(() => (canRead ? (providersQuery.data ?? []) : []), [canRead, providersQuery.data]);
 
   const persistedGoogleMode: GoogleBackendMode =
@@ -447,11 +495,11 @@ export function PlatformBifrostPage() {
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="m-0 text-xl font-semibold">
-            Bifrost Router &amp; Vertex / AI Studio Keys
+            HuGo Inference Service &mdash; Bifrost Router &amp; Platform Keys
           </h1>
           <p className="m-0 mt-1 text-sm" style={{ color: 'var(--hugo-ink-secondary)' }}>
-            Manage platform-owned upstream provider pools, switch Gemini backend mode between Vertex
-            AI and AI Studio, and reload or restart Bifrost with post-action health checks.
+            Manage the Cloud Bifrost router, platform-owned upstream provider keys, Gemini backend
+            mode (Vertex AI vs AI Studio), and models offered by the HuGo Inference Service.
           </p>
         </div>
 
@@ -478,6 +526,19 @@ export function PlatformBifrostPage() {
           </div>
         </PermissionGate>
       </header>
+
+      <div
+        data-testid="bifrost-boundary-banner"
+        className="rounded-lg border px-3.5 py-2.5 text-xs"
+        style={{
+          borderColor: 'var(--hugo-fill-border)',
+          backgroundColor: 'var(--hugo-surface-panel)',
+        }}
+      >
+        <strong>Strict Cloud Bifrost Boundary (Tier 1 &mdash; HuGo Inference Only):</strong>{' '}
+        {overview?.boundary_policy ??
+          'Cloud Bifrost exclusively executes platform-managed HuGo Inference requests using platform upstream keys. Team BYOK and Personal BYOK keys are strictly prohibited on Cloud Bifrost and execute directly from the bot runtime to the configured upstream provider.'}
+      </div>
 
       {banner && (
         <div
@@ -522,6 +583,13 @@ export function PlatformBifrostPage() {
                 </CardDescription>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
+                <span style={PILL_PADDING_STYLE}>
+                  <StatusPill
+                    data-testid="bifrost-plane-pill"
+                    tone="info"
+                    label="Cloud Bifrost (HuGo Inference)"
+                  />
+                </span>
                 <StatusPill
                   data-testid="bifrost-health-pill"
                   tone={status?.health === 'ok' ? 'ok' : 'warn'}
@@ -547,11 +615,11 @@ export function PlatformBifrostPage() {
                     setDraftGoogleMode(nextMode);
                     saveConfigMutation.mutate({ kind: 'mode', mode: nextMode });
                   }}
-                  className="hugo-focus-ring border px-2.5 py-2 text-sm"
+                  className="hugo-focus-ring border py-2 text-sm"
                   style={{
+                    ...OVAL_INPUT_STYLE,
                     backgroundColor: 'var(--hugo-surface-panel)',
                     borderColor: 'var(--hugo-fill-border-strong)',
-                    borderRadius: 'var(--hugo-radius-sm)',
                     color: 'var(--hugo-ink-primary)',
                   }}
                 >
@@ -561,6 +629,57 @@ export function PlatformBifrostPage() {
               </label>
             </CardContent>
           </Card>
+
+          {overview ? (
+            <Card data-testid="bifrost-overview-card">
+              <CardHeader className="flex flex-wrap flex-row items-center justify-between gap-2">
+                <div>
+                  <CardTitle>HuGo Inference Service Catalog &amp; 30-Day Metering</CardTitle>
+                  <CardDescription>
+                    Models served through Cloud Bifrost ({overview.offered_models.length} offered)
+                    &middot; {overview.metering.total_requests.toLocaleString()} requests &middot;{' '}
+                    {overview.metering.active_org_accounts} active orgs &middot; $
+                    {(overview.metering.total_cost_micros / 1_000_000).toFixed(2)} metered
+                  </CardDescription>
+                </div>
+                <span style={PILL_PADDING_STYLE}>
+                  <StatusPill tone="ok" label={`Plane: ${overview.routing_plane}`} />
+                </span>
+              </CardHeader>
+              <CardContent>
+                {overview.offered_models.length === 0 ? (
+                  <p className="m-0 text-xs" style={{ color: 'var(--hugo-ink-secondary)' }}>
+                    No HuGo Inference catalog models configured yet.
+                  </p>
+                ) : (
+                  <ul className="m-0 grid list-none gap-2 p-0 sm:grid-cols-2">
+                    {overview.offered_models.map((m) => (
+                      <li
+                        key={m.id}
+                        data-testid={`bifrost-offered-model-${m.id}`}
+                        className="flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-sm"
+                        style={{ borderColor: 'var(--hugo-fill-border)' }}
+                      >
+                        <div className="flex flex-wrap items-center gap-2">
+                          <RevealableIdLabel
+                            label={m.display_name}
+                            id={m.id}
+                            testId={`bifrost-model-label-${m.id}`}
+                          />
+                          <span className="text-xs" style={{ color: 'var(--hugo-ink-secondary)' }}>
+                            ({providerDisplayName(m.provider)})
+                          </span>
+                        </div>
+                        <span style={PILL_PADDING_STYLE}>
+                          <StatusPill tone="info" label="Cloud Bifrost" />
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </CardContent>
+            </Card>
+          ) : null}
 
           {/* Provider Pools */}
           <Card>
@@ -578,6 +697,7 @@ export function PlatformBifrostPage() {
                 placeholder="Filter by provider or health"
                 value={providerFilter}
                 onChange={(event) => setProviderFilter(event.target.value)}
+                style={OVAL_INPUT_STYLE}
               />
             </CardHeader>
             <CardContent className="space-y-3">
@@ -598,7 +718,13 @@ export function PlatformBifrostPage() {
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
-                        <div className="text-sm font-semibold">{prov.provider ?? pid}</div>
+                        <div className="text-sm font-semibold">
+                          <RevealableIdLabel
+                            label={providerDisplayName(prov.provider ?? pid)}
+                            id={pid}
+                            testId={`bifrost-provider-label-${pid}`}
+                          />
+                        </div>
                         <div className="text-xs" style={{ color: 'var(--hugo-ink-secondary)' }}>
                           Source: {prov.credential_source ?? 'platform_managed'} · Fingerprint:{' '}
                           <span className="font-mono">{prov.fingerprint ?? 'masked'}</span> ·

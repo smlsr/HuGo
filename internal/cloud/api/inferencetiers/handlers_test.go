@@ -1,0 +1,397 @@
+package inferencetiers_test
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/hugo-ai/hugo/api/gen"
+	authzenforcer "github.com/hugo-ai/hugo/internal/authz/enforcer"
+	"github.com/hugo-ai/hugo/internal/authz/load"
+	inferencetiersapi "github.com/hugo-ai/hugo/internal/cloud/api/inferencetiers"
+	corestore "github.com/hugo-ai/hugo/internal/store/core"
+	"github.com/hugo-ai/hugo/internal/store/inferencetiers"
+	"github.com/hugo-ai/hugo/internal/vault"
+	"github.com/hugo-ai/hugo/pkg/ports"
+)
+
+const (
+	acmeAcctID   = "01J0000000000000000000ACME"
+	globexAcctID = "01J0000000000000000000GLOB"
+	acmeOwnerID  = "01J00000000000000000ACME01"
+	acmeAdminID  = "01J00000000000000000ACME02"
+	acmeMemberID = "01J00000000000000000ACME03"
+	acmeViewerID = "01J00000000000000000ACME04"
+	acmeApprID   = "01J00000000000000000ACME05"
+	globexOwnID  = "01J00000000000000000GLOB01"
+)
+
+type fixedClk struct{ t time.Time }
+
+func (c fixedClk) Now() time.Time                         { return c.t }
+func (c fixedClk) After(d time.Duration) <-chan time.Time { ch := make(chan time.Time, 1); ch <- c.t.Add(d); return ch }
+
+func newHandlerHarness(t *testing.T) (*inferencetiersapi.Handler, *inferencetiers.Store, *authzenforcer.Enforcer) {
+	t.Helper()
+	ctx := context.Background()
+	clk := fixedClk{t: time.Date(2026, 12, 13, 15, 0, 0, 0, time.UTC)}
+	cs, err := corestore.Open(ctx, corestore.Config{
+		Dialect: corestore.DialectSQLite,
+		DSN:     filepath.Join(t.TempDir(), "handlers.db"),
+		Clock:   clk,
+	})
+	if err != nil {
+		t.Fatalf("corestore.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = cs.Close() })
+	if err := cs.Migrate(ctx); err != nil {
+		t.Fatalf("corestore.Migrate: %v", err)
+	}
+	db := cs.DB()
+	if err := db.Exec(`INSERT INTO accounts(id, slug, name, kind, plan_id, created_at) VALUES
+		(?, 'acme', 'Acme Corp', 'org', 'pro', '2026-12-13T00:00:00Z'),
+		(?, 'globex', 'Globex Solo', 'personal', 'free', '2026-12-13T00:00:00Z')`, acmeAcctID, globexAcctID).Error; err != nil {
+		t.Fatalf("insert accounts: %v", err)
+	}
+	if err := db.Exec(`INSERT INTO users(id, email, display_name, auth_type, status, created_at) VALUES
+		(?, 'owner@acme.test', 'Acme Owner', 'oidc', 'active', '2026-12-13T00:00:00Z'),
+		(?, 'admin@acme.test', 'Acme Admin', 'oidc', 'active', '2026-12-13T00:00:00Z'),
+		(?, 'member@acme.test', 'Acme Member', 'oidc', 'active', '2026-12-13T00:00:00Z'),
+		(?, 'viewer@acme.test', 'Acme Viewer', 'oidc', 'active', '2026-12-13T00:00:00Z'),
+		(?, 'approver@acme.test', 'Acme Approver', 'oidc', 'active', '2026-12-13T00:00:00Z'),
+		(?, 'owner@globex.test', 'Globex Owner', 'oidc', 'active', '2026-12-13T00:00:00Z')`,
+		acmeOwnerID, acmeAdminID, acmeMemberID, acmeViewerID, acmeApprID, globexOwnID).Error; err != nil {
+		t.Fatalf("insert users: %v", err)
+	}
+
+	var raw [32]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		t.Fatalf("rand.Read: %v", err)
+	}
+	ring, err := vault.NewLocalKeyRing("test-kek-v1", map[string][]byte{"test-kek-v1": raw[:]})
+	if err != nil {
+		t.Fatalf("NewLocalKeyRing: %v", err)
+	}
+	t.Cleanup(ring.Close)
+	cipher, err := vault.NewEnvelopeCipher(ring)
+	if err != nil {
+		t.Fatalf("NewEnvelopeCipher: %v", err)
+	}
+
+	st, err := inferencetiers.New(inferencetiers.DialectSQLite, db, inferencetiers.WithClock(clk), inferencetiers.WithCipher(cipher))
+	if err != nil {
+		t.Fatalf("inferencetiers.New: %v", err)
+	}
+	if err := st.EnsureSchema(context.Background()); err != nil {
+		t.Fatalf("EnsureSchema: %v", err)
+	}
+
+	if _, err := load.NewLoader(cs, nil).LoadDefault(ctx); err != nil {
+		t.Fatalf("load default casbin policy: %v", err)
+	}
+	enf, err := authzenforcer.New(authzenforcer.Config{
+		DB:    db,
+		Clock: clk,
+	})
+	if err != nil {
+		t.Fatalf("authzenforcer.New: %v", err)
+	}
+	t.Cleanup(func() { _ = enf.Close(context.Background()) })
+
+	domAcme := authzenforcer.DomainForAccount(acmeAcctID)
+	domGlobex := authzenforcer.DomainForAccount(globexAcctID)
+	for _, g := range [][]string{
+		{"user:" + acmeOwnerID, "role:owner", domAcme},
+		{"user:" + acmeAdminID, "role:admin", domAcme},
+		{"user:" + acmeMemberID, "role:member", domAcme},
+		{"user:" + acmeViewerID, "role:viewer", domAcme},
+		{"user:" + acmeApprID, "role:approver", domAcme},
+		{"user:" + globexOwnID, "role:owner", domGlobex},
+	} {
+		if _, err := enf.Synced().AddGroupingPolicy(g[0], g[1], g[2]); err != nil {
+			t.Fatalf("AddGroupingPolicy(%v): %v", g, err)
+		}
+	}
+
+	h, err := inferencetiersapi.New(inferencetiersapi.Config{
+		Store:    st,
+		DB:       db,
+		Enforcer: enf,
+		Clock:    clk,
+	})
+	if err != nil {
+		t.Fatalf("inferencetiersapi.New: %v", err)
+	}
+	return h, st, enf
+}
+
+func withPrincipal(req *http.Request, acctID, userID string) *http.Request {
+	ctx := ports.WithAccount(req.Context(), acctID)
+	ctx = authzenforcer.WithPrincipal(ctx, authzenforcer.Principal{
+		Subject:   "user:" + userID,
+		AccountID: acctID,
+		UserID:    userID,
+	})
+	return req.WithContext(ctx)
+}
+
+func TestAC3_TeamOrgInferencePolicyAndBYOK(t *testing.T) {
+	h, _, _ := newHandlerHarness(t)
+
+	// 1. Standalone personal account (globex) is rejected with 403 team_inference_org_required.
+	reqPers := withPrincipal(httptest.NewRequest(http.MethodGet, "/api/v1/team/inference", nil), globexAcctID, globexOwnID)
+	recPers := httptest.NewRecorder()
+	h.GetTeamInferenceConfig(recPers, reqPers)
+	if recPers.Code != http.StatusForbidden || !strings.Contains(recPers.Body.String(), inferencetiersapi.CodeTeamInferenceOrgRequired) {
+		t.Fatalf("personal account GET /team/inference status=%d body=%s", recPers.Code, recPers.Body.String())
+	}
+
+	// 2. Org Admin creates a Team BYOK OpenAI key (write-only; never echoed back).
+	const teamSecret = "sk-proj-acme-team-secret-123456"
+	bodyKey, _ := json.Marshal(map[string]any{
+		"provider": "openai",
+		"label":    "Acme Engineering OpenAI",
+		"api_key":  teamSecret,
+	})
+	reqKey := withPrincipal(httptest.NewRequest(http.MethodPost, "/api/v1/team/inference/byok-keys", bytes.NewReader(bodyKey)), acmeAcctID, acmeAdminID)
+	recKey := httptest.NewRecorder()
+	h.CreateTeamByokKey(recKey, reqKey, gen.CreateTeamByokKeyParams{})
+	if recKey.Code != http.StatusCreated {
+		t.Fatalf("CreateTeamByokKey status=%d body=%s", recKey.Code, recKey.Body.String())
+	}
+	if strings.Contains(recKey.Body.String(), teamSecret) {
+		t.Fatalf("plaintext Team BYOK api_key leaked in HTTP response")
+	}
+	var createdKey gen.TeamByokKey
+	if err := json.Unmarshal(recKey.Body.Bytes(), &createdKey); err != nil {
+		t.Fatalf("unmarshal TeamByokKey: %v", err)
+	}
+	if createdKey.RoutingPlane != gen.DirectProvider || createdKey.ProviderDisplayName != "OpenAI" {
+		t.Fatalf("unexpected TeamByokKey metadata: %+v", createdKey)
+	}
+
+	// 3. Org Admin configures Team/Org Token + enables specific models only (leaving gpt-5 disabled).
+	bodyPol, _ := json.Marshal(map[string]any{
+		"team_token_enabled":    true,
+		"monthly_budget_micros": 250_000_000,
+		"team_byok_enabled":     true,
+		"enabled_models":        []string{"hugo/fast", "claude-sonnet-4-6", "team_byok:openai/gpt-4.1-mini"},
+	})
+	reqPol := withPrincipal(httptest.NewRequest(http.MethodPut, "/api/v1/team/inference", bytes.NewReader(bodyPol)), acmeAcctID, acmeAdminID)
+	recPol := httptest.NewRecorder()
+	h.PutTeamInferenceConfig(recPol, reqPol, gen.PutTeamInferenceConfigParams{})
+	if recPol.Code != http.StatusOK {
+		t.Fatalf("PutTeamInferenceConfig status=%d body=%s", recPol.Code, recPol.Body.String())
+	}
+	var cfg gen.TeamInferenceConfig
+	if err := json.Unmarshal(recPol.Body.Bytes(), &cfg); err != nil {
+		t.Fatalf("unmarshal TeamInferenceConfig: %v", err)
+	}
+	if cfg.AccountName != "Acme Corp" || !cfg.TeamTokenAvailable || len(cfg.ByokKeys) != 1 {
+		t.Fatalf("unexpected TeamInferenceConfig: %+v", cfg)
+	}
+
+	// 4. Org Member sees ONLY Org Admin enabled models in /me/available-models (not gpt-5!).
+	reqAvail := withPrincipal(httptest.NewRequest(http.MethodGet, "/api/v1/me/available-models", nil), acmeAcctID, acmeMemberID)
+	recAvail := httptest.NewRecorder()
+	h.ListMyAvailableModels(recAvail, reqAvail)
+	if recAvail.Code != http.StatusOK {
+		t.Fatalf("ListMyAvailableModels status=%d body=%s", recAvail.Code, recAvail.Body.String())
+	}
+	var avail gen.AvailableModelsResponse
+	if err := json.Unmarshal(recAvail.Body.Bytes(), &avail); err != nil {
+		t.Fatalf("unmarshal AvailableModelsResponse: %v", err)
+	}
+	if avail.AccountName != "Acme Corp" || !avail.TeamTokenAvailable || !avail.TeamByokAvailable {
+		t.Fatalf("unexpected AvailableModelsResponse header: %+v", avail)
+	}
+	foundTeamByok := false
+	for _, m := range avail.TeamOrg {
+		if m.ModelRef == "gpt-5" {
+			t.Fatalf("Org Admin disabled model gpt-5 leaked into team_org available models")
+		}
+		if m.ModelRef == "team_byok:openai/gpt-4.1-mini" && m.RoutingPlane == gen.DirectProvider {
+			foundTeamByok = true
+		}
+	}
+	if !foundTeamByok {
+		t.Fatalf("expected Org Admin enabled team_byok:openai/gpt-4.1-mini in team_org: %+v", avail.TeamOrg)
+	}
+
+	// 5. Rotate & revoke Team BYOK key.
+	rotBody, _ := json.Marshal(map[string]any{"api_key": "sk-proj-acme-team-secret-rotated"})
+	reqRot := withPrincipal(httptest.NewRequest(http.MethodPost, "/api/v1/team/inference/byok-keys/"+createdKey.Id+"/rotate", bytes.NewReader(rotBody)), acmeAcctID, acmeOwnerID)
+	recRot := httptest.NewRecorder()
+	h.RotateTeamByokKey(recRot, reqRot, createdKey.Id, gen.RotateTeamByokKeyParams{})
+	if recRot.Code != http.StatusOK || strings.Contains(recRot.Body.String(), "sk-proj-acme-team-secret-rotated") {
+		t.Fatalf("RotateTeamByokKey status=%d body=%s", recRot.Code, recRot.Body.String())
+	}
+
+	reqRev := withPrincipal(httptest.NewRequest(http.MethodDelete, "/api/v1/team/inference/byok-keys/"+createdKey.Id, nil), acmeAcctID, acmeOwnerID)
+	recRev := httptest.NewRecorder()
+	h.RevokeTeamByokKey(recRev, reqRev, createdKey.Id, gen.RevokeTeamByokKeyParams{})
+	if recRev.Code != http.StatusOK {
+		t.Fatalf("RevokeTeamByokKey status=%d body=%s", recRev.Code, recRev.Body.String())
+	}
+}
+
+func TestAC4_PersonalBYOKKeysModelsAndCrossUserIsolation(t *testing.T) {
+	h, _, _ := newHandlerHarness(t)
+
+	// 1. member@acme creates a Personal BYOK Anthropic key and personal model.
+	const personalSecret = "sk-ant-member-personal-secret-999"
+	kBody, _ := json.Marshal(map[string]any{
+		"provider": "anthropic",
+		"label":    "My Personal Anthropic",
+		"api_key":  personalSecret,
+	})
+	reqK := withPrincipal(httptest.NewRequest(http.MethodPost, "/api/v1/me/byok/keys", bytes.NewReader(kBody)), acmeAcctID, acmeMemberID)
+	recK := httptest.NewRecorder()
+	h.CreateMyByokKey(recK, reqK, gen.CreateMyByokKeyParams{})
+	if recK.Code != http.StatusCreated || strings.Contains(recK.Body.String(), personalSecret) {
+		t.Fatalf("CreateMyByokKey status=%d body=%s", recK.Code, recK.Body.String())
+	}
+	var myKey gen.UserByokKey
+	_ = json.Unmarshal(recK.Body.Bytes(), &myKey)
+
+	mBody, _ := json.Marshal(map[string]any{
+		"key_id":          myKey.Id,
+		"model_id":        "claude-sonnet-4-6",
+		"display_name":    "My Personal Claude",
+		"supports_tools":  true,
+		"supports_vision": true,
+		"context_window":  200000,
+	})
+	reqM := withPrincipal(httptest.NewRequest(http.MethodPost, "/api/v1/me/byok/models", bytes.NewReader(mBody)), acmeAcctID, acmeMemberID)
+	recM := httptest.NewRecorder()
+	h.CreateMyByokModel(recM, reqM, gen.CreateMyByokModelParams{})
+	if recM.Code != http.StatusCreated {
+		t.Fatalf("CreateMyByokModel status=%d body=%s", recM.Code, recM.Body.String())
+	}
+	var myModel gen.UserByokModel
+	_ = json.Unmarshal(recM.Body.Bytes(), &myModel)
+	if myModel.ModelRef != "personal_byok:anthropic/claude-sonnet-4-6" || myModel.RoutingPlane != gen.DirectProvider {
+		t.Fatalf("unexpected UserByokModel: %+v", myModel)
+	}
+
+	// 2. member@acme sees the personal model in /me/available-models under personal_byok; owner@acme does NOT!
+	reqAvailM := withPrincipal(httptest.NewRequest(http.MethodGet, "/api/v1/me/available-models", nil), acmeAcctID, acmeMemberID)
+	recAvailM := httptest.NewRecorder()
+	h.ListMyAvailableModels(recAvailM, reqAvailM)
+	var availM gen.AvailableModelsResponse
+	_ = json.Unmarshal(recAvailM.Body.Bytes(), &availM)
+	if len(availM.PersonalByok) != 1 || availM.PersonalByok[0].DisplayName != "My Personal Claude" {
+		t.Fatalf("member@acme personal_byok=%+v want 1 entry", availM.PersonalByok)
+	}
+
+	reqAvailO := withPrincipal(httptest.NewRequest(http.MethodGet, "/api/v1/me/available-models", nil), acmeAcctID, acmeOwnerID)
+	recAvailO := httptest.NewRecorder()
+	h.ListMyAvailableModels(recAvailO, reqAvailO)
+	var availO gen.AvailableModelsResponse
+	_ = json.Unmarshal(recAvailO.Body.Bytes(), &availO)
+	if len(availO.PersonalByok) != 0 {
+		t.Fatalf("owner@acme must NOT see member@acme personal models, got %+v", availO.PersonalByok)
+	}
+
+	// 3. owner@acme cannot rotate/revoke/update/delete member@acme's personal key or model -> 404.
+	reqOtherDel := withPrincipal(httptest.NewRequest(http.MethodDelete, "/api/v1/me/byok/models/"+myModel.Id, nil), acmeAcctID, acmeOwnerID)
+	recOtherDel := httptest.NewRecorder()
+	h.DeleteMyByokModel(recOtherDel, reqOtherDel, myModel.Id)
+	if recOtherDel.Code != http.StatusNotFound {
+		t.Fatalf("cross-user DeleteMyByokModel status=%d want 404", recOtherDel.Code)
+	}
+
+	reqOtherRev := withPrincipal(httptest.NewRequest(http.MethodDelete, "/api/v1/me/byok/keys/"+myKey.Id, nil), acmeAcctID, acmeOwnerID)
+	recOtherRev := httptest.NewRecorder()
+	h.RevokeMyByokKey(recOtherRev, reqOtherRev, myKey.Id, gen.RevokeMyByokKeyParams{})
+	if recOtherRev.Code != http.StatusNotFound {
+		t.Fatalf("cross-user RevokeMyByokKey status=%d want 404", recOtherRev.Code)
+	}
+
+	// 4. Standalone personal account (globex) can use personal BYOK with empty team_org tier.
+	reqGlobexAvail := withPrincipal(httptest.NewRequest(http.MethodGet, "/api/v1/me/available-models", nil), globexAcctID, globexOwnID)
+	recGlobexAvail := httptest.NewRecorder()
+	h.ListMyAvailableModels(recGlobexAvail, reqGlobexAvail)
+	var availG gen.AvailableModelsResponse
+	_ = json.Unmarshal(recGlobexAvail.Body.Bytes(), &availG)
+	if availG.AccountKind != gen.AvailableModelsResponseAccountKindPersonal || len(availG.TeamOrg) != 0 || availG.TeamTokenAvailable {
+		t.Fatalf("personal account must have empty team_org tier: %+v", availG)
+	}
+}
+
+func TestAC5_CasbinAllowDenyMatrix(t *testing.T) {
+	h, _, _ := newHandlerHarness(t)
+
+	// team_inference:read -> owner/admin/member/viewer ALLOW, approver DENY (403)
+	for _, tc := range []struct {
+		name   string
+		userID string
+		want   int
+	}{
+		{"owner_read_team", acmeOwnerID, http.StatusOK},
+		{"admin_read_team", acmeAdminID, http.StatusOK},
+		{"member_read_team", acmeMemberID, http.StatusOK},
+		{"viewer_read_team", acmeViewerID, http.StatusOK},
+		{"approver_deny_read_team", acmeApprID, http.StatusForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := withPrincipal(httptest.NewRequest(http.MethodGet, "/api/v1/team/inference", nil), acmeAcctID, tc.userID)
+			rec := httptest.NewRecorder()
+			h.GetTeamInferenceConfig(rec, req)
+			if rec.Code != tc.want {
+				t.Fatalf("%s: status=%d want %d; body=%s", tc.name, rec.Code, tc.want, rec.Body.String())
+			}
+		})
+	}
+
+	// team_inference:admin -> owner/admin ALLOW, member/viewer/approver DENY (403)
+	polBody, _ := json.Marshal(map[string]any{
+		"team_token_enabled":    true,
+		"monthly_budget_micros": 100_000_000,
+		"team_byok_enabled":     true,
+		"enabled_models":        []string{"hugo/fast"},
+	})
+	for _, tc := range []struct {
+		name   string
+		userID string
+		want   int
+	}{
+		{"owner_admin_team", acmeOwnerID, http.StatusOK},
+		{"admin_admin_team", acmeAdminID, http.StatusOK},
+		{"member_deny_admin_team", acmeMemberID, http.StatusForbidden},
+		{"viewer_deny_admin_team", acmeViewerID, http.StatusForbidden},
+		{"approver_deny_admin_team", acmeApprID, http.StatusForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := withPrincipal(httptest.NewRequest(http.MethodPut, "/api/v1/team/inference", bytes.NewReader(polBody)), acmeAcctID, tc.userID)
+			rec := httptest.NewRecorder()
+			h.PutTeamInferenceConfig(rec, req, gen.PutTeamInferenceConfigParams{})
+			if rec.Code != tc.want {
+				t.Fatalf("%s: status=%d want %d; body=%s", tc.name, rec.Code, tc.want, rec.Body.String())
+			}
+		})
+	}
+
+	// user_byok:read & user_byok:write -> all 5 roles ALLOW; unauthenticated -> 401
+	for _, uid := range []string{acmeOwnerID, acmeAdminID, acmeMemberID, acmeViewerID, acmeApprID} {
+		req := withPrincipal(httptest.NewRequest(http.MethodGet, "/api/v1/me/byok/keys", nil), acmeAcctID, uid)
+		rec := httptest.NewRecorder()
+		h.ListMyByokKeys(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("user_byok:read user=%s status=%d want 200", uid, rec.Code)
+		}
+	}
+	reqUnauth := httptest.NewRequest(http.MethodGet, "/api/v1/me/byok/keys", nil)
+	recUnauth := httptest.NewRecorder()
+	h.ListMyByokKeys(recUnauth, reqUnauth)
+	if recUnauth.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated status=%d want 401", recUnauth.Code)
+	}
+}

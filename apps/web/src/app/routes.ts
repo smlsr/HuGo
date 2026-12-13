@@ -51,7 +51,9 @@ export type ScreenId =
   | 'S48'
   | 'S49'
   | 'S50'
-  | 'S51';
+  | 'S51'
+  | 'S52'
+  | 'S53';
 
 export type ShellTheme = 'dark' | 'light' | 'high-contrast';
 
@@ -195,6 +197,15 @@ export const SHELL_NAV_ITEMS: readonly ShellNavItem[] = [
     requiredPermissions: [{ obj: 'audit', act: 'read' }],
   },
   {
+    id: 'my-byok-models',
+    screenId: 'S53',
+    label: 'Personal BYOK',
+    to: '/settings/models',
+    testId: 'nav-my-byok-models',
+    section: 'workspace',
+    requiredPermissions: [{ obj: 'user_byok', act: 'read' }],
+  },
+  {
     id: 'settings',
     screenId: 'S22',
     label: 'Settings',
@@ -247,6 +258,15 @@ export const SHELL_NAV_ITEMS: readonly ShellNavItem[] = [
     testId: 'nav-portal-policies',
     section: 'portal',
     requiredPermissions: [{ obj: 'policy', act: 'read' }],
+  },
+  {
+    id: 'portal-team-inference',
+    screenId: 'S52',
+    label: 'Team Inference',
+    to: '/portal/team-inference',
+    testId: 'nav-portal-team-inference',
+    section: 'portal',
+    requiredPermissions: [{ obj: 'team_inference', act: 'read' }],
   },
   {
     id: 'portal-token-policies',
@@ -701,5 +721,21 @@ export const WEB_SCREEN_ROUTES: readonly ScreenRouteDefinition[] = [
       { obj: 'run', act: 'read' },
       { obj: 'attachment', act: 'read' },
     ],
+  },
+  {
+    id: 'S52',
+    path: '/portal/team-inference',
+    title: 'Team / Org Inference & BYOK',
+    description: 'Manage Team/Org Token allowance, Team BYOK provider keys (direct-to-provider), and Org Admin enabled models.',
+    testId: 'screen-team-inference',
+    requiredPermissions: [{ obj: 'team_inference', act: 'read' }],
+  },
+  {
+    id: 'S53',
+    path: '/settings/models',
+    title: 'Personal BYOK & Bot Models',
+    description: 'Manage personal BYOK provider keys, personal bot-selectable models, and view all three tiers of available models.',
+    testId: 'screen-my-byok-models',
+    requiredPermissions: [{ obj: 'user_byok', act: 'read' }],
   },
 ] as const;
