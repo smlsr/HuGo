@@ -21,6 +21,7 @@ import (
 	peerstore "github.com/hugo-ai/hugo/internal/store/peer"
 	"github.com/hugo-ai/hugo/pkg/ports"
 	"github.com/hugo-ai/hugo/pkg/ports/collab"
+	"gorm.io/gorm"
 )
 
 const (
@@ -58,6 +59,12 @@ func (r *envRecorder) Last() dms.Envelope {
 }
 
 func setupDMStack(t *testing.T) (*dms.Service, *peer.Service, *addressing.Service, *envRecorder) {
+	t.Helper()
+	dSvc, pSvc, aSvc, waker, _ := setupDMStackWithDB(t)
+	return dSvc, pSvc, aSvc, waker
+}
+
+func setupDMStackWithDB(t *testing.T) (*dms.Service, *peer.Service, *addressing.Service, *envRecorder, *gorm.DB) {
 	t.Helper()
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "dms.db")
@@ -130,7 +137,7 @@ func setupDMStack(t *testing.T) (*dms.Service, *peer.Service, *addressing.Servic
 	if err != nil {
 		t.Fatalf("dms.New: %v", err)
 	}
-	return dSvc, pSvc, aSvc, waker
+	return dSvc, pSvc, aSvc, waker, db
 }
 
 // AC1: Opening a DM under approve_requests holds the message (no wake yet); owner always_allow
@@ -329,12 +336,13 @@ func TestOpenDirectMessage_ConcurrentPairConvergesDMID(t *testing.T) {
 		dSvc, pSvc, _, _ := setupDMStack(t)
 		ctx := ports.WithAccount(context.Background(), acctAcme)
 
+		const callers = 3
 		start := make(chan struct{})
 		var wg sync.WaitGroup
-		results := make([]dms.OpenResult, 2)
-		errs := make([]error, 2)
-		wg.Add(2)
-		for i := 0; i < 2; i++ {
+		results := make([]dms.OpenResult, callers)
+		errs := make([]error, callers)
+		wg.Add(callers)
+		for i := 0; i < callers; i++ {
 			idx := i
 			go func() {
 				defer wg.Done()
@@ -356,12 +364,20 @@ func TestOpenDirectMessage_ConcurrentPairConvergesDMID(t *testing.T) {
 				t.Fatalf("goroutine %d OpenDirectMessage err = %v", i, err)
 			}
 		}
-		if results[0].DM.ID == "" || results[0].DM.ID != results[1].DM.ID {
-			t.Fatalf("expected both concurrent openers to converge on one DM id, got %q and %q", results[0].DM.ID, results[1].DM.ID)
-		}
 		canonicalID := results[0].DM.ID
+		if canonicalID == "" {
+			t.Fatalf("expected non-empty canonical DM id")
+		}
+		for i, res := range results {
+			if res.DM.ID != canonicalID {
+				t.Fatalf("goroutine %d DM.ID = %q, want canonical %q", i, res.DM.ID, canonicalID)
+			}
+			if res.PeerRequest == nil || res.PeerRequest.DMID != canonicalID {
+				t.Fatalf("goroutine %d PeerRequest.DMID = %+v, want canonical %q", i, res.PeerRequest, canonicalID)
+			}
+		}
 
-		// Verify DB has exactly 1 direct_message conversation and every peer_request points to canonicalID.
+		// Verify DB has every pending peer_request pointing to canonicalID.
 		reqs, err := pSvc.ListPeerRequests(ctx, acctAcme, botAtlas, "pending", 20)
 		if err != nil || len(reqs) == 0 {
 			t.Fatalf("ListPeerRequests: %+v, err=%v", reqs, err)
@@ -375,67 +391,7 @@ func TestOpenDirectMessage_ConcurrentPairConvergesDMID(t *testing.T) {
 
 	t.Run("deterministic_precreated_canonical_dm_rebinds_request", func(t *testing.T) {
 		ctx := ports.WithAccount(context.Background(), acctAcme)
-		dbPath := filepath.Join(t.TempDir(), "dms_rebind.db")
-		botMig, err := migrate.OpenBot(ctx, dbPath)
-		if err != nil {
-			t.Fatalf("OpenBot: %v", err)
-		}
-		if _, err := botMig.Up(ctx); err != nil {
-			_ = botMig.Close()
-			t.Fatalf("bot Up: %v", err)
-		}
-		_ = botMig.Close()
-
-		cs, err := corestore.Open(ctx, corestore.Config{Dialect: corestore.DialectSQLite, DSN: dbPath})
-		if err != nil {
-			t.Fatalf("corestore.Open: %v", err)
-		}
-		t.Cleanup(func() { _ = cs.Close() })
-		if err := corestore.MigrateSQLite(ctx, cs.SQLDB()); err != nil {
-			t.Fatalf("MigrateSQLite: %v", err)
-		}
-		now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
-		db := cs.DB()
-		for _, stmt := range []struct {
-			q    string
-			args []any
-		}{
-			{`INSERT INTO accounts (id, name, slug, plan_id, kind, created_at) VALUES (?, 'Acme', 'acme', 'pro', 'org', ?)`, []any{acctAcme, now}},
-			{`INSERT INTO users (id, email, display_name, auth_type, status, created_at) VALUES (?, 'owner@acme.test', 'Owner', 'sso', 'active', ?)`, []any{userOwner, now}},
-			{`INSERT INTO bots (id, account_id, name, instructions, models, placement, approval_mode, memory_on, version, created_at, handle, owner_user_id, peer_inbound_mode, peer_max_inbound_per_hour, peer_policy_version)
-			  VALUES (?, ?, 'atlas', 'ops', '{}', 'local', 'ask', 1, 1, ?, 'atlas', ?, 'approve_requests', 30, 1)`, []any{botAtlas, acctAcme, now, userOwner}},
-			{`INSERT INTO bots (id, account_id, name, instructions, models, placement, approval_mode, memory_on, version, created_at, handle, owner_user_id, peer_inbound_mode, peer_max_inbound_per_hour, peer_policy_version)
-			  VALUES (?, ?, 'scout', 'research', '{}', 'local', 'ask', 1, 1, ?, 'scout', ?, 'allow_all', 30, 1)`, []any{botScout, acctAcme, now, userOwner}},
-		} {
-			if err := db.Exec(stmt.q, stmt.args...).Error; err != nil {
-				t.Fatalf("seed %s: %v", stmt.q, err)
-			}
-		}
-
-		aStore, err := addrstore.New(db, addrstore.DialectSQLite)
-		if err != nil {
-			t.Fatalf("addrstore.New: %v", err)
-		}
-		aSvc, err := addressing.New(aStore, nil)
-		if err != nil {
-			t.Fatalf("addressing.New: %v", err)
-		}
-		pStore, err := peerstore.New(db, peerstore.DialectSQLite)
-		if err != nil {
-			t.Fatalf("peerstore.New: %v", err)
-		}
-		pSvc, err := peer.New(peer.Config{Store: pStore})
-		if err != nil {
-			t.Fatalf("peer.New: %v", err)
-		}
-		dStore, err := dmsstore.New(db, dmsstore.DialectSQLite)
-		if err != nil {
-			t.Fatalf("dmsstore.New: %v", err)
-		}
-		dSvc, err := dms.New(dms.Config{Store: dStore, Resolver: aSvc, PeerSvc: pSvc})
-		if err != nil {
-			t.Fatalf("dms.New: %v", err)
-		}
+		dSvc, _, _, _, db := setupDMStackWithDB(t)
 
 		const winningDMID = "01J00000000000000000W1NDM1"
 		pairKey := dmsstore.CanonicalPairKey(acctAcme, botScout, "", acctAcme, botAtlas, "")
@@ -475,6 +431,147 @@ func TestOpenDirectMessage_ConcurrentPairConvergesDMID(t *testing.T) {
 		}
 		if dbDMID != winningDMID {
 			t.Fatalf("persisted peer_requests.dm_id = %q, want canonical %q", dbDMID, winningDMID)
+		}
+	})
+
+	t.Run("deduped_request_when_caller_wins_open", func(t *testing.T) {
+		ctx := ports.WithAccount(context.Background(), acctAcme)
+		dSvc, pSvc, aSvc, _, db := setupDMStackWithDB(t)
+
+		fromEP, err := aSvc.Resolve(ctx, "@scout")
+		if err != nil {
+			t.Fatalf("resolve @scout: %v", err)
+		}
+		toEP, err := aSvc.Resolve(ctx, "@atlas")
+		if err != nil {
+			t.Fatalf("resolve @atlas: %v", err)
+		}
+
+		const earlierTentativeDMID = "01J00000000000000000EAR1Y1"
+		pairKey := dmsstore.CanonicalPairKey(fromEP.AccountID, fromEP.BotID, fromEP.TaskSlug, toEP.AccountID, toEP.BotID, toEP.TaskSlug)
+		// Simulate Caller 1 having created a pending peer_request with its tentative dm_id
+		// before any DM conversation row was persisted.
+		firstAdmit, err := pSvc.AdmitDetailed(ctx, peer.AdmitInput{
+			From:      fromEP,
+			To:        toEP,
+			Channel:   "direct_message",
+			Intent:    "question",
+			Preview:   "Earlier caller hello",
+			Hop:       1,
+			TextLen:   20,
+			PairKey:   pairKey,
+			DMID:      earlierTentativeDMID,
+			MessageID: "01J00000000000000000M5G001",
+		})
+		if err != nil || firstAdmit.Request == nil || firstAdmit.Request.DMID != earlierTentativeDMID {
+			t.Fatalf("seed earlier AdmitDetailed: res=%+v err=%v", firstAdmit, err)
+		}
+
+		// Caller 2 gets the deduplicated peer_request (DMID == earlierTentativeDMID) and wins
+		// OpenOrGetDMWithID with its own fresh tentative dmID (dm.ID == dmID != earlierTentativeDMID).
+		res, err := dSvc.OpenDirectMessage(ctx, dms.OpenInput{
+			AccountID:   acctAcme,
+			FromAddress: "@scout",
+			ToAddress:   "@atlas",
+			Intent:      "question",
+			Text:        "Winner with deduped request must rebind earlier dm_id",
+		})
+		if err != nil {
+			t.Fatalf("OpenDirectMessage: %v", err)
+		}
+		if res.DM.ID == "" || res.DM.ID == earlierTentativeDMID {
+			t.Fatalf("expected fresh canonical DM id distinct from %q, got %q", earlierTentativeDMID, res.DM.ID)
+		}
+		if res.PeerRequest == nil || res.PeerRequest.ID != firstAdmit.Request.ID {
+			t.Fatalf("expected deduplicated peer_request %q, got %+v", firstAdmit.Request.ID, res.PeerRequest)
+		}
+		if res.PeerRequest.DMID != res.DM.ID {
+			t.Fatalf("res.PeerRequest.DMID = %q, want winning DM.ID %q", res.PeerRequest.DMID, res.DM.ID)
+		}
+		var dbDMID string
+		if err := db.Table("peer_requests").Select("dm_id").Where("id = ?", firstAdmit.Request.ID).Take(&dbDMID).Error; err != nil {
+			t.Fatalf("query peer_requests.dm_id: %v", err)
+		}
+		if dbDMID != res.DM.ID {
+			t.Fatalf("persisted peer_requests.dm_id = %q, want winning DM.ID %q", dbDMID, res.DM.ID)
+		}
+	})
+
+	t.Run("three_way_deduped_request_rebinds_to_third_party_winning_dm", func(t *testing.T) {
+		ctx := ports.WithAccount(context.Background(), acctAcme)
+		dSvc, pSvc, aSvc, _, db := setupDMStackWithDB(t)
+
+		fromEP, err := aSvc.Resolve(ctx, "@scout")
+		if err != nil {
+			t.Fatalf("resolve @scout: %v", err)
+		}
+		toEP, err := aSvc.Resolve(ctx, "@atlas")
+		if err != nil {
+			t.Fatalf("resolve @atlas: %v", err)
+		}
+
+		const (
+			caller1TentativeDMID = "01J00000000000000000CA11E1"
+			caller3WinningDMID   = "01J00000000000000000CA11E3"
+		)
+		pairKey := dmsstore.CanonicalPairKey(fromEP.AccountID, fromEP.BotID, fromEP.TaskSlug, toEP.AccountID, toEP.BotID, toEP.TaskSlug)
+		// Caller 1 creates the pending peer_request under caller1TentativeDMID.
+		firstAdmit, err := pSvc.AdmitDetailed(ctx, peer.AdmitInput{
+			From:      fromEP,
+			To:        toEP,
+			Channel:   "direct_message",
+			Intent:    "question",
+			Preview:   "Caller 1 hello",
+			Hop:       1,
+			TextLen:   14,
+			PairKey:   pairKey,
+			DMID:      caller1TentativeDMID,
+			MessageID: "01J00000000000000000M5G002",
+		})
+		if err != nil || firstAdmit.Request == nil || firstAdmit.Request.DMID != caller1TentativeDMID {
+			t.Fatalf("seed caller 1 AdmitDetailed: res=%+v err=%v", firstAdmit, err)
+		}
+
+		// Simulate Caller 3 winning OpenOrGetDMWithID right as Caller 2 inserts into conversations,
+		// so Caller 2 sees 3 distinct DM IDs: caller1TentativeDMID (in deduped Request),
+		// its own tentative dmID, and caller3WinningDMID (the canonical winner).
+		trigSQL := `CREATE TRIGGER trg_inject_caller3_dm AFTER INSERT ON conversations WHEN NEW.id != '` + caller3WinningDMID + `' BEGIN
+			INSERT OR IGNORE INTO conversations (id, account_id, bot_id, kind, title, created_at)
+			VALUES ('` + caller3WinningDMID + `', '` + acctAcme + `', '` + botAtlas + `', 'direct_message', '{}', '2026-12-13T12:00:00Z');
+			INSERT OR IGNORE INTO conversation_participants (conversation_id, account_id, participant_kind, participant_id, participant_bot_id, participant_account_id, role, pair_key, hop, status, created_at)
+			VALUES ('` + caller3WinningDMID + `', '` + acctAcme + `', 'bot', '` + botScout + `', '` + botScout + `', '` + acctAcme + `', 'initiator', '` + pairKey + `', 0, 'pending', '2026-12-13T12:00:00Z');
+			INSERT OR IGNORE INTO conversation_participants (conversation_id, account_id, participant_kind, participant_id, participant_bot_id, participant_account_id, role, pair_key, hop, status, created_at)
+			VALUES ('` + caller3WinningDMID + `', '` + acctAcme + `', 'bot', '` + botAtlas + `', '` + botAtlas + `', '` + acctAcme + `', 'recipient', '` + pairKey + `', 0, 'pending', '2026-12-13T12:00:00Z');
+		END;`
+		if err := db.Exec(trigSQL).Error; err != nil {
+			t.Fatalf("create trigger: %v", err)
+		}
+
+		res, err := dSvc.OpenDirectMessage(ctx, dms.OpenInput{
+			AccountID:   acctAcme,
+			FromAddress: "@scout",
+			ToAddress:   "@atlas",
+			Intent:      "question",
+			Text:        "Caller 2 must rebind caller 1 request to caller 3 DM",
+		})
+		if err != nil {
+			t.Fatalf("OpenDirectMessage: %v", err)
+		}
+		if res.DM.ID != caller3WinningDMID {
+			t.Fatalf("res.DM.ID = %q, want caller 3 winning DM %q", res.DM.ID, caller3WinningDMID)
+		}
+		if res.PeerRequest == nil || res.PeerRequest.ID != firstAdmit.Request.ID {
+			t.Fatalf("expected deduplicated peer_request %q, got %+v", firstAdmit.Request.ID, res.PeerRequest)
+		}
+		if res.PeerRequest.DMID != caller3WinningDMID {
+			t.Fatalf("res.PeerRequest.DMID = %q, want %q", res.PeerRequest.DMID, caller3WinningDMID)
+		}
+		var dbDMID string
+		if err := db.Table("peer_requests").Select("dm_id").Where("id = ?", firstAdmit.Request.ID).Take(&dbDMID).Error; err != nil {
+			t.Fatalf("query peer_requests.dm_id: %v", err)
+		}
+		if dbDMID != caller3WinningDMID {
+			t.Fatalf("persisted peer_requests.dm_id = %q, want caller 3 winning DM %q", dbDMID, caller3WinningDMID)
 		}
 	})
 }

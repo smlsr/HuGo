@@ -249,12 +249,16 @@ func (s *Service) OpenDirectMessage(ctx context.Context, in OpenInput) (OpenResu
 		if dm.Status == "closed" {
 			return OpenResult{}, ErrDMClosed
 		}
-		if dm.ID != dmID && s.peerSvc != nil && admitRes.Request != nil {
-			if err := s.peerSvc.RebindRequestDM(acctCtx, toEP.AccountID, dmID, dm.ID); err != nil {
-				return OpenResult{}, err
-			}
-			admitRes.Request.DMID = dm.ID
+	}
+	if s.peerSvc != nil &&
+		admitRes.Request != nil &&
+		admitRes.Request.DMID != "" &&
+		admitRes.Request.DMID != dm.ID &&
+		peerRequestMatchesTarget(admitRes.Request, toEP) {
+		if err := s.peerSvc.RebindRequestDM(acctCtx, toEP.AccountID, admitRes.Request.DMID, dm.ID); err != nil {
+			return OpenResult{}, err
 		}
+		admitRes.Request.DMID = dm.ID
 	}
 
 	savedMsg, updatedDM, err := s.store.AppendMessage(acctCtx, accountID, dm.ID, store.MessageRow{
@@ -517,6 +521,20 @@ func (s *Service) onPeerRequestApproved(ctx context.Context, req peerstore.PeerR
 	)
 	s.dispatchWake(ctx, env)
 	return nil
+}
+
+func peerRequestMatchesTarget(req *peerstore.PeerRequestRow, toEP collab.Endpoint) bool {
+	if req == nil || strings.TrimSpace(req.DMID) == "" {
+		return false
+	}
+	reqTo := strings.TrimSpace(req.ToAddress)
+	if reqTo == "" {
+		return strings.TrimSpace(toEP.TaskSlug) == ""
+	}
+	if parsed, err := addressing.ParseAddress(reqTo); err == nil {
+		return strings.EqualFold(strings.TrimSpace(parsed.TaskSlug), strings.TrimSpace(toEP.TaskSlug))
+	}
+	return strings.EqualFold(reqTo, strings.TrimSpace(toEP.Address))
 }
 
 func matchParticipantToRequest(p store.ParticipantRow, req peerstore.PeerRequestRow) bool {
