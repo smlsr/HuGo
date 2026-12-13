@@ -28,9 +28,23 @@ test.describe('WEB-PLAN-LIMITS (S24: Plan and limits)', () => {
       await expect(page.getByTestId('screen-portal-plan')).toBeVisible();
       await expect(page.getByTestId('plan-status-pill')).toBeVisible();
       await expect(page.getByTestId('plan-limits-grid')).toBeVisible();
-      await expect(page.getByTestId('plan-meter-bots')).toBeVisible();
-      await expect(page.getByTestId('plan-meter-companions')).toBeVisible();
-      await expect(page.getByTestId('plan-upgrade')).toBeVisible();
+      await expect(page.getByTestId('quota-bots')).toBeVisible();
+      await expect(page.getByTestId('quota-companions')).toBeVisible();
+
+      const upgradeBtn = page.getByTestId('plan-upgrade');
+      await expect(upgradeBtn).toBeVisible();
+      await expect(upgradeBtn).toBeEnabled();
+
+      // Seeded acme account is on the 'pro' plan; clicking plan-upgrade creates a checkout session.
+      const checkoutWait = page.waitForResponse(
+        (res) =>
+          res.url().includes('/api/v1/billing/checkout') && res.request().method() === 'POST',
+      );
+      await upgradeBtn.click();
+      const checkoutResp = await checkoutWait;
+      expect(checkoutResp.status()).toBeLessThan(500);
+      await expect(page.getByTestId('plan-checkout-banner')).toBeVisible();
+      await expect(page.getByTestId('plan-checkout-link')).toBeVisible();
 
       expect(pageErrors).toEqual([]);
     });

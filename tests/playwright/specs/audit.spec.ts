@@ -73,10 +73,9 @@ test.describe('WEB-AUDIT (S20: Activity and audit)', () => {
       await page.goto(`${targetBaseURL}/audit`, { waitUntil: 'domcontentloaded' });
       await expect(page.getByTestId('screen-audit')).toBeVisible();
 
-      // Viewer lacks audit:read in default Casbin policy and sees shell-forbidden.
-      const forbidden = page.getByTestId('shell-forbidden');
-      const table = page.getByTestId('audit-events-table');
-      await expect(forbidden.or(table)).toBeVisible();
+      // Viewer lacks audit:read in Casbin policy.csv and must see shell-forbidden without audit rows.
+      await expect(page.getByTestId('shell-forbidden')).toBeVisible();
+      await expect(page.getByTestId('audit-events-table')).toHaveCount(0);
       expect(pageErrors).toEqual([]);
     });
   });

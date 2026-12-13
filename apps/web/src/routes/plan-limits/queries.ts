@@ -117,18 +117,19 @@ export async function startPlanUpgradeCheckout(
   return data;
 }
 
-export function resolveNextUpgradePlan(currentPlanId: string): string {
-  switch (currentPlanId.toLowerCase()) {
+export function resolveNextUpgradePlan(currentPlanId: string): string | null {
+  switch (currentPlanId.trim().toLowerCase()) {
     case 'free':
       return 'pro';
     case 'pro':
       return 'team';
+    case 'team':
     default:
-      return 'enterprise';
+      return null;
   }
 }
 
 export function usagePercent(used: number, limit: number): number {
-  if (limit <= 0) return used > 0 ? 100 : 0;
+  if (limit <= 0) return 100;
   return Math.min(100, Math.round((used / limit) * 100));
 }

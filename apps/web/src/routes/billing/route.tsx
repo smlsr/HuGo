@@ -76,6 +76,11 @@ function hostedByBadge(hostedBy: string): { tone: StatusTone; label: string } {
   }
 }
 
+function formatMicrosForInput(micros: number): string {
+  const dollars = micros / 1_000_000;
+  return Number(dollars.toFixed(6)).toString();
+}
+
 function invoiceStatusBadge(status: string): { tone: StatusTone; label: string } {
   switch (status.toLowerCase()) {
     case 'paid':
@@ -121,7 +126,7 @@ export function BillingRoute({
   const [exportFormat, setExportFormat] = useState<BillingExportFormat>('csv');
   const [topUpUsd, setTopUpUsd] = useState<number>(25);
 
-  const [budgetLimitUsd, setBudgetLimitUsd] = useState<string>('500');
+  const [budgetLimitUsd, setBudgetLimitUsd] = useState<string>('');
   const [budgetAlertPct, setBudgetAlertPct] = useState<string>('80');
   const [budgetHardStop, setBudgetHardStop] = useState<boolean>(false);
   const [budgetVersion, setBudgetVersion] = useState<number>(0);
@@ -175,12 +180,18 @@ export function BillingRoute({
   });
 
   useEffect(() => {
+    if (budgetQuery.data === undefined) return;
     const budget = budgetQuery.data?.budget;
     if (budget) {
-      setBudgetLimitUsd(String(Math.round(budget.monthly_limit_micros / 1_000_000)));
+      setBudgetLimitUsd(formatMicrosForInput(budget.monthly_limit_micros));
       setBudgetAlertPct(String(budget.alert_threshold_pct));
       setBudgetHardStop(budget.hard_stop_enabled);
       setBudgetVersion(budget.version);
+    } else {
+      setBudgetLimitUsd('');
+      setBudgetAlertPct('80');
+      setBudgetHardStop(false);
+      setBudgetVersion(0);
     }
   }, [budgetQuery.data]);
 
@@ -212,8 +223,14 @@ export function BillingRoute({
     },
   });
 
+  const budgetReady = !budgetQuery.isPending && !budgetQuery.isError;
+  const activeBudget = budgetQuery.data?.budget ?? null;
+
   const budgetMutation = useMutation({
     mutationFn: async () => {
+      if (!budgetReady) {
+        throw new Error('Wait for the current monthly budget to load before saving.');
+      }
       const parsedUsd = Number(budgetLimitUsd);
       const parsedAlert = Number(budgetAlertPct);
       if (!Number.isFinite(parsedUsd) || parsedUsd <= 0) {
@@ -226,7 +243,7 @@ export function BillingRoute({
         monthly_limit_micros: Math.round(parsedUsd * 1_000_000),
         alert_threshold_pct: Math.round(parsedAlert),
         hard_stop_enabled: budgetHardStop,
-        base_version: budgetVersion,
+        base_version: activeBudget?.version ?? budgetVersion,
       });
     },
     onSuccess: (saved) => {
@@ -316,7 +333,9 @@ export function BillingRoute({
   const isInitialLoading =
     !permissionsLoaded || balanceQuery.isPending || summaryQuery.isPending || usageQuery.isPending;
 
+  const isDefaultUnfilteredView = scopeFilter === 'all' && usageRange === '30d';
   const isEmptyBilling =
+    isDefaultUnfilteredView &&
     balance !== undefined &&
     balance.balance_micros === 0 &&
     (summary?.total_events ?? 0) === 0 &&
@@ -792,51 +811,63 @@ export function BillingRoute({
                       </tr>
                     </thead>
                     <tbody>
-                      {usageItems.map((item) => {
-                        const badge = hostedByBadge(item.hosted_by);
-                        return (
-                          <tr
-                            key={item.id}
-                            data-testid={`usage-row-${item.id}`}
-                            className="border-b"
-                            style={{ borderColor: 'var(--hugo-fill-border)' }}
+                      {usageItems.length === 0 ? (
+                        <tr data-testid="billing-usage-empty">
+                          <td
+                            colSpan={10}
+                            className="px-2.5 py-6 text-center"
+                            style={{ color: 'var(--hugo-ink-muted)' }}
                           >
-                            <td className="whitespace-nowrap px-2.5 py-2 font-mono">{item.at}</td>
-                            <td className="px-2.5 py-2">
-                              <StatusPill tone={badge.tone} label={badge.label} />
-                            </td>
-                            <td className="px-2.5 py-2 font-mono">
-                              {item.call_kind} · {item.kind}
-                            </td>
-                            <td className="px-2.5 py-2 font-mono">
-                              {item.model ?? item.sku ?? item.provider}
-                            </td>
-                            <td className="px-2.5 py-2 text-right font-mono">
-                              {formatTokenCount(item.tokens.uncached_input_tokens)}
-                            </td>
-                            <td className="px-2.5 py-2 text-right font-mono">
-                              {formatTokenCount(item.tokens.cache_read_tokens)} /{' '}
-                              {formatTokenCount(item.tokens.cache_write_tokens)}
-                            </td>
-                            <td className="px-2.5 py-2 text-right font-mono">
-                              {formatTokenCount(item.tokens.output_tokens)} /{' '}
-                              {formatTokenCount(item.tokens.reasoning_tokens)}
-                            </td>
-                            <td className="px-2.5 py-2 text-right font-mono font-semibold">
-                              {formatTokenCount(item.tokens.total_tokens)}
-                            </td>
-                            <td className="px-2.5 py-2 text-right font-mono font-semibold">
-                              {formatMicrosUsd(item.billed_cost_micros)}
-                            </td>
-                            <td
-                              className="px-2.5 py-2 text-right font-mono"
-                              style={{ color: 'var(--hugo-ink-secondary)' }}
+                            No usage events recorded in this scope and window.
+                          </td>
+                        </tr>
+                      ) : (
+                        usageItems.map((item) => {
+                          const badge = hostedByBadge(item.hosted_by);
+                          return (
+                            <tr
+                              key={item.id}
+                              data-testid={`usage-row-${item.id}`}
+                              className="border-b"
+                              style={{ borderColor: 'var(--hugo-fill-border)' }}
                             >
-                              {formatMicrosUsd(item.estimated_provider_cost_micros)}
-                            </td>
-                          </tr>
-                        );
-                      })}
+                              <td className="whitespace-nowrap px-2.5 py-2 font-mono">{item.at}</td>
+                              <td className="px-2.5 py-2">
+                                <StatusPill tone={badge.tone} label={badge.label} />
+                              </td>
+                              <td className="px-2.5 py-2 font-mono">
+                                {item.call_kind} · {item.kind}
+                              </td>
+                              <td className="px-2.5 py-2 font-mono">
+                                {item.model ?? item.sku ?? item.provider}
+                              </td>
+                              <td className="px-2.5 py-2 text-right font-mono">
+                                {formatTokenCount(item.tokens.uncached_input_tokens)}
+                              </td>
+                              <td className="px-2.5 py-2 text-right font-mono">
+                                {formatTokenCount(item.tokens.cache_read_tokens)} /{' '}
+                                {formatTokenCount(item.tokens.cache_write_tokens)}
+                              </td>
+                              <td className="px-2.5 py-2 text-right font-mono">
+                                {formatTokenCount(item.tokens.output_tokens)} /{' '}
+                                {formatTokenCount(item.tokens.reasoning_tokens)}
+                              </td>
+                              <td className="px-2.5 py-2 text-right font-mono font-semibold">
+                                {formatTokenCount(item.tokens.total_tokens)}
+                              </td>
+                              <td className="px-2.5 py-2 text-right font-mono font-semibold">
+                                {formatMicrosUsd(item.billed_cost_micros)}
+                              </td>
+                              <td
+                                className="px-2.5 py-2 text-right font-mono"
+                                style={{ color: 'var(--hugo-ink-secondary)' }}
+                              >
+                                {formatMicrosUsd(item.estimated_provider_cost_micros)}
+                              </td>
+                            </tr>
+                          );
+                        })
+                      )}
                     </tbody>
                   </table>
                 </div>
@@ -850,8 +881,29 @@ export function BillingRoute({
                   <div className="flex items-center justify-between gap-2">
                     <CardTitle>Monthly HuGo Cloud spend budget</CardTitle>
                     <StatusPill
-                      tone={budgetHardStop ? 'warn' : 'info'}
-                      label={budgetHardStop ? 'Hard stop on' : 'Soft alert only'}
+                      tone={
+                        budgetQuery.isError
+                          ? 'error'
+                          : budgetQuery.isPending
+                            ? 'info'
+                            : !activeBudget
+                              ? 'idle'
+                              : budgetHardStop
+                                ? 'warn'
+                                : 'info'
+                      }
+                      label={
+                        budgetQuery.isError
+                          ? 'Error'
+                          : budgetQuery.isPending
+                            ? 'Loading'
+                            : !activeBudget
+                              ? 'Not configured'
+                              : budgetHardStop
+                                ? 'Hard stop on'
+                                : 'Soft alert only'
+                      }
+                      data-testid="billing-budget-status"
                     />
                   </div>
                   <CardDescription>
@@ -868,73 +920,117 @@ export function BillingRoute({
                       )}
                     </strong>
                   </p>
-                  <PermissionGate
-                    require={{ obj: 'billing', act: 'admin' }}
-                    fallback={
-                      <p className="m-0 text-xs" style={{ color: 'var(--hugo-ink-secondary)' }}>
-                        Limit: ${budgetLimitUsd}/mo · Alert at {budgetAlertPct}% (editing requires billing:admin).
+                  {budgetQuery.isError ? (
+                    <div className="space-y-2 text-xs" data-testid="billing-budget-error" role="alert">
+                      <p className="m-0" style={{ color: 'var(--hugo-status-error)' }}>
+                        {budgetQuery.error instanceof Error
+                          ? budgetQuery.error.message
+                          : 'Unable to load monthly budget.'}
                       </p>
-                    }
-                  >
-                    <form onSubmit={handleSaveBudget} className="space-y-3">
-                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                        <div className="flex flex-col gap-1">
-                          <label
-                            htmlFor="budget-limit-input"
-                            style={{
-                              color: 'var(--hugo-ink-secondary)',
-                              fontSize: 'var(--hugo-type-caption-size)',
-                            }}
-                          >
-                            Monthly limit (USD)
-                          </label>
-                          <Input
-                            id="budget-limit-input"
-                            type="number"
-                            min={1}
-                            step={1}
-                            data-testid="budget-limit-input"
-                            value={budgetLimitUsd}
-                            onChange={(e) => setBudgetLimitUsd(e.target.value)}
-                          />
-                        </div>
-                        <div className="flex flex-col gap-1">
-                          <label
-                            htmlFor="budget-threshold-input"
-                            style={{
-                              color: 'var(--hugo-ink-secondary)',
-                              fontSize: 'var(--hugo-type-caption-size)',
-                            }}
-                          >
-                            Alert threshold (%)
-                          </label>
-                          <Input
-                            id="budget-threshold-input"
-                            type="number"
-                            min={1}
-                            max={100}
-                            step={1}
-                            data-testid="budget-threshold-input"
-                            value={budgetAlertPct}
-                            onChange={(e) => setBudgetAlertPct(e.target.value)}
-                          />
-                        </div>
-                      </div>
-                      <Switch
-                        label="Enforce HTTP 402 hard stop on HuGo Cloud spend cap"
-                        data-testid="budget-hard-stop-toggle"
-                        checked={budgetHardStop}
-                        onCheckedChange={setBudgetHardStop}
-                      />
                       <Button
-                        type="submit"
-                        data-testid="budget-save"
-                        disabled={!online || !canAdminBilling || budgetMutation.isPending}
+                        type="button"
+                        size="sm"
+                        data-testid="billing-budget-retry"
+                        onClick={() => void budgetQuery.refetch()}
                       >
-                        {budgetMutation.isPending ? 'Saving budget…' : 'Save monthly budget'}
+                        Retry budget
                       </Button>
-                    </form>
-                  </PermissionGate>
+                    </div>
+                  ) : (
+                    <PermissionGate
+                      require={{ obj: 'billing', act: 'admin' }}
+                      fallback={
+                        <p
+                          className="m-0 text-xs"
+                          data-testid="billing-budget-readonly"
+                          style={{ color: 'var(--hugo-ink-secondary)' }}
+                        >
+                          {budgetQuery.isPending
+                            ? 'Loading monthly budget…'
+                            : activeBudget
+                              ? `Limit: ${formatMicrosUsd(activeBudget.monthly_limit_micros)}/mo · Alert at ${activeBudget.alert_threshold_pct}% (editing requires billing:admin).`
+                              : 'No budget configured (editing requires billing:admin).'}
+                        </p>
+                      }
+                    >
+                      {!budgetQuery.isPending && !activeBudget && (
+                        <p
+                          className="m-0 text-xs"
+                          data-testid="billing-budget-unconfigured"
+                          style={{ color: 'var(--hugo-ink-secondary)' }}
+                        >
+                          No budget configured yet. Enter a monthly USD limit to enable alerts or a hard stop.
+                        </p>
+                      )}
+                      <form onSubmit={handleSaveBudget} className="space-y-3">
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                          <div className="flex flex-col gap-1">
+                            <label
+                              htmlFor="budget-limit-input"
+                              style={{
+                                color: 'var(--hugo-ink-secondary)',
+                                fontSize: 'var(--hugo-type-caption-size)',
+                              }}
+                            >
+                              Monthly limit (USD)
+                            </label>
+                            <Input
+                              id="budget-limit-input"
+                              type="number"
+                              min={0.01}
+                              step="any"
+                              placeholder="No budget configured"
+                              data-testid="budget-limit-input"
+                              disabled={!budgetReady}
+                              value={budgetLimitUsd}
+                              onChange={(e) => setBudgetLimitUsd(e.target.value)}
+                            />
+                          </div>
+                          <div className="flex flex-col gap-1">
+                            <label
+                              htmlFor="budget-threshold-input"
+                              style={{
+                                color: 'var(--hugo-ink-secondary)',
+                                fontSize: 'var(--hugo-type-caption-size)',
+                              }}
+                            >
+                              Alert threshold (%)
+                            </label>
+                            <Input
+                              id="budget-threshold-input"
+                              type="number"
+                              min={1}
+                              max={100}
+                              step={1}
+                              data-testid="budget-threshold-input"
+                              disabled={!budgetReady}
+                              value={budgetAlertPct}
+                              onChange={(e) => setBudgetAlertPct(e.target.value)}
+                            />
+                          </div>
+                        </div>
+                        <Switch
+                          label="Enforce HTTP 402 hard stop on HuGo Cloud spend cap"
+                          data-testid="budget-hard-stop-toggle"
+                          disabled={!budgetReady}
+                          checked={budgetHardStop}
+                          onCheckedChange={setBudgetHardStop}
+                        />
+                        <Button
+                          type="submit"
+                          data-testid="budget-save"
+                          disabled={
+                            !online ||
+                            !canAdminBilling ||
+                            !budgetReady ||
+                            budgetMutation.isPending
+                          }
+                        >
+                          {budgetMutation.isPending ? 'Saving budget…' : 'Save monthly budget'}
+                        </Button>
+                      </form>
+                    </PermissionGate>
+                  )}
                 </CardContent>
               </Card>
 

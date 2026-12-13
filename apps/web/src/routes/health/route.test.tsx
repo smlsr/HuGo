@@ -315,6 +315,77 @@ describe('WEB-HEALTH (S21: System Health & Build Versions)', () => {
     expect(screen.getByTestId('system-health-retry')).toBeInTheDocument();
   });
 
+  it('AC3b: Given /api/v1/healthz returns network outage or 502/503, renders unreachable degraded view with Web UI Bundle UP and DOWN service table', async () => {
+    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
+      const url = new URL(typeof input === 'string' ? input : input.toString(), 'http://localhost');
+      if (url.pathname === '/healthz') {
+        return new Response(
+          JSON.stringify({
+            service: 'hugo-web',
+            status: 'ok',
+            version: STUB_BUILD_INFO.version,
+            build: STUB_BUILD_INFO.build,
+            shortHash: STUB_BUILD_INFO.shortHash,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    // 1. Network exception -> unreachable degraded banner + live Web UI card + DOWN gateway row.
+    const networkFailFetch = vi.fn(async (input: RequestInfo | URL): Promise<Response> => {
+      const url = new URL(input instanceof Request ? input.url : String(input), 'http://localhost');
+      if (url.pathname === '/api/v1/healthz') {
+        throw new TypeError('Failed to fetch');
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    const { unmount } = renderHealthShell({ fetchImpl: networkFailFetch });
+    expect(await screen.findByTestId('system-health-unreachable')).toBeInTheDocument();
+    expect(screen.getByTestId('health-card-ui')).toHaveTextContent('UP');
+    expect(screen.getByTestId('health-row-hugo-web')).toHaveTextContent('UP');
+    expect(screen.getByTestId('health-row-hugo-cloud-api')).toHaveTextContent('DOWN');
+    expect(consoleErrorSpy).toHaveBeenCalledWith(expect.stringContaining('"message":"fleet.error"'));
+    unmount();
+
+    // 2. HTTP 503 gateway outage -> also degrades cleanly to unreachable banner + live Web UI card.
+    const gatewayDownFetch = vi.fn(async (input: RequestInfo | URL): Promise<Response> => {
+      const url = new URL(input instanceof Request ? input.url : String(input), 'http://localhost');
+      if (url.pathname === '/api/v1/healthz') {
+        return new Response(
+          JSON.stringify({ title: 'Service Unavailable', status: 503 }),
+          { status: 503, headers: { 'Content-Type': 'application/problem+json' } },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    const { unmount: unmount503 } = renderHealthShell({ fetchImpl: gatewayDownFetch });
+    expect(await screen.findByTestId('system-health-unreachable')).toBeInTheDocument();
+    expect(screen.getByTestId('health-row-hugo-web')).toHaveTextContent('UP');
+    unmount503();
+
+    // 3. HTTP 500 internal error -> fatal error state with retry (not unreachable banner).
+    const serverErrorFetch = vi.fn(async (input: RequestInfo | URL): Promise<Response> => {
+      const url = new URL(input instanceof Request ? input.url : String(input), 'http://localhost');
+      if (url.pathname === '/api/v1/healthz') {
+        return new Response(
+          JSON.stringify({ title: 'Internal Server Error', detail: 'DB panic', status: 500 }),
+          { status: 500, headers: { 'Content-Type': 'application/problem+json' } },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    renderHealthShell({ fetchImpl: serverErrorFetch });
+    expect(await screen.findByTestId('system-health-retry')).toBeInTheDocument();
+    expect(document.querySelector('[data-state="error"]')).toBeInTheDocument();
+    expect(screen.queryByTestId('system-health-unreachable')).not.toBeInTheDocument();
+  });
+
   it('AC4: Given viewer@acme.test without platform:read, operator controls are hidden on /health and /admin/system/health is forbidden', async () => {
     const fetchImpl = vi.fn(async (input: RequestInfo | URL): Promise<Response> => {
       const url = new URL(input instanceof Request ? input.url : String(input), 'http://localhost');

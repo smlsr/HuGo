@@ -39,6 +39,30 @@ import {
 } from './queries';
 
 const THEME_CYCLE: readonly ShellTheme[] = ['dark', 'light', 'high-contrast'];
+const WEB_PUSH_TOKEN_STORAGE_KEY = 'hugo.web_push.token_id';
+
+function readStoredWebPushTokenId(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(WEB_PUSH_TOKEN_STORAGE_KEY);
+    return raw && raw.trim() !== '' ? raw.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredWebPushTokenId(tokenId: string | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (tokenId) {
+      window.localStorage.setItem(WEB_PUSH_TOKEN_STORAGE_KEY, tokenId);
+    } else {
+      window.localStorage.removeItem(WEB_PUSH_TOKEN_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage quota or private-mode restrictions.
+  }
+}
 
 function themeLabel(theme: ShellTheme): string {
   switch (theme) {
@@ -95,6 +119,7 @@ export function AccountSettingsRoute({
   const { permissionsLoaded, hasPermission } = usePermissions();
 
   const canReadSelf = hasPermission('self', 'read');
+  const canReadAccount = hasPermission('account', 'read');
   const canReadStorage = hasPermission('storage', 'read');
   const canReadMfa = hasPermission('mfa_policy', 'read');
   const canAdminMfa = hasPermission('mfa_policy', 'admin');
@@ -102,7 +127,10 @@ export function AccountSettingsRoute({
 
   const [theme, setTheme] = useState<ShellTheme>(() => readDocumentTheme());
   const [aboutOpen, setAboutOpen] = useState(false);
-  const [activeWebPushTokenId, setActiveWebPushTokenId] = useState<string | null>(null);
+  const [localWebPushTokenId, setLocalWebPushTokenId] = useState<string | null>(() =>
+    readStoredWebPushTokenId(),
+  );
+  const [locallyDisabledPush, setLocallyDisabledPush] = useState(false);
   const [feedback, setFeedback] = useState<{
     tone: StatusTone;
     label: string;
@@ -114,12 +142,23 @@ export function AccountSettingsRoute({
   const [preferLocalHostProfile, setPreferLocalHostProfile] = useState(true);
   const [allowMailOtp, setAllowMailOtp] = useState(false);
   const [allowSmsOtp, setAllowSmsOtp] = useState(false);
+  const [lastHydratedPolicyKey, setLastHydratedPolicyKey] = useState<string | null>(null);
 
+  // Stay in lockstep with shell-theme-toggle and any external data-theme changes.
   useEffect(() => {
-    if (typeof document !== 'undefined') {
-      document.documentElement.dataset.theme = theme;
-    }
-  }, [theme]);
+    if (typeof document === 'undefined') return;
+    setTheme(readDocumentTheme());
+    if (typeof MutationObserver === 'undefined') return;
+    const observer = new MutationObserver(() => {
+      const next = readDocumentTheme();
+      setTheme((prev) => (prev === next ? prev : next));
+    });
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-theme'],
+    });
+    return () => observer.disconnect();
+  }, []);
 
   const primaryQueriesEnabled =
     forcedState === undefined && permissionsLoaded && canReadSelf && online;
@@ -139,7 +178,7 @@ export function AccountSettingsRoute({
   const accountId = auth.user?.accountId ?? '';
   const accountQuery = useQuery({
     queryKey: settingsAccountKey(accountId),
-    enabled: primaryQueriesEnabled && accountId !== '',
+    enabled: primaryQueriesEnabled && canReadAccount && accountId !== '',
     queryFn: ({ signal }) => fetchSettingsAccount(api, accountId, signal),
   });
 
@@ -156,28 +195,79 @@ export function AccountSettingsRoute({
   });
 
   const endpoints = endpointsQuery.data ?? [];
-  const webEndpoint = endpoints.find(
+  const serverWebEndpoints = endpoints.filter(
     (ep) => ep.endpoint_kind === 'web' && ep.push_registered && Boolean(ep.push_token_id),
   );
-  const currentPushTokenId = activeWebPushTokenId ?? webEndpoint?.push_token_id ?? null;
+
+  // Clear stale locally stored token ID if the server no longer lists it (e.g., externally revoked).
+  useEffect(() => {
+    if (!endpointsQuery.isSuccess || !localWebPushTokenId) return;
+    const stillPresent = serverWebEndpoints.some(
+      (ep) => ep.push_token_id === localWebPushTokenId,
+    );
+    if (!stillPresent) {
+      setLocallyDisabledPush(true);
+      setLocalWebPushTokenId(null);
+      writeStoredWebPushTokenId(null);
+    }
+  }, [endpointsQuery.isSuccess, endpointsQuery.dataUpdatedAt, localWebPushTokenId, serverWebEndpoints]);
+
+  const matchedLocalWebEndpoint = localWebPushTokenId
+    ? serverWebEndpoints.find((ep) => ep.push_token_id === localWebPushTokenId)
+    : undefined;
+  // Only adopt an unowned server web endpoint when exactly one web endpoint exists and this session has not disabled push.
+  const adoptedSingleWebEndpoint =
+    !localWebPushTokenId && !locallyDisabledPush && serverWebEndpoints.length === 1
+      ? serverWebEndpoints[0]
+      : undefined;
+  const currentPushTokenId =
+    matchedLocalWebEndpoint?.push_token_id ?? adoptedSingleWebEndpoint?.push_token_id ?? null;
   const webPushEnabled = currentPushTokenId !== null;
 
   const pushMutation = useMutation({
     mutationFn: async (currentlyEnabled: boolean) => {
       if (currentlyEnabled && currentPushTokenId) {
         await deleteWebPushEndpoint(api, currentPushTokenId);
-        return { enabled: false, tokenId: null as string | null };
+        return { enabled: false, tokenId: null as string | null, removedTokenId: currentPushTokenId };
       }
       const created = await registerWebPushEndpoint(api, {
         token: `web-push-${Date.now().toString(36)}`,
         deviceName: 'Web Browser',
         appVersion: buildInfo.version,
       });
-      return { enabled: true, tokenId: created.id };
+      return { enabled: true, tokenId: created.id, removedTokenId: null as string | null };
     },
-    onSuccess: (res) => {
-      setActiveWebPushTokenId(res.tokenId);
-      void queryClient.invalidateQueries({ queryKey: SETTINGS_ENDPOINTS_KEY });
+    onSuccess: async (res) => {
+      if (res.enabled && res.tokenId) {
+        const registeredTokenId = res.tokenId;
+        setLocallyDisabledPush(false);
+        setLocalWebPushTokenId(registeredTokenId);
+        writeStoredWebPushTokenId(registeredTokenId);
+        queryClient.setQueryData<typeof endpoints>(SETTINGS_ENDPOINTS_KEY, (prev) => {
+          const list = prev ?? [];
+          if (list.some((ep) => ep.push_token_id === registeredTokenId)) return list;
+          return [
+            ...list,
+            {
+              push_token_id: registeredTokenId,
+              device_name: 'Web Browser',
+              endpoint_kind: 'web',
+              eligible_for_notifications: true,
+              push_registered: true,
+            },
+          ];
+        });
+      } else {
+        setLocallyDisabledPush(true);
+        setLocalWebPushTokenId(null);
+        writeStoredWebPushTokenId(null);
+        if (res.removedTokenId) {
+          queryClient.setQueryData<typeof endpoints>(SETTINGS_ENDPOINTS_KEY, (prev) =>
+            (prev ?? []).filter((ep) => ep.push_token_id !== res.removedTokenId),
+          );
+        }
+      }
+      await queryClient.invalidateQueries({ queryKey: SETTINGS_ENDPOINTS_KEY });
       setFeedback({
         tone: 'ok',
         label: res.enabled ? 'Push enabled' : 'Push disabled',
@@ -211,15 +301,47 @@ export function AccountSettingsRoute({
     },
   });
 
+  const mfaPolicies = mfaPoliciesQuery.data ?? [];
+  const normalizedMfaDomain = mfaDomain.trim().toLowerCase();
+  const matchedMfaPolicy =
+    mfaPolicies.find(
+      (p) => !p.bot_id && p.domain.trim().toLowerCase() === normalizedMfaDomain,
+    ) ??
+    mfaPolicies.find((p) => p.domain.trim().toLowerCase() === normalizedMfaDomain);
+
+  // Hydrate form switches whenever the matched server policy changes (load or domain selection).
+  useEffect(() => {
+    if (!matchedMfaPolicy) return;
+    const key = `${matchedMfaPolicy.id}:${matchedMfaPolicy.updated_at}`;
+    if (lastHydratedPolicyKey === key) return;
+    setPreferLocalHostProfile(matchedMfaPolicy.prefer_local_host_profile);
+    setAllowMailOtp(matchedMfaPolicy.allow_mail_otp_match);
+    setAllowSmsOtp(matchedMfaPolicy.allow_sms_otp_match);
+    setLastHydratedPolicyKey(key);
+  }, [matchedMfaPolicy, lastHydratedPolicyKey]);
+
   const mfaPolicyMutation = useMutation({
     mutationFn: async () =>
       upsertMfaSitePolicy(api, {
-        domain: mfaDomain.trim().toLowerCase(),
+        ...(matchedMfaPolicy?.id ? { id: matchedMfaPolicy.id } : {}),
+        ...(matchedMfaPolicy?.bot_id ? { bot_id: matchedMfaPolicy.bot_id } : {}),
+        domain: normalizedMfaDomain,
         prefer_local_host_profile: preferLocalHostProfile,
         allow_mail_otp_match: allowMailOtp,
         allow_sms_otp_match: allowSmsOtp,
+        ...(matchedMfaPolicy?.vault_totp_secret_id
+          ? { vault_totp_secret_id: matchedMfaPolicy.vault_totp_secret_id }
+          : {}),
+        ...(matchedMfaPolicy
+          ? {
+              otp_sender_allowlist: matchedMfaPolicy.otp_sender_allowlist,
+              otp_window_sec: matchedMfaPolicy.otp_window_sec,
+              max_attempts: matchedMfaPolicy.max_attempts,
+            }
+          : {}),
       }),
     onSuccess: (saved: MFASitePolicy) => {
+      setLastHydratedPolicyKey(`${saved.id}:${saved.updated_at}`);
       void queryClient.invalidateQueries({ queryKey: SETTINGS_MFA_POLICIES_KEY });
       setFeedback({
         tone: 'ok',
@@ -237,13 +359,25 @@ export function AccountSettingsRoute({
   });
 
   const handleCycleTheme = () => {
-    const next = THEME_CYCLE[(THEME_CYCLE.indexOf(theme) + 1) % THEME_CYCLE.length] ?? 'dark';
+    const current = readDocumentTheme();
+    const next = THEME_CYCLE[(THEME_CYCLE.indexOf(current) + 1) % THEME_CYCLE.length] ?? 'dark';
+    if (typeof document !== 'undefined') {
+      document.documentElement.dataset.theme = next;
+    }
     setTheme(next);
     setFeedback({
       tone: 'ok',
       label: 'Theme updated',
       message: `Appearance switched to ${themeLabel(next)}.`,
     });
+  };
+
+  const handleSelectMfaPolicy = (policy: MFASitePolicy) => {
+    setMfaDomain(policy.domain);
+    setPreferLocalHostProfile(policy.prefer_local_host_profile);
+    setAllowMailOtp(policy.allow_mail_otp_match);
+    setAllowSmsOtp(policy.allow_sms_otp_match);
+    setLastHydratedPolicyKey(`${policy.id}:${policy.updated_at}`);
   };
 
   const handleSaveMfaPolicy = (event: FormEvent) => {
@@ -263,7 +397,7 @@ export function AccountSettingsRoute({
     void Promise.all([
       profileQuery.refetch(),
       endpointsQuery.refetch(),
-      accountId ? accountQuery.refetch() : Promise.resolve(),
+      canReadAccount && accountId ? accountQuery.refetch() : Promise.resolve(),
     ]);
   };
 
@@ -581,12 +715,30 @@ export function AccountSettingsRoute({
                   require={{ obj: 'mfa_policy', act: 'admin' }}
                   fallback={
                     <p className="m-0 text-xs" style={{ color: 'var(--hugo-ink-secondary)' }}>
-                      {mfaPoliciesQuery.data && mfaPoliciesQuery.data.length > 0
-                        ? `${mfaPoliciesQuery.data.length} MFA site policies configured (read-only).`
+                      {mfaPolicies.length > 0
+                        ? `${mfaPolicies.length} MFA site policies configured (read-only).`
                         : 'MFA site-policy editing requires mfa_policy:admin.'}
                     </p>
                   }
                 >
+                  {mfaPolicies.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5" data-testid="settings-mfa-policy-list">
+                      {mfaPolicies.map((pol) => (
+                        <Button
+                          key={pol.id}
+                          type="button"
+                          size="sm"
+                          variant={
+                            pol.domain.toLowerCase() === normalizedMfaDomain ? 'primary' : 'outline'
+                          }
+                          data-testid={`settings-mfa-select-${pol.domain}`}
+                          onClick={() => handleSelectMfaPolicy(pol)}
+                        >
+                          {pol.domain}
+                        </Button>
+                      ))}
+                    </div>
+                  )}
                   <form onSubmit={handleSaveMfaPolicy} className="space-y-3">
                     <div className="flex flex-col gap-1">
                       <label
@@ -630,7 +782,12 @@ export function AccountSettingsRoute({
                       type="submit"
                       size="sm"
                       data-testid="settings-mfa-policy-save"
-                      disabled={!online || !canAdminMfa || mfaPolicyMutation.isPending}
+                      disabled={
+                        !online ||
+                        !canAdminMfa ||
+                        (canReadMfa && mfaPoliciesQuery.isPending) ||
+                        mfaPolicyMutation.isPending
+                      }
                     >
                       {mfaPolicyMutation.isPending ? 'Saving MFA policy…' : 'Save MFA policy'}
                     </Button>

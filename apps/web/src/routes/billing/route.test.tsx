@@ -449,6 +449,296 @@ describe('WEB-BILLING (S23: Billing and usage + CR-012)', () => {
     expect(budgetPuts[0]?.base_version).toBe(3);
   });
 
+  it('AC-CR012-2: byok_local queries and merges BOTH hosted_by=byok and hosted_by=local across summary, ledger, and CSV export', async () => {
+    const user = userEvent.setup();
+    const seenHostedByParams: string[] = [];
+    const downloads: BillingExportResult[] = [];
+
+    const localItem: RunUsageItem = {
+      id: '01J00000000000000000000U03',
+      at: '2026-12-12T17:30:00Z',
+      kind: 'llm',
+      call_kind: 'turn',
+      hosted_by: 'local',
+      billing_mode: 'local',
+      provider: 'ollama',
+      model: 'llama-3.3-70b',
+      sku: 'llm:ollama:llama-3.3-70b',
+      tokens: {
+        input_tokens: 4_000,
+        uncached_input_tokens: 4_000,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+        output_tokens: 1_000,
+        reasoning_tokens: 0,
+        total_tokens: 5_000,
+      },
+      latency_ms: 310,
+      outcome: 'ok',
+      provider_cost_micros: 0,
+      markup_micros: 0,
+      billed_cost_micros: 0,
+      estimated_provider_cost_micros: 0,
+    };
+
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL): Promise<Response> => {
+      const req = input instanceof Request ? input : new Request(String(input));
+      const url = new URL(req.url, 'http://localhost');
+      const hostedBy = url.searchParams.get('hosted_by');
+      if (hostedBy) seenHostedByParams.push(`${url.pathname}:${hostedBy}`);
+
+      if (url.pathname === '/api/v1/billing/balance') {
+        return new Response(JSON.stringify(SAMPLE_BALANCE), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.pathname === '/api/v1/billing/usage') {
+        const items =
+          hostedBy === 'byok'
+            ? [SAMPLE_USAGE_ITEMS[1]!]
+            : hostedBy === 'local'
+              ? [localItem]
+              : [...SAMPLE_USAGE_ITEMS, localItem];
+        return new Response(JSON.stringify({ items }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.pathname === '/api/v1/billing/usage/summary') {
+        const groupBy = (url.searchParams.get('group_by') ?? 'model') as UsageSummary['group_by'];
+        if (hostedBy === 'local') {
+          return new Response(
+            JSON.stringify({
+              group_by: groupBy,
+              total_events: 1,
+              total_tokens: localItem.tokens,
+              total_provider_cost_micros: 0,
+              total_markup_micros: 0,
+              total_billed_micros: 0,
+              total_estimated_provider_micros: 0,
+              cloud_billed_micros: 12_500_000,
+              byok_estimated_micros: 75_000,
+              local_events: 1,
+              groups: [
+                {
+                  key: 'llama-3.3-70b',
+                  hosted_by: 'local',
+                  billing_mode: 'local',
+                  event_count: 1,
+                  tokens: localItem.tokens,
+                  provider_cost_micros: 0,
+                  markup_micros: 0,
+                  billed_cost_micros: 0,
+                  estimated_provider_cost_micros: 0,
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response(JSON.stringify(buildSummary(groupBy, hostedBy)), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.pathname === '/api/v1/billing/usage/export') {
+        const row =
+          hostedBy === 'local'
+            ? '01J00000000000000000000U03,2026-12-12T17:30:00Z,local,llama-3.3-70b,5000,0'
+            : '01J00000000000000000000U02,2026-12-12T17:15:00Z,byok,gpt-5,11100,0';
+        return new Response(
+          `id,at,hosted_by,model,total_tokens,billed_cost_micros\n${row}\n`,
+          { status: 200, headers: { 'Content-Type': 'text/csv' } },
+        );
+      }
+      if (url.pathname === '/api/v1/billing/budget') {
+        return new Response(JSON.stringify(SAMPLE_BUDGET), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.pathname === '/api/v1/billing/invoices') {
+        return new Response(JSON.stringify({ items: SAMPLE_INVOICES }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.pathname === '/api/v1/billing/price-list') {
+        return new Response(JSON.stringify({ items: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    renderBilling({
+      fetchImpl,
+      onExportDownload: (res) => downloads.push(res),
+    });
+
+    expect(await screen.findByTestId('billing-usage-table')).toBeInTheDocument();
+    await user.selectOptions(screen.getByTestId('billing-scope-filter'), 'byok_local');
+
+    await waitFor(() => {
+      expect(screen.getByTestId('summary-row-gpt-5')).toBeInTheDocument();
+      expect(screen.getByTestId('summary-row-llama-3.3-70b')).toBeInTheDocument();
+      expect(screen.getByTestId('usage-row-01J00000000000000000000U02')).toBeInTheDocument();
+      expect(screen.getByTestId('usage-row-01J00000000000000000000U03')).toBeInTheDocument();
+    });
+
+    expect(seenHostedByParams).toContain('/api/v1/billing/usage:byok');
+    expect(seenHostedByParams).toContain('/api/v1/billing/usage:local');
+    expect(seenHostedByParams).toContain('/api/v1/billing/usage/summary:byok');
+    expect(seenHostedByParams).toContain('/api/v1/billing/usage/summary:local');
+    expect(seenHostedByParams.some((p) => p.includes(','))).toBe(false);
+
+    await user.click(screen.getByTestId('usage-export'));
+    await waitFor(() => expect(downloads).toHaveLength(1));
+    const lines = downloads[0]!.body.trim().split('\n');
+    expect(lines).toHaveLength(3);
+    expect(lines[0]).toBe('id,at,hosted_by,model,total_tokens,billed_cost_micros');
+    expect(downloads[0]!.body).toContain('01J00000000000000000000U02');
+    expect(downloads[0]!.body).toContain('01J00000000000000000000U03');
+  });
+
+  it('AC-CR012-3: Active filter returning 0 events keeps screen in ready state with filter controls interactive', async () => {
+    const user = userEvent.setup();
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL): Promise<Response> => {
+      const req = input instanceof Request ? input : new Request(String(input));
+      const url = new URL(req.url, 'http://localhost');
+      const hostedBy = url.searchParams.get('hosted_by');
+
+      if (url.pathname === '/api/v1/billing/balance') {
+        return new Response(
+          JSON.stringify({ ...SAMPLE_BALANCE, balance_micros: 0, available_micros: 0 }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.pathname === '/api/v1/billing/usage') {
+        return new Response(
+          JSON.stringify({ items: hostedBy === 'hugo_cloud' ? [] : [SAMPLE_USAGE_ITEMS[1]!] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.pathname === '/api/v1/billing/usage/summary') {
+        return new Response(
+          JSON.stringify({
+            ...buildSummary('model', hostedBy),
+            total_events: hostedBy === 'hugo_cloud' ? 0 : 1,
+            groups: hostedBy === 'hugo_cloud' ? [] : buildSummary('model', 'byok').groups,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.pathname === '/api/v1/billing/budget') {
+        return new Response(JSON.stringify(SAMPLE_BUDGET), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.pathname === '/api/v1/billing/invoices') {
+        return new Response(JSON.stringify({ items: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.pathname === '/api/v1/billing/price-list') {
+        return new Response(JSON.stringify({ items: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    renderBilling({ fetchImpl });
+    expect(await screen.findByTestId('billing-usage-table')).toBeInTheDocument();
+
+    await user.selectOptions(screen.getByTestId('billing-scope-filter'), 'hugo_cloud');
+    await waitFor(() => {
+      expect(screen.getByTestId('billing-usage-empty')).toBeInTheDocument();
+    });
+    expect(document.querySelector('[data-state="empty"]')).not.toBeInTheDocument();
+    expect(screen.getByTestId('billing-status-pill')).toHaveTextContent('Active');
+    expect(screen.getByTestId('billing-scope-filter')).toBeInTheDocument();
+    expect(screen.getByTestId('usage-range')).toBeInTheDocument();
+    expect(screen.getByTestId('billing-budget-card')).toBeInTheDocument();
+  });
+
+  it('AC-CR012-4: Budget null state shows Not configured, preserves fractional USD micros, and blocks save on budget query error', async () => {
+    const user = userEvent.setup();
+    const budgetPuts: Record<string, unknown>[] = [];
+    let budgetMode: 'null' | 'fractional' | 'error' = 'null';
+
+    const happy = createHappyBillingFetch({ onBudgetPut: (body) => budgetPuts.push(body) });
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL): Promise<Response> => {
+      const req = input instanceof Request ? input : new Request(String(input));
+      const url = new URL(req.url, 'http://localhost');
+      if (url.pathname === '/api/v1/billing/budget' && req.method === 'GET') {
+        if (budgetMode === 'null') {
+          return new Response(
+            JSON.stringify({
+              period: '2026-12',
+              monthly_cloud_spend_micros: 0,
+              budget: null,
+              items: [],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (budgetMode === 'fractional') {
+          return new Response(
+            JSON.stringify({
+              period: '2026-12',
+              monthly_cloud_spend_micros: 4_250_000,
+              budget: {
+                ...SAMPLE_BUDGET.budget!,
+                monthly_limit_micros: 12_500_000,
+                version: 7,
+              },
+              items: [],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response(
+          JSON.stringify({ title: 'Internal Server Error', detail: 'Budget store unavailable', status: 500 }),
+          { status: 500, headers: { 'Content-Type': 'application/problem+json' } },
+        );
+      }
+      return happy(input);
+    });
+
+    // 1. budget === null -> empty input (no fake '500'), Not configured label, saves fractional USD accurately.
+    const { unmount: u1 } = renderBilling({ fetchImpl });
+    const limitInput = (await screen.findByTestId('budget-limit-input')) as HTMLInputElement;
+    expect(limitInput.value).toBe('');
+    expect(screen.getByTestId('billing-budget-card')).toHaveTextContent('No budget configured');
+    expect(screen.getByTestId('billing-budget-card')).toHaveTextContent('Not configured');
+
+    await user.type(limitInput, '12.50');
+    await user.click(screen.getByTestId('budget-save'));
+    await waitFor(() => expect(budgetPuts).toHaveLength(1));
+    expect(budgetPuts[0]?.monthly_limit_micros).toBe(12_500_000);
+    expect(budgetPuts[0]?.base_version).toBe(0);
+    u1();
+
+    // 2. Fractional server budget ($12.50) hydrates without rounding/truncation.
+    budgetMode = 'fractional';
+    const { unmount: u2 } = renderBilling({ fetchImpl });
+    const fracInput = (await screen.findByTestId('budget-limit-input')) as HTMLInputElement;
+    await waitFor(() => expect(fracInput.value).toBe('12.5'));
+    u2();
+
+    // 3. Budget query error blocks save (replaces form with retry button so server config cannot be overwritten).
+    budgetMode = 'error';
+    renderBilling({ fetchImpl });
+    expect(await screen.findByTestId('billing-budget-retry')).toBeInTheDocument();
+    expect(screen.queryByTestId('budget-save')).not.toBeInTheDocument();
+  });
+
   it('AC3: Given API answers 403 or client is offline, renders error/offline state with retry and no unhandled exception', async () => {
     const user = userEvent.setup();
     let balanceCalls = 0;

@@ -25,6 +25,7 @@ const STUB_BUILD_INFO = {
 const OWNER_PERMS: readonly PermissionCheck[] = [
   { obj: 'self', act: 'read' },
   { obj: 'self', act: 'write' },
+  { obj: 'account', act: 'read' },
   { obj: 'storage', act: 'read' },
   { obj: 'mfa_policy', act: 'read' },
   { obj: 'mfa_policy', act: 'admin' },
@@ -237,6 +238,7 @@ afterEach(() => {
   onlineManager.setOnline(true);
   window.dispatchEvent(new Event('online'));
   delete document.documentElement.dataset.theme;
+  window.localStorage.removeItem('hugo.web_push.token_id');
 });
 
 describe('WEB-ACCOUNT-SETTINGS (S22: Account and settings)', () => {
@@ -418,6 +420,222 @@ describe('WEB-ACCOUNT-SETTINGS (S22: Account and settings)', () => {
     // Read-only theme & profile navigation remain available.
     expect(screen.getByTestId('settings-theme')).toBeInTheDocument();
     expect(screen.getByTestId('settings-open-profile')).toBeInTheDocument();
+  });
+
+  it('AC-R1-7-11: Preserves server MFA fields, gates account fetch on account:read, opens /storage, isolates browser web push token, and syncs TopBar theme', async () => {
+    const user = userEvent.setup();
+    const mfaPuts: Record<string, unknown>[] = [];
+    const pushDeletes: string[] = [];
+    const seenPaths: string[] = [];
+    let hasThisBrowserToken = false;
+
+    const multiFetch = vi.fn(async (input: RequestInfo | URL): Promise<Response> => {
+      const req = input instanceof Request ? input : new Request(String(input));
+      const url = new URL(req.url, 'http://localhost');
+      seenPaths.push(`${req.method} ${url.pathname}`);
+
+      if (url.pathname === '/api/v1/healthz') {
+        return new Response(
+          JSON.stringify({
+            status: 'ok',
+            service: 'hugo-cloud-api',
+            mode: 'live',
+            checkedAt: '2026-12-12T18:00:00Z',
+            version: STUB_BUILD_INFO.version,
+            allUp: true,
+            allVersionMatch: true,
+            totalServices: 1,
+            upServices: 1,
+            matchedServices: 1,
+            services: [],
+            runnerd: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.pathname === '/api/v1/me/profile') {
+        return new Response(
+          JSON.stringify({
+            user_id: 'usr_owner',
+            email: 'owner@acme.test',
+            display_name: 'Acme Owner',
+            locale: 'en-US',
+            timezone: 'America/New_York',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.pathname === '/api/v1/accounts/acct_acme') {
+        return new Response(
+          JSON.stringify({ id: 'acct_acme', name: 'Acme Robotics', slug: 'acme', plan_id: 'pro' }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.pathname === '/api/v1/notifications/endpoints') {
+        const items = [
+          {
+            push_token_id: 'pt_web_other_browser',
+            device_name: 'Other Laptop',
+            endpoint_kind: 'web',
+            eligible_for_notifications: true,
+            push_registered: true,
+          },
+          ...(hasThisBrowserToken
+            ? [
+                {
+                  push_token_id: 'pt_web_this_browser',
+                  device_name: 'Web Browser',
+                  endpoint_kind: 'web',
+                  eligible_for_notifications: true,
+                  push_registered: true,
+                },
+              ]
+            : []),
+        ];
+        return new Response(JSON.stringify({ items }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.pathname === '/api/v1/push/tokens' && req.method === 'POST') {
+        hasThisBrowserToken = true;
+        return new Response(
+          JSON.stringify({
+            id: 'pt_web_this_browser',
+            user_id: 'usr_owner',
+            platform: 'web',
+            endpoint_kind: 'web',
+            device_name: 'Web Browser',
+            created_at: '2026-12-12T18:00:00Z',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.pathname.startsWith('/api/v1/push/tokens/') && req.method === 'DELETE') {
+        const tokenId = url.pathname.split('/').pop() ?? '';
+        pushDeletes.push(tokenId);
+        if (tokenId === 'pt_web_this_browser') hasThisBrowserToken = false;
+        return new Response(null, { status: 204 });
+      }
+      if (url.pathname === '/api/v1/storage/summary') {
+        return new Response(
+          JSON.stringify({
+            device_id: 'dev_1',
+            default_tier: 'cloud',
+            cache_cap_bytes: 1024 * 1024 * 1024,
+            total_bytes: 1024 * 1024 * 100,
+            local_cache_bytes: 1024 * 1024 * 20,
+            pinned_bytes: 0,
+            evictable_bytes: 1024 * 1024 * 20,
+            protect_auth_profiles: true,
+            categories: [],
+            updated_at: '2026-12-12T18:00:00Z',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.pathname === '/api/v1/mfa/site-policies' && req.method === 'GET') {
+        return new Response(
+          JSON.stringify({
+            items: [
+              {
+                id: 'mfa_existing_apple',
+                bot_id: 'bot_atlas',
+                domain: 'apple.com',
+                prefer_local_host_profile: true,
+                has_vault_totp: true,
+                vault_totp_secret_id: 'vsec_totp_apple',
+                allow_mail_otp_match: true,
+                allow_sms_otp_match: false,
+                otp_sender_allowlist: ['noreply@apple.com'],
+                otp_window_sec: 180,
+                max_attempts: 5,
+                updated_at: '2026-12-12T18:00:00Z',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.pathname === '/api/v1/mfa/site-policies' && req.method === 'PUT') {
+        const body = (await req.json()) as Record<string, unknown>;
+        mfaPuts.push(body);
+        return new Response(JSON.stringify({ ...body, has_vault_totp: true, updated_at: '2026-12-12T18:05:00Z' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    // 1. Viewer without account:read must NEVER call GET /api/v1/accounts/acct_acme (#8).
+    const { unmount: unmountViewer } = renderSettingsShell({
+      permissions: VIEWER_PERMS,
+      fetchImpl: multiFetch,
+    });
+    expect(await screen.findByTestId('settings-account-card')).toBeInTheDocument();
+    expect(seenPaths).not.toContain('GET /api/v1/accounts/acct_acme');
+    unmountViewer();
+
+    // 2. Owner verifies #7 (MFA merge), #10 (multi-browser push isolation), #11 (TopBar theme sync), #9 (/storage route).
+    window.localStorage.setItem('hugo.web_push.token_id', 'pt_web_stale_revoked');
+    const { history } = renderSettingsShell({ fetchImpl: multiFetch });
+
+    // #10: Stale revoked local token ID is cleared without adopting pt_web_other_browser.
+    expect(await screen.findByTestId('settings-push-status')).toHaveTextContent('Push off');
+    await waitFor(() => {
+      expect(window.localStorage.getItem('hugo.web_push.token_id')).toBeNull();
+    });
+
+    // Enable -> registers pt_web_this_browser; disable -> deletes ONLY pt_web_this_browser and stays Push off!
+    await user.click(screen.getByTestId('settings-push-toggle'));
+    await waitFor(() => {
+      expect(screen.getByTestId('settings-push-status')).toHaveTextContent('Push enabled');
+    });
+    expect(window.localStorage.getItem('hugo.web_push.token_id')).toBe('pt_web_this_browser');
+
+    await user.click(screen.getByTestId('settings-push-toggle'));
+    await waitFor(() => {
+      expect(screen.getByTestId('settings-push-status')).toHaveTextContent('Push off');
+    });
+    expect(pushDeletes).toEqual(['pt_web_this_browser']);
+
+    // #7: MFA policy hydrated from server preserves id, bot_id, vault_totp_secret_id, allowlist, window, max_attempts.
+    const mailSwitch = screen.getByTestId('settings-mfa-mail-otp');
+    await waitFor(() => expect(mailSwitch).toHaveAttribute('aria-checked', 'true'));
+    await user.click(screen.getByTestId('settings-mfa-sms-otp'));
+    await user.click(screen.getByTestId('settings-mfa-policy-save'));
+    await waitFor(() => expect(mfaPuts).toHaveLength(1));
+    expect(mfaPuts[0]).toMatchObject({
+      id: 'mfa_existing_apple',
+      bot_id: 'bot_atlas',
+      domain: 'apple.com',
+      prefer_local_host_profile: true,
+      vault_totp_secret_id: 'vsec_totp_apple',
+      allow_mail_otp_match: true,
+      allow_sms_otp_match: true,
+      otp_sender_allowlist: ['noreply@apple.com'],
+      otp_window_sec: 180,
+      max_attempts: 5,
+    });
+
+    // #11: TopBar shell-theme-toggle stays in lockstep with settings-theme-value.
+    await user.click(screen.getByTestId('shell-theme-toggle'));
+    await waitFor(() => {
+      expect(document.documentElement.dataset.theme).toBe('light');
+      expect(screen.getByTestId('settings-theme-value')).toHaveTextContent('Light');
+    });
+    await user.click(screen.getByTestId('settings-theme'));
+    await waitFor(() => {
+      expect(document.documentElement.dataset.theme).toBe('high-contrast');
+      expect(screen.getByTestId('shell-theme-toggle')).toHaveTextContent('High contrast');
+    });
+
+    // #9: settings-open-storage navigates to registered /storage screen (not 404).
+    await user.click(screen.getByTestId('settings-open-storage'));
+    expect(await screen.findByTestId('screen-storage')).toBeInTheDocument();
+    expect(history.location.pathname).toBe('/storage');
+    expect(screen.queryByTestId('shell-not-found')).not.toBeInTheDocument();
   });
 
   it('AC5 & AC6: Renders loading and empty states cleanly with visible status labels', async () => {

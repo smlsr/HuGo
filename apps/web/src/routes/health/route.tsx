@@ -249,7 +249,7 @@ export function HealthRoute({
         </div>
       </header>
 
-      {(backendUnreachable || (resolvedState === 'error' && fleetQuery.isError)) && (
+      {backendUnreachable && (
         <Card data-testid="system-health-unreachable" role="alert">
           <div className="flex flex-wrap items-center gap-2 text-sm">
             <StatusPill tone="error" label="Unreachable" />

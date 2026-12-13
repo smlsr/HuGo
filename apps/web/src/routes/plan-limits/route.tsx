@@ -34,7 +34,7 @@ export interface PlanLimitsRouteProps {
 
 function meterStatus(used: number, limit: number): { tone: StatusTone; label: string } {
   const pct = usagePercent(used, limit);
-  if (limit > 0 && used >= limit) {
+  if (limit <= 0 || used >= limit) {
     return { tone: 'error', label: 'At limit' };
   }
   if (pct >= 80) {
@@ -136,17 +136,34 @@ export function PlanLimitsRoute({ forcedState, onCheckoutOpen }: PlanLimitsRoute
   });
 
   const resolvedAccountId = entitlementsQuery.data?.account_id ?? auth.user?.accountId ?? '';
+  const accountQueryEnabled = queriesEnabled && resolvedAccountId !== '';
   const accountQuery = useQuery({
     queryKey: planAccountKey(resolvedAccountId),
-    enabled: queriesEnabled && resolvedAccountId !== '',
+    enabled: accountQueryEnabled,
     queryFn: ({ signal }) => fetchPlanAccount(api, resolvedAccountId, signal),
   });
 
+  const currentPlanId = entitlementsQuery.data?.plan_id ?? accountQuery.data?.plan_id ?? null;
+  const nextUpgradePlan = currentPlanId ? resolveNextUpgradePlan(currentPlanId) : null;
+  const planMetadataPending =
+    entitlementsQuery.isPending || (accountQueryEnabled && accountQuery.isPending);
+  const planMetadataErrored =
+    entitlementsQuery.isError || (accountQueryEnabled && accountQuery.isError);
+  const canUpgradePlan =
+    !planMetadataPending &&
+    !planMetadataErrored &&
+    currentPlanId !== null &&
+    nextUpgradePlan !== null;
+
   const upgradeMutation = useMutation({
     mutationFn: async () => {
-      const currentPlanId = entitlementsQuery.data?.plan_id ?? accountQuery.data?.plan_id ?? 'free';
-      const targetPlanId = resolveNextUpgradePlan(currentPlanId);
-      return startPlanUpgradeCheckout(api, { currentPlanId, targetPlanId });
+      if (!currentPlanId || !nextUpgradePlan) {
+        throw new Error('This account is already on the highest available plan.');
+      }
+      return startPlanUpgradeCheckout(api, {
+        currentPlanId,
+        targetPlanId: nextUpgradePlan,
+      });
     },
     onSuccess: (session) => {
       setCheckoutSession(session);
@@ -235,10 +252,16 @@ export function PlanLimitsRoute({ forcedState, onCheckoutOpen }: PlanLimitsRoute
             <Button
               type="button"
               data-testid="plan-upgrade"
-              disabled={!online || !canAdminBilling || upgradeMutation.isPending}
+              disabled={
+                !online || !canAdminBilling || !canUpgradePlan || upgradeMutation.isPending
+              }
               onClick={() => upgradeMutation.mutate()}
             >
-              {upgradeMutation.isPending ? 'Opening checkout…' : 'Upgrade plan'}
+              {upgradeMutation.isPending
+                ? 'Opening checkout…'
+                : currentPlanId !== null && nextUpgradePlan === null
+                  ? 'Top plan active'
+                  : 'Upgrade plan'}
             </Button>
           </PermissionGate>
         </div>

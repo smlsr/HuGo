@@ -200,6 +200,93 @@ describe('WEB-PLAN-LIMITS (S24: Plan and limits)', () => {
     expect(await screen.findByTestId('plan-checkout-banner')).toHaveTextContent('cs_upgrade_01');
     expect(checkouts).toHaveLength(1);
     expect(requests[0]?.key).toMatch(/^plan-upgrade-/);
+    expect((requests[0]?.body.metadata as Record<string, unknown>)?.target_plan).toBe('team');
+  });
+
+  it('AC1b: Disables plan-upgrade on top plan (team) and flags zero-allowance limits (e.g. free max_always_on=0) as 100% At limit', async () => {
+    const user = userEvent.setup();
+    const checkouts: Record<string, unknown>[] = [];
+
+    // 1. Top plan ('team') has no higher seeded tier -> button is disabled and never posts 'enterprise'.
+    const teamFetch = vi.fn(async (input: RequestInfo | URL): Promise<Response> => {
+      const req = input instanceof Request ? input : new Request(String(input));
+      const url = new URL(req.url, 'http://localhost');
+      if (url.pathname === '/api/v1/entitlements') {
+        return new Response(
+          JSON.stringify({ ...SAMPLE_ENTITLEMENTS, plan_id: 'team', plan_name: 'Team' }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.pathname === '/api/v1/accounts/acct_acme') {
+        return new Response(
+          JSON.stringify({ id: 'acct_acme', name: 'Acme Robotics', slug: 'acme', plan_id: 'team' }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.pathname === '/api/v1/billing/checkout') {
+        checkouts.push((await req.json()) as Record<string, unknown>);
+        return new Response('{}', { status: 400 });
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    const { unmount } = renderPlanLimits({ fetchImpl: teamFetch });
+    expect(await screen.findByTestId('plan-summary-card')).toHaveTextContent('Team');
+    const teamBtn = screen.getByTestId('plan-upgrade');
+    expect(teamBtn).toBeDisabled();
+    expect(teamBtn).toHaveTextContent('Top plan active');
+    expect(checkouts).toHaveLength(0);
+    unmount();
+
+    // 2. Free plan with max_always_on=0, always_on=0 -> meter shows 100% used & 'At limit', upgrade targets 'pro'.
+    const freeFetch = vi.fn(async (input: RequestInfo | URL): Promise<Response> => {
+      const req = input instanceof Request ? input : new Request(String(input));
+      const url = new URL(req.url, 'http://localhost');
+      if (url.pathname === '/api/v1/entitlements') {
+        return new Response(
+          JSON.stringify({
+            ...SAMPLE_ENTITLEMENTS,
+            plan_id: 'free',
+            plan_name: 'Free',
+            limits: { ...SAMPLE_ENTITLEMENTS.limits, max_always_on: 0 },
+            usage: { ...SAMPLE_ENTITLEMENTS.usage, always_on: 0 },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.pathname === '/api/v1/accounts/acct_acme') {
+        return new Response(
+          JSON.stringify({ id: 'acct_acme', name: 'Acme Robotics', slug: 'acme', plan_id: 'free' }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.pathname === '/api/v1/billing/checkout' && req.method === 'POST') {
+        checkouts.push((await req.json()) as Record<string, unknown>);
+        return new Response(
+          JSON.stringify({
+            id: 'cs_free_to_pro',
+            url: 'https://billing.fake.local/checkout/cs_free_to_pro',
+            amount_micros: 29_000_000,
+            currency: 'usd',
+            status: 'open',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    renderPlanLimits({ fetchImpl: freeFetch });
+    const alwaysOnMeter = await screen.findByTestId('quota-always-on');
+    expect(alwaysOnMeter).toHaveTextContent('0 / 0');
+    expect(alwaysOnMeter).toHaveTextContent('100% used');
+    expect(alwaysOnMeter).toHaveTextContent('At limit');
+
+    const upgradeBtn = screen.getByTestId('plan-upgrade');
+    expect(upgradeBtn).toBeEnabled();
+    await user.click(upgradeBtn);
+    expect(await screen.findByTestId('plan-checkout-banner')).toHaveTextContent('cs_free_to_pro');
+    expect((checkouts[0]?.metadata as Record<string, unknown>)?.target_plan).toBe('pro');
   });
 
   it('AC2: Given API answers 403 or client is offline, renders error/offline state with retry and no unhandled exception', async () => {
