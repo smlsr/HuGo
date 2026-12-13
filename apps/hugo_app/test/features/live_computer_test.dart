@@ -308,7 +308,8 @@ void main() {
       expect(find.text('Bot driving'), findsOneWidget);
 
       // Re-taking over an already taken_over request sends refresh_live_view: true
-      // and surfaces clear recovery guidance if server replies HTTP 409 (G-050).
+      // and surfaces clear recovery guidance if server replies HTTP 409 (G-057),
+      // while releasing the acquired WebSocket control lease (#6)!
       await tester.tap(find.byKey(const Key('screen-takeover')));
       await tester.pumpAndSettle();
       final secondTakeOver = adapter.requests
@@ -318,6 +319,8 @@ void main() {
           jsonDecode(secondTakeOver.data as String) as Map<String, dynamic>;
       expect(secondBody['refresh_live_view'], isTrue);
       expect(find.byKey(const Key('live-computer-action-error')), findsOneWidget);
+      expect(fakeSession.handBackCalls, 2);
+      expect(find.text('Bot driving'), findsOneWidget);
     },
   );
 
@@ -711,6 +714,148 @@ void main() {
         jsonEncode(<String, Object?>{'type': 'handback_ack'}),
       );
       await handBackFuture;
+    },
+  );
+
+  test(
+    'FL-LIVE-COMPUTER websocket deduplicates open(), clears channel on error, and releases lease on timeout/dispose (#5, #12, #13)',
+    () async {
+      final tokenStore = InMemoryAuthTokenStore();
+      addTearDown(tokenStore.dispose);
+      var connectCalls = 0;
+      final channels = <_FakeSocketChannel>[];
+      final connectGate = Completer<void>();
+
+      final session = ApiLiveScreenSession(
+        computerId: 'comp_dedup',
+        endpoint: HugoEndpoint.cloud(Uri.parse('https://hugo.localtest.me')),
+        connector: (Uri uri, Map<String, String> headers) async {
+          connectCalls += 1;
+          if (connectCalls == 1) {
+            await connectGate.future;
+          }
+          final ch = _FakeSocketChannel();
+          channels.add(ch);
+          return ch;
+        },
+        tokenStore: tokenStore,
+        ackTimeout: const Duration(milliseconds: 25),
+      );
+
+      // Concurrent open() calls dial only once.
+      final f1 = session.open();
+      final f2 = session.open();
+      connectGate.complete();
+      await Future.wait(<Future<void>>[f1, f2]);
+      expect(connectCalls, 1);
+
+      // Timeout on takeOver() sends best-effort handback.
+      await expectLater(session.takeOver(), throwsA(isA<TimeoutException>()));
+      expect(
+        channels.first.sent.map(jsonDecode).toList(),
+        containsAllInOrder(<Object>[
+          <String, Object?>{'type': 'takeover'},
+          <String, Object?>{'type': 'handback'},
+        ]),
+      );
+
+      // Socket error clears channel so subsequent open() reconnects.
+      channels.first.incoming.addError(StateError('socket broken'));
+      await Future<void>.delayed(Duration.zero);
+      await session.open();
+      expect(connectCalls, 2);
+
+      // Successful takeover followed by dispose() sends best-effort handback.
+      final takeFuture = session.takeOver();
+      await Future<void>.delayed(Duration.zero);
+      channels.last.incoming.add(
+        jsonEncode(<String, Object?>{'type': 'takeover_ack', 'fence': 9}),
+      );
+      await takeFuture;
+      await session.dispose();
+      expect(
+        channels.last.sent.map(jsonDecode).toList(),
+        contains(equals(<String, dynamic>{'type': 'handback'})),
+      );
+    },
+  );
+
+  testWidgets(
+    'FL-LIVE-COMPUTER does not auto-set takenOver on load and releases lease on SigninFinishedEvent (#6)',
+    (WidgetTester tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 960));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final fakeSession = _FakeLiveScreenSession();
+      final eventController = StreamController<HugoEvent>.broadcast();
+      addTearDown(eventController.close);
+
+      final adapter = _FakeHttpAdapter((RequestOptions options) {
+        if (options.path == '/api/v1/computers/comp_1') {
+          return _jsonResponse(<String, Object?>{
+            'id': 'comp_1',
+            'state': 'running',
+          });
+        }
+        if (options.path == '/api/v1/sign-in-requests') {
+          return _jsonResponse(<String, Object?>{
+            'items': <Map<String, Object?>>[
+              <String, Object?>{
+                'id': 'signin_taken',
+                'computer_id': 'comp_1',
+                'site': 'portal.acme.test',
+                'status': 'taken_over',
+              },
+            ],
+          });
+        }
+        if (options.path == '/api/v1/sign-in-requests/signin_taken/take-over') {
+          return _jsonResponse(<String, Object?>{
+            'id': 'signin_taken',
+            'computer_id': 'comp_1',
+            'site': 'portal.acme.test',
+            'status': 'taken_over',
+          });
+        }
+        return _jsonResponse(<String, Object?>{});
+      });
+
+      await tester.pumpWidget(
+        _wrapLive([
+          hugoApiProvider.overrideWithValue(_buildFakeApi(adapter)),
+          shellPermissionsProvider.overrideWith((_) async => _ownerPerms()),
+          allEventsProvider.overrideWith((_) => eventController.stream),
+          liveScreenSessionFactoryProvider
+              .overrideWithValue((_, _) => fakeSession),
+        ]),
+      );
+      await tester.pumpAndSettle();
+
+      // Even though sign-in is already taken_over on server, screen starts in view mode.
+      expect(find.text('Bot driving'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('screen-takeover')));
+      await tester.pumpAndSettle();
+      expect(find.text('You are in control'), findsOneWidget);
+
+      // SigninFinishedEvent releases the WS control lease.
+      eventController.add(
+        SigninFinishedEvent(
+          accountId: 'acct_acme',
+          deviceId: 'dev_host',
+          seq: 11,
+          fence: 1,
+          at: DateTime.utc(2026, 12, 12, 12, 1),
+          data: const SigninFinishedData(
+            requestId: 'signin_taken',
+            site: 'portal.acme.test',
+            status: 'completed',
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(fakeSession.handBackCalls, 1);
+      expect(find.text('Bot driving'), findsOneWidget);
     },
   );
 

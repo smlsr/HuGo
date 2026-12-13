@@ -46,7 +46,7 @@ class ApprovalCardsArgs {
 /// Only approval-backed choices whose values map to the OpenAPI approval answer
 /// enum (`allow_once`, `allow_conversation`, `allow_always`, `deny`) are
 /// interactive; general `ask_user` and `request_secret` cards render read-only
-/// until the Question Answer REST endpoint ships (`GAP-REPORT.md` G-048).
+/// until the Question Answer REST endpoint ships (`GAP-REPORT.md` G-055).
 @immutable
 class ApprovalQuestionItem {
   const ApprovalQuestionItem({
@@ -413,6 +413,16 @@ Map<String, String> formatApprovalDetails(Object? detail) {
 
 const String _kQueuedApprovalsMetaScope = 'approvals:queued_answers';
 
+typedef _CardsQueuedEntry = ({String answer, String idempotencyKey});
+
+enum _CardsConflictKind {
+  alreadyAnswered,
+  expired,
+  cancelled,
+  idempotencyReuse,
+  unknown,
+}
+
 /// Returns `true` when [approval] is still unanswered and awaiting human action
 /// (`status == 'open'`, or `'pending'` from local cache, with no recorded answer).
 bool isApprovalOpen(Approval approval) {
@@ -488,25 +498,18 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
 
   final ApprovalCardsArgs args;
   StreamSubscription<CachedSnapshot<List<Approval>>>? _approvalsSub;
-  final Map<String, ({String answer, String idempotencyKey})> _queuedStore =
-      <String, ({String answer, String idempotencyKey})>{};
+  Map<String, _CardsQueuedEntry> _queuedCache = <String, _CardsQueuedEntry>{};
   final Map<String, String> _idempotencyKeys = <String, String>{};
-  bool _queuedStoreLoaded = false;
+  String _accountId = '';
+  int _subGen = 0;
   final Random _random = Random.secure();
 
-  Future<void> _ensureQueuedStoreLoaded() async {
-    if (_queuedStoreLoaded) return;
-    _queuedStoreLoaded = true;
+  Map<String, _CardsQueuedEntry> _decodeQueued(String? raw) {
+    final out = <String, _CardsQueuedEntry>{};
+    if (raw == null || raw.isEmpty) return out;
     try {
-      final accountId = ref.read(activeAccountIdProvider);
-      final meta = await ref.read(hugoCacheDbProvider).getSyncMeta(
-            accountId: accountId,
-            scopeKey: _kQueuedApprovalsMetaScope,
-          );
-      final raw = meta?.nextCursor;
-      if (raw == null || raw.isEmpty) return;
       final decoded = jsonDecode(raw);
-      if (decoded is! Map) return;
+      if (decoded is! Map) return out;
       for (final entry in decoded.entries) {
         final id = entry.key.toString();
         final val = entry.value;
@@ -514,58 +517,116 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
           final ans = val['answer']?.toString() ?? '';
           final key = val['idempotency_key']?.toString() ?? '';
           if (ans.isNotEmpty) {
-            _queuedStore[id] = (
+            out[id] = (
               answer: ans,
               idempotencyKey:
                   key.isNotEmpty ? key : resolveIdempotencyKey(null),
             );
-            if (key.isNotEmpty) {
-              _idempotencyKeys[id] = key;
-            }
           }
         }
       }
     } catch (_) {
-      // Best-effort Drift hydration; never block approval card rendering.
+      // Corrupt Drift row falls back cleanly to empty map.
+      return <String, _CardsQueuedEntry>{};
     }
+    return out;
   }
 
-  Future<void> _persistQueuedStore() async {
+  Map<String, Object?> _encodeQueued(Map<String, _CardsQueuedEntry> map) {
+    return <String, Object?>{
+      for (final entry in map.entries)
+        entry.key: <String, String>{
+          'answer': entry.value.answer,
+          'idempotency_key': entry.value.idempotencyKey,
+        },
+    };
+  }
+
+  Future<Map<String, _CardsQueuedEntry>> _readQueued() async {
+    final accountId = _accountId;
     try {
-      final accountId = ref.read(activeAccountIdProvider);
-      final encoded = jsonEncode(<String, Object?>{
-        for (final entry in _queuedStore.entries)
-          entry.key: <String, String>{
-            'answer': entry.value.answer,
-            'idempotency_key': entry.value.idempotencyKey,
-          },
-      });
-      await ref.read(hugoCacheDbProvider).setSyncMeta(
+      final meta = await ref.read(hugoCacheDbProvider).getSyncMeta(
             accountId: accountId,
             scopeKey: _kQueuedApprovalsMetaScope,
-            lastSyncedAt: DateTime.now().toUtc(),
-            nextCursor: encoded,
           );
+      return _decodeQueued(meta?.nextCursor);
     } catch (_) {
-      // Best-effort Drift write.
+      return <String, _CardsQueuedEntry>{};
     }
   }
 
-  String _stableIdempotencyKey(String approvalId) {
-    final existingQueued = _queuedStore[approvalId]?.idempotencyKey;
-    if (existingQueued != null && existingQueued.isNotEmpty) {
-      _idempotencyKeys[approvalId] = existingQueued;
-      return existingQueued;
+  Future<Map<String, _CardsQueuedEntry>> _mutateQueued(
+    void Function(Map<String, _CardsQueuedEntry> map) edit, {
+    HugoCacheDb? db,
+    String? accountId,
+  }) {
+    final HugoCacheDb targetDb = db ?? ref.read<HugoCacheDb>(hugoCacheDbProvider);
+    final targetAccountId = accountId ?? _accountId;
+    return targetDb.transaction(() async {
+      final meta = await targetDb.getSyncMeta(
+        accountId: targetAccountId,
+        scopeKey: _kQueuedApprovalsMetaScope,
+      );
+      final map = _decodeQueued(meta?.nextCursor);
+      edit(map);
+      await targetDb.setSyncMeta(
+        accountId: targetAccountId,
+        scopeKey: _kQueuedApprovalsMetaScope,
+        lastSyncedAt: DateTime.now().toUtc(),
+        nextCursor: jsonEncode(_encodeQueued(map)),
+      );
+      return map;
+    });
+  }
+
+  String _stableIdempotencyKey(String approvalId, String wireAnswer) {
+    final compositeKey = '$approvalId|$wireAnswer';
+    final persisted = _queuedCache[approvalId];
+    if (persisted != null &&
+        persisted.answer == wireAnswer &&
+        persisted.idempotencyKey.isNotEmpty) {
+      _idempotencyKeys[compositeKey] = persisted.idempotencyKey;
+      return persisted.idempotencyKey;
     }
     return _idempotencyKeys.putIfAbsent(
-      approvalId,
+      compositeKey,
       () => resolveIdempotencyKey(null),
     );
   }
 
-  ({List<Approval> items, Set<String> queuedIds, bool dirty})
-      _overlayQueuedApprovals(List<Approval> raw) {
-    var dirty = false;
+  _CardsConflictKind _classify409(HugoApiException apiError) {
+    final code = (apiError.problem?.code ?? '').trim().toLowerCase();
+    final detail =
+        '${apiError.problem?.title ?? ''} ${apiError.problem?.detail ?? ''}'
+            .toLowerCase();
+    if (code == 'approval_already_answered' ||
+        detail.contains('approval_already_answered') ||
+        detail.contains('already answered')) {
+      return _CardsConflictKind.alreadyAnswered;
+    }
+    if (code == 'approval_cancelled' ||
+        detail.contains('approval_cancelled') ||
+        detail.contains('cancelled')) {
+      return _CardsConflictKind.cancelled;
+    }
+    if (code == 'approval_expired' ||
+        detail.contains('approval_expired') ||
+        detail.contains('expired')) {
+      return _CardsConflictKind.expired;
+    }
+    if (code == 'idempotency_key_reuse' ||
+        detail.contains('idempotency_key_reuse')) {
+      return _CardsConflictKind.idempotencyReuse;
+    }
+    return _CardsConflictKind.unknown;
+  }
+
+  ({
+    List<Approval> items,
+    Set<String> queuedIds,
+    Set<String> evictIds,
+  }) _overlayQueuedApprovals(List<Approval> raw) {
+    final evictIds = <String>{};
     final nextQueued = <String>{};
     final out = <Approval>[];
     for (final item in raw) {
@@ -578,13 +639,13 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
           (item.answer != null &&
               item.answer!.trim().isNotEmpty &&
               !isApprovalQueuedResponse(null, item))) {
-        if (_queuedStore.remove(id) != null) {
-          dirty = true;
+        if (_queuedCache.containsKey(id)) {
+          evictIds.add(id);
         }
         out.add(item);
         continue;
       }
-      final persisted = _queuedStore[id];
+      final persisted = _queuedCache[id];
       if (persisted != null) {
         nextQueued.add(id);
         out.add(
@@ -599,12 +660,18 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
         out.add(item);
       }
     }
-    return (items: out, queuedIds: nextQueued, dirty: dirty);
+    return (items: out, queuedIds: nextQueued, evictIds: evictIds);
   }
 
   @override
   ApprovalCardsState build() {
+    _accountId = ref.watch(activeAccountIdProvider);
+    _queuedCache = <String, _CardsQueuedEntry>{};
+    _idempotencyKeys.clear();
+    _subGen++;
+
     ref.onDispose(() {
+      _subGen++;
       unawaited(_approvalsSub?.cancel());
       _approvalsSub = null;
     });
@@ -638,133 +705,160 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
       discoveryCards: supplement.discoveryCards,
     );
 
-    scheduleMicrotask(_subscribe);
+    scheduleMicrotask(() => unawaited(_subscribe()));
     return initial;
   }
 
-  void _subscribe() {
-    if (!ref.mounted) return;
-    unawaited(_approvalsSub?.cancel());
+  Future<void> _subscribe() async {
+    final gen = ++_subGen;
+    final prevSub = _approvalsSub;
+    _approvalsSub = null;
+    if (prevSub != null) {
+      unawaited(prevSub.cancel());
+    }
+    if (!ref.mounted || gen != _subGen) return;
+
+    final hydrated = await _readQueued();
+    if (!ref.mounted || gen != _subGen) return;
+    _queuedCache = hydrated;
+
     final repo = ref.read(approvalRepositoryProvider);
     _approvalsSub = repo.watchApprovals().listen(
-      (CachedSnapshot<List<Approval>> snapshot) async {
-        await _ensureQueuedStoreLoaded();
-        if (!ref.mounted) return;
-        final rawFiltered = _filterForConversation(snapshot.data);
-        final overlaid = _overlayQueuedApprovals(rawFiltered);
-        if (overlaid.dirty) {
-          unawaited(_persistQueuedStore());
-        }
-        final filtered = overlaid.items;
-        final derived = _deriveCardsFromApprovals(filtered);
-        final supplement = ref.read(approvalCardsSupplementProvider(args));
-
-        final mergedQuestions = _mergeQuestions(
-          <ApprovalQuestionItem>[...supplement.questions, ...derived.questions],
-          state.questions,
-        );
-        final mergedMfa = _mergeMfa(
-          <MfaQuickEntryItem>[
-            ...supplement.mfaChallenges,
-            ...derived.mfaChallenges,
-          ],
-          state.mfaChallenges,
-        );
-        final mergedBatches = _mergeBatches(
-          <RoutineBatchItem>[
-            ...supplement.routineBatches,
-            ...derived.routineBatches,
-          ],
-          state.routineBatches,
-        );
-        final mergedDiscovery = _mergeDiscovery(
-          <DiscoveryConsentItem>[
-            ...supplement.discoveryCards,
-            ...derived.discoveryCards,
-          ],
-          state.discoveryCards,
-        );
-
-        final hasData = filtered.isNotEmpty ||
-            mergedQuestions.isNotEmpty ||
-            mergedMfa.isNotEmpty ||
-            mergedBatches.isNotEmpty ||
-            mergedDiscovery.isNotEmpty;
-
-        final HugoScreenStatus nextStatus;
-        if (snapshot.isOffline) {
-          nextStatus = HugoScreenStatus.offline;
-        } else if (!hasData) {
-          nextStatus = HugoScreenStatus.empty;
-        } else {
-          nextStatus = HugoScreenStatus.ready;
-        }
-
-        state = state.copyWith(
-          status: nextStatus,
-          approvals: filtered,
-          focusedApprovalId: _pickFocusedId(filtered, state.focusedApprovalId),
-          questions: mergedQuestions,
-          mfaChallenges: mergedMfa,
-          routineBatches: mergedBatches,
-          discoveryCards: mergedDiscovery,
-          queuedApprovalIds: overlaid.queuedIds,
-          isOffline: snapshot.isOffline,
-          offlineBanner: snapshot.isOffline
-              ? 'Offline — showing cached approvals. Answers will queue when reconnected.'
-              : null,
-          clearOfflineBanner: !snapshot.isOffline,
-          clearError: true,
-          lastSyncedAt: snapshot.lastSyncedAt,
-        );
-      },
-      onError: (Object error, StackTrace stackTrace) {
-        if (!ref.mounted) return;
-        final offline = isNetworkOfflineError(error);
-        final hasExisting = state.hasAnyCards;
-        if (offline && hasExisting) {
-          state = state.copyWith(
-            status: HugoScreenStatus.offline,
-            isOffline: true,
-            offlineBanner: 'Offline — showing cached approval cards.',
-            clearError: true,
-          );
-        } else if (offline) {
-          state = state.copyWith(
-            status: HugoScreenStatus.offline,
-            isOffline: true,
-            offlineBanner: 'Offline — reconnect to load approvals.',
-            errorMessage: _describeError(error),
-          );
-        } else {
-          state = state.copyWith(
-            status: HugoScreenStatus.error,
-            errorMessage: _describeError(error),
-          );
-        }
-        _emitLog(
-          level: 'warn',
-          msg: 'failed to load approval cards',
-          outcome: offline ? 'offline' : 'error',
-        );
-      },
+      (CachedSnapshot<List<Approval>> snapshot) => _onSnapshot(snapshot, gen),
+      onError: (Object error, StackTrace stackTrace) =>
+          _onError(error, stackTrace, gen),
     );
 
     if (ref.read(approvalCardsLoadSignInsProvider)) {
-      unawaited(_loadMfaSignIns());
+      unawaited(_loadMfaSignIns(gen));
     }
   }
 
-  Future<void> _loadMfaSignIns() async {
+  void _onSnapshot(CachedSnapshot<List<Approval>> snapshot, int gen) {
+    if (!ref.mounted || gen != _subGen) return;
+    final rawFiltered = _filterForConversation(snapshot.data);
+    final overlaid = _overlayQueuedApprovals(rawFiltered);
+    if (overlaid.evictIds.isNotEmpty) {
+      final toEvict = Set<String>.from(overlaid.evictIds);
+      unawaited(
+        _mutateQueued((Map<String, _CardsQueuedEntry> map) {
+          for (final id in toEvict) {
+            map.remove(id);
+          }
+        }).then((Map<String, _CardsQueuedEntry> updated) {
+          if (ref.mounted && gen == _subGen) {
+            _queuedCache = updated;
+          }
+        }).catchError((Object _) {
+          // Best-effort Drift eviction.
+        }),
+      );
+    }
+    final filtered = overlaid.items;
+    final derived = _deriveCardsFromApprovals(filtered);
+    final supplement = ref.read(approvalCardsSupplementProvider(args));
+
+    final mergedQuestions = _mergeQuestions(
+      <ApprovalQuestionItem>[...supplement.questions, ...derived.questions],
+      state.questions,
+    );
+    final mergedMfa = _mergeMfa(
+      <MfaQuickEntryItem>[
+        ...supplement.mfaChallenges,
+        ...derived.mfaChallenges,
+      ],
+      state.mfaChallenges,
+    );
+    final mergedBatches = _mergeBatches(
+      <RoutineBatchItem>[
+        ...supplement.routineBatches,
+        ...derived.routineBatches,
+      ],
+      state.routineBatches,
+    );
+    final mergedDiscovery = _mergeDiscovery(
+      <DiscoveryConsentItem>[
+        ...supplement.discoveryCards,
+        ...derived.discoveryCards,
+      ],
+      state.discoveryCards,
+    );
+
+    final hasData = filtered.isNotEmpty ||
+        mergedQuestions.isNotEmpty ||
+        mergedMfa.isNotEmpty ||
+        mergedBatches.isNotEmpty ||
+        mergedDiscovery.isNotEmpty;
+
+    final HugoScreenStatus nextStatus;
+    if (snapshot.isOffline) {
+      nextStatus = HugoScreenStatus.offline;
+    } else if (!hasData) {
+      nextStatus = HugoScreenStatus.empty;
+    } else {
+      nextStatus = HugoScreenStatus.ready;
+    }
+
+    state = state.copyWith(
+      status: nextStatus,
+      approvals: filtered,
+      focusedApprovalId: _pickFocusedId(filtered, state.focusedApprovalId),
+      questions: mergedQuestions,
+      mfaChallenges: mergedMfa,
+      routineBatches: mergedBatches,
+      discoveryCards: mergedDiscovery,
+      queuedApprovalIds: overlaid.queuedIds,
+      isOffline: snapshot.isOffline,
+      offlineBanner: snapshot.isOffline
+          ? 'Offline — showing cached approvals. Answers will queue when reconnected.'
+          : null,
+      clearOfflineBanner: !snapshot.isOffline,
+      clearError: true,
+      lastSyncedAt: snapshot.lastSyncedAt,
+    );
+  }
+
+  void _onError(Object error, StackTrace stackTrace, int gen) {
+    if (!ref.mounted || gen != _subGen) return;
+    final offline = isNetworkOfflineError(error);
+    final hasExisting = state.hasAnyCards;
+    if (offline && hasExisting) {
+      state = state.copyWith(
+        status: HugoScreenStatus.offline,
+        isOffline: true,
+        offlineBanner: 'Offline — showing cached approval cards.',
+        clearError: true,
+      );
+    } else if (offline) {
+      state = state.copyWith(
+        status: HugoScreenStatus.offline,
+        isOffline: true,
+        offlineBanner: 'Offline — reconnect to load approvals.',
+        errorMessage: _describeError(error),
+      );
+    } else {
+      state = state.copyWith(
+        status: HugoScreenStatus.error,
+        errorMessage: _describeError(error),
+      );
+    }
+    _emitLog(
+      level: 'warn',
+      msg: 'failed to load approval cards',
+      outcome: offline ? 'offline' : 'error',
+    );
+  }
+
+  Future<void> _loadMfaSignIns(int gen) async {
     ShellPermissions perms;
     try {
       perms = await ref.read(shellPermissionsProvider.future);
     } catch (_) {
       perms = ShellPermissions.empty();
     }
-    if (!ref.mounted) return;
+    if (!ref.mounted || gen != _subGen) return;
     // `approver` holds `signin:write` but not `sign_in:read`; gate REST polling
-    // on `sign_in:read` so approvers do not trigger noisy 403s (GAP-REPORT G-049).
+    // on `sign_in:read` so approvers do not trigger noisy 403s (GAP-REPORT G-056).
     if (!perms.can('sign_in', 'read')) return;
 
     try {
@@ -775,7 +869,7 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
           .read(hugoApiProvider)
           .getSigninApi()
           .listSignInRequests(botId: args.botId);
-      if (!ref.mounted) return;
+      if (!ref.mounted || gen != _subGen) return;
       final items = response.data?.items ?? const <SignInRequest>[];
       final mfaFromSignIns = <MfaQuickEntryItem>[];
       for (final req in items) {
@@ -960,7 +1054,7 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
       status: HugoScreenStatus.loading,
       clearError: true,
     );
-    _subscribe();
+    unawaited(_subscribe());
   }
 
   /// Filters incoming AsyncAPI events by `botId` and `conversationId`,
@@ -1012,15 +1106,29 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
           focusedApprovalId: state.focusedApprovalId ?? next.id,
         );
       case ApprovalAnsweredEvent():
-        if (_queuedStore.remove(event.data.id) != null) {
-          unawaited(_persistQueuedStore());
+        final answeredId = event.data.id;
+        final gen = _subGen;
+        if (_queuedCache.containsKey(answeredId)) {
+          _queuedCache = Map<String, _CardsQueuedEntry>.from(_queuedCache)
+            ..remove(answeredId);
         }
-        if (!state.approvals.any((Approval a) => a.id == event.data.id)) {
+        unawaited(
+          _mutateQueued((Map<String, _CardsQueuedEntry> map) {
+            map.remove(answeredId);
+          }).then((Map<String, _CardsQueuedEntry> updated) {
+            if (ref.mounted && gen == _subGen) {
+              _queuedCache = updated;
+            }
+          }).catchError((Object _) {
+            // Best-effort Drift eviction.
+          }),
+        );
+        if (!state.approvals.any((Approval a) => a.id == answeredId)) {
           return;
         }
         final updated = state.approvals
             .map(
-              (Approval a) => a.id == event.data.id
+              (Approval a) => a.id == answeredId
                   ? a.copyWith(
                       status: 'answered',
                       answer: event.data.answer,
@@ -1032,10 +1140,10 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
             .toList(growable: false);
         final ruleAdded = Set<String>.from(state.ruleAddedApprovalIds);
         if (event.data.answer == 'allow_always') {
-          ruleAdded.add(event.data.id);
+          ruleAdded.add(answeredId);
         }
         final nextQueued = Set<String>.from(state.queuedApprovalIds)
-          ..remove(event.data.id);
+          ..remove(answeredId);
         state = state.copyWith(
           approvals: updated,
           ruleAddedApprovalIds: ruleAdded,
@@ -1143,8 +1251,11 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
     String approvalId,
     Map<String, Object?> requestBody,
   ) async {
-    await _ensureQueuedStoreLoaded();
-    final idemKey = _stableIdempotencyKey(approvalId);
+    final wireAnswer = requestBody['answer']?.toString() ?? 'allow_once';
+    final idemKey = _stableIdempotencyKey(approvalId, wireAnswer);
+    final accountId = _accountId;
+    final db = ref.read(hugoCacheDbProvider);
+    final gen = _subGen;
     try {
       final response = await ref
           .read(hugoApiProvider)
@@ -1154,27 +1265,46 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
             requestBody: requestBody,
             idempotencyKey: idemKey,
           );
-      final answered = response.data!;
+      final rawAnswered = response.data!;
       final queued = isApprovalQueuedResponse(
         response.statusCode,
-        answered,
+        rawAnswered,
         commandCSeqHeader: response.headers.value('x-hugo-command-cseq'),
       );
-      final wireAnswer =
-          answered.answer ?? requestBody['answer']?.toString() ?? 'allow_once';
-      if (queued) {
-        _queuedStore[approvalId] = (
-          answer: wireAnswer,
-          idempotencyKey: idemKey,
+      final resolvedAnswer =
+          (rawAnswered.answer != null && rawAnswered.answer!.trim().isNotEmpty)
+              ? rawAnswered.answer!
+              : wireAnswer;
+      final answered = queued &&
+              (rawAnswered.answer == null || rawAnswered.answer!.trim().isEmpty)
+          ? rawAnswered.copyWith(answer: resolvedAnswer)
+          : rawAnswered;
+
+      try {
+        final updated = await _mutateQueued(
+          (Map<String, _CardsQueuedEntry> map) {
+            if (queued) {
+              map[approvalId] = (
+                answer: resolvedAnswer,
+                idempotencyKey: idemKey,
+              );
+            } else {
+              map.remove(approvalId);
+            }
+          },
+          db: db,
+          accountId: accountId,
         );
-        await _persistQueuedStore();
-      } else if (_queuedStore.remove(approvalId) != null) {
-        await _persistQueuedStore();
+        if (ref.mounted && gen == _subGen) {
+          _queuedCache = updated;
+        }
+      } catch (_) {
+        // Best-effort Drift persistence.
       }
       try {
-        await ref.read(hugoCacheDbProvider).upsertApproval(
+        await db.upsertApproval(
               answered,
-              accountId: ref.read(activeAccountIdProvider),
+              accountId: accountId,
               cachedAt: DateTime.now().toUtc(),
             );
       } catch (_) {
@@ -1182,8 +1312,38 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
       }
       return (approval: answered, queued: queued);
     } on DioException catch (err) {
-      throw HugoApiException.fromDio(err);
+      throw _toApiException(err);
     }
+  }
+
+  HugoApiException _toApiException(DioException err) {
+    final base = HugoApiException.fromDio(err);
+    if (base.problem != null) return base;
+    final data = err.response?.data;
+    if (data is Map) {
+      final code = data['code']?.toString() ?? '';
+      final detail = data['detail']?.toString();
+      final title = data['title']?.toString();
+      if (code.isNotEmpty ||
+          (detail != null && detail.isNotEmpty) ||
+          (title != null && title.isNotEmpty)) {
+        final status = err.response?.statusCode ?? base.statusCode ?? 0;
+        final problem = Problem(
+          type: data['type']?.toString() ?? 'about:blank',
+          title: (title != null && title.isNotEmpty) ? title : 'Request failed',
+          status: status,
+          code: code,
+          detail: detail,
+        );
+        return HugoApiException(
+          message: detail ?? problem.title,
+          statusCode: status,
+          problem: problem,
+          isOffline: base.isOffline,
+        );
+      }
+    }
+    return base;
   }
 
   /// Answers a pending approval card with an idempotency key and updates UI state.
@@ -1263,51 +1423,75 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
   /// `allow_always`, `deny`).
   ///
   /// Standalone `ask_user` and `request_secret` questions currently have no
-  /// REST answer endpoint (`docs/spec/GAP-REPORT.md` G-048) and are rendered
+  /// REST answer endpoint (`docs/spec/GAP-REPORT.md` G-055) and are rendered
   /// read-only so neither free-text nor plaintext secrets are ever placed on
   /// `answerApproval` or sent to unrelated routes.
   Future<void> answerQuestion(String questionId, String answer) async {
     final trimmed = answer.trim();
     if (trimmed.isEmpty) return;
+    if (state.submittingApprovalIds.contains(questionId) ||
+        state.queuedApprovalIds.contains(questionId)) {
+      return;
+    }
 
-    final matchesApproval = state.approvals.any((Approval a) => a.id == questionId);
+    Approval? matchingApproval;
+    for (final a in state.approvals) {
+      if (a.id == questionId) {
+        matchingApproval = a;
+        break;
+      }
+    }
     final parsed = parseApprovalAnswer(trimmed);
-    if (!matchesApproval || parsed == null) {
+    if (matchingApproval == null || !isApprovalOpen(matchingApproval) || parsed == null) {
       return;
     }
 
     final wireAnswer = encodeApprovalAnswer(parsed);
-    final result = await _submitApprovalAnswer(
-      questionId,
-      <String, Object?>{'answer': wireAnswer},
-    );
-    if (!ref.mounted) return;
-    final updatedApprovals = state.approvals
-        .map((Approval a) => a.id == questionId ? result.approval : a)
-        .toList(growable: false);
-    final updatedQuestions = state.questions
-        .map(
-          (ApprovalQuestionItem q) =>
-              q.id == questionId ? q.copyWith(recordedAnswer: wireAnswer) : q,
-        )
-        .toList(growable: false);
-    final nextQueued = Set<String>.from(state.queuedApprovalIds);
-    if (result.queued) {
-      nextQueued.add(questionId);
-    }
     state = state.copyWith(
-      approvals: updatedApprovals,
-      questions: updatedQuestions,
-      queuedApprovalIds: nextQueued,
-      actionNotice: result.queued
-          ? 'Answer queued — will apply when bot reconnects.'
-          : 'Recorded: ${parsed.displayLabel}',
+      submittingApprovalIds: <String>{...state.submittingApprovalIds, questionId},
+      clearActionNotice: true,
     );
-    _emitLog(
-      level: 'info',
-      msg: 'approval-backed question answered',
-      outcome: result.queued ? 'queued' : wireAnswer,
-    );
+    try {
+      final result = await _submitApprovalAnswer(
+        questionId,
+        <String, Object?>{'answer': wireAnswer},
+      );
+      if (!ref.mounted) return;
+      final updatedApprovals = state.approvals
+          .map((Approval a) => a.id == questionId ? result.approval : a)
+          .toList(growable: false);
+      final updatedQuestions = state.questions
+          .map(
+            (ApprovalQuestionItem q) =>
+                q.id == questionId ? q.copyWith(recordedAnswer: wireAnswer) : q,
+          )
+          .toList(growable: false);
+      final nextQueued = Set<String>.from(state.queuedApprovalIds);
+      if (result.queued) {
+        nextQueued.add(questionId);
+      } else {
+        nextQueued.remove(questionId);
+      }
+      state = state.copyWith(
+        approvals: updatedApprovals,
+        questions: updatedQuestions,
+        queuedApprovalIds: nextQueued,
+        actionNotice: result.queued
+            ? 'Answer queued — will apply when bot reconnects.'
+            : 'Recorded: ${parsed.displayLabel}',
+      );
+      _emitLog(
+        level: 'info',
+        msg: 'approval-backed question answered',
+        outcome: result.queued ? 'queued' : wireAnswer,
+      );
+    } finally {
+      if (ref.mounted) {
+        final nextSubmitting = Set<String>.from(state.submittingApprovalIds)
+          ..remove(questionId);
+        state = state.copyWith(submittingApprovalIds: nextSubmitting);
+      }
+    }
   }
 
   /// Submits a masked 6-digit MFA verification code to `submitSignInMFACode`
@@ -1323,10 +1507,11 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
         .indexWhere((MfaQuickEntryItem m) => m.requestId == requestId);
     if (idx < 0 || state.mfaChallenges[idx].submitting) return;
 
-    final target = state.mfaChallenges[idx];
+    final site = state.mfaChallenges[idx].site;
     _replaceMfa(
       requestId,
-      target.copyWith(submitting: true, clearError: true),
+      (MfaQuickEntryItem current) =>
+          current.copyWith(submitting: true, clearError: true),
     );
 
     try {
@@ -1347,7 +1532,7 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
       final escalated = !accepted && remaining == 0;
       _replaceMfa(
         requestId,
-        target.copyWith(
+        (MfaQuickEntryItem current) => current.copyWith(
           submitting: false,
           submitted: true,
           accepted: accepted,
@@ -1358,7 +1543,7 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
       );
       state = state.copyWith(
         actionNotice: accepted
-            ? 'Verification code accepted for ${target.site}.'
+            ? 'Verification code accepted for $site.'
             : escalated
                 ? 'Verification attempts exhausted — switch to Live Browser Takeover.'
                 : 'Code rejected ($remaining attempts remaining).',
@@ -1377,9 +1562,9 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
           apiError is HugoApiException && apiError.statusCode == 409;
       _replaceMfa(
         requestId,
-        target.copyWith(
+        (MfaQuickEntryItem current) => current.copyWith(
           submitting: false,
-          attemptsRemaining: escalated ? 0 : target.attemptsRemaining,
+          attemptsRemaining: escalated ? 0 : current.attemptsRemaining,
           escalatedToTakeover: escalated,
           errorMessage: _describeError(apiError),
         ),
@@ -1398,10 +1583,12 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
         .indexWhere((MfaQuickEntryItem m) => m.requestId == requestId);
     if (idx < 0 || state.mfaChallenges[idx].submitting) return null;
 
-    final target = state.mfaChallenges[idx];
+    final site = state.mfaChallenges[idx].site;
+    final fallbackComputerId = state.mfaChallenges[idx].computerId;
     _replaceMfa(
       requestId,
-      target.copyWith(submitting: true, clearError: true),
+      (MfaQuickEntryItem current) =>
+          current.copyWith(submitting: true, clearError: true),
     );
 
     try {
@@ -1414,17 +1601,17 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
             idempotencyKey: resolveIdempotencyKey(null),
           );
       if (!ref.mounted) return null;
-      final computerId = response.data?.computerId ?? target.computerId;
+      final computerId = response.data?.computerId ?? fallbackComputerId;
       _replaceMfa(
         requestId,
-        target.copyWith(
+        (MfaQuickEntryItem current) => current.copyWith(
           submitting: false,
           escalatedToTakeover: true,
           clearError: true,
         ),
       );
       state = state.copyWith(
-        actionNotice: 'Browser takeover started for ${target.site}.',
+        actionNotice: 'Browser takeover started for $site.',
       );
       _emitLog(
         level: 'info',
@@ -1439,7 +1626,7 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
           : error;
       _replaceMfa(
         requestId,
-        target.copyWith(
+        (MfaQuickEntryItem current) => current.copyWith(
           submitting: false,
           errorMessage: _describeError(apiError),
         ),
@@ -1454,8 +1641,9 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
   }
 
   /// Answers every grouped unanswered approval inside a CR-009 Routine
-  /// Approval Bundle, persisting each succeeded answer immediately so partial
-  /// failures never replay already-answered IDs on retry.
+  /// Approval Bundle, locking target IDs up front and persisting each
+  /// succeeded answer immediately so partial failures never replay already-
+  /// answered IDs on retry.
   Future<void> approveRoutineBatch(String batchId) async {
     final idx = state.routineBatches
         .indexWhere((RoutineBatchItem b) => b.batchId == batchId);
@@ -1464,6 +1652,10 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
     if (batch.submitting || batch.approved) return;
 
     final pendingIds = batch.approvalIds.where((String id) {
+      if (state.submittingApprovalIds.contains(id) ||
+          state.queuedApprovalIds.contains(id)) {
+        return false;
+      }
       for (final a in state.approvals) {
         if (a.id == id) return isApprovalOpen(a);
       }
@@ -1473,12 +1665,27 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
     if (pendingIds.isEmpty) {
       _replaceBatch(
         batchId,
-        batch.copyWith(submitting: false, approved: true, clearError: true),
+        (RoutineBatchItem current) => current.copyWith(
+          submitting: false,
+          approved: true,
+          clearError: true,
+        ),
       );
       return;
     }
 
-    _replaceBatch(batchId, batch.copyWith(submitting: true, clearError: true));
+    final lockedIds = pendingIds.toSet();
+    state = state.copyWith(
+      submittingApprovalIds: <String>{
+        ...state.submittingApprovalIds,
+        ...lockedIds,
+      },
+    );
+    _replaceBatch(
+      batchId,
+      (RoutineBatchItem current) =>
+          current.copyWith(submitting: true, clearError: true),
+    );
 
     var succeededCount = 0;
     try {
@@ -1496,40 +1703,77 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
           final nextQueued = Set<String>.from(state.queuedApprovalIds);
           if (result.queued) {
             nextQueued.add(approvalId);
+          } else {
+            nextQueued.remove(approvalId);
           }
           state = state.copyWith(
             approvals: nextApprovals,
             queuedApprovalIds: nextQueued,
           );
         } on HugoApiException catch (apiError) {
+          if (!ref.mounted) return;
           if (apiError.statusCode == 409) {
-            final codeText =
-                '${apiError.problem?.code ?? ''} ${apiError.problem?.detail ?? ''}'
-                    .toLowerCase();
-            final isAlreadyAnswered =
-                codeText.contains('approval_already_answered') ||
-                    codeText.contains('already answered');
-            final terminalStatus = isAlreadyAnswered ? 'answered' : 'expired';
-            final nextApprovals = state.approvals
-                .map(
-                  (Approval a) => a.id == approvalId
-                      ? a.copyWith(status: terminalStatus)
-                      : a,
-                )
-                .toList(growable: false);
-            state = state.copyWith(approvals: nextApprovals);
-            if (isAlreadyAnswered) {
-              succeededCount++;
+            switch (_classify409(apiError)) {
+              case _CardsConflictKind.alreadyAnswered:
+                succeededCount++;
+                state = state.copyWith(
+                  approvals: state.approvals
+                      .map(
+                        (Approval a) => a.id == approvalId
+                            ? a.copyWith(status: 'answered')
+                            : a,
+                      )
+                      .toList(growable: false),
+                );
+                continue;
+              case _CardsConflictKind.expired:
+                state = state.copyWith(
+                  approvals: state.approvals
+                      .map(
+                        (Approval a) => a.id == approvalId
+                            ? a.copyWith(status: 'expired')
+                            : a,
+                      )
+                      .toList(growable: false),
+                );
+                continue;
+              case _CardsConflictKind.cancelled:
+                state = state.copyWith(
+                  approvals: state.approvals
+                      .map(
+                        (Approval a) => a.id == approvalId
+                            ? a.copyWith(status: 'cancelled')
+                            : a,
+                      )
+                      .toList(growable: false),
+                );
+                continue;
+              case _CardsConflictKind.idempotencyReuse:
+                // Another submit with the same key is in flight; do not
+                // mutate local status or count as succeeded.
+                continue;
+              case _CardsConflictKind.unknown:
+                rethrow;
             }
-            continue;
           }
           rethrow;
+        } finally {
+          lockedIds.remove(approvalId);
+          if (ref.mounted) {
+            final nextSubmitting = Set<String>.from(state.submittingApprovalIds)
+              ..remove(approvalId);
+            state = state.copyWith(submittingApprovalIds: nextSubmitting);
+          }
         }
       }
       if (!ref.mounted) return;
       _replaceBatch(
         batchId,
-        batch.copyWith(submitting: false, approved: true, clearError: true),
+        (RoutineBatchItem current) => current.copyWith(
+          submitting: false,
+          approved: true,
+          clearError: true,
+        ),
       );
       state = state.copyWith(
         actionNotice:
@@ -1548,7 +1792,7 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
       final detail = _describeError(apiError);
       _replaceBatch(
         batchId,
-        batch.copyWith(
+        (RoutineBatchItem current) => current.copyWith(
           submitting: false,
           errorMessage: succeededCount > 0
               ? 'Approved $succeededCount of ${pendingIds.length} steps before error: $detail'
@@ -1560,6 +1804,12 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
         msg: 'routine approval batch failed',
         outcome: _errorOutcome(apiError),
       );
+    } finally {
+      if (ref.mounted && lockedIds.isNotEmpty) {
+        final nextSubmitting = Set<String>.from(state.submittingApprovalIds)
+          ..removeAll(lockedIds);
+        state = state.copyWith(submittingApprovalIds: nextSubmitting);
+      }
     }
   }
 
@@ -1582,7 +1832,8 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
 
     _replaceDiscovery(
       integrationId,
-      card.copyWith(submitting: true, clearError: true),
+      (DiscoveryConsentItem current) =>
+          current.copyWith(submitting: true, clearError: true),
     );
 
     try {
@@ -1623,7 +1874,7 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
       if (!ref.mounted) return;
       _replaceDiscovery(
         integrationId,
-        card.copyWith(
+        (DiscoveryConsentItem current) => current.copyWith(
           submitting: false,
           decision: decision,
           policyRoutingMode: routingMode,
@@ -1651,7 +1902,7 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
           : error;
       _replaceDiscovery(
         integrationId,
-        card.copyWith(
+        (DiscoveryConsentItem current) => current.copyWith(
           submitting: false,
           errorMessage: _describeError(apiError),
         ),
@@ -1664,34 +1915,42 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
     }
   }
 
-  void _replaceMfa(String requestId, MfaQuickEntryItem replacement) {
+  void _replaceMfa(
+    String requestId,
+    MfaQuickEntryItem Function(MfaQuickEntryItem current) update,
+  ) {
     state = state.copyWith(
       mfaChallenges: state.mfaChallenges
           .map(
             (MfaQuickEntryItem m) =>
-                m.requestId == requestId ? replacement : m,
+                m.requestId == requestId ? update(m) : m,
           )
           .toList(growable: false),
     );
   }
 
-  void _replaceBatch(String batchId, RoutineBatchItem replacement) {
+  void _replaceBatch(
+    String batchId,
+    RoutineBatchItem Function(RoutineBatchItem current) update,
+  ) {
     state = state.copyWith(
       routineBatches: state.routineBatches
-          .map((RoutineBatchItem b) => b.batchId == batchId ? replacement : b)
+          .map(
+            (RoutineBatchItem b) => b.batchId == batchId ? update(b) : b,
+          )
           .toList(growable: false),
     );
   }
 
   void _replaceDiscovery(
     String integrationId,
-    DiscoveryConsentItem replacement,
+    DiscoveryConsentItem Function(DiscoveryConsentItem current) update,
   ) {
     state = state.copyWith(
       discoveryCards: state.discoveryCards
           .map(
             (DiscoveryConsentItem c) =>
-                c.integrationId == integrationId ? replacement : c,
+                c.integrationId == integrationId ? update(c) : c,
           )
           .toList(growable: false),
     );
@@ -1717,11 +1976,23 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
     List<MfaQuickEntryItem> incoming,
     List<MfaQuickEntryItem> existing,
   ) {
+    // Union-merge because MFA cards also arrive from `_loadMfaSignIns` and
+    // `SigninRequestedEvent`, not exclusively from the approvals snapshot.
     final byId = <String, MfaQuickEntryItem>{
       for (final m in existing) m.requestId: m,
     };
     for (final m in incoming) {
-      byId.putIfAbsent(m.requestId, () => m);
+      final prev = byId[m.requestId];
+      byId[m.requestId] = prev == null
+          ? m
+          : m.copyWith(
+              attemptsRemaining: prev.attemptsRemaining,
+              submitted: prev.submitted,
+              accepted: prev.accepted,
+              escalatedToTakeover: prev.escalatedToTakeover,
+              submitting: prev.submitting,
+              errorMessage: prev.errorMessage,
+            );
     }
     return byId.values.toList(growable: false);
   }
@@ -1730,26 +2001,61 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
     List<RoutineBatchItem> incoming,
     List<RoutineBatchItem> existing,
   ) {
-    final byId = <String, RoutineBatchItem>{
+    final prevById = <String, RoutineBatchItem>{
       for (final b in existing) b.batchId: b,
     };
+    final out = <RoutineBatchItem>[];
+    final seen = <String>{};
     for (final b in incoming) {
-      byId.putIfAbsent(b.batchId, () => b);
+      if (!seen.add(b.batchId)) continue;
+      final prev = prevById[b.batchId];
+      out.add(
+        prev == null
+            ? b
+            : b.copyWith(
+                approved: prev.approved,
+                submitting: prev.submitting,
+                errorMessage: prev.errorMessage,
+              ),
+      );
     }
-    return byId.values.toList(growable: false);
+    for (final b in existing) {
+      if (!seen.contains(b.batchId) && (b.submitting || b.approved)) {
+        out.add(b);
+      }
+    }
+    return out;
   }
 
   List<DiscoveryConsentItem> _mergeDiscovery(
     List<DiscoveryConsentItem> incoming,
     List<DiscoveryConsentItem> existing,
   ) {
-    final byId = <String, DiscoveryConsentItem>{
+    final prevById = <String, DiscoveryConsentItem>{
       for (final c in existing) c.integrationId: c,
     };
+    final out = <DiscoveryConsentItem>[];
+    final seen = <String>{};
     for (final c in incoming) {
-      byId.putIfAbsent(c.integrationId, () => c);
+      if (!seen.add(c.integrationId)) continue;
+      final prev = prevById[c.integrationId];
+      out.add(
+        prev == null
+            ? c
+            : c.copyWith(
+                decision: prev.decision,
+                policyRoutingMode: prev.policyRoutingMode,
+                submitting: prev.submitting,
+                errorMessage: prev.errorMessage,
+              ),
+      );
     }
-    return byId.values.toList(growable: false);
+    for (final c in existing) {
+      if (!seen.contains(c.integrationId) && (c.submitting || c.isDecided)) {
+        out.add(c);
+      }
+    }
+    return out;
   }
 
   String _describeError(Object error) {
@@ -1820,7 +2126,7 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
   }
 }
 
-final approvalCardsControllerProvider = NotifierProvider.family<
+final approvalCardsControllerProvider = NotifierProvider.autoDispose.family<
     ApprovalCardsController, ApprovalCardsState, ApprovalCardsArgs>(
   ApprovalCardsController.new,
 );

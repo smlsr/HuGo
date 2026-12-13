@@ -475,7 +475,9 @@ class _FilesPane extends StatelessWidget {
                       ),
                     ),
                     Text(
-                      '/home/hugo/$currentPath',
+                      currentPath.startsWith('/')
+                          ? currentPath
+                          : '/home/hugo/$currentPath',
                       key: const Key('files-path-bar'),
                       style: TextStyle(
                         fontFamily: tokens.typeFontMono,
@@ -490,6 +492,7 @@ class _FilesPane extends StatelessWidget {
                   children: <Widget>[
                     if (canControl &&
                         currentPath != '.' &&
+                        currentPath != '/' &&
                         currentPath.isNotEmpty)
                       HugoButton(
                         key: const Key('files-up'),

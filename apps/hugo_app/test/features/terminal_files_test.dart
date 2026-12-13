@@ -634,6 +634,144 @@ void main() {
   );
 
   test(
+    'FL-TERMINAL-FILES websocket deduplicates open() and reconnects after socket error (#15)',
+    () async {
+      final tokenStore = InMemoryAuthTokenStore();
+      addTearDown(tokenStore.dispose);
+      var connectCalls = 0;
+      final channels = <_FakeSocketChannel>[];
+      final connectGate = Completer<void>();
+
+      final session = ApiComputerTerminalSession(
+        computerId: 'comp_dedup',
+        endpoint: HugoEndpoint.cloud(Uri.parse('https://hugo.localtest.me')),
+        connector: (Uri uri, Map<String, String> headers) async {
+          connectCalls += 1;
+          if (connectCalls == 1) {
+            await connectGate.future;
+          }
+          final ch = _FakeSocketChannel();
+          channels.add(ch);
+          return ch;
+        },
+        tokenStore: tokenStore,
+      );
+      addTearDown(session.dispose);
+
+      final f1 = session.open();
+      final f2 = session.open();
+      connectGate.complete();
+      await Future.wait(<Future<void>>[f1, f2]);
+      expect(connectCalls, 1);
+
+      channels.first.incoming.addError(StateError('pty dropped'));
+      await Future<void>.delayed(Duration.zero);
+      expect(session.isConnected, isFalse);
+
+      await session.open();
+      expect(connectCalls, 2);
+      expect(session.isConnected, isTrue);
+    },
+  );
+
+  testWidgets(
+    'FL-TERMINAL-FILES preserves ready state on directory error and leading slash in navigateUp (#16)',
+    (WidgetTester tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 960));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final fakeTerminal = _FakeTerminalSession();
+      final requestedPaths = <String>[];
+      final adapter = _FakeHttpAdapter((RequestOptions options) {
+        if (options.method == 'GET' &&
+            options.path == '/api/v1/computers/comp_1/files') {
+          final path = options.queryParameters['path']?.toString() ?? '.';
+          requestedPaths.add(path);
+          if (path == '/home/hugo/secret') {
+            throw DioException(
+              requestOptions: options,
+              response: Response<Object?>(
+                requestOptions: options,
+                statusCode: 403,
+                data: <String, Object?>{
+                  'title': 'Permission denied',
+                  'detail': 'Directory unreadable',
+                  'status': 403,
+                },
+              ),
+              type: DioExceptionType.badResponse,
+            );
+          }
+          if (path == '.' || path == '/home/hugo') {
+            return _jsonResponse(<String, Object?>{
+              'computer_id': 'comp_1',
+              'path': '/home/hugo',
+              'items': <Map<String, Object?>>[
+                <String, Object?>{
+                  'path': '/home/hugo/secret',
+                  'name': 'secret',
+                  'is_dir': true,
+                  'size': 0,
+                  'mode': '0700',
+                  'mod_time': '2026-12-12T10:00:00Z',
+                },
+              ],
+            });
+          }
+          return _jsonResponse(<String, Object?>{
+            'computer_id': 'comp_1',
+            'path': path,
+            'items': <Object>[],
+          });
+        }
+        return _jsonResponse(<String, Object?>{
+          'computer_id': 'comp_1',
+          'items': <Object>[],
+        });
+      });
+
+      await tester.pumpWidget(
+        _wrapTools([
+          hugoApiProvider.overrideWithValue(_buildFakeApi(adapter)),
+          shellPermissionsProvider.overrideWith((_) async => _ownerPerms()),
+          computerTerminalSessionFactoryProvider
+              .overrideWithValue((_, _) => fakeTerminal),
+        ]),
+      );
+      await tester.pumpAndSettle();
+
+      // Failing directory navigation keeps screen ready, preserves /home/hugo,
+      // and surfaces tools-action-error.
+      await tester.tap(find.byKey(const Key('file-open')).first);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('screen-state-ready')), findsOneWidget);
+      expect(find.byKey(const Key('tools-action-error')), findsOneWidget);
+      expect(
+        tester.widget<Text>(find.byKey(const Key('files-path-bar'))).data,
+        '/home/hugo',
+      );
+
+      // navigateUp from /home/hugo -> /home -> / preserving leading slash!
+      await tester.tap(find.byKey(const Key('files-up')));
+      await tester.pumpAndSettle();
+      expect(requestedPaths.last, '/home');
+      expect(
+        tester.widget<Text>(find.byKey(const Key('files-path-bar'))).data,
+        '/home',
+      );
+
+      await tester.tap(find.byKey(const Key('files-up')));
+      await tester.pumpAndSettle();
+      expect(requestedPaths.last, '/');
+      expect(
+        tester.widget<Text>(find.byKey(const Key('files-path-bar'))).data,
+        '/',
+      );
+      expect(find.byKey(const Key('files-up')), findsNothing);
+    },
+  );
+
+  test(
     'FL-TERMINAL-FILES AC6 satisfies NFR-1 with zero vendor telemetry, role checks, hand-written DTOs, or cross-feature imports',
     () {
       final dir = Directory('lib/features/terminal_files');

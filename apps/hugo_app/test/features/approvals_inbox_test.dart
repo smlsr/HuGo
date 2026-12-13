@@ -476,6 +476,77 @@ void main() {
       await tester.tap(find.byKey(const Key('approval-allow-once')));
       await tester.pumpAndSettle();
 
+      // Verify POST /api/v1/approvals/appr_b1/answer, Idempotency-Key, UI notice,
+      // Drift persistence, survival across fresh ProviderScope, and eviction (#17).
+      final queuedReq = adapter.requests.firstWhere(
+        (r) =>
+            r.method == 'POST' && r.path == '/api/v1/approvals/appr_b1/answer',
+      );
+      expect((jsonDecode(queuedReq.data as String) as Map)['answer'], 'allow_once');
+      final queuedIdemKey = queuedReq.headers['Idempotency-Key']?.toString() ?? '';
+      expect(queuedIdemKey, isNotEmpty);
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('inbox-bulk-result')),
+          matching: find.textContaining('Answer queued'),
+        ),
+        findsOneWidget,
+      );
+      expect(find.textContaining('Queued'), findsWidgets);
+
+      final persistedMeta = await tester.runAsync(
+        () => db.getSyncMeta(
+          accountId: '',
+          scopeKey: 'approvals:queued_answers',
+        ),
+      );
+      expect(persistedMeta?.nextCursor, isNotNull);
+      final persistedMap =
+          jsonDecode(persistedMeta!.nextCursor!) as Map<String, dynamic>;
+      expect(persistedMap.containsKey('appr_b1'), isTrue);
+      final persistedEntry = persistedMap['appr_b1'] as Map<String, dynamic>;
+      expect(persistedEntry['answer'], 'allow_once');
+      expect(persistedEntry['idempotency_key'], queuedIdemKey);
+
+      // Fresh ProviderScope sharing the same Drift cache DB retains queued state.
+      await tester.pumpWidget(_wrapInbox(overrides));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('inbox-filter-bot')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Nova').last);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Queued'), findsWidgets);
+
+      // ApprovalAnsweredEvent for appr_b1 evicts the queued entry from Drift.
+      eventController.add(
+        ApprovalAnsweredEvent(
+          accountId: 'acct_acme',
+          deviceId: 'dev_host',
+          seq: 1,
+          fence: 1,
+          at: DateTime.utc(2026, 12, 12, 11, 59),
+          botId: 'bot_nova',
+          data: const ApprovalAnsweredData(
+            id: 'appr_b1',
+            kind: 'pay',
+            summary: 'Pay vendor invoice',
+            answer: 'allow_once',
+            answeredBy: 'owner@acme.test',
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final evictedMeta = await tester.runAsync(
+        () => db.getSyncMeta(
+          accountId: '',
+          scopeKey: 'approvals:queued_answers',
+        ),
+      );
+      final evictedMap = evictedMeta?.nextCursor != null
+          ? jsonDecode(evictedMeta!.nextCursor!) as Map<String, dynamic>
+          : <String, dynamic>{};
+      expect(evictedMap.containsKey('appr_b1'), isFalse);
+
       // 3. Switch filter to Atlas and tap inbox-bulk-allow.
       await tester.tap(find.byKey(const Key('inbox-filter-bot')));
       await tester.pumpAndSettle();
@@ -487,12 +558,12 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('inbox-bulk-result')), findsOneWidget);
 
-      // 4. Live ApprovalRequestedEvent & ApprovalAnsweredEvent sync.
+      // 4. Live ApprovalRequestedEvent & ApprovalAnsweredEvent sync (scoped #18).
       eventController.add(
         ApprovalRequestedEvent(
           accountId: 'acct_acme',
           deviceId: 'dev_host',
-          seq: 1,
+          seq: 2,
           fence: 1,
           at: DateTime.utc(2026, 12, 12, 12, 0),
           botId: 'bot_atlas',
@@ -504,13 +575,21 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('Share quarterly report'), findsOneWidget);
+      final liveRow = find.ancestor(
+        of: find.text('Share quarterly report'),
+        matching: find.byKey(const Key('inbox-row')),
+      );
+      expect(liveRow, findsOneWidget);
+      expect(
+        find.descendant(of: liveRow, matching: find.text('Pending · share')),
+        findsOneWidget,
+      );
 
       eventController.add(
         ApprovalAnsweredEvent(
           accountId: 'acct_acme',
           deviceId: 'dev_host',
-          seq: 2,
+          seq: 3,
           fence: 1,
           at: DateTime.utc(2026, 12, 12, 12, 1),
           botId: 'bot_atlas',
@@ -524,7 +603,146 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('Allowed once'), findsWidgets);
+      expect(
+        find.descendant(of: liveRow, matching: find.text('Allowed once')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: liveRow, matching: find.text('Pending · share')),
+        findsNothing,
+      );
+    },
+  );
+
+  testWidgets(
+    'FL-APPROVALS-INBOX renders Expired/Cancelled labels, disables terminal actions, and classifies 409 codes strictly',
+    (WidgetTester tester) async {
+      await tester.binding.setSurfaceSize(const Size(1200, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final db = HugoCacheDb.inMemory();
+      addTearDown(db.close);
+      final approvals = <Map<String, Object?>>[
+        <String, Object?>{
+          'id': 'appr_exp',
+          'kind': 'send',
+          'summary': 'Expired report',
+          'detail': <String, Object?>{'bot_id': 'bot_atlas'},
+          'status': 'expired',
+        },
+        <String, Object?>{
+          'id': 'appr_can',
+          'kind': 'send',
+          'summary': 'Cancelled report',
+          'detail': <String, Object?>{'bot_id': 'bot_atlas'},
+          'status': 'cancelled',
+        },
+        <String, Object?>{
+          'id': 'appr_reuse',
+          'kind': 'send',
+          'summary': 'Open report reuse',
+          'detail': <String, Object?>{'bot_id': 'bot_atlas'},
+          'status': 'open',
+        },
+        <String, Object?>{
+          'id': 'appr_unk',
+          'kind': 'send',
+          'summary': 'Open report unknown 409',
+          'detail': <String, Object?>{'bot_id': 'bot_atlas'},
+          'status': 'open',
+        },
+      ];
+
+      final adapter = _FakeHttpAdapter((RequestOptions options) {
+        if (options.path == '/api/v1/bots') {
+          return _jsonResponse(<String, Object?>{
+            'items': <Map<String, Object?>>[
+              <String, Object?>{'id': 'bot_atlas', 'name': 'Atlas'},
+            ],
+          });
+        }
+        if (options.path == '/api/v1/approvals') {
+          return _jsonResponse(<String, Object?>{'items': approvals});
+        }
+        if (options.path == '/api/v1/approvals/appr_reuse/answer') {
+          throw DioException(
+            requestOptions: options,
+            response: Response<Object?>(
+              requestOptions: options,
+              statusCode: 409,
+              data: <String, Object?>{
+                'code': 'idempotency_key_reuse',
+                'detail': 'Request with same key is in flight',
+                'status': 409,
+              },
+            ),
+            type: DioExceptionType.badResponse,
+          );
+        }
+        if (options.path == '/api/v1/approvals/appr_unk/answer') {
+          throw DioException(
+            requestOptions: options,
+            response: Response<Object?>(
+              requestOptions: options,
+              statusCode: 409,
+              data: <String, Object?>{
+                'code': 'policy_revision_mismatch',
+                'detail': 'Policy changed concurrently',
+                'status': 409,
+              },
+            ),
+            type: DioExceptionType.badResponse,
+          );
+        }
+        return _jsonResponse(<String, Object?>{'items': <Object>[]});
+      });
+
+      await tester.pumpWidget(
+        _wrapInbox([
+          hugoCacheDbProvider.overrideWithValue(db),
+          hugoApiProvider.overrideWithValue(_buildFakeApi(adapter)),
+          shellPermissionsProvider.overrideWith((_) async => _ownerPerms()),
+          allEventsProvider.overrideWith((_) => const Stream<HugoEvent>.empty()),
+        ]),
+      );
+      await tester.pumpAndSettle();
+
+      final expRow = find.ancestor(
+        of: find.text('Expired report'),
+        matching: find.byKey(const Key('inbox-row')),
+      );
+      final canRow = find.ancestor(
+        of: find.text('Cancelled report'),
+        matching: find.byKey(const Key('inbox-row')),
+      );
+      expect(find.descendant(of: expRow, matching: find.text('Expired')), findsOneWidget);
+      expect(find.descendant(of: canRow, matching: find.text('Cancelled')), findsOneWidget);
+
+      // Opening expired row shows terminal banner and disables answer buttons.
+      await tester.tap(expRow);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('inbox-terminal-banner')), findsOneWidget);
+      final allowOnceBtn = tester.widget<HugoButton>(
+        find.byKey(const Key('approval-allow-once')),
+      );
+      expect(allowOnceBtn.onPressed, isNull);
+
+      // Bulk allow: idempotency_key_reuse does not mutate status; unknown 409
+      // surfaces actionError and does NOT silently mark item expired (#11).
+      await tester.tap(find.byKey(const Key('inbox-bulk-allow')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('inbox-action-error')), findsOneWidget);
+      expect(find.textContaining('Policy changed concurrently'), findsOneWidget);
+      final reuseRow = find.ancestor(
+        of: find.text('Open report reuse'),
+        matching: find.byKey(const Key('inbox-row')),
+      );
+      final unkRow = find.ancestor(
+        of: find.text('Open report unknown 409'),
+        matching: find.byKey(const Key('inbox-row')),
+      );
+      expect(find.descendant(of: reuseRow, matching: find.text('Expired')), findsNothing);
+      expect(find.descendant(of: unkRow, matching: find.text('Expired')), findsNothing);
     },
   );
 

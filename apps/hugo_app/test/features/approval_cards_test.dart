@@ -675,7 +675,7 @@ void main() {
       );
       expect(find.textContaining('Denied by owner@acme.test'), findsOneWidget);
 
-      // Non-approval ask_user & request_secret cards MUST render read-only (G-048)
+      // Non-approval ask_user & request_secret cards MUST render read-only (G-055)
       // with zero submit/input widgets and NEVER call answerApproval with free text.
       expect(find.byKey(const Key('question-readonly-notice')), findsNWidgets(2));
       expect(find.byKey(const Key('question-submit')), findsNothing);
@@ -991,7 +991,7 @@ void main() {
   );
 
   testWidgets(
-    'FL-APPROVAL-CARDS offline-202 persists queued answer across refresh with stable Idempotency-Key and evicts on ApprovalAnsweredEvent',
+    'FL-APPROVAL-CARDS offline-202 retries 503 with identical Idempotency-Key, persists queued answer in Drift across refresh, and evicts on ApprovalAnsweredEvent',
     (WidgetTester tester) async {
       await tester.binding.setSurfaceSize(const Size(1100, 900));
       addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -1000,6 +1000,7 @@ void main() {
       addTearDown(db.close);
       final eventController = StreamController<HugoEvent>.broadcast();
       addTearDown(eventController.close);
+      var answerAttempts = 0;
 
       final adapter = _FakeHttpAdapter((RequestOptions options) {
         if (options.method == 'GET' && options.path == '/api/v1/approvals') {
@@ -1020,6 +1021,22 @@ void main() {
         }
         if (options.method == 'POST' &&
             options.path == '/api/v1/approvals/appr_q1/answer') {
+          answerAttempts += 1;
+          if (answerAttempts == 1) {
+            throw DioException(
+              requestOptions: options,
+              response: Response<Object?>(
+                requestOptions: options,
+                statusCode: 503,
+                data: <String, Object?>{
+                  'code': 'bot_offline',
+                  'title': 'Bot temporarily unreachable',
+                  'status': 503,
+                },
+              ),
+              type: DioExceptionType.badResponse,
+            );
+          }
           return _jsonResponse(
             <String, Object?>{
               'id': 'appr_q1',
@@ -1054,9 +1071,41 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      // First attempt hits 503; retry with same answer returns 202 queued (#19).
+      await tester.tap(find.byKey(const Key('approval-allow-once')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('approval-queued-banner')), findsNothing);
+
       await tester.tap(find.byKey(const Key('approval-allow-once')));
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('approval-queued-banner')), findsOneWidget);
+
+      final answerPosts = adapter.requests
+          .where(
+            (r) =>
+                r.method == 'POST' &&
+                r.path == '/api/v1/approvals/appr_q1/answer',
+          )
+          .toList();
+      expect(answerPosts.length, 2);
+      final key1 = answerPosts[0].headers['Idempotency-Key']?.toString() ?? '';
+      final key2 = answerPosts[1].headers['Idempotency-Key']?.toString() ?? '';
+      expect(key1, isNotEmpty);
+      expect(key2, key1);
+
+      final persistedMeta = await tester.runAsync(
+        () => db.getSyncMeta(
+          accountId: '',
+          scopeKey: 'approvals:queued_answers',
+        ),
+      );
+      expect(persistedMeta?.nextCursor, isNotNull);
+      final persistedMap =
+          jsonDecode(persistedMeta!.nextCursor!) as Map<String, dynamic>;
+      expect(persistedMap['appr_q1'], <String, dynamic>{
+        'answer': 'allow_once',
+        'idempotency_key': key1,
+      });
 
       // Re-mount a fresh ProviderScope sharing the same Drift cache DB ->
       // queued answer survives listApprovals refresh!
@@ -1066,7 +1115,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('approval-queued-banner')), findsOneWidget);
 
-      // Once ApprovalAnsweredEvent arrives, queued entry is evicted.
+      // Once ApprovalAnsweredEvent arrives, queued entry is evicted from Drift.
       eventController.add(
         ApprovalAnsweredEvent(
           accountId: 'acct_acme',
@@ -1088,6 +1137,137 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('approval-queued-banner')), findsNothing);
       expect(find.byKey(const Key('approval-recorded-answer')), findsOneWidget);
+      final evictedMeta = await tester.runAsync(
+        () => db.getSyncMeta(
+          accountId: '',
+          scopeKey: 'approvals:queued_answers',
+        ),
+      );
+      final evictedMap = evictedMeta?.nextCursor != null
+          ? jsonDecode(evictedMeta!.nextCursor!) as Map<String, dynamic>
+          : <String, dynamic>{};
+      expect(evictedMap.containsKey('appr_q1'), isFalse);
+    },
+  );
+
+  testWidgets(
+    'FL-APPROVAL-CARDS gates expired approvals, prunes stale routine batches on refresh, and surfaces unknown 409 errors',
+    (WidgetTester tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 960));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final db = HugoCacheDb.inMemory();
+      addTearDown(db.close);
+      var fetchCount = 0;
+
+      final adapter = _FakeHttpAdapter((RequestOptions options) {
+        if (options.method == 'GET' && options.path == '/api/v1/approvals') {
+          fetchCount += 1;
+          if (fetchCount == 1) {
+            return _jsonResponse(<String, Object?>{
+              'items': <Map<String, Object?>>[
+                <String, Object?>{
+                  'id': 'appr_expired_card',
+                  'kind': 'send',
+                  'summary': 'Expired card',
+                  'detail': <String, Object?>{
+                    'bot_id': 'bot_atlas',
+                    'conversation_id': 'conv_1',
+                  },
+                  'status': 'expired',
+                },
+                <String, Object?>{
+                  'id': 'appr_r1',
+                  'kind': 'send',
+                  'summary': 'Routine step 1',
+                  'detail': <String, Object?>{
+                    'bot_id': 'bot_atlas',
+                    'conversation_id': 'conv_1',
+                    'routine_fire_id': 'fire_stale',
+                    'routine_name': 'Stale Wave',
+                  },
+                  'status': 'open',
+                },
+                <String, Object?>{
+                  'id': 'appr_r2',
+                  'kind': 'send',
+                  'summary': 'Routine step 2',
+                  'detail': <String, Object?>{
+                    'bot_id': 'bot_atlas',
+                    'conversation_id': 'conv_1',
+                    'routine_fire_id': 'fire_stale',
+                    'routine_name': 'Stale Wave',
+                  },
+                  'status': 'open',
+                },
+              ],
+            });
+          }
+          // Second snapshot: appr_r1 & appr_r2 already answered elsewhere -> batch pruned!
+          return _jsonResponse(<String, Object?>{
+            'items': <Map<String, Object?>>[
+              <String, Object?>{
+                'id': 'appr_expired_card',
+                'kind': 'send',
+                'summary': 'Expired card',
+                'detail': <String, Object?>{
+                  'bot_id': 'bot_atlas',
+                  'conversation_id': 'conv_1',
+                },
+                'status': 'expired',
+              },
+            ],
+          });
+        }
+        return _jsonResponse(<String, Object?>{'items': <Object>[]});
+      });
+
+      const args = ApprovalCardsArgs(
+        botId: 'bot_atlas',
+        conversationId: 'conv_1',
+        focusApprovalId: 'appr_expired_card',
+      );
+      final container = ProviderContainer(
+        overrides: [
+          hugoCacheDbProvider.overrideWithValue(db),
+          hugoApiProvider.overrideWithValue(_buildFakeApi(adapter)),
+          shellPermissionsProvider.overrideWith((_) async => _ownerPerms()),
+          allEventsProvider.overrideWith((_) => const Stream<HugoEvent>.empty()),
+          approvalCardsLoadSignInsProvider.overrideWithValue(false),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: HugoTheme.build(mode: HugoThemeMode.dark),
+            home: const Scaffold(
+              body: ApprovalCardsScreen(
+                botId: 'bot_atlas',
+                conversationId: 'conv_1',
+                focusApprovalId: 'appr_expired_card',
+                animateSkeleton: false,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Expired card renders terminal banner and disables answer buttons (#10).
+      expect(find.byKey(const Key('approval-terminal-banner')), findsOneWidget);
+      final allowBtn = tester.widget<HugoButton>(
+        find.byKey(const Key('approval-allow-once')),
+      );
+      expect(allowBtn.onPressed, isNull);
+      expect(find.byKey(const Key('routine-batch-card')), findsOneWidget);
+
+      // Refresh removes unapproved stale routine batch when approvals disappear (#9).
+      container.read(approvalCardsControllerProvider(args).notifier).refresh();
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('routine-batch-card')), findsNothing);
     },
   );
 

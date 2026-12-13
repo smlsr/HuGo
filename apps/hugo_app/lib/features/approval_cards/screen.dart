@@ -150,8 +150,12 @@ class _ApprovalCardsReadyBody extends StatelessWidget {
                 ruleAdded: state.ruleAddedApprovalIds.contains(focused.id) ||
                     parseApprovalAnswer(focused.answer) ==
                         HugoApprovalAnswer.allowAlways,
-                queued: state.queuedApprovalIds.contains(focused.id),
-                canAnswer: canAnswerApproval,
+                queued: focused.id != null &&
+                    state.queuedApprovalIds.contains(focused.id),
+                canAnswer: canAnswerApproval &&
+                    isApprovalOpen(focused) &&
+                    !state.submittingApprovalIds.contains(focused.id) &&
+                    !state.queuedApprovalIds.contains(focused.id),
                 onAnswer: (HugoApprovalAnswer answer) =>
                     controller.answerApproval(focused.id ?? '', answer),
               ),
@@ -176,29 +180,7 @@ class _ApprovalCardsReadyBody extends StatelessWidget {
             ],
             for (final question in state.questions) ...<Widget>[
               const SizedBox(height: 16),
-              if (!question.isSecret &&
-                  state.approvals.any((Approval a) => a.id == question.id) &&
-                  question.options.isNotEmpty &&
-                  question.options.every(
-                    (HugoQuestionOption o) =>
-                        parseApprovalAnswer(o.label) != null,
-                  ))
-                HugoQuestionCard(
-                  key: ValueKey<String>('question-${question.id}'),
-                  id: question.id,
-                  question: question.question,
-                  options: question.options,
-                  allowCustomAnswer: false,
-                  recordedAnswer: question.recordedAnswer,
-                  canAnswer: canAnswerApproval,
-                  onAnswer: (String answer) =>
-                      controller.answerQuestion(question.id, answer),
-                )
-              else
-                _ReadOnlyQuestionCard(
-                  key: ValueKey<String>('question-readonly-${question.id}'),
-                  item: question,
-                ),
+              _buildQuestionCard(question),
             ],
           ],
         );
@@ -279,6 +261,41 @@ class _ApprovalCardsReadyBody extends StatelessWidget {
                 ),
         );
       },
+    );
+  }
+  Widget _buildQuestionCard(ApprovalQuestionItem question) {
+    Approval? backingApproval;
+    for (final a in state.approvals) {
+      if (a.id == question.id) {
+        backingApproval = a;
+        break;
+      }
+    }
+    final isInteractiveApprovalQuestion = !question.isSecret &&
+        backingApproval != null &&
+        question.options.isNotEmpty &&
+        question.options.every(
+          (HugoQuestionOption o) => parseApprovalAnswer(o.label) != null,
+        );
+    if (!isInteractiveApprovalQuestion) {
+      return _ReadOnlyQuestionCard(
+        key: ValueKey<String>('question-readonly-${question.id}'),
+        item: question,
+      );
+    }
+    final open = isApprovalOpen(backingApproval) &&
+        !state.submittingApprovalIds.contains(backingApproval.id) &&
+        !state.queuedApprovalIds.contains(backingApproval.id);
+    return HugoQuestionCard(
+      key: ValueKey<String>('question-${question.id}'),
+      id: question.id,
+      question: question.question,
+      options: question.options,
+      allowCustomAnswer: false,
+      recordedAnswer: question.recordedAnswer,
+      canAnswer: canAnswerApproval && open,
+      onAnswer: (String answer) =>
+          controller.answerQuestion(question.id, answer),
     );
   }
 }
@@ -366,6 +383,7 @@ class _FocusedApprovalSection extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tokens = context.hugoTokens;
+    final rawStatus = (approval.status ?? 'open').toLowerCase();
     final recorded = parseApprovalAnswer(approval.answer);
     final details = formatApprovalDetails(approval.detail);
 
@@ -419,10 +437,43 @@ class _FocusedApprovalSection extends StatelessWidget {
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
               child: Text(
-                'Queued for delivery when the bot reconnects.',
+                recorded != null
+                    ? 'Queued · ${recorded.displayLabel} — will deliver when the bot reconnects.'
+                    : 'Queued for delivery when the bot reconnects.',
                 style: TextStyle(
                   fontSize: tokens.typeCaptionSize,
                   color: tokens.statusInfo,
+                ),
+              ),
+            ),
+          ),
+        ] else if (recorded == null &&
+            (rawStatus == 'expired' || rawStatus == 'cancelled')) ...<Widget>[
+          const SizedBox(height: 8),
+          DecoratedBox(
+            key: const Key('approval-terminal-banner'),
+            decoration: BoxDecoration(
+              color: rawStatus == 'expired'
+                  ? tokens.statusErrorSurface
+                  : tokens.fillSubtle,
+              borderRadius: BorderRadius.circular(tokens.radiusSm),
+              border: Border.all(
+                color: rawStatus == 'expired'
+                    ? tokens.statusError
+                    : tokens.fillBorder,
+              ),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              child: Text(
+                rawStatus == 'expired'
+                    ? 'Expired — this approval is no longer open.'
+                    : 'Cancelled — this approval was cancelled.',
+                style: TextStyle(
+                  fontSize: tokens.typeCaptionSize,
+                  color: rawStatus == 'expired'
+                      ? tokens.statusError
+                      : tokens.inkSecondary,
                 ),
               ),
             ),
@@ -488,8 +539,8 @@ class _ReadOnlyQuestionCard extends StatelessWidget {
           else
             Text(
               item.isSecret
-                  ? 'Inline secret submission is unavailable until the Question Answer API ships (GAP-REPORT G-048). Do not enter secrets into chat messages.'
-                  : 'Inline question replies are read-only until the Question Answer API ships (GAP-REPORT G-048).',
+                  ? 'Inline secret submission is unavailable until the Question Answer API ships (GAP-REPORT G-055). Do not enter secrets into chat messages.'
+                  : 'Inline question replies are read-only until the Question Answer API ships (GAP-REPORT G-055).',
               key: const Key('question-readonly-notice'),
               style: TextStyle(
                 fontSize: tokens.typeCaptionSize,

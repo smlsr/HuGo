@@ -165,6 +165,8 @@ class _ApprovalsInboxBody extends StatelessWidget {
                           approval: approval,
                           botLabel: _botLabel(state, approval),
                           selected: selected?.id == approval.id,
+                          queued: approval.id != null &&
+                              state.queuedIds.contains(approval.id),
                           onTap: approval.id != null
                               ? () => controller.openApproval(approval.id!)
                               : null,
@@ -176,6 +178,11 @@ class _ApprovalsInboxBody extends StatelessWidget {
           ],
         );
 
+        final selectedOpen = selected != null &&
+            isApprovalPending(selected) &&
+            !state.submittingIds.contains(selected.id) &&
+            !state.queuedIds.contains(selected.id);
+
         final detailPane = selected != null
             ? _InboxDetailCard(
                 approval: selected,
@@ -183,7 +190,9 @@ class _ApprovalsInboxBody extends StatelessWidget {
                 ruleAdded: state.ruleAddedIds.contains(selected.id) ||
                     parseInboxApprovalAnswer(selected.answer) ==
                         HugoApprovalAnswer.allowAlways,
-                canAnswer: canAnswer,
+                queued: selected.id != null &&
+                    state.queuedIds.contains(selected.id),
+                canAnswer: canAnswer && selectedOpen,
                 onClose: controller.closeSelectedApproval,
                 onAnswer: (HugoApprovalAnswer answer) =>
                     controller.answerApproval(selected.id ?? '', answer),
@@ -384,23 +393,36 @@ class _InboxApprovalRow extends StatelessWidget {
     required this.approval,
     required this.botLabel,
     required this.selected,
+    required this.queued,
     required this.onTap,
   });
 
   final Approval approval;
   final String botLabel;
   final bool selected;
+  final bool queued;
   final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
     final tokens = context.hugoTokens;
+    final rawStatus = (approval.status ?? 'open').toLowerCase();
     final pending = isApprovalPending(approval);
     final answer = parseInboxApprovalAnswer(approval.answer);
 
     final HugoStatusKind statusKind;
     final String statusLabel;
-    if (pending) {
+    if (queued) {
+      statusKind = HugoStatusKind.info;
+      statusLabel =
+          answer != null ? 'Queued · ${answer.displayLabel}' : 'Queued';
+    } else if (rawStatus == 'expired') {
+      statusKind = HugoStatusKind.error;
+      statusLabel = 'Expired';
+    } else if (rawStatus == 'cancelled') {
+      statusKind = HugoStatusKind.idle;
+      statusLabel = 'Cancelled';
+    } else if (pending) {
       statusKind = HugoStatusKind.warn;
       statusLabel = 'Pending · ${approval.kind ?? "change"}';
     } else if (answer == HugoApprovalAnswer.deny) {
@@ -436,6 +458,7 @@ class _InboxDetailCard extends StatelessWidget {
     required this.approval,
     required this.botLabel,
     required this.ruleAdded,
+    required this.queued,
     required this.canAnswer,
     required this.onClose,
     required this.onAnswer,
@@ -444,6 +467,7 @@ class _InboxDetailCard extends StatelessWidget {
   final Approval approval;
   final String botLabel;
   final bool ruleAdded;
+  final bool queued;
   final bool canAnswer;
   final VoidCallback onClose;
   final Future<void> Function(HugoApprovalAnswer answer) onAnswer;
@@ -451,6 +475,8 @@ class _InboxDetailCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tokens = context.hugoTokens;
+    final rawStatus = (approval.status ?? 'open').toLowerCase();
+    final recordedAnswer = parseInboxApprovalAnswer(approval.answer);
     final details = <String, String>{
       'Bot': botLabel,
       ...formatInboxApprovalDetails(approval.detail),
@@ -490,12 +516,66 @@ class _InboxDetailCard extends StatelessWidget {
           actionKind: approval.kind ?? 'change',
           summary: approval.summary ?? 'Approve requested action',
           details: details,
-          recordedAnswer: parseInboxApprovalAnswer(approval.answer),
+          recordedAnswer: recordedAnswer,
           recordedBy: approval.answeredBy,
           canAnswer: canAnswer,
           canAllowAlways: canAnswer,
           onAnswer: onAnswer,
         ),
+        if (queued) ...<Widget>[
+          const SizedBox(height: 8),
+          DecoratedBox(
+            key: const Key('inbox-queued-banner'),
+            decoration: BoxDecoration(
+              color: tokens.statusInfoSurface,
+              borderRadius: BorderRadius.circular(tokens.radiusSm),
+              border: Border.all(color: tokens.statusInfo),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              child: Text(
+                recordedAnswer != null
+                    ? 'Queued · ${recordedAnswer.displayLabel} — will apply when bot reconnects.'
+                    : 'Queued — will apply when bot reconnects.',
+                style: TextStyle(
+                  fontSize: tokens.typeCaptionSize,
+                  color: tokens.statusInfo,
+                ),
+              ),
+            ),
+          ),
+        ] else if (recordedAnswer == null &&
+            (rawStatus == 'expired' || rawStatus == 'cancelled')) ...<Widget>[
+          const SizedBox(height: 8),
+          DecoratedBox(
+            key: const Key('inbox-terminal-banner'),
+            decoration: BoxDecoration(
+              color: rawStatus == 'expired'
+                  ? tokens.statusErrorSurface
+                  : tokens.fillSubtle,
+              borderRadius: BorderRadius.circular(tokens.radiusSm),
+              border: Border.all(
+                color: rawStatus == 'expired'
+                    ? tokens.statusError
+                    : tokens.fillBorder,
+              ),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              child: Text(
+                rawStatus == 'expired'
+                    ? 'Expired — this approval is no longer open.'
+                    : 'Cancelled — this approval was cancelled.',
+                style: TextStyle(
+                  fontSize: tokens.typeCaptionSize,
+                  color: rawStatus == 'expired'
+                      ? tokens.statusError
+                      : tokens.inkSecondary,
+                ),
+              ),
+            ),
+          ),
+        ],
         if (ruleAdded) ...<Widget>[
           const SizedBox(height: 8),
           DecoratedBox(

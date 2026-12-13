@@ -314,6 +314,8 @@ void main() {
         ],
       );
       addTearDown(container.dispose);
+      final sub = container.listen(teachControllerProvider('bot_atlas'), (_, _) {});
+      addTearDown(sub.close);
       final ctrl = container.read(teachControllerProvider('bot_atlas').notifier);
       await Future<void>.delayed(Duration.zero);
       await ctrl.startRecording();
@@ -662,6 +664,143 @@ void main() {
         find.byKey(const Key('draft-test')),
       );
       expect(testBtn.onPressed, isNull);
+    },
+  );
+
+  test(
+    'FL-TEACH reconciles 409 stop via getTeachDraft, ignores foreign session events, and enforces monotonic phases (#7, #14)',
+    () async {
+      final db = HugoCacheDb.inMemory();
+      addTearDown(db.close);
+      var stopCalls = 0;
+
+      final adapter = _FakeHttpAdapter((RequestOptions options) {
+        if (options.method == 'GET' && options.path == '/api/v1/bots/bot_atlas') {
+          return _jsonResponse(<String, Object?>{
+            'id': 'bot_atlas',
+            'name': 'Atlas',
+          });
+        }
+        if (options.method == 'POST' &&
+            options.path == '/api/v1/bots/bot_atlas/teach/sessions') {
+          return _jsonResponse(<String, Object?>{
+            'id': 'teach_rec',
+            'bot_id': 'bot_atlas',
+            'status': 'recording',
+            'max_duration_seconds': 600,
+          });
+        }
+        if (options.method == 'POST' &&
+            options.path == '/api/v1/teach/sessions/teach_rec/stop') {
+          stopCalls += 1;
+          if (stopCalls == 1) {
+            throw DioException(
+              requestOptions: options,
+              response: Response<Object?>(
+                requestOptions: options,
+                statusCode: 500,
+                data: <String, Object?>{'title': 'Temporary error', 'status': 500},
+              ),
+              type: DioExceptionType.badResponse,
+            );
+          }
+          throw DioException(
+            requestOptions: options,
+            response: Response<Object?>(
+              requestOptions: options,
+              statusCode: 409,
+              data: <String, Object?>{
+                'code': 'teach_session_already_stopped',
+                'title': 'Already stopped',
+                'status': 409,
+              },
+            ),
+            type: DioExceptionType.badResponse,
+          );
+        }
+        if (options.method == 'GET' &&
+            options.path == '/api/v1/teach/sessions/teach_rec/draft') {
+          return _jsonResponse(<String, Object?>{
+            'id': 'teach_rec',
+            'bot_id': 'bot_atlas',
+            'status': 'drafted',
+            'draft': <String, Object?>{
+              'name': 'reconciled-skill',
+              'skill_md': '## Steps\n1. Reconciled\n',
+              'steps_count': 1,
+            },
+          });
+        }
+        return _jsonResponse(<String, Object?>{});
+      });
+
+      final container = ProviderContainer(
+        overrides: [
+          hugoCacheDbProvider.overrideWithValue(db),
+          hugoApiProvider.overrideWithValue(_buildFakeApi(adapter)),
+          shellPermissionsProvider.overrideWith((_) async => _ownerPerms()),
+          allEventsProvider.overrideWith((_) => const Stream<HugoEvent>.empty()),
+          teachTimerEnabledProvider.overrideWithValue(false),
+        ],
+      );
+      addTearDown(container.dispose);
+      final sub = container.listen(teachControllerProvider('bot_atlas'), (_, _) {});
+      addTearDown(sub.close);
+      final ctrl = container.read(teachControllerProvider('bot_atlas').notifier);
+      await Future<void>.delayed(Duration.zero);
+
+      await ctrl.startRecording(goal: 'Reconcile test');
+      expect(container.read(teachControllerProvider('bot_atlas')).phase, TeachPhase.recording);
+
+      // Foreign session stop event is ignored (#14).
+      ctrl.applyEvent(
+        TeachStoppedEvent(
+          accountId: 'acct_acme',
+          deviceId: 'dev_host',
+          seq: 1,
+          fence: 1,
+          at: DateTime.utc(2026, 12, 12, 12, 0),
+          botId: 'bot_atlas',
+          data: const TeachStoppedData(
+            sessionId: 'teach_other',
+            status: 'expired',
+          ),
+        ),
+      );
+      expect(container.read(teachControllerProvider('bot_atlas')).phase, TeachPhase.recording);
+
+      // First stop fails with retryable 500 -> reverts to recording.
+      await ctrl.stopRecording();
+      expect(container.read(teachControllerProvider('bot_atlas')).phase, TeachPhase.recording);
+
+      // Second stop hits 409 -> reuses identical Idempotency-Key and reconciles via getTeachDraft -> drafted!
+      await ctrl.stopRecording();
+      final stopReqs = adapter.requests
+          .where((r) => r.path == '/api/v1/teach/sessions/teach_rec/stop')
+          .toList();
+      expect(stopReqs.length, 2);
+      expect(
+        stopReqs[0].headers['Idempotency-Key'],
+        stopReqs[1].headers['Idempotency-Key'],
+      );
+      expect(container.read(teachControllerProvider('bot_atlas')).phase, TeachPhase.drafted);
+
+      // Late TeachStoppedEvent for the SAME session never regresses drafted -> compiling!
+      ctrl.applyEvent(
+        TeachStoppedEvent(
+          accountId: 'acct_acme',
+          deviceId: 'dev_host',
+          seq: 2,
+          fence: 1,
+          at: DateTime.utc(2026, 12, 12, 12, 1),
+          botId: 'bot_atlas',
+          data: const TeachStoppedData(
+            sessionId: 'teach_rec',
+            status: 'stopped',
+          ),
+        ),
+      );
+      expect(container.read(teachControllerProvider('bot_atlas')).phase, TeachPhase.drafted);
     },
   );
 

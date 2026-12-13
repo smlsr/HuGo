@@ -42,6 +42,7 @@ class ApiComputerTerminalSession implements ComputerTerminalSession {
       StreamController<String>.broadcast();
   EventSocketChannel? _channel;
   StreamSubscription<dynamic>? _socketSub;
+  Future<void>? _opening;
   bool _started = false;
   bool _closed = false;
 
@@ -82,10 +83,16 @@ class ApiComputerTerminalSession implements ComputerTerminalSession {
     return headers;
   }
 
-  Future<void> open({int cols = 120, int rows = 36}) async {
-    if (_closed || _channel != null) return;
+  Future<void> open({int cols = 120, int rows = 36}) {
+    if (_closed || _channel != null) return Future<void>.value();
+    return _opening ??= _doOpen(cols: cols, rows: rows)
+        .whenComplete(() => _opening = null);
+  }
+
+  Future<void> _doOpen({required int cols, required int rows}) async {
     final uri = buildTerminalUri(cols: cols, rows: rows);
     final headers = await _buildAuthHeaders();
+    if (_closed) return;
     final channel = await connector(uri, headers);
     if (_closed) {
       await channel.close();
@@ -95,11 +102,19 @@ class ApiComputerTerminalSession implements ComputerTerminalSession {
     _socketSub = channel.stream.listen(
       _handleServerFrame,
       onError: (Object err) {
+        final sub = _socketSub;
+        _socketSub = null;
+        _channel = null;
+        _started = false;
+        if (sub != null) {
+          unawaited(sub.cancel());
+        }
         if (!_closed) {
           _outputController.add('[terminal disconnected]');
         }
       },
       onDone: () {
+        _socketSub = null;
         _channel = null;
         _started = false;
       },
@@ -354,11 +369,16 @@ class TerminalFilesController extends Notifier<TerminalFilesState> {
   final String computerId;
   ComputerTerminalSession? _terminalSession;
   StreamSubscription<String>? _terminalSub;
+  int _dirGen = 0;
   final Random _random = Random.secure();
 
   @override
   TerminalFilesState build() {
+    ref.watch(activeAccountIdProvider);
+    _dirGen++;
+
     ref.onDispose(() {
+      _dirGen++;
       unawaited(_terminalSub?.cancel());
       _terminalSub = null;
       final session = _terminalSession;
@@ -472,6 +492,7 @@ class TerminalFilesController extends Notifier<TerminalFilesState> {
   }
 
   void refresh() {
+    _dirGen++;
     state = state.copyWith(
       status: HugoScreenStatus.loading,
       clearError: true,
@@ -553,24 +574,51 @@ class TerminalFilesController extends Notifier<TerminalFilesState> {
   }
 
   Future<void> navigateToDirectory(String path) async {
-    state = state.copyWith(
-      currentPath: path,
-      clearOpenedFile: true,
-      clearActionError: true,
-    );
-    await _load(path: path);
+    final gen = ++_dirGen;
+    state = state.copyWith(clearActionError: true);
+    try {
+      final api = ref.read(hugoApiProvider).getComputerctlApi();
+      final filesResp = await api.listComputerFiles(
+        computerId: computerId,
+        path: path,
+      );
+      if (!ref.mounted || gen != _dirGen) return;
+      state = state.copyWith(
+        currentPath: filesResp.data?.path ?? path,
+        files: filesResp.data?.items ?? const <ComputerFileEntry>[],
+        clearOpenedFile: true,
+        clearActionError: true,
+      );
+      _emitLog(
+        level: 'info',
+        msg: 'computer directory opened',
+        outcome: 'ok',
+      );
+    } catch (error) {
+      if (!ref.mounted || gen != _dirGen) return;
+      final apiError =
+          error is DioException ? HugoApiException.fromDio(error) : error;
+      state = state.copyWith(actionError: _describeError(apiError));
+      _emitLog(
+        level: 'warn',
+        msg: 'computer directory load failed',
+        outcome: _errorOutcome(apiError),
+      );
+    }
   }
 
   Future<void> navigateUp() async {
     final cur = state.currentPath;
     if (cur == '.' || cur.isEmpty || cur == '/') return;
+    final isAbsolute = cur.startsWith('/');
     final parts = cur.split('/')..removeWhere((String s) => s.isEmpty);
     if (parts.length <= 1) {
-      await navigateToDirectory('.');
+      await navigateToDirectory(isAbsolute ? '/' : '.');
       return;
     }
     parts.removeLast();
-    await navigateToDirectory(parts.join('/'));
+    final parent = isAbsolute ? '/${parts.join('/')}' : parts.join('/');
+    await navigateToDirectory(parent);
   }
 
   /// Writes an uploaded file to `/home/hugo` and updates the file listing.
@@ -761,7 +809,7 @@ class TerminalFilesController extends Notifier<TerminalFilesState> {
   }
 }
 
-final terminalFilesControllerProvider = NotifierProvider.family<
+final terminalFilesControllerProvider = NotifierProvider.autoDispose.family<
     TerminalFilesController, TerminalFilesState, String>(
   TerminalFilesController.new,
 );

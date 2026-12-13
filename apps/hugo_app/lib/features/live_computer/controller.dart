@@ -110,6 +110,9 @@ class ApiLiveScreenSession implements LiveScreenSession {
       StreamController<HugoLiveFrame>.broadcast();
   EventSocketChannel? _channel;
   StreamSubscription<dynamic>? _socketSub;
+  Future<void>? _opening;
+  Future<void>? _takeoverInFlight;
+  Future<void>? _handbackInFlight;
   Completer<void>? _takeoverCompleter;
   Completer<void>? _handbackCompleter;
   bool _takenOver = false;
@@ -158,10 +161,16 @@ class ApiLiveScreenSession implements LiveScreenSession {
     return headers;
   }
 
-  Future<void> open({String capability = 'view'}) async {
-    if (_closed || _channel != null) return;
+  Future<void> open({String capability = 'view'}) {
+    if (_closed || _channel != null) return Future<void>.value();
+    return _opening ??=
+        _doOpen(capability: capability).whenComplete(() => _opening = null);
+  }
+
+  Future<void> _doOpen({required String capability}) async {
     final uri = buildScreenUri(capability: capability);
     final headers = await _buildAuthHeaders();
+    if (_closed) return;
     final channel = await connector(uri, headers);
     if (_closed) {
       await channel.close();
@@ -278,6 +287,12 @@ class ApiLiveScreenSession implements LiveScreenSession {
 
   void _handleSocketError(Object error, StackTrace stackTrace) {
     _takenOver = false;
+    final sub = _socketSub;
+    _socketSub = null;
+    _channel = null;
+    if (sub != null) {
+      unawaited(sub.cancel());
+    }
     final takeCompleter = _takeoverCompleter;
     _takeoverCompleter = null;
     if (takeCompleter != null && !takeCompleter.isCompleted) {
@@ -292,6 +307,7 @@ class ApiLiveScreenSession implements LiveScreenSession {
 
   void _handleSocketDone() {
     _takenOver = false;
+    _socketSub = null;
     _channel = null;
     final takeCompleter = _takeoverCompleter;
     _takeoverCompleter = null;
@@ -306,7 +322,13 @@ class ApiLiveScreenSession implements LiveScreenSession {
   }
 
   @override
-  Future<void> takeOver() async {
+  Future<void> takeOver() {
+    if (_closed) return Future<void>.value();
+    return _takeoverInFlight ??=
+        _doTakeOver().whenComplete(() => _takeoverInFlight = null);
+  }
+
+  Future<void> _doTakeOver() async {
     if (_closed) return;
     if (_channel == null) {
       await open(capability: 'view');
@@ -318,12 +340,31 @@ class ApiLiveScreenSession implements LiveScreenSession {
     final completer = Completer<void>();
     _takeoverCompleter = completer;
     channel.send(jsonEncode(const <String, Object?>{'type': 'takeover'}));
-    await completer.future.timeout(ackTimeout);
+    try {
+      await completer.future.timeout(ackTimeout);
+    } on TimeoutException {
+      if (identical(_takeoverCompleter, completer)) {
+        _takeoverCompleter = null;
+      }
+      // Best-effort handback in case the server granted the control lease
+      // right after the client ack timeout elapsed.
+      try {
+        _channel?.send(jsonEncode(const <String, Object?>{'type': 'handback'}));
+      } catch (_) {}
+      rethrow;
+    }
   }
 
   @override
-  Future<void> handBack() async {
+  Future<void> handBack() {
+    if (_closed) return Future<void>.value();
+    return _handbackInFlight ??=
+        _doHandBack().whenComplete(() => _handbackInFlight = null);
+  }
+
+  Future<void> _doHandBack() async {
     if (_closed) return;
+    if (!_takenOver && _takeoverCompleter == null) return;
     final channel = _channel;
     _takenOver = false;
     if (channel == null) return;
@@ -333,7 +374,19 @@ class ApiLiveScreenSession implements LiveScreenSession {
     try {
       await completer.future.timeout(ackTimeout);
     } on TimeoutException {
-      _handbackCompleter = null;
+      if (identical(_handbackCompleter, completer)) {
+        _handbackCompleter = null;
+      }
+    } on StateError {
+      // Swallow server error frames inside best-effort handback so unawaited
+      // lease release never raises an uncaught async exception.
+      if (identical(_handbackCompleter, completer)) {
+        _handbackCompleter = null;
+      }
+    } catch (_) {
+      if (identical(_handbackCompleter, completer)) {
+        _handbackCompleter = null;
+      }
     }
   }
 
@@ -348,12 +401,20 @@ class ApiLiveScreenSession implements LiveScreenSession {
   @override
   Future<void> dispose() async {
     if (_closed) return;
+    final wasTakenOver = _takenOver;
     _closed = true;
     _takenOver = false;
-    await _socketSub?.cancel();
-    _socketSub = null;
     final ch = _channel;
     _channel = null;
+    if (wasTakenOver && ch != null) {
+      try {
+        ch.send(jsonEncode(const <String, Object?>{'type': 'handback'}));
+      } catch (_) {
+        // Best-effort lease release before closing the socket.
+      }
+    }
+    await _socketSub?.cancel();
+    _socketSub = null;
     if (ch != null) {
       try {
         await ch.close();
@@ -548,6 +609,8 @@ class LiveComputerController extends Notifier<LiveComputerState> {
 
   @override
   LiveComputerState build() {
+    ref.watch(activeAccountIdProvider);
+
     ref.onDispose(() {
       final s = _session;
       _session = null;
@@ -572,6 +635,16 @@ class LiveComputerController extends Notifier<LiveComputerState> {
 
     scheduleMicrotask(_load);
     return LiveComputerState.loading(computerId);
+  }
+
+  Future<void> _releaseLease() async {
+    final session = _session;
+    if (session == null) return;
+    try {
+      await session.handBack();
+    } catch (_) {
+      // Best-effort lease release; never mask the triggering action/error.
+    }
   }
 
   Future<void> _load() async {
@@ -606,21 +679,26 @@ class LiveComputerController extends Notifier<LiveComputerState> {
       final isStopped = computerState == 'stopped' || computerState == 'gone';
       final isPaused = computerState == 'paused' || computerState == 'sleeping';
 
-      final factory = ref.read(liveScreenSessionFactoryProvider);
-      final oldSession = _session;
-      final newSession = isStopped ? null : factory(ref, computerId);
-      _session = newSession;
-      if (oldSession != null) {
-        unawaited(oldSession.dispose());
-      }
-
-      if (newSession is ApiLiveScreenSession) {
-        unawaited(
-          newSession.open(capability: 'view').catchError((Object _) {
-            // Keep screen mounted if WS upgrade fails during initial load;
-            // explicit Take Over surfaces any connection error.
-          }),
-        );
+      if (isStopped) {
+        final oldSession = _session;
+        _session = null;
+        if (oldSession != null) {
+          unawaited(oldSession.dispose());
+        }
+      } else {
+        if (_session == null) {
+          final factory = ref.read(liveScreenSessionFactoryProvider);
+          _session = factory(ref, computerId);
+        }
+        final activeSession = _session;
+        if (activeSession is ApiLiveScreenSession) {
+          unawaited(
+            activeSession.open(capability: 'view').catchError((Object _) {
+              // Keep screen mounted if WS upgrade fails during initial load;
+              // explicit Take Over surfaces any connection error.
+            }),
+          );
+        }
       }
 
       final HugoLiveStreamState streamState;
@@ -632,15 +710,14 @@ class LiveComputerController extends Notifier<LiveComputerState> {
         streamState = HugoLiveStreamState.live;
       }
 
-      final alreadyTakenOver = signIns.any(
-        (SignInRequest r) => (r.status ?? '').toLowerCase() == 'taken_over',
-      );
-
+      // Never auto-set `takenOver: true` on load even when a sign-in request
+      // is already `taken_over`; control requires an explicit Take Over so the
+      // live screen WebSocket acquires a fresh control fence and live view URL.
       state = state.copyWith(
         status: isStopped ? HugoScreenStatus.empty : HugoScreenStatus.ready,
         computer: computer,
         streamState: streamState,
-        takenOver: alreadyTakenOver,
+        takenOver: false,
         signInRequests: signIns,
         isOffline: false,
         clearOfflineBanner: true,
@@ -689,9 +766,14 @@ class LiveComputerController extends Notifier<LiveComputerState> {
   }
 
   void refresh() {
+    if (state.takenOver) {
+      unawaited(_releaseLease());
+    }
     state = state.copyWith(
       status: HugoScreenStatus.loading,
       streamState: HugoLiveStreamState.connecting,
+      takenOver: false,
+      clearActiveLiveView: true,
       clearError: true,
       clearActionError: true,
     );
@@ -731,6 +813,9 @@ class LiveComputerController extends Notifier<LiveComputerState> {
         if (!state.signInRequests
             .any((SignInRequest r) => r.id == event.data.requestId)) {
           return;
+        }
+        if (state.takenOver) {
+          unawaited(_releaseLease());
         }
         final mappedStatus =
             mapSignInEventStatusToRest(event.data.status ?? 'completed');
@@ -776,8 +861,18 @@ class LiveComputerController extends Notifier<LiveComputerState> {
     if (state.takenOver || state.busySignIn) return;
     state = state.copyWith(busySignIn: true, clearActionError: true);
 
+    var leaseAcquired = false;
     try {
-      await _session?.takeOver();
+      final session = _session;
+      if (session != null) {
+        await session.takeOver();
+        leaseAcquired = true;
+      }
+      if (!ref.mounted) {
+        if (leaseAcquired) unawaited(_releaseLease());
+        return;
+      }
+
       final activeReq = state.activeSignInRequest;
       var updatedRequests = state.signInRequests;
       String? liveViewUrl;
@@ -797,6 +892,10 @@ class LiveComputerController extends Notifier<LiveComputerState> {
               ),
               idempotencyKey: resolveIdempotencyKey(null),
             );
+        if (!ref.mounted) {
+          if (leaseAcquired) unawaited(_releaseLease());
+          return;
+        }
         final updated = response.data;
         if (updated != null) {
           liveViewUrl = updated.liveViewUrl;
@@ -807,7 +906,10 @@ class LiveComputerController extends Notifier<LiveComputerState> {
         }
       }
 
-      if (!ref.mounted) return;
+      if (!ref.mounted) {
+        if (leaseAcquired) unawaited(_releaseLease());
+        return;
+      }
       state = state.copyWith(
         takenOver: true,
         busySignIn: false,
@@ -825,6 +927,9 @@ class LiveComputerController extends Notifier<LiveComputerState> {
         botId: state.activeSignInRequest?.botId ?? '',
       );
     } catch (error) {
+      if (leaseAcquired) {
+        await _releaseLease();
+      }
       if (!ref.mounted) return;
       final apiError =
           error is DioException ? HugoApiException.fromDio(error) : error;
@@ -832,6 +937,7 @@ class LiveComputerController extends Notifier<LiveComputerState> {
           ? 'Takeover conflict (409) — lease is held elsewhere or cleared after server restart. Cancel the sign-in or refresh to retry.'
           : _describeError(apiError);
       state = state.copyWith(
+        takenOver: false,
         busySignIn: false,
         actionError: message,
       );
@@ -943,7 +1049,10 @@ class LiveComputerController extends Notifier<LiveComputerState> {
             signInFinishInput: SignInFinishInput(),
             idempotencyKey: resolveIdempotencyKey(null),
           );
-      await _session?.handBack();
+      if (!ref.mounted) return;
+      if (state.takenOver) {
+        await _releaseLease();
+      }
       if (!ref.mounted) return;
       final updated = response.data;
       final nextRequests = state.signInRequests
@@ -999,7 +1108,10 @@ class LiveComputerController extends Notifier<LiveComputerState> {
             signInCancelInput: SignInCancelInput(reason: 'user_cancelled'),
             idempotencyKey: resolveIdempotencyKey(null),
           );
-      await _session?.handBack();
+      if (!ref.mounted) return;
+      if (state.takenOver) {
+        await _releaseLease();
+      }
       if (!ref.mounted) return;
       final updated = response.data;
       final nextRequests = state.signInRequests
@@ -1102,7 +1214,7 @@ class LiveComputerController extends Notifier<LiveComputerState> {
   }
 }
 
-final liveComputerControllerProvider = NotifierProvider.family<
+final liveComputerControllerProvider = NotifierProvider.autoDispose.family<
     LiveComputerController, LiveComputerState, String>(
   LiveComputerController.new,
 );
