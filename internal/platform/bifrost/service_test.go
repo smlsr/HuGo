@@ -27,8 +27,12 @@ import (
 
 type fixedClock struct{ now time.Time }
 
-func (f fixedClock) Now() time.Time                         { return f.now }
-func (f fixedClock) After(d time.Duration) <-chan time.Time { ch := make(chan time.Time, 1); ch <- f.now.Add(d); return ch }
+func (f fixedClock) Now() time.Time { return f.now }
+func (f fixedClock) After(d time.Duration) <-chan time.Time {
+	ch := make(chan time.Time, 1)
+	ch <- f.now.Add(d)
+	return ch
+}
 
 type stubVertexVerifier struct {
 	status platformbifrost.VertexStatus

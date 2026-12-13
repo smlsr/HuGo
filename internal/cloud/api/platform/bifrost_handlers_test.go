@@ -195,10 +195,10 @@ func TestBifrostHandlers_AC1_VertexStatusConfigAndProviderProbe(t *testing.T) {
 	env.assertOpenAPIResponse(cfgReq, cfgRec)
 
 	valReq, valRec := env.do(http.MethodPost, "/api/v1/platform/bifrost/validate", "platform-admin@hugo.test", nil, map[string]any{
-		"config_text":              `{"providers":{"vertex":{"project_id":"hugo-517401","region":"us-central1"}}}`,
-		"google_backend_mode":      "google_vertex",
+		"config_text":               `{"providers":{"vertex":{"project_id":"hugo-517401","region":"us-central1"}}}`,
+		"google_backend_mode":       "google_vertex",
 		"default_vertex_project_id": "hugo-517401",
-		"default_vertex_region":    "us-central1",
+		"default_vertex_region":     "us-central1",
 	})
 	if valRec.Code != http.StatusOK {
 		t.Fatalf("POST bifrost/validate = %d, want 200; body=%s", valRec.Code, valRec.Body.String())
