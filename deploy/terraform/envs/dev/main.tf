@@ -60,8 +60,8 @@ module "gke" {
   grant_artifact_registry_reader  = true
   kms_key_ids                     = module.foundation.kms_key_ids
   storage_object_admin_buckets = {
-    blobs   = module.data.blobs_bucket_name
-    plugins = module.data.plugins_bucket_name
+    "${var.project_id}-dev-hugo-blobs"   = module.data.blobs_bucket_name
+    "${var.project_id}-dev-hugo-plugins" = module.data.plugins_bucket_name
   }
   grant_project_secret_accessor      = var.gke_grant_project_secret_accessor
   master_ipv4_cidr_block             = var.gke_master_ipv4_cidr_block

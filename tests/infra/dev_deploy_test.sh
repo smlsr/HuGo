@@ -68,6 +68,19 @@ GCLOUD_LOG="${TMP_DIR}/gcloud.log"
 cat > "${FAKE_BIN}/terraform" <<'EOF'
 #!/usr/bin/env bash
 printf 'IMP=%s ARGS=%s\n' "${GOOGLE_IMPERSONATE_SERVICE_ACCOUNT:-UNSET}" "$*" >> "${TEST_TF_LOG}"
+if [ "${TEST_FORBID_IMPORT_FILE:-0}" = "1" ]; then
+  for arg in "$@"; do
+    case "$arg" in
+      -chdir=*)
+        d="${arg#-chdir=}"
+        if [ -e "${d}/zz_adopt_cloudbuild_import.tf" ]; then
+          echo "ERROR: stale zz_adopt_cloudbuild_import.tf was still present when terraform ran: $*" >&2
+          exit 99
+        fi
+        ;;
+    esac
+  done
+fi
 for arg in "$@"; do
   if [ "$arg" = "output" ]; then
     printf '{"releases_bucket_name":{"value":"hugo-517401-dev-hugo-releases"},"edge_certificate_name":{"value":"hugo-dev-edge-cert-abc123"},"edge_public_ip":{"value":"34.160.60.200"},"vertex_bifrost_env":{"value":{"VERTEX_REGIONS":"us-central1","VERTEX_QUOTA_PROJECT_ID":"hugo-517401"}}}\n'
@@ -132,17 +145,43 @@ TEST_TF_LOG="$TF_LOG" TEST_GCLOUD_LOG="$GCLOUD_LOG" \
 assert_contains "AC1 tf-apply runs init + apply without impersonation" "$TF_LOG" "IMP=UNSET ARGS=-chdir=${FAKE_ENVS}/dev apply -input=false -auto-approve"
 assert_not_contains "AC1 tf-apply omits impersonate_service_account" "$TF_LOG" "impersonate_service_account"
 
-# Stale zz_adopt_cloudbuild_import.tf must be cleaned up by tf-apply EXIT trap.
+# Stale zz_adopt_cloudbuild_import.tf must be removed BEFORE terraform runs (and on EXIT)
+# across tf-apply (HUGO_TF_SKIP_ADOPT=1), tf-apply (TF_PLAN_FILE=...), and tf-plan.
 touch "${FAKE_ENVS}/dev/zz_adopt_cloudbuild_import.tf"
-TEST_TF_LOG="$TF_LOG" TEST_GCLOUD_LOG="$GCLOUD_LOG" \
+if TEST_TF_LOG="$TF_LOG" TEST_GCLOUD_LOG="$GCLOUD_LOG" TEST_FORBID_IMPORT_FILE=1 \
   HUGO_TF_SKIP_ADOPT=1 \
   make --no-print-directory -C "$ROOT_DIR" tf-apply \
     ENV=dev PROJECT=hugo-517401 REGION=us-central1 NO_IMPERSONATE=1 TF_AUTO_APPROVE=1 \
-    TF_ENVS_DIR="$FAKE_ENVS" TF_BIN="${FAKE_BIN}/terraform" GCLOUD_BIN="${FAKE_BIN}/gcloud"
-if [ ! -e "${FAKE_ENVS}/dev/zz_adopt_cloudbuild_import.tf" ]; then
-  ok "AC1 tf-apply removes zz_adopt_cloudbuild_import.tf on exit"
+    TF_ENVS_DIR="$FAKE_ENVS" TF_BIN="${FAKE_BIN}/terraform" GCLOUD_BIN="${FAKE_BIN}/gcloud" \
+  && [ ! -e "${FAKE_ENVS}/dev/zz_adopt_cloudbuild_import.tf" ]; then
+  ok "AC1 tf-apply removes stale zz_adopt_cloudbuild_import.tf before terraform under HUGO_TF_SKIP_ADOPT=1"
 else
-  bad "AC1 tf-apply removes zz_adopt_cloudbuild_import.tf on exit"
+  bad "AC1 tf-apply removes stale zz_adopt_cloudbuild_import.tf before terraform under HUGO_TF_SKIP_ADOPT=1"
+fi
+
+PLAN_STUB="${TMP_DIR}/dummy.tfplan"
+: > "$PLAN_STUB"
+touch "${FAKE_ENVS}/dev/zz_adopt_cloudbuild_import.tf"
+if TEST_TF_LOG="$TF_LOG" TEST_GCLOUD_LOG="$GCLOUD_LOG" TEST_FORBID_IMPORT_FILE=1 \
+  make --no-print-directory -C "$ROOT_DIR" tf-apply \
+    ENV=dev PROJECT=hugo-517401 REGION=us-central1 NO_IMPERSONATE=1 TF_PLAN_FILE="$PLAN_STUB" \
+    TF_ENVS_DIR="$FAKE_ENVS" TF_BIN="${FAKE_BIN}/terraform" GCLOUD_BIN="${FAKE_BIN}/gcloud" \
+  && [ ! -e "${FAKE_ENVS}/dev/zz_adopt_cloudbuild_import.tf" ]; then
+  ok "AC1 tf-apply removes stale zz_adopt_cloudbuild_import.tf before terraform under TF_PLAN_FILE"
+else
+  bad "AC1 tf-apply removes stale zz_adopt_cloudbuild_import.tf before terraform under TF_PLAN_FILE"
+fi
+
+touch "${FAKE_ENVS}/dev/zz_adopt_cloudbuild_import.tf"
+if TEST_TF_LOG="$TF_LOG" TEST_GCLOUD_LOG="$GCLOUD_LOG" TEST_FORBID_IMPORT_FILE=1 \
+  HUGO_TF_SKIP_ADOPT=1 \
+  make --no-print-directory -C "$ROOT_DIR" tf-plan \
+    ENV=dev PROJECT=hugo-517401 REGION=us-central1 NO_IMPERSONATE=1 \
+    TF_ENVS_DIR="$FAKE_ENVS" TF_BIN="${FAKE_BIN}/terraform" GCLOUD_BIN="${FAKE_BIN}/gcloud" \
+  && [ ! -e "${FAKE_ENVS}/dev/zz_adopt_cloudbuild_import.tf" ]; then
+  ok "AC1 tf-plan removes stale zz_adopt_cloudbuild_import.tf before terraform under HUGO_TF_SKIP_ADOPT=1"
+else
+  bad "AC1 tf-plan removes stale zz_adopt_cloudbuild_import.tf before terraform under HUGO_TF_SKIP_ADOPT=1"
 fi
 
 : > "$GCLOUD_LOG"

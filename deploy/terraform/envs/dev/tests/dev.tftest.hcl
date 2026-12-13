@@ -90,6 +90,14 @@ run "AC1_dev_env_composes_foundation_data_and_gke_modules" {
   }
 
   assert {
+    condition = (
+      output.blobs_bucket_name == "demo-hugo-proj-dev-hugo-blobs" &&
+      output.plugins_bucket_name == "demo-hugo-proj-dev-hugo-plugins"
+    )
+    error_message = "Expected deterministic bucket names matching the static storage_object_admin_buckets map keys."
+  }
+
+  assert {
     condition     = output.vpc_name == "hugo-dev-vpc" && output.subnet_name == "hugo-dev-primary"
     error_message = "Expected dev environment VPC and primary subnet names."
   }

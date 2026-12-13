@@ -184,6 +184,8 @@ cloud-up: ## Stand up ENV=<env> end to end: tf-apply, kube, secrets, vertex, dep
 			echo "error: terraform env directory not found: $${env_dir}" >&2; \
 			exit 2; \
 		fi; \
+		rm -f "$${env_dir}/zz_adopt_cloudbuild_import.tf"; \
+		trap 'rm -f "$${env_dir}/zz_adopt_cloudbuild_import.tf"' EXIT; \
 		if ! command -v "$${tf_bin}" >/dev/null 2>&1; then \
 			echo "error: $${tf_bin} not found on PATH; install Terraform >= 1.7.0 and retry" >&2; \
 			exit 1; \
@@ -206,7 +208,6 @@ cloud-up: ## Stand up ENV=<env> end to end: tf-apply, kube, secrets, vertex, dep
 				bash scripts/cloud/adopt-edge.sh --dir "$${env_dir}" --project "$${project}" --env "$${env_name}" --tf-bin "$${tf_bin}" --gcloud-bin "$${gcloud_bin}"; \
 			fi; \
 		fi; \
-		trap 'rm -f "$${env_dir}/zz_adopt_cloudbuild_import.tf"' EXIT; \
 		if [ -z "$${tf_plan_file}" ] && [ -f scripts/cloud/adopt-cloudbuild.sh ]; then \
 			bash scripts/cloud/adopt-cloudbuild.sh --dir "$${env_dir}" --project "$${project}" --tf-bin "$${tf_bin}" --gcloud-bin "$${gcloud_bin}"; \
 		fi; \
@@ -344,6 +345,9 @@ cloud-down: ## Tear down Helm release and Terraform infrastructure for ENV=<env>
 		echo "error: terraform env directory not found: $${env_dir}" >&2; \
 		exit 2; \
 	fi; \
+	tmp_kc=""; \
+	rm -f "$${env_dir}/zz_adopt_cloudbuild_import.tf"; \
+	trap 'rm -f "$${tmp_kc:-}" "$${env_dir}/zz_adopt_cloudbuild_import.tf"' EXIT; \
 	if ! command -v "$${tf_bin}" >/dev/null 2>&1; then \
 		echo "error: $${tf_bin} not found on PATH; install Terraform >= 1.7.0 and retry" >&2; \
 		exit 1; \
@@ -409,7 +413,6 @@ cloud-down: ## Tear down Helm release and Terraform infrastructure for ENV=<env>
 		cluster_name="$${CLUSTER:-hugo-$${env_name}-gke}"; \
 		kube_region="$${region:-us-central1}"; \
 		tmp_kc="$$(mktemp)"; \
-		trap 'rm -f "$${tmp_kc}"' EXIT; \
 		kc_args=(container clusters get-credentials "$${cluster_name}" --project "$${project}" --region "$${kube_region}"); \
 		if [ "$${KUBE_INTERNAL_IP:-0}" = "1" ]; then kc_args+=(--internal-ip); fi; \
 		if [ "$${no_impersonate}" != "1" ]; then kc_args+=(--impersonate-service-account="$${impersonate_sa}"); fi; \
@@ -419,7 +422,6 @@ cloud-down: ## Tear down Helm release and Terraform infrastructure for ENV=<env>
 			echo "note: cluster $${cluster_name} not reachable in $${project}/$${kube_region}; skipping helm uninstall" >&2; \
 		fi; \
 	fi; \
-	rm -f "$${env_dir}/zz_adopt_cloudbuild_import.tf"; \
 	export TF_VAR_project_id="$${project}"; \
 	if [ -n "$${region}" ]; then export TF_VAR_region="$${region}"; fi; \
 	if [ "$${TF_SKIP_INIT:-0}" != "1" ]; then \

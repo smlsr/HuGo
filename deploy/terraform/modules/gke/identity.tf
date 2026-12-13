@@ -1,6 +1,7 @@
 locals {
   # One Google service account per deployment with least-privilege roles from docs/spec/INFRA.md.
   # Bucket-scoped Storage object admin (`blobs`, `plugins`) is bound via `var.storage_object_admin_buckets`
+  # using caller-provided static map keys so `for_each` stays statically known before buckets exist.
   # and KMS encrypt/decrypt is bound directly on the `data` and `tokens` crypto keys from foundation.
   workload_specs = {
     api = {
@@ -152,35 +153,4 @@ resource "google_storage_bucket_iam_member" "workload_storage" {
   bucket = each.value.bucket
   role   = "roles/storage.objectAdmin"
   member = "serviceAccount:${local.workload_gsa_emails[each.value.workload_key]}"
-}
-
-# Preserve existing index-keyed bindings provisioned before logical bucket map keys were introduced.
-moved {
-  from = google_storage_bucket_iam_member.workload_storage["api:0"]
-  to   = google_storage_bucket_iam_member.workload_storage["api:blobs"]
-}
-
-moved {
-  from = google_storage_bucket_iam_member.workload_storage["api:1"]
-  to   = google_storage_bucket_iam_member.workload_storage["api:plugins"]
-}
-
-moved {
-  from = google_storage_bucket_iam_member.workload_storage["scheduler:0"]
-  to   = google_storage_bucket_iam_member.workload_storage["scheduler:blobs"]
-}
-
-moved {
-  from = google_storage_bucket_iam_member.workload_storage["scheduler:1"]
-  to   = google_storage_bucket_iam_member.workload_storage["scheduler:plugins"]
-}
-
-moved {
-  from = google_storage_bucket_iam_member.workload_storage["worker:0"]
-  to   = google_storage_bucket_iam_member.workload_storage["worker:blobs"]
-}
-
-moved {
-  from = google_storage_bucket_iam_member.workload_storage["worker:1"]
-  to   = google_storage_bucket_iam_member.workload_storage["worker:plugins"]
 }

@@ -160,7 +160,7 @@ variable "kms_key_ids" {
 }
 
 variable "storage_object_admin_buckets" {
-  description = "Optional map of logical bucket keys (for example blobs, plugins from INF-TF-DATA) to GCS bucket names on which api, scheduler, and worker receive least-privilege roles/storage.objectAdmin."
+  description = "Optional map of statically known bucket keys (for example deterministic bucket names or logical roles) to GCS bucket names on which api, scheduler, and worker receive least-privilege roles/storage.objectAdmin."
   type        = map(string)
   default     = {}
 }

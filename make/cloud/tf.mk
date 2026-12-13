@@ -29,6 +29,7 @@ tf-init: ## Initialize Terraform for ENV impersonating hugo-installer
 		echo "error: terraform env directory not found: $${env_dir}" >&2; \
 		exit 2; \
 	fi; \
+	rm -f "$${env_dir}/zz_adopt_cloudbuild_import.tf"; \
 	if ! command -v "$${tf_bin}" >/dev/null 2>&1; then \
 		echo "error: $${tf_bin} not found on PATH; install Terraform >= 1.7.0 and retry" >&2; \
 		exit 1; \
@@ -147,6 +148,8 @@ tf-plan: ## Run Terraform plan for ENV impersonating hugo-installer
 		echo "error: terraform env directory not found: $${env_dir}" >&2; \
 		exit 2; \
 	fi; \
+	rm -f "$${env_dir}/zz_adopt_cloudbuild_import.tf"; \
+	trap 'rm -f "$${env_dir}/zz_adopt_cloudbuild_import.tf"' EXIT; \
 	if ! command -v "$${tf_bin}" >/dev/null 2>&1; then \
 		echo "error: $${tf_bin} not found on PATH; install Terraform >= 1.7.0 and retry" >&2; \
 		exit 1; \
@@ -248,7 +251,6 @@ tf-plan: ## Run Terraform plan for ENV impersonating hugo-installer
 	if [ -f scripts/cloud/adopt-edge.sh ]; then \
 		bash scripts/cloud/adopt-edge.sh --dir "$${env_dir}" --project "$${project}" --env "$${env_name}" --tf-bin "$${tf_bin}" --gcloud-bin "$${GCLOUD_BIN:-gcloud}"; \
 	fi; \
-	trap 'rm -f "$${env_dir}/zz_adopt_cloudbuild_import.tf"' EXIT; \
 	if [ -f scripts/cloud/adopt-cloudbuild.sh ]; then \
 		bash scripts/cloud/adopt-cloudbuild.sh --dir "$${env_dir}" --project "$${project}" --tf-bin "$${tf_bin}" --gcloud-bin "$${GCLOUD_BIN:-gcloud}"; \
 	fi; \
@@ -301,6 +303,8 @@ tf-apply: ## Run Terraform apply for ENV impersonating hugo-installer
 		echo "error: terraform env directory not found: $${env_dir}" >&2; \
 		exit 2; \
 	fi; \
+	rm -f "$${env_dir}/zz_adopt_cloudbuild_import.tf"; \
+	trap 'rm -f "$${env_dir}/zz_adopt_cloudbuild_import.tf"' EXIT; \
 	if ! command -v "$${tf_bin}" >/dev/null 2>&1; then \
 		echo "error: $${tf_bin} not found on PATH; install Terraform >= 1.7.0 and retry" >&2; \
 		exit 1; \
@@ -404,7 +408,6 @@ tf-apply: ## Run Terraform apply for ENV impersonating hugo-installer
 			bash scripts/cloud/adopt-edge.sh --dir "$${env_dir}" --project "$${project}" --env "$${env_name}" --tf-bin "$${tf_bin}" --gcloud-bin "$${GCLOUD_BIN:-gcloud}"; \
 		fi; \
 	fi; \
-	trap 'rm -f "$${env_dir}/zz_adopt_cloudbuild_import.tf"' EXIT; \
 	if [ -z "$${tf_plan_file}" ] && [ -f scripts/cloud/adopt-cloudbuild.sh ]; then \
 		bash scripts/cloud/adopt-cloudbuild.sh --dir "$${env_dir}" --project "$${project}" --tf-bin "$${tf_bin}" --gcloud-bin "$${GCLOUD_BIN:-gcloud}"; \
 	fi; \
