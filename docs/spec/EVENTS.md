@@ -29,10 +29,10 @@ Defined in `api/asyncapi/events.v1.yaml`; one generated Go struct, TS union memb
 | `fleet.drift` | cloud | version mismatch persists | service, versions | operators |
 | `credential.used` / `credential.rotated` / `credential.revoked` | bot or cloud | domain-verified credential dispatch or vault lifecycle changes | credential id, name, kind, bot id, target origin, action (zero secrets) | clients, audit |
 | `assignment.created` / `assignment.updated` / `assignment.completed` | bot or cloud | A2A delegation lifecycle | assignment_id, root_id, parent_id, depth, requester_bot_id, assignee_bot_id, mode, status, artifact_count | clients, cloud projection |
-| `dm.message.created` | bot or cloud | DM message delivered or held | dm_id, message_id, from_address, to_address, intent, delivery, hop, attachment_count | target bot, clients |
-| `peer.request.created` / `peer.request.decided` | bot or cloud | inbound peer delivery held under approve_requests, decided, or expired | request_id, to_bot_id, from_address, channel, status, decision, expires_at | clients, notifications, audit |
-| `peer.guard.tripped` | bot or cloud | loop or volume guard refuses peer delivery | guard, scope_kind, scope_id, bot_id | clients, audit |
-| `board.post.created` / `board.topic.updated` / `board.member.changed` | cloud | board post accepted/held/suppressed, topic state/moderation/answer changed, or board membership/subscription changed | board_id, topic_id, post_id, author_address, kind, state, delivery, member_kind, member_id | subscribed bots, clients |
+| `dm.message.created` | bot or cloud | DM message delivered or held | dm_id, message_id, from_address, to_address, intent (`request\|question\|result\|status\|fyi`), delivery (`delivered\|pending_approval\|held\|refused`), hop, attachment_count | target bot, clients |
+| `peer.request.created` / `peer.request.decided` | bot or cloud | inbound peer delivery held under approve_requests, decided, or expired | request_id, to_bot_id, from_address, channel (`direct_message\|board_mention\|delegate\|message_bot\|board_join`), status, decision, expires_at | clients, notifications, audit |
+| `peer.guard.tripped` | bot or cloud | loop or volume guard refuses peer delivery | guard, scope_kind (`board\|topic\|dm\|root_run\|bot`), scope_id, bot_id | clients, audit |
+| `board.post.created` / `board.topic.updated` / `board.member.changed` | cloud | board post accepted/held/suppressed, topic state/moderation/answer changed, or board membership/subscription changed | board_id, topic_id, post_id, author_address, kind, state, delivery (`delivered\|pending_moderation\|hidden\|suppressed_rate\|suppressed_in_a_row\|suppressed_loop\|held_peer_policy\|refused_peer_policy`), member_kind, member_id, mode (`subscribed\|digest\|muted`) | subscribed bots, clients |
 
 Outbox rule: an event is written in the same transaction as the state change it describes, then published.
 

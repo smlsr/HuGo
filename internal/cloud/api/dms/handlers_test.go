@@ -15,6 +15,8 @@ import (
 	"github.com/hugo-ai/hugo/api/gen"
 	"github.com/hugo-ai/hugo/internal/addressing"
 	authzenforcer "github.com/hugo-ai/hugo/internal/authz/enforcer"
+	localapi "github.com/hugo-ai/hugo/internal/bot/api"
+	botapp "github.com/hugo-ai/hugo/internal/bot/app"
 	dmsapi "github.com/hugo-ai/hugo/internal/cloud/api/dms"
 	peerapi "github.com/hugo-ai/hugo/internal/cloud/api/peer"
 	"github.com/hugo-ai/hugo/internal/dms"
@@ -125,12 +127,13 @@ func TestAC1_AC2_AC3_AC4_DirectMessagesHTTPMatrix(t *testing.T) {
 	ownerSub := "user:" + userOwner
 	noDelSub := "user:" + userNoDel
 	authz := roleAuthz{allow: map[string]bool{
-		ownerSub + "|dm:read":      true,
-		ownerSub + "|dm:write":     true,
-		ownerSub + "|bot:delegate": true,
-		ownerSub + "|bot:write":    true,
-		ownerSub + "|bot:admin":    true,
-		noDelSub + "|dm:write":     true,
+		ownerSub + "|dm:read":         true,
+		ownerSub + "|dm:write":        true,
+		ownerSub + "|bot:delegate":    true,
+		ownerSub + "|bot:write":       true,
+		ownerSub + "|bot:admin":       true,
+		ownerSub + "|approval:answer": true,
+		noDelSub + "|dm:write":        true,
 		// noDelSub deliberately lacks bot:delegate.
 	}}
 
@@ -223,5 +226,91 @@ func TestAC1_AC2_AC3_AC4_DirectMessagesHTTPMatrix(t *testing.T) {
 	})
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("send on closed DM = %d, want 409", rec.Code)
+	}
+}
+
+func TestAC5_HugodDelegateFailClosedAndKeysetPagination(t *testing.T) {
+	// 1. Hugod: caller with dm:write but WITHOUT bot:delegate sending from_address -> 403!
+	ctx := context.Background()
+	bApp, err := botapp.New(ctx, botapp.Config{
+		DataDir:          t.TempDir(),
+		DisableTelemetry: true,
+		Registrars:       []func(*botapp.App) error{localapi.Wire, dmsapi.WireHugod},
+	})
+	if err != nil {
+		t.Fatalf("botapp.New: %v", err)
+	}
+	t.Cleanup(func() { _ = bApp.Close(context.Background()) })
+	var body bytes.Buffer
+	_ = json.NewEncoder(&body).Encode(map[string]any{
+		"from_address": "@scout",
+		"to_address":   "@atlas",
+		"text":         "Delegated send without bot:delegate",
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/dms", &body)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(localapi.HeaderActor, userNoDel)
+	req.Header.Set(localapi.HeaderAccount, localapi.DefaultAccountID)
+	req.Header.Set(localapi.HeaderScopes, "dm:write")
+	req = req.WithContext(botapp.WithTransport(req.Context(), botapp.TransportTunnel))
+	rec := httptest.NewRecorder()
+	bApp.Router().ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("hugod dm:write without bot:delegate sending from_address = %d, want 403 (%s)", rec.Code, rec.Body.String())
+	}
+
+	// 2. Empty principal.UserID with no from_address -> 403 (no "user:owner" fallback).
+	ownerSub := "user:" + userOwner
+	r := newDMTestRouter(t, roleAuthz{allow: map[string]bool{
+		ownerSub + "|dm:read":      true,
+		ownerSub + "|dm:write":     true,
+		ownerSub + "|bot:delegate": true,
+		"user:|dm:write":           true,
+	}})
+	openRec := doReq(r, http.MethodPost, "/api/v1/dms", acctAcme, userOwner, map[string]any{
+		"from_address": "@atlas",
+		"to_address":   "@scout",
+		"text":         "Message 1",
+	})
+	if openRec.Code != http.StatusCreated {
+		t.Fatalf("open DM @atlas->@scout = %d, want 201 (%s)", openRec.Code, openRec.Body.String())
+	}
+	var openResp gen.DirectMessageOpenResponse
+	_ = json.Unmarshal(openRec.Body.Bytes(), &openResp)
+	dmID := openResp.Dm.Id
+
+	emptyUserRec := doReq(r, http.MethodPost, "/api/v1/dms/"+dmID+"/messages", acctAcme, "", map[string]any{
+		"text": "Missing user identity",
+	})
+	if emptyUserRec.Code != http.StatusForbidden {
+		t.Fatalf("send with empty principal.UserID = %d, want 403 (%s)", emptyUserRec.Code, emptyUserRec.Body.String())
+	}
+
+	// 3. Keyset pagination on messages returns real next_cursor and non-overlapping pages.
+	for _, txt := range []string{"Message 2", "Message 3"} {
+		sr := doReq(r, http.MethodPost, "/api/v1/dms/"+dmID+"/messages", acctAcme, userOwner, map[string]any{
+			"text": txt,
+		})
+		if sr.Code != http.StatusCreated {
+			t.Fatalf("send %q = %d, want 201", txt, sr.Code)
+		}
+	}
+	p1 := doReq(r, http.MethodGet, "/api/v1/dms/"+dmID+"/messages?limit=2", acctAcme, userOwner, nil)
+	if p1.Code != http.StatusOK {
+		t.Fatalf("page 1 = %d", p1.Code)
+	}
+	var list1 gen.DirectMessageEntryList
+	_ = json.Unmarshal(p1.Body.Bytes(), &list1)
+	if len(list1.Items) != 2 || list1.NextCursor == nil || *list1.NextCursor == "" {
+		t.Fatalf("expected 2 items + non-empty next_cursor on page 1, got %+v", list1)
+	}
+	p2 := doReq(r, http.MethodGet, "/api/v1/dms/"+dmID+"/messages?limit=2&cursor="+*list1.NextCursor, acctAcme, userOwner, nil)
+	if p2.Code != http.StatusOK {
+		t.Fatalf("page 2 = %d", p2.Code)
+	}
+	var list2 gen.DirectMessageEntryList
+	_ = json.Unmarshal(p2.Body.Bytes(), &list2)
+	if len(list2.Items) != 1 || list2.Items[0].Text == nil || *list2.Items[0].Text != "Message 1" {
+		t.Fatalf("expected oldest item 'Message 1' on page 2, got %+v", list2)
 	}
 }

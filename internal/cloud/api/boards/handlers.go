@@ -32,18 +32,16 @@ import (
 	authzenforcer "github.com/hugo-ai/hugo/internal/authz/enforcer"
 	"github.com/hugo-ai/hugo/internal/boards"
 	"github.com/hugo-ai/hugo/internal/boards/threads"
-	localapi "github.com/hugo-ai/hugo/internal/bot/api"
 	botapp "github.com/hugo-ai/hugo/internal/bot/app"
 	"github.com/hugo-ai/hugo/internal/buildinfo"
+	addressesapi "github.com/hugo-ai/hugo/internal/cloud/api/addresses"
 	peerapi "github.com/hugo-ai/hugo/internal/cloud/api/peer"
 	"github.com/hugo-ai/hugo/internal/cloud/app"
 	"github.com/hugo-ai/hugo/internal/httpx"
-	"github.com/hugo-ai/hugo/internal/peer"
 	addrstore "github.com/hugo-ai/hugo/internal/store/addressing"
 	boardsstore "github.com/hugo-ai/hugo/internal/store/boards"
 	botsstore "github.com/hugo-ai/hugo/internal/store/bots"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
-	peerstore "github.com/hugo-ai/hugo/internal/store/peer"
 	"github.com/hugo-ai/hugo/pkg/ports"
 	"github.com/hugo-ai/hugo/pkg/ports/collab"
 )
@@ -112,10 +110,24 @@ func (h *Handler) authorize(ctx context.Context, obj, act string) (authzenforcer
 
 func (h *Handler) isBoardAdmin(ctx context.Context, principal authzenforcer.Principal, accountID string) bool {
 	if h.enforcer == nil {
-		return true
+		return false
 	}
 	ok, err := h.enforcer.Enforce(ctx, principal.Subject, authzenforcer.DomainForAccount(accountID), "board", "admin")
 	return err == nil && ok
+}
+
+func (h *Handler) enforceBotDelegate(ctx context.Context, principal authzenforcer.Principal, accountID string) (int, string, string) {
+	if h.enforcer == nil {
+		return http.StatusForbidden, httpx.CodeForbidden, "bot:delegate permission required when posting as a bot"
+	}
+	allowed, err := h.enforcer.Enforce(ctx, principal.Subject, authzenforcer.DomainForAccount(accountID), "bot", "delegate")
+	if err != nil {
+		return http.StatusServiceUnavailable, httpx.CodeUnavailable, "authorization service unavailable"
+	}
+	if !allowed {
+		return http.StatusForbidden, httpx.CodeForbidden, "bot:delegate permission required when posting as a bot"
+	}
+	return 0, "", ""
 }
 
 func (h *Handler) writeAuthProblem(w http.ResponseWriter, r *http.Request, status int, code, detail string) {
@@ -167,7 +179,8 @@ func (h *Handler) writeServiceErr(w http.ResponseWriter, r *http.Request, err er
 		})
 	case errors.Is(err, boards.ErrPolicyDenied),
 		errors.Is(err, boards.ErrBotPostingDisabled),
-		errors.Is(err, boards.ErrCommunityDisabled):
+		errors.Is(err, boards.ErrCommunityDisabled),
+		errors.Is(err, boards.ErrForbidden):
 		httpx.WriteProblem(w, httpx.Problem{
 			Type:    httpx.DefaultProblemType,
 			Title:   http.StatusText(http.StatusForbidden),
@@ -465,26 +478,30 @@ func (h *Handler) ListBoards(w http.ResponseWriter, r *http.Request, params gen.
 		h.writeAuthProblem(w, r, status, code, detail)
 		return
 	}
-	tierFilter := ""
+	filter := boards.ListBoardsFilter{
+		Discover: params.Discover != nil && *params.Discover,
+	}
 	if params.Tier != nil {
-		tierFilter = string(*params.Tier)
+		filter.Tier = string(*params.Tier)
+	}
+	if params.BotId != nil {
+		filter.BotID = strings.TrimSpace(*params.BotId)
+	}
+	if params.SubscribedOnly != nil {
+		filter.SubscribedOnly = *params.SubscribedOnly
 	}
 	limit := 50
 	if params.Limit != nil {
 		limit = *params.Limit
 	}
 	isAdmin := h.isBoardAdmin(r.Context(), principal, accountID)
-	rows, err := h.svc.ListBoards(r.Context(), accountID, principal.UserID, tierFilter, "", "", isAdmin, limit)
+	rows, err := h.svc.ListBoards(r.Context(), accountID, principal.UserID, filter, isAdmin, limit)
 	if err != nil {
 		h.writeServiceErr(w, r, err, "")
 		return
 	}
-	discover := params.Discover != nil && *params.Discover
 	items := make([]gen.Board, 0, len(rows))
 	for _, b := range rows {
-		if !discover && b.AccountID != accountID {
-			continue
-		}
 		items = append(items, toGenBoard(b))
 	}
 	emptyCursor := ""
@@ -656,7 +673,17 @@ func (h *Handler) CreateBoardTopic(w http.ResponseWriter, r *http.Request, board
 	}
 	asBot, forBot := "", ""
 	if body.AsBotId != nil {
-		asBot = *body.AsBotId
+		asBot = strings.TrimSpace(*body.AsBotId)
+	}
+	if asBot != "" {
+		if st, c, d := h.enforceBotDelegate(r.Context(), principal, accountID); st != 0 {
+			h.writeAuthProblem(w, r, st, c, d)
+			return
+		}
+		if err := h.svc.VerifyBotInAccount(r.Context(), accountID, asBot); err != nil {
+			h.writeServiceErr(w, r, err, "/as_bot_id")
+			return
+		}
 	}
 	if body.ForBotId != nil {
 		forBot = *body.ForBotId
@@ -808,7 +835,17 @@ func (h *Handler) CreateBoardPost(w http.ResponseWriter, r *http.Request, boardI
 	}
 	asBot, replyTo := "", ""
 	if body.AsBotId != nil {
-		asBot = *body.AsBotId
+		asBot = strings.TrimSpace(*body.AsBotId)
+	}
+	if asBot != "" {
+		if st, c, d := h.enforceBotDelegate(r.Context(), principal, accountID); st != 0 {
+			h.writeAuthProblem(w, r, st, c, d)
+			return
+		}
+		if err := h.svc.VerifyBotInAccount(r.Context(), accountID, asBot); err != nil {
+			h.writeServiceErr(w, r, err, "/as_bot_id")
+			return
+		}
 	}
 	if body.ReplyToPostId != nil {
 		replyTo = *body.ReplyToPostId
@@ -887,7 +924,7 @@ func (h *Handler) ListBoardMembers(w http.ResponseWriter, r *http.Request, board
 
 // JoinBoard implements POST /api/v1/boards/{boardId}/members.
 func (h *Handler) JoinBoard(w http.ResponseWriter, r *http.Request, boardId string, _ gen.JoinBoardParams) {
-	_, accountID, status, code, detail := h.authorize(r.Context(), "board", "write")
+	principal, accountID, status, code, detail := h.authorize(r.Context(), "board", "write")
 	if status != 0 {
 		h.writeAuthProblem(w, r, status, code, detail)
 		return
@@ -903,7 +940,8 @@ func (h *Handler) JoinBoard(w http.ResponseWriter, r *http.Request, boardId stri
 	if body.Notify != nil {
 		notify = string(*body.Notify)
 	}
-	m, err := h.svc.JoinBoard(r.Context(), accountID, boardId, string(body.MemberKind), body.MemberId, mode, notify)
+	isAdmin := h.isBoardAdmin(r.Context(), principal, accountID)
+	m, err := h.svc.JoinBoard(r.Context(), accountID, principal.UserID, boardId, string(body.MemberKind), body.MemberId, mode, notify, isAdmin)
 	if err != nil {
 		h.writeServiceErr(w, r, err, "/member_id")
 		return
@@ -913,12 +951,13 @@ func (h *Handler) JoinBoard(w http.ResponseWriter, r *http.Request, boardId stri
 
 // LeaveBoard implements DELETE /api/v1/boards/{boardId}/members/{memberKind}/{memberId}.
 func (h *Handler) LeaveBoard(w http.ResponseWriter, r *http.Request, boardId string, memberKind gen.BoardMemberKind, memberId string, _ gen.LeaveBoardParams) {
-	_, accountID, status, code, detail := h.authorize(r.Context(), "board", "write")
+	principal, accountID, status, code, detail := h.authorize(r.Context(), "board", "write")
 	if status != 0 {
 		h.writeAuthProblem(w, r, status, code, detail)
 		return
 	}
-	if _, err := h.svc.LeaveBoard(r.Context(), accountID, boardId, string(memberKind), memberId); err != nil {
+	isAdmin := h.isBoardAdmin(r.Context(), principal, accountID)
+	if _, err := h.svc.LeaveBoard(r.Context(), accountID, principal.UserID, boardId, string(memberKind), memberId, isAdmin); err != nil {
 		h.writeServiceErr(w, r, err, "/memberId")
 		return
 	}
@@ -929,7 +968,7 @@ func (h *Handler) LeaveBoard(w http.ResponseWriter, r *http.Request, boardId str
 
 // PutBoardSubscription implements PUT /api/v1/boards/{boardId}/members/{memberKind}/{memberId}/subscription.
 func (h *Handler) PutBoardSubscription(w http.ResponseWriter, r *http.Request, boardId string, memberKind gen.BoardMemberKind, memberId string, _ gen.PutBoardSubscriptionParams) {
-	_, accountID, status, code, detail := h.authorize(r.Context(), "board", "write")
+	principal, accountID, status, code, detail := h.authorize(r.Context(), "board", "write")
 	if status != 0 {
 		h.writeAuthProblem(w, r, status, code, detail)
 		return
@@ -951,7 +990,8 @@ func (h *Handler) PutBoardSubscription(w http.ResponseWriter, r *http.Request, b
 	if body.Labels != nil {
 		labels = *body.Labels
 	}
-	m, err := h.svc.PutBoardSubscription(r.Context(), accountID, boardId, string(memberKind), memberId, string(body.Mode), notify, kinds, labels)
+	isAdmin := h.isBoardAdmin(r.Context(), principal, accountID)
+	m, err := h.svc.PutBoardSubscription(r.Context(), accountID, principal.UserID, boardId, string(memberKind), memberId, string(body.Mode), notify, kinds, labels, isAdmin)
 	if err != nil {
 		h.writeServiceErr(w, r, err, "/mode")
 		return
@@ -1071,42 +1111,19 @@ func WireApp(a *app.App) {
 		}
 	}
 
-	var peerSvc *peer.Service
-	var peerGate collab.PeerGate
-	if rawPeer, ok := a.Repos.Lookup(peerapi.RepoKeyService); ok {
-		peerSvc, _ = rawPeer.(*peer.Service)
-	}
-	if rawGate, ok := a.Repos.Lookup(peerapi.RepoKeyPeerGate); ok {
-		peerGate, _ = rawGate.(collab.PeerGate)
-	}
-	if peerSvc == nil && peerGate == nil {
-		pDialect := peerstore.DialectPostgres
-		if cs.Dialect() == corestore.DialectSQLite {
-			pDialect = peerstore.DialectSQLite
-		}
-		if pStore, err := peerstore.New(cs.DB(), pDialect); err == nil {
-			peerSvc, _ = peer.New(peer.Config{Store: pStore, Clock: a.Clock})
-			peerGate = peerSvc
-		}
-	}
-
-	var bus ports.Bus
-	if rawBus, ok := a.Repos.Lookup("bus"); ok {
-		bus, _ = rawBus.(ports.Bus)
-	}
-	var pol ports.Policy
-	if rawPol, ok := a.Repos.Lookup("policy"); ok {
-		pol, _ = rawPol.(ports.Policy)
+	peerSvc, err := peerapi.SharedService(a)
+	if err != nil {
+		return
 	}
 
 	svc, err := boards.New(boards.Config{
 		Store:    bStore,
 		Resolver: resolver,
-		PeerGate: peerGate,
+		PeerGate: peerSvc,
 		PeerSvc:  peerSvc,
-		Policy:   pol,
+		Policy:   a.Policy,
 		Clock:    a.Clock,
-		Bus:      bus,
+		Bus:      a.Bus,
 	})
 	if err != nil {
 		return
@@ -1165,11 +1182,7 @@ func WireHugod(a *botapp.App) error {
 	if err != nil {
 		return err
 	}
-	pStore, err := peerstore.New(bs.DB(), peerstore.DialectSQLite)
-	if err != nil {
-		return err
-	}
-	pSvc, err := peer.New(peer.Config{Store: pStore, Clock: a.Clock})
+	pSvc, err := peerapi.SharedHugodService(a)
 	if err != nil {
 		return err
 	}
@@ -1180,13 +1193,18 @@ func WireHugod(a *botapp.App) error {
 	svc, err := boards.New(boards.Config{
 		Store:    bStore,
 		Resolver: aSvc,
+		PeerGate: pSvc,
 		PeerSvc:  pSvc,
 		Clock:    a.Clock,
+		Bus:      a.Bus,
 	})
 	if err != nil {
 		return err
 	}
-	h, err := New(Config{Service: svc})
+	h, err := New(Config{
+		Service:  svc,
+		Enforcer: addressesapi.HugodEnforcer{App: a},
+	})
 	if err != nil {
 		return err
 	}
@@ -1201,26 +1219,11 @@ func WireHugod(a *botapp.App) error {
 			if rctx != nil {
 				key := gen.OperationKey{Method: strings.ToUpper(r.Method), Path: rctx.RoutePattern()}
 				if pair, ok := opAuthz[key]; ok {
-					localSrv := localapi.FromApp(a)
-					if localSrv != nil {
-						ident, authErr := localSrv.Authorize(r.Context(), pair.obj, pair.act)
-						if authErr != nil {
-							httpx.WriteProblem(w, httpx.Problem{
-								Type:   httpx.DefaultProblemType,
-								Title:  http.StatusText(http.StatusUnauthorized),
-								Status: http.StatusUnauthorized,
-								Code:   httpx.CodeInvalidCredentials,
-								Detail: "authentication required",
-							})
-							return
-						}
-						if _, acctErr := ports.RequireAccount(r.Context()); acctErr != nil && strings.TrimSpace(ident.AccountID) != "" {
-							r = r.WithContext(ports.WithAccount(r.Context(), strings.TrimSpace(ident.AccountID)))
-						}
-					} else if _, acctErr := ports.RequireAccount(r.Context()); acctErr != nil {
-						r = r.WithContext(ports.WithAccount(r.Context(), localapi.DefaultAccountID))
+					req := addressesapi.AuthorizeHugod(a, w, r, pair.obj, pair.act)
+					if req == nil {
+						return
 					}
-					sub.ServeHTTP(w, r)
+					sub.ServeHTTP(w, req)
 					return
 				}
 			}

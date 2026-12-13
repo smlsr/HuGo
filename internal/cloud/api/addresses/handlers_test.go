@@ -15,11 +15,15 @@ import (
 	"github.com/hugo-ai/hugo/api/gen"
 	"github.com/hugo-ai/hugo/internal/addressing"
 	authzenforcer "github.com/hugo-ai/hugo/internal/authz/enforcer"
+	localapi "github.com/hugo-ai/hugo/internal/bot/api"
+	botapp "github.com/hugo-ai/hugo/internal/bot/app"
 	"github.com/hugo-ai/hugo/internal/cloud/api/addresses"
+	"github.com/hugo-ai/hugo/internal/httpx"
 	addrstore "github.com/hugo-ai/hugo/internal/store/addressing"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	"github.com/hugo-ai/hugo/internal/store/migrate"
 	"github.com/hugo-ai/hugo/pkg/ports"
+	"github.com/hugo-ai/hugo/pkg/ports/core/fakes"
 )
 
 const (
@@ -97,7 +101,8 @@ func newTestRouter(t *testing.T, authz addresses.Authorizer) (chi.Router, *cores
 	if err != nil {
 		t.Fatalf("addressing.New: %v", err)
 	}
-	h, err := addresses.New(addresses.Config{Service: svc, Enforcer: authz})
+	idempRepo := fakes.NewMemoryRepo(httpx.IdempotencyRecordID, fakes.WithClone(httpx.CloneIdempotencyRecord))
+	h, err := addresses.New(addresses.Config{Service: svc, Enforcer: authz, Idempotency: idempRepo})
 	if err != nil {
 		t.Fatalf("addresses.New: %v", err)
 	}
@@ -199,5 +204,156 @@ func TestAC1_AC2_AC3_AC4_AddressesHTTPMatrix(t *testing.T) {
 	rec = doReq(r, http.MethodGet, "/api/v1/addresses?q=atlas", acctAcme, userOwner, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("listAddressDirectory status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
+	}
+}
+
+func TestAC5_PrincipalScopedIdempotencyKey(t *testing.T) {
+	ownerSub := "user:" + userOwner
+	memberSub := "user:" + userMember
+	authz := roleAuthz{allow: map[string]bool{
+		ownerSub + "|bot:write":  true,
+		ownerSub + "|bot:admin":  true,
+		ownerSub + "|run:write":  true,
+		memberSub + "|bot:write": true,
+		memberSub + "|run:write": true,
+		// memberSub deliberately lacks bot:admin.
+	}}
+
+	r, _ := newTestRouter(t, authz)
+
+	doIdemp := func(method, target, userID, key string, body any) *httptest.ResponseRecorder {
+		var buf bytes.Buffer
+		_ = json.NewEncoder(&buf).Encode(body)
+		req := httptest.NewRequest(method, target, &buf)
+		req.Header.Set("Content-Type", "application/json")
+		if key != "" {
+			req.Header.Set(httpx.HeaderIdempotencyKey, key)
+		}
+		ctx := ports.WithAccount(req.Context(), acctAcme)
+		ctx = authzenforcer.WithPrincipal(ctx, authzenforcer.Principal{
+			Subject:   "user:" + userID,
+			UserID:    userID,
+			AccountID: acctAcme,
+		})
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req.WithContext(ctx))
+		return rec
+	}
+
+	// 1. Denied caller (403) MUST NOT cache 403 under the Idempotency-Key.
+	rec := doIdemp(http.MethodPut, "/api/v1/bots/"+botAtlas+"/owner", userMember, "shared-owner-key", map[string]any{
+		"owner_user_id": userOwner,
+	})
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("unauthorized setBotOwner = %d, want 403", rec.Code)
+	}
+	rec = doIdemp(http.MethodPut, "/api/v1/bots/"+botAtlas+"/owner", userOwner, "shared-owner-key", map[string]any{
+		"owner_user_id": userOwner,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("authorized setBotOwner after 403 with same key = %d, want 200 (%s)", rec.Code, rec.Body.String())
+	}
+
+	// 2. Two authorized principals using the SAME Idempotency-Key with different payloads must NOT collide.
+	rec = doIdemp(http.MethodPut, "/api/v1/runs/"+runAtlas1+"/task-name", userOwner, "same-key-across-users", map[string]any{
+		"task_name": "Owner Task",
+		"task_slug": "owner-task",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("owner setRunTaskName = %d, want 200 (%s)", rec.Code, rec.Body.String())
+	}
+	rec = doIdemp(http.MethodPut, "/api/v1/runs/"+runAtlas1+"/task-name", userMember, "same-key-across-users", map[string]any{
+		"task_name": "Member Task",
+		"task_slug": "member-task",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("member setRunTaskName with same key = %d, want 200 (must be principal-scoped, got %s)", rec.Code, rec.Body.String())
+	}
+
+	// 3. Invalid/blank Idempotency-Key must pass through unmodified for canonical 400.
+	rec = doIdemp(http.MethodPut, "/api/v1/runs/"+runAtlas1+"/task-name", userOwner, "   ", map[string]any{
+		"task_name": "Blank Key",
+	})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("blank Idempotency-Key status = %d, want 400 (%s)", rec.Code, rec.Body.String())
+	}
+}
+
+func TestAC6_HugodAuthorizeAndEnforcer(t *testing.T) {
+	// 1. Tunnel request with localSrv == nil must fail closed with 401 + WWW-Authenticate (never synthesize owner).
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/addresses", nil)
+	req = req.WithContext(botapp.WithTransport(req.Context(), botapp.TransportTunnel))
+	rec := httptest.NewRecorder()
+	if out := addresses.AuthorizeHugod(nil, rec, req, "bot", "read"); out != nil {
+		t.Fatalf("expected nil authorized request on tunnel with nil localSrv")
+	}
+	if rec.Code != http.StatusUnauthorized || rec.Header().Get("WWW-Authenticate") == "" {
+		t.Fatalf("tunnel nil localSrv = %d (WWW-Authenticate=%q), want 401 + header", rec.Code, rec.Header().Get("WWW-Authenticate"))
+	}
+
+	// 2. Loopback with nil localSrv and no attached owner caller must fail closed with 401.
+	req2 := httptest.NewRequest(http.MethodGet, "/api/v1/addresses", nil)
+	rec2 := httptest.NewRecorder()
+	if out := addresses.AuthorizeHugod(nil, rec2, req2, "bot", "read"); out != nil {
+		t.Fatalf("expected nil authorized request on loopback without owner caller")
+	}
+	if rec2.Code != http.StatusUnauthorized {
+		t.Fatalf("loopback without caller = %d, want 401", rec2.Code)
+	}
+
+	// 3. WriteHugodAuthError maps localapi.ErrForbidden -> 403 (not 401).
+	rec3 := httptest.NewRecorder()
+	addresses.WriteHugodAuthError(rec3, req2, localapi.ErrForbidden)
+	if rec3.Code != http.StatusForbidden {
+		t.Fatalf("WriteHugodAuthError(ErrForbidden) = %d, want 403", rec3.Code)
+	}
+
+	// 4. Loopback with attached owner caller attaches Principal{Subject: "role:owner", UserID: actor}.
+	req4 := httptest.NewRequest(http.MethodGet, "/api/v1/addresses", nil)
+	req4 = req4.WithContext(botapp.WithCaller(req4.Context(), botapp.CallerIdentity{
+		Transport: botapp.TransportLoopback,
+		IsOwner:   true,
+		Actor:     userOwner,
+	}))
+	rec4 := httptest.NewRecorder()
+	out4 := addresses.AuthorizeHugod(nil, rec4, req4, "bot", "read")
+	if out4 == nil {
+		t.Fatalf("expected authorized request on loopback with owner caller, got %d", rec4.Code)
+	}
+	p, ok := authzenforcer.PrincipalFromContext(out4.Context())
+	if !ok || p.Subject != "role:owner" || p.UserID != userOwner {
+		t.Fatalf("unexpected principal from AuthorizeHugod: ok=%v p=%+v", ok, p)
+	}
+
+	// 5. HugodEnforcer with real localapi.Server denies missing scope (ErrForbidden -> false, nil).
+	ctx := context.Background()
+	bApp, err := botapp.New(ctx, botapp.Config{
+		DataDir:          t.TempDir(),
+		DisableTelemetry: true,
+		Registrars:       []func(*botapp.App) error{localapi.Wire},
+	})
+	if err != nil {
+		t.Fatalf("botapp.New: %v", err)
+	}
+	t.Cleanup(func() { _ = bApp.Close(context.Background()) })
+	identCtx := localapi.WithIdentity(ctx, localapi.Identity{
+		Actor:     userMember,
+		AccountID: acctAcme,
+		Transport: botapp.TransportTunnel,
+		IsOwner:   false,
+		Scopes:    []string{"dm:write"},
+	})
+	enf := addresses.HugodEnforcer{App: bApp}
+	allowed, err := enf.Enforce(identCtx, userMember, acctAcme, "bot", "delegate")
+	if err != nil || allowed {
+		t.Fatalf("HugodEnforcer(bot:delegate) with only dm:write = (%v, %v), want (false, nil)", allowed, err)
+	}
+	rec5 := httptest.NewRecorder()
+	req5 := httptest.NewRequest(http.MethodPost, "/api/v1/dms", nil).WithContext(identCtx)
+	if out5 := addresses.AuthorizeHugod(bApp, rec5, req5, "bot", "delegate"); out5 != nil {
+		t.Fatalf("expected nil authorized request when localapi returns ErrForbidden")
+	}
+	if rec5.Code != http.StatusForbidden {
+		t.Fatalf("AuthorizeHugod with ErrForbidden status = %d, want 403", rec5.Code)
 	}
 }

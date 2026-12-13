@@ -17,6 +17,10 @@ import (
 	authzenforcer "github.com/hugo-ai/hugo/internal/authz/enforcer"
 	"github.com/hugo-ai/hugo/internal/boards"
 	boardsapi "github.com/hugo-ai/hugo/internal/cloud/api/boards"
+	dmsapi "github.com/hugo-ai/hugo/internal/cloud/api/dms"
+	peerapi "github.com/hugo-ai/hugo/internal/cloud/api/peer"
+	cloudapp "github.com/hugo-ai/hugo/internal/cloud/app"
+	"github.com/hugo-ai/hugo/internal/dms"
 	"github.com/hugo-ai/hugo/internal/peer"
 	addrstore "github.com/hugo-ai/hugo/internal/store/addressing"
 	boardsstore "github.com/hugo-ai/hugo/internal/store/boards"
@@ -276,5 +280,208 @@ func TestAC1_AC2_AC3_AC4_MessageBoardsHTTPMatrix(t *testing.T) {
 	rec = doReq(r, http.MethodDelete, "/api/v1/boards/"+pubBoard.Id+"/members/bot/"+botNova, acctGlobex, userGlobex, nil)
 	if rec.Code != http.StatusNoContent {
 		t.Fatalf("leaveBoard = %d, want 204 (%s)", rec.Code, rec.Body.String())
+	}
+}
+
+type captureBus struct {
+	topics []string
+}
+
+func (b *captureBus) Publish(_ context.Context, topic string, _ []byte) error {
+	b.topics = append(b.topics, topic)
+	return nil
+}
+
+func (b *captureBus) Subscribe(_ context.Context, _ string) (ports.Subscription, error) {
+	return noopSub{}, nil
+}
+
+type noopSub struct{}
+
+func (noopSub) Messages() <-chan ports.BusMessage { return nil }
+func (noopSub) Unsubscribe() error                { return nil }
+
+func TestAC5_SortedWireAppSingletonAndApprovalWake(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "boards_wire_order.db")
+	botMig, err := migrate.OpenBot(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("OpenBot: %v", err)
+	}
+	_, _ = botMig.Up(ctx)
+	_ = botMig.Close()
+	cs, err := corestore.Open(ctx, corestore.Config{Dialect: corestore.DialectSQLite, DSN: dbPath})
+	if err != nil {
+		t.Fatalf("corestore.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = cs.Close() })
+	if err := corestore.MigrateSQLite(ctx, cs.SQLDB()); err != nil {
+		t.Fatalf("MigrateSQLite: %v", err)
+	}
+
+	now := time.Date(2026, 12, 12, 14, 0, 0, 0, time.UTC)
+	db := cs.DB()
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if err := db.Exec(q, args...).Error; err != nil {
+			t.Fatalf("exec %q: %v", q, err)
+		}
+	}
+	exec(`INSERT INTO accounts (id, name, slug, plan_id, kind, created_at) VALUES (?, 'Acme Robotics', 'acme', 'pro', 'org', ?)`, acctAcme, now)
+	exec(`INSERT INTO users (id, email, display_name, auth_type, status, created_at) VALUES (?, 'owner@acme.test', 'Owner', 'sso', 'active', ?)`, userOwner, now)
+	exec(`INSERT INTO memberships (id, account_id, user_id, created_at) VALUES ('01J0MEM0000000000000000001', ?, ?, ?)`, acctAcme, userOwner, now)
+	exec(`INSERT INTO bots (id, account_id, name, instructions, models, placement, approval_mode, memory_on, version, created_at, handle, owner_user_id, peer_inbound_mode, peer_max_inbound_per_hour, peer_policy_version)
+	      VALUES (?, ?, 'atlas', 'ops', '{}', 'local', 'ask', 1, 1, ?, 'atlas', ?, 'approve_requests', 30, 1)`, botAtlas, acctAcme, now, userOwner)
+	exec(`INSERT INTO bots (id, account_id, name, instructions, models, placement, approval_mode, memory_on, version, created_at, handle, owner_user_id, peer_inbound_mode, peer_max_inbound_per_hour, peer_policy_version)
+	      VALUES (?, ?, 'scout', 'research', '{}', 'local', 'ask', 1, 1, ?, 'scout', ?, 'allow_all', 30, 1)`, botScout, acctAcme, now, userOwner)
+
+	bus := &captureBus{}
+	a := &cloudapp.App{
+		Config: cloudapp.Config{Role: cloudapp.RoleAPI},
+		Repos:  cloudapp.NewRepos(),
+		Bus:    bus,
+		Server: gen.Unimplemented{},
+	}
+	a.Repos.Register("core.store", cs)
+
+	// Wire in alphabetical filename order: wire_boards -> wire_dms -> wire_peer!
+	boardsapi.WireApp(a)
+	dmsapi.WireApp(a)
+	peerapi.WireApp(a)
+
+	rawPeer, ok := a.Repos.Lookup(peerapi.RepoKeyService)
+	if !ok {
+		t.Fatal("expected peer.service registered on a.Repos")
+	}
+	peerSvc := rawPeer.(*peer.Service)
+
+	rawBoards, ok := a.Repos.Lookup(boardsapi.RepoKeyService)
+	if !ok {
+		t.Fatal("expected boards.service registered on a.Repos")
+	}
+	bSvc := rawBoards.(*boards.Service)
+
+	rawDMs, ok := a.Repos.Lookup(dmsapi.RepoKeyService)
+	if !ok {
+		t.Fatal("expected dms.service registered on a.Repos")
+	}
+	dSvc := rawDMs.(*dms.Service)
+
+	// Verify board_mention approval fan-out wakes target on the shared singleton peerSvc!
+	var wokeTargets []string
+	bSvc.SetWakeCallback(func(_ context.Context, w boards.BoardWakeTarget) error {
+		wokeTargets = append(wokeTargets, w.BotID+":"+w.Reason)
+		return nil
+	})
+
+	acctCtx := ports.WithAccount(ctx, acctAcme)
+	b, err := bSvc.CreateBoard(acctCtx, boards.CreateBoardInput{
+		AccountID:     acctAcme,
+		CreatorUserID: userOwner,
+		Name:          "Ops",
+		Slug:          "ops",
+		Visibility:    "account",
+		Posting:       "bots_and_members",
+		InitialBotIDs: []string{botAtlas, botScout},
+	})
+	if err != nil {
+		t.Fatalf("CreateBoard: %v", err)
+	}
+	created, err := bSvc.CreateBoardTopic(acctCtx, boards.CreateTopicInput{
+		AccountID:     acctAcme,
+		CallerUserID:  userOwner,
+		CallerIsAdmin: true,
+		BoardID:       b.ID,
+		Kind:          "question",
+		Title:         "Need @atlas input",
+		Body:          "Hey @atlas can you check this?",
+		AsBotID:       botScout,
+		Mentions:      []string{"@atlas"},
+	})
+	if err != nil {
+		t.Fatalf("CreateBoardTopic: %v", err)
+	}
+	if len(created.WokenTargets) != 0 {
+		t.Fatalf("expected 0 immediate wakes before peer approval, got %+v", created.WokenTargets)
+	}
+	reqs, err := peerSvc.ListPeerRequests(acctCtx, acctAcme, botAtlas, "pending", 10)
+	if err != nil || len(reqs) != 1 || reqs[0].Channel != "board_mention" {
+		t.Fatalf("expected 1 pending board_mention peer request on shared peerSvc, got %+v err=%v", reqs, err)
+	}
+	if _, err := peerSvc.DecidePeerRequest(acctCtx, acctAcme, reqs[0].ID, "allow_once", userOwner, true, false); err != nil {
+		t.Fatalf("DecidePeerRequest(board_mention): %v", err)
+	}
+	if len(wokeTargets) != 1 || wokeTargets[0] != botAtlas+":mention" {
+		t.Fatalf("expected board wake for @atlas after peer approval, got %+v", wokeTargets)
+	}
+
+	// Verify direct_message approval fan-out ALSO fires on the SAME shared peerSvc!
+	openRes, err := dSvc.OpenDirectMessage(acctCtx, dms.OpenInput{
+		AccountID:   acctAcme,
+		FromAddress: "@scout",
+		ToAddress:   "@atlas",
+		Intent:      "question",
+		Text:        "DM needing approval",
+	})
+	if err != nil || openRes.PeerRequest == nil {
+		t.Fatalf("OpenDirectMessage: %+v err=%v", openRes, err)
+	}
+	if _, err := peerSvc.DecidePeerRequest(acctCtx, acctAcme, openRes.PeerRequest.ID, "always_allow", userOwner, true, false); err != nil {
+		t.Fatalf("DecidePeerRequest(dm): %v", err)
+	}
+	msgs, _, err := dSvc.ListDirectMessageMessages(acctCtx, acctAcme, openRes.DM.ID, "", 10)
+	if err != nil || len(msgs) != 1 || msgs[0].Delivery != "delivered" {
+		t.Fatalf("expected DM message delivered after approval on shared peerSvc, got %+v err=%v", msgs, err)
+	}
+	if len(bus.topics) == 0 {
+		t.Fatal("expected events published directly to a.Bus")
+	}
+}
+
+func TestAC6_AsBotIDRequiresDelegateAndSameTenant(t *testing.T) {
+	ownerSub := "user:" + userOwner
+	memberSub := "user:" + userMember
+	authz := roleAuthz{allow: map[string]bool{
+		ownerSub + "|board:read":   true,
+		ownerSub + "|board:write":  true,
+		ownerSub + "|board:admin":  true,
+		ownerSub + "|bot:delegate": true,
+		memberSub + "|board:read":  true,
+		memberSub + "|board:write": true,
+		// memberSub deliberately lacks bot:delegate.
+	}}
+	r := newBoardsTestRouter(t, authz)
+
+	rec := doReq(r, http.MethodPost, "/api/v1/boards", acctAcme, userOwner, map[string]any{
+		"name":       "Team Board",
+		"slug":       "team-board",
+		"visibility": "account",
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("createBoard = %d", rec.Code)
+	}
+	var brd gen.Board
+	_ = json.Unmarshal(rec.Body.Bytes(), &brd)
+
+	// Member without bot:delegate passing as_bot_id -> 403.
+	rec = doReq(r, http.MethodPost, "/api/v1/boards/"+brd.Id+"/topics", acctAcme, userMember, map[string]any{
+		"kind":      "note",
+		"title":     "No delegate",
+		"body":      "Denied",
+		"as_bot_id": botAtlas,
+	})
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("as_bot_id without bot:delegate = %d, want 403 (%s)", rec.Code, rec.Body.String())
+	}
+
+	// Owner with bot:delegate passing another account's bot ID -> 404.
+	rec = doReq(r, http.MethodPost, "/api/v1/boards/"+brd.Id+"/topics", acctAcme, userOwner, map[string]any{
+		"kind":      "note",
+		"title":     "Foreign bot",
+		"body":      "Not found",
+		"as_bot_id": botNova,
+	})
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("cross-account as_bot_id = %d, want 404 (%s)", rec.Code, rec.Body.String())
 	}
 }

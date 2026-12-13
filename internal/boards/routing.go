@@ -61,9 +61,9 @@ func ExtractMentions(explicit []string, body string) []string {
 	return out
 }
 
-// MemberMatchesTopic checks whether a member's subscription mode/filter allows waking on topic.
+// MemberMatchesTopic checks whether a member's subscription mode/filter allows real-time waking on topic.
 func MemberMatchesTopic(m store.MemberRow, topic store.TopicRow) bool {
-	if m.LeftAt != nil || m.Mode == "muted" || m.Notify == "none" {
+	if m.LeftAt != nil || m.Mode == "muted" || m.Mode == "digest" || m.Notify == "none" {
 		return false
 	}
 	if len(m.Filter.TopicKinds) > 0 {
@@ -98,13 +98,16 @@ func MemberMatchesTopic(m store.MemberRow, topic store.TopicRow) bool {
 	return true
 }
 
-// PlanRouting implements the deterministic CAP-BOT-ROOMS-05 routing order:
-//  1. Explicit mentions (resolved targets already passed through PeerGate)
-//  2. Reply-to post author (when replying to a bot)
-//  3. Awaiting question asker (when a question topic is open and author is a bot)
-//  4. Topic default (`for_bot_id`)
-//  5. Subscribed `notify=all` bots or optional engagement side-call
-//  6. Silence (empty list)
+// PlanRouting implements the deterministic CAP-BOT-ROOMS-05 routing order (D-091):
+//   - Exhaustive switch on OpenAPI `BoardBotWake` (`mentions_only` | `mentions_and_questions` | `digest` | `never`):
+//     `never` and `digest` suppress all real-time wakes.
+//   - Priority 1: Explicit mentions (`len(post.Mentions) > 0` short-circuits strictly to admitted mentions,
+//     never falling through to priorities 2–5).
+//   - Priority 2: Reply-to post author (active non-muted/non-digest member with notify != none).
+//   - Priority 3: Awaiting question asker (active non-muted/non-digest member with notify != none).
+//   - Priority 4: Topic default `for_bot_id` (active non-muted/non-digest member with notify != none).
+//   - Priority 5 (`mentions_and_questions` only): Subscribed `notify=all` bots or optional engagement selector.
+//   - Priority 6: Silence (empty list).
 func PlanRouting(
 	ctx context.Context,
 	board store.BoardRow,
@@ -119,10 +122,27 @@ func PlanRouting(
 		return nil
 	}
 
+	botWake := strings.TrimSpace(board.Guards.BotWake)
+	if botWake == "" {
+		botWake = "mentions_only"
+	}
+	allowQuestionsAndBroadcast := false
+	switch botWake {
+	case "never", "digest":
+		return nil
+	case "mentions_only":
+		allowQuestionsAndBroadcast = false
+	case "mentions_and_questions":
+		allowQuestionsAndBroadcast = true
+	default:
+		// Fail closed on unrecognized BotWake values.
+		return nil
+	}
+
 	memberByBot := make(map[string]store.MemberRow, len(members))
 	eligibleBots := make([]store.MemberRow, 0, len(members))
 	for _, m := range members {
-		if m.MemberKind != "bot" {
+		if m.MemberKind != "bot" || m.LeftAt != nil {
 			continue
 		}
 		memberByBot[m.MemberID] = m
@@ -131,20 +151,38 @@ func PlanRouting(
 		}
 	}
 
+	memberAllowsWake := func(m store.MemberRow) bool {
+		return m.LeftAt == nil && m.Mode != "muted" && m.Mode != "digest" && m.Notify != "none"
+	}
+
 	seen := make(map[string]struct{})
 	targets := make([]BoardWakeTarget, 0, 4)
-	addTarget := func(botID, acctID, addr, reason string) {
+	addTarget := func(botID, acctID, addr, reason string, requireMember bool, extraTainted bool) {
 		botID = strings.TrimSpace(botID)
+		acctID = strings.TrimSpace(acctID)
 		if botID == "" || botID == post.AuthorID {
 			return
 		}
 		if _, dup := seen[botID]; dup {
 			return
 		}
-		if m, ok := memberByBot[botID]; ok && (m.Mode == "muted" || m.Notify == "none") {
+		m, isMember := memberByBot[botID]
+		if requireMember {
+			if !isMember || !memberAllowsWake(m) {
+				return
+			}
+		} else if isMember && !memberAllowsWake(m) {
 			return
 		}
+		if acctID == "" && isMember {
+			acctID = m.MemberAccountID
+		}
 		seen[botID] = struct{}{}
+		tainted := post.Tainted ||
+			board.Tier == "community" ||
+			acctID != post.AuthorAccountID ||
+			post.AuthorKind != "user" ||
+			extraTainted
 		targets = append(targets, BoardWakeTarget{
 			BoardID:   board.ID,
 			TopicID:   topic.ID,
@@ -153,66 +191,74 @@ func PlanRouting(
 			AccountID: acctID,
 			Address:   addr,
 			Reason:    reason,
-			Tainted:   post.Tainted,
+			Tainted:   tainted,
 			Hop:       post.Hop,
 			RunMode:   "board",
 		})
 	}
 
-	// Priority 1: Explicit mentions (already admitted by PeerGate).
-	for _, m := range resolvedMentionBots {
-		addTarget(m.BotID, m.AccountID, m.Address, "mention")
+	// Priority 1: Explicit mentions. When post.Mentions is non-empty, short-circuit strictly to
+	// admitted mentions — never fall through to priorities 2–5 even if all mentions were held/refused.
+	if len(post.Mentions) > 0 {
+		for _, m := range resolvedMentionBots {
+			addTarget(m.BotID, m.AccountID, m.Address, "mention", false, m.Tainted)
+		}
+		return targets
 	}
-	if len(targets) > 0 {
+	if len(resolvedMentionBots) > 0 {
+		for _, m := range resolvedMentionBots {
+			addTarget(m.BotID, m.AccountID, m.Address, "mention", false, m.Tainted)
+		}
 		return targets
 	}
 
-	// Priority 2: Reply-to post author (when replying to a bot).
+	// Priority 2: Reply-to post author (must be an active non-muted/non-digest member).
 	if replyToPost != nil && (replyToPost.AuthorKind == "bot" || replyToPost.AuthorKind == "task") {
-		addTarget(replyToPost.AuthorID, replyToPost.AuthorAccountID, replyToPost.AuthorAddress, "reply_to")
+		addTarget(replyToPost.AuthorID, replyToPost.AuthorAccountID, replyToPost.AuthorAddress, "reply_to", true, false)
 		if len(targets) > 0 {
 			return targets
 		}
 	}
 
-	// Priority 3: Awaiting question asker.
+	// Priority 3: Awaiting question asker (must be an active non-muted/non-digest member).
 	if topic.Kind == "question" && topic.State == "open" && (topic.AuthorKind == "bot" || topic.AuthorKind == "task") {
-		addTarget(topic.AuthorID, topic.AuthorAccountID, topic.AuthorAddress, "awaiting_asker")
+		addTarget(topic.AuthorID, topic.AuthorAccountID, topic.AuthorAddress, "awaiting_asker", true, false)
 		if len(targets) > 0 {
 			return targets
 		}
 	}
 
-	// Priority 4: Topic default (`for_bot_id`).
+	// Priority 4: Topic default (`for_bot_id`, must be an active non-muted/non-digest member).
 	if strings.TrimSpace(topic.ForBotID) != "" {
 		acctID := board.AccountID
 		if m, ok := memberByBot[topic.ForBotID]; ok {
 			acctID = m.MemberAccountID
 		}
-		addTarget(topic.ForBotID, acctID, "", "topic_default")
+		addTarget(topic.ForBotID, acctID, "", "topic_default", true, false)
 		if len(targets) > 0 {
 			return targets
 		}
 	}
 
-	// Priority 5a: Bots subscribed with notify == "all" when board.Guards.BotWake allows all.
-	if board.Guards.BotWake == "all" || board.Guards.BotWake == "subscribed" {
+	// Priority 5: Only active when BotWake == "mentions_and_questions".
+	if allowQuestionsAndBroadcast {
+		// Priority 5a: Bots subscribed with notify == "all".
 		for _, m := range eligibleBots {
 			if m.Notify == "all" {
-				addTarget(m.MemberID, m.MemberAccountID, m.Address, "subscribed_all")
+				addTarget(m.MemberID, m.MemberAccountID, m.Address, "subscribed_all", true, false)
 			}
 		}
 		if len(targets) > 0 {
 			return targets
 		}
-	}
 
-	// Priority 5b: Optional engagement side-call hook.
-	if engagement != nil && len(eligibleBots) > 0 {
-		if picked, err := engagement(ctx, board, topic, post, eligibleBots); err == nil {
-			for _, botID := range picked {
-				if m, ok := memberByBot[botID]; ok {
-					addTarget(m.MemberID, m.MemberAccountID, m.Address, "engagement")
+		// Priority 5b: Optional engagement side-call hook.
+		if engagement != nil && len(eligibleBots) > 0 {
+			if picked, err := engagement(ctx, board, topic, post, eligibleBots); err == nil {
+				for _, botID := range picked {
+					if m, ok := memberByBot[botID]; ok {
+						addTarget(m.MemberID, m.MemberAccountID, m.Address, "engagement", true, false)
+					}
 				}
 			}
 		}

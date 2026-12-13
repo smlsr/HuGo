@@ -7,6 +7,8 @@ cases:
     area: dms
     method: GET
     path: /api/v1/bots/{botId}/peer-policy
+    path_params:
+      botId: 01J0SEED0000000000000B0T01
     allow:
       - owner
       - admin
@@ -24,6 +26,8 @@ cases:
     area: dms
     method: PUT
     path: /api/v1/bots/{botId}/peer-policy
+    path_params:
+      botId: 01J0SEED0000000000000B0T01
     body:
       inbound_mode: approve_requests
       max_inbound_per_hour: 30
@@ -44,6 +48,9 @@ cases:
     area: dms
     method: DELETE
     path: /api/v1/bots/{botId}/peer-grants/{grantId}
+    path_params:
+      botId: 01J0SEED0000000000000B0T01
+      grantId: 01J0SEED000000000000PGR001
     allow:
       - owner
       - admin
@@ -61,6 +68,8 @@ cases:
     area: dms
     method: GET
     path: /api/v1/bots/{botId}/peer-requests
+    path_params:
+      botId: 01J0SEED0000000000000B0T01
     allow:
       - owner
       - admin
@@ -78,6 +87,8 @@ cases:
     area: dms
     method: POST
     path: /api/v1/peer-requests/{requestId}/decision
+    path_params:
+      requestId: 01J0SEED000000000000PRQ001
     body:
       decision: allow_once
     allow:
@@ -97,6 +108,8 @@ cases:
     area: dms
     method: GET
     path: /api/v1/bots/{botId}/dms
+    path_params:
+      botId: 01J0SEED0000000000000B0T01
     allow:
       - owner
       - admin
@@ -117,7 +130,7 @@ cases:
     body:
       from_address: "@atlas"
       to_address: "@scout"
-      body: "Checking status on lead enrichment."
+      text: "Checking status on lead enrichment."
       intent: request
     allow:
       - owner
@@ -136,6 +149,8 @@ cases:
     area: dms
     method: GET
     path: /api/v1/dms/{dmId}
+    path_params:
+      dmId: 01J0SEED000000000000DMC001
     allow:
       - owner
       - admin
@@ -153,6 +168,8 @@ cases:
     area: dms
     method: GET
     path: /api/v1/dms/{dmId}/messages
+    path_params:
+      dmId: 01J0SEED000000000000DMC001
     allow:
       - owner
       - admin
@@ -170,9 +187,11 @@ cases:
     area: dms
     method: POST
     path: /api/v1/dms/{dmId}/messages
+    path_params:
+      dmId: 01J0SEED000000000000DMC001
     body:
       from_address: "@atlas"
-      body: "Follow-up status request."
+      text: "Follow-up status request."
       intent: status
     allow:
       - owner
@@ -191,6 +210,8 @@ cases:
     area: dms
     method: POST
     path: /api/v1/dms/{dmId}/close
+    path_params:
+      dmId: 01J0SEED000000000000DMC001
     allow:
       - owner
       - admin

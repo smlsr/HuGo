@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/hugo-ai/hugo/api/gen"
+	"github.com/hugo-ai/hugo/internal/addressing"
 	"github.com/hugo-ai/hugo/internal/peer"
 	"github.com/hugo-ai/hugo/internal/peer/guards"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
@@ -23,6 +25,9 @@ const MaxDMTextChars = guards.DefaultMaxTextChars
 var (
 	// ErrDMClosed is returned when trying to send a message into a closed DM (409 Conflict).
 	ErrDMClosed = fmt.Errorf("%w: direct message conversation is closed", ports.ErrConflict)
+
+	// ErrForbidden is returned when a caller lacks identity or permission for a DM action (403 Forbidden).
+	ErrForbidden = errors.New("dms: forbidden")
 )
 
 // Config configures the CAP-BOT-ROOMS-03 direct message service.
@@ -173,49 +178,77 @@ func (s *Service) OpenDirectMessage(ctx context.Context, in OpenInput) (OpenResu
 		return OpenResult{}, fmt.Errorf("%w: cannot open a direct message to the same endpoint", ports.ErrInvalidInput)
 	}
 
-	now := s.clock.Now().UTC()
-	dm, _, err := s.store.OpenOrGetDM(
-		acctCtx,
-		accountID,
-		store.EndpointInput{
-			AccountID: fromEP.AccountID,
-			BotID:     fromEP.BotID,
-			TaskSlug:  fromEP.TaskSlug,
-			Address:   fromEP.Address,
-		},
-		store.EndpointInput{
-			AccountID: toEP.AccountID,
-			BotID:     toEP.BotID,
-			TaskSlug:  toEP.TaskSlug,
-			Address:   toEP.Address,
-		},
-		"open",
-		now,
+	now := s.clock.Now().UTC().Truncate(time.Microsecond)
+	pairKey := store.CanonicalPairKey(
+		fromEP.AccountID, fromEP.BotID, fromEP.TaskSlug,
+		toEP.AccountID, toEP.BotID, toEP.TaskSlug,
 	)
+
+	existingDM, found, err := s.store.FindDMByPairKey(acctCtx, accountID, pairKey)
 	if err != nil {
 		return OpenResult{}, err
 	}
-	if dm.Status == "closed" {
+	if found && existingDM.Status == "closed" {
 		return OpenResult{}, ErrDMClosed
 	}
 
-	nextHop := guards.EffectiveHop(dm.Hop, false)
+	dmID := existingDM.ID
+	existingHop := existingDM.Hop
+	if !found {
+		dmID = corestore.NewULID()
+		existingHop = 0
+	}
+	nextHop := guards.EffectiveHop(existingHop, false)
 	msgID := corestore.NewULID()
 
-	admitRes, err := s.admitPeerDelivery(acctCtx, fromEP, toEP, dm.ID, msgID, dm.PairKey, intent, in.Text, nextHop, in.RootID, in.Unattended)
+	// Run peer gate FIRST before persisting any new DM row so refused/deny_all never leaves a stub DM.
+	admitRes, err := s.admitPeerDelivery(acctCtx, fromEP, toEP, dmID, msgID, pairKey, intent, in.Text, nextHop, in.RootID, in.Unattended)
 	if err != nil {
 		return OpenResult{}, err
 	}
 
-	msgDelivery := "delivered"
-	respDelivery := "delivered"
-	dmStatus := "open"
-	peerReqID := ""
-	if admitRes.Decision.Outcome == collab.GateHeld {
+	var msgDelivery, respDelivery, dmStatus, peerReqID string
+	switch admitRes.Decision.Outcome {
+	case collab.GateDelivered:
+		msgDelivery = "delivered"
+		respDelivery = "delivered"
+		dmStatus = "open"
+	case collab.GateHeld:
 		msgDelivery = "held"
 		respDelivery = "pending_approval"
 		dmStatus = "pending"
 		peerReqID = admitRes.Decision.RequestID
+	default:
+		return OpenResult{}, collab.ErrPeerRefused
+	}
+
+	dm := existingDM
+	if !found {
+		dm, _, err = s.store.OpenOrGetDMWithID(
+			acctCtx,
+			accountID,
+			dmID,
+			store.EndpointInput{
+				AccountID: fromEP.AccountID,
+				BotID:     fromEP.BotID,
+				TaskSlug:  fromEP.TaskSlug,
+				Address:   fromEP.Address,
+			},
+			store.EndpointInput{
+				AccountID: toEP.AccountID,
+				BotID:     toEP.BotID,
+				TaskSlug:  toEP.TaskSlug,
+				Address:   toEP.Address,
+			},
+			dmStatus,
+			now,
+		)
+		if err != nil {
+			return OpenResult{}, err
+		}
+		if dm.Status == "closed" {
+			return OpenResult{}, ErrDMClosed
+		}
 	}
 
 	savedMsg, updatedDM, err := s.store.AppendMessage(acctCtx, accountID, dm.ID, store.MessageRow{
@@ -292,10 +325,11 @@ func (s *Service) SendDirectMessage(ctx context.Context, in SendInput) (SendResu
 
 	// Case 1: Person message (from_address omitted) -> trusted, resets hop to 0, wakes recipient immediately.
 	if strings.TrimSpace(in.FromAddress) == "" {
-		fromLabel := "user:" + strings.TrimSpace(in.ActorUserID)
-		if strings.TrimSpace(in.ActorUserID) == "" {
-			fromLabel = "user:owner"
+		actorUID := strings.TrimSpace(in.ActorUserID)
+		if actorUID == "" {
+			return SendResult{}, fmt.Errorf("%w: authenticated user identity is required to send person messages", ErrForbidden)
 		}
+		fromLabel := "user:" + actorUID
 		target := dm.Recipient
 		if target.ParticipantAccountID != accountID && dm.Initiator.ParticipantAccountID == accountID {
 			target = dm.Initiator
@@ -368,15 +402,19 @@ func (s *Service) SendDirectMessage(ctx context.Context, in SendInput) (SendResu
 		return SendResult{}, err
 	}
 
-	msgDelivery := "delivered"
-	respDelivery := "delivered"
-	dmStatus := "open"
-	peerReqID := ""
-	if admitRes.Decision.Outcome == collab.GateHeld {
+	var msgDelivery, respDelivery, dmStatus, peerReqID string
+	switch admitRes.Decision.Outcome {
+	case collab.GateDelivered:
+		msgDelivery = "delivered"
+		respDelivery = "delivered"
+		dmStatus = "open"
+	case collab.GateHeld:
 		msgDelivery = "held"
 		respDelivery = "pending_approval"
 		dmStatus = "pending"
 		peerReqID = admitRes.Decision.RequestID
+	default:
+		return SendResult{}, collab.ErrPeerRefused
 	}
 
 	savedMsg, updatedDM, err := s.store.AppendMessage(acctCtx, accountID, dm.ID, store.MessageRow{
@@ -422,9 +460,9 @@ func (s *Service) SendDirectMessage(ctx context.Context, in SendInput) (SendResu
 	}, nil
 }
 
-// ListBotDirectMessages returns 1:1 DMs for botID (optionally filtered by taskSlug and status).
-func (s *Service) ListBotDirectMessages(ctx context.Context, accountID, botID, taskSlug, status string, limit int) ([]store.DMRow, error) {
-	return s.store.ListBotDMs(ctx, accountID, botID, taskSlug, status, limit)
+// ListBotDirectMessages returns keyset-paginated 1:1 DMs for botID (optionally filtered by taskSlug and status).
+func (s *Service) ListBotDirectMessages(ctx context.Context, accountID, botID, taskSlug, status, cursor string, limit int) ([]store.DMRow, string, error) {
+	return s.store.ListBotDMs(ctx, accountID, botID, taskSlug, status, cursor, limit)
 }
 
 // GetDirectMessage returns one DM if callerAccountID is a participant.
@@ -432,9 +470,9 @@ func (s *Service) GetDirectMessage(ctx context.Context, accountID, dmID string) 
 	return s.store.GetDM(ctx, accountID, dmID)
 }
 
-// ListDirectMessageMessages returns messages of dmID if callerAccountID is a participant.
-func (s *Service) ListDirectMessageMessages(ctx context.Context, accountID, dmID string, limit int) ([]store.MessageRow, error) {
-	return s.store.ListMessages(ctx, accountID, dmID, limit)
+// ListDirectMessageMessages returns keyset-paginated messages of dmID if callerAccountID is a participant.
+func (s *Service) ListDirectMessageMessages(ctx context.Context, accountID, dmID, cursor string, limit int) ([]store.MessageRow, string, error) {
+	return s.store.ListMessages(ctx, accountID, dmID, cursor, limit)
 }
 
 // CloseDirectMessage closes dmID so no further messages can be sent (409).
@@ -447,18 +485,23 @@ func (s *Service) onPeerRequestApproved(ctx context.Context, req peerstore.PeerR
 	if req.Channel != "direct_message" || strings.TrimSpace(req.DMID) == "" {
 		return nil
 	}
-	deliveredMsg, updatedDM, err := s.store.MarkMessageDelivered(ctx, req.AccountID, req.DMID, req.MessageID, req.ID)
+	deliveredMsg, updatedDM, transitioned, err := s.store.MarkMessageDelivered(ctx, req.AccountID, req.DMID, req.MessageID, req.ID)
 	if err != nil {
-		if errors.Is(err, ports.ErrNotFound) {
-			return nil
-		}
 		return err
+	}
+	if !transitioned {
+		return nil
 	}
 	s.emitDMCreated(ctx, updatedDM.ID, deliveredMsg)
 
-	toPart := updatedDM.Recipient
-	if updatedDM.Initiator.ParticipantBotID == req.ToBotID {
+	var toPart store.ParticipantRow
+	switch {
+	case matchParticipantToRequest(updatedDM.Initiator, req):
 		toPart = updatedDM.Initiator
+	case matchParticipantToRequest(updatedDM.Recipient, req):
+		toPart = updatedDM.Recipient
+	default:
+		return nil
 	}
 	env := BuildBotMessageEnvelope(
 		updatedDM.ID, deliveredMsg.ID, deliveredMsg.FromAddress, toPart.Address,
@@ -468,6 +511,31 @@ func (s *Service) onPeerRequestApproved(ctx context.Context, req peerstore.PeerR
 	)
 	s.dispatchWake(ctx, env)
 	return nil
+}
+
+func matchParticipantToRequest(p store.ParticipantRow, req peerstore.PeerRequestRow) bool {
+	reqAddr := strings.TrimSpace(req.ToAddress)
+	if reqAddr != "" && strings.EqualFold(strings.TrimSpace(p.Address), reqAddr) {
+		return true
+	}
+	if strings.TrimSpace(p.ParticipantAccountID) != strings.TrimSpace(req.AccountID) ||
+		strings.TrimSpace(p.ParticipantBotID) != strings.TrimSpace(req.ToBotID) {
+		return false
+	}
+	if reqAddr != "" {
+		if parsed, err := addressing.ParseAddress(reqAddr); err == nil {
+			expectedKind := "bot"
+			expectedID := strings.TrimSpace(req.ToBotID)
+			if parsed.TaskSlug != "" {
+				expectedKind = "task"
+				expectedID = strings.TrimSpace(req.ToBotID) + "/" + strings.ToLower(strings.TrimSpace(parsed.TaskSlug))
+			}
+			return strings.EqualFold(strings.TrimSpace(p.ParticipantKind), expectedKind) &&
+				strings.EqualFold(strings.TrimSpace(p.ParticipantID), expectedID) &&
+				strings.EqualFold(strings.TrimSpace(p.TaskSlug), parsed.TaskSlug)
+		}
+	}
+	return strings.TrimSpace(p.ParticipantKind) == "bot" && strings.TrimSpace(p.TaskSlug) == ""
 }
 
 func (s *Service) admitPeerDelivery(

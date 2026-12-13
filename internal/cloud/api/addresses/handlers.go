@@ -10,6 +10,8 @@ package addresses
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -591,22 +593,57 @@ func (s *addressesServer) resolveMiddleware(next http.Handler) http.Handler {
 	})
 }
 
-func (s *addressesServer) withIdempotency(w http.ResponseWriter, r *http.Request, fn http.HandlerFunc) {
-	if s.handler != nil && s.handler.idempotency != nil {
+func (s *addressesServer) withAuthorizedIdempotency(w http.ResponseWriter, r *http.Request, obj, act string, fn http.HandlerFunc) {
+	// Always authorize BEFORE idempotency middleware so 401/403 responses are never cached
+	// and so valid Idempotency-Key values are scoped to (accountID, principal.Subject).
+	principal, accountID, status, code, detail := s.handler.authorize(r.Context(), obj, act)
+	if status != 0 {
+		s.handler.writeAuthProblem(w, r, status, code, detail)
+		return
+	}
+	if s.handler == nil || s.handler.idempotency == nil {
+		fn(w, r)
+		return
+	}
+	rawKey := r.Header.Get(httpx.HeaderIdempotencyKey)
+	if rawKey == "" {
+		fn(w, r)
+		return
+	}
+	trimmed, valid := validIdempotencyKey(rawKey)
+	if !valid {
+		// Delegate invalid/blank/oversized keys unmodified to httpx for canonical 400 Problem.
 		s.handler.idempotency.Middleware(fn).ServeHTTP(w, r)
 		return
 	}
-	fn(w, r)
+	sum := sha256.Sum256([]byte(accountID + "\x00" + principal.Subject + "\x00" + trimmed))
+	r2 := r.Clone(r.Context())
+	r2.Header.Set(httpx.HeaderIdempotencyKey, hex.EncodeToString(sum[:]))
+	s.handler.idempotency.Middleware(fn).ServeHTTP(w, r2)
+}
+
+func validIdempotencyKey(raw string) (string, bool) {
+	key := strings.TrimSpace(raw)
+	if key == "" || len(key) > httpx.MaxIdempotencyKeyLength {
+		return "", false
+	}
+	for i := 0; i < len(key); i++ {
+		c := key[i]
+		if c < 0x21 || c > 0x7e {
+			return "", false
+		}
+	}
+	return key, true
 }
 
 func (s *addressesServer) PutBotIdentity(w http.ResponseWriter, r *http.Request, botId string, params gen.PutBotIdentityParams) {
-	s.withIdempotency(w, r, func(w http.ResponseWriter, r *http.Request) {
+	s.withAuthorizedIdempotency(w, r, "bot", "write", func(w http.ResponseWriter, r *http.Request) {
 		s.handler.PutBotIdentity(w, r, botId, params)
 	})
 }
 
 func (s *addressesServer) SetBotOwner(w http.ResponseWriter, r *http.Request, botId string, params gen.SetBotOwnerParams) {
-	s.withIdempotency(w, r, func(w http.ResponseWriter, r *http.Request) {
+	s.withAuthorizedIdempotency(w, r, "bot", "admin", func(w http.ResponseWriter, r *http.Request) {
 		s.handler.SetBotOwner(w, r, botId, params)
 	})
 }
@@ -616,7 +653,7 @@ func (s *addressesServer) ListBotTasks(w http.ResponseWriter, r *http.Request, b
 }
 
 func (s *addressesServer) SetRunTaskName(w http.ResponseWriter, r *http.Request, runId string, params gen.SetRunTaskNameParams) {
-	s.withIdempotency(w, r, func(w http.ResponseWriter, r *http.Request) {
+	s.withAuthorizedIdempotency(w, r, "run", "write", func(w http.ResponseWriter, r *http.Request) {
 		s.handler.SetRunTaskName(w, r, runId, params)
 	})
 }
@@ -722,9 +759,10 @@ func WireHugod(a *botapp.App) error {
 		return err
 	}
 	h, err := New(Config{
-		Service: svc,
-		Clock:   a.Clock,
-		Logger:  a.Logger,
+		Service:  svc,
+		Enforcer: HugodEnforcer{App: a},
+		Clock:    a.Clock,
+		Logger:   a.Logger,
 	})
 	if err != nil {
 		return err
@@ -740,7 +778,7 @@ func WireHugod(a *botapp.App) error {
 			if rctx != nil {
 				key := gen.OperationKey{Method: strings.ToUpper(r.Method), Path: rctx.RoutePattern()}
 				if pair, ok := opAuthz[key]; ok {
-					req := authorizeHugodRequest(a, w, r, pair.obj, pair.act)
+					req := AuthorizeHugod(a, w, r, pair.obj, pair.act)
 					if req == nil {
 						return
 					}
@@ -754,30 +792,93 @@ func WireHugod(a *botapp.App) error {
 	return nil
 }
 
-func authorizeHugodRequest(a *botapp.App, w http.ResponseWriter, r *http.Request, obj, act string) *http.Request {
+// HugodEnforcer delegates second-level handler authorization checks (`bot:delegate`,
+// `board:admin`, `bot:admin`, etc.) to the localapi.Server attached to App (D-091).
+type HugodEnforcer struct {
+	App *botapp.App
+}
+
+// Enforce evaluates (obj, act) against hugod's localapi.Server (failing closed when absent
+// on tunnel or without an attached local owner identity).
+func (e HugodEnforcer) Enforce(ctx context.Context, _ string, _ string, obj, act string) (bool, error) {
+	localSrv := localapi.FromApp(e.App)
+	if localSrv != nil {
+		_, err := localSrv.Authorize(ctx, obj, act)
+		if err == nil {
+			return true, nil
+		}
+		if errors.Is(err, localapi.ErrForbidden) || errors.Is(err, localapi.ErrUnauthenticated) {
+			return false, nil
+		}
+		return false, err
+	}
+	if botapp.TransportFromContext(ctx) == botapp.TransportTunnel {
+		return false, nil
+	}
+	if caller, ok := botapp.CallerFromContext(ctx); ok && caller.IsOwner && strings.TrimSpace(caller.Actor) != "" {
+		return true, nil
+	}
+	return false, nil
+}
+
+// AuthorizeHugod authorizes an incoming hugod request per-request via localapi.FromApp(a),
+// attaching both ports.WithAccount and authzenforcer.WithPrincipal. Tunnel requests with
+// localSrv == nil fail closed with 401; loopback requests with localSrv == nil require an
+// attached owner CallerIdentity (never synthesizing an owner).
+func AuthorizeHugod(a *botapp.App, w http.ResponseWriter, r *http.Request, obj, act string) *http.Request {
 	localSrv := localapi.FromApp(a)
 	if localSrv != nil {
 		ident, err := localSrv.Authorize(r.Context(), obj, act)
 		if err != nil {
-			writeHugodAuthError(w, r, err)
+			WriteHugodAuthError(w, r, err)
 			return nil
 		}
-		if _, acctErr := ports.RequireAccount(r.Context()); acctErr != nil && strings.TrimSpace(ident.AccountID) != "" {
-			r = r.WithContext(ports.WithAccount(r.Context(), strings.TrimSpace(ident.AccountID)))
+		ctx := r.Context()
+		acctID := strings.TrimSpace(ident.AccountID)
+		if acctID == "" {
+			if existing, acctErr := ports.RequireAccount(ctx); acctErr == nil && strings.TrimSpace(existing) != "" {
+				acctID = strings.TrimSpace(existing)
+			} else {
+				acctID = localapi.DefaultAccountID
+			}
 		}
-		return r
+		ctx = ports.WithAccount(ctx, acctID)
+		sub := ident.Actor
+		if ident.IsOwner {
+			sub = "role:owner"
+		}
+		ctx = authzenforcer.WithPrincipal(ctx, authzenforcer.Principal{
+			Subject:   sub,
+			UserID:    ident.Actor,
+			AccountID: acctID,
+		})
+		return r.WithContext(ctx)
 	}
 	if botapp.TransportFromContext(r.Context()) == botapp.TransportTunnel {
-		writeHugodAuthError(w, r, localapi.ErrUnauthenticated)
+		WriteHugodAuthError(w, r, localapi.ErrUnauthenticated)
 		return nil
 	}
-	if _, acctErr := ports.RequireAccount(r.Context()); acctErr != nil {
-		r = r.WithContext(ports.WithAccount(r.Context(), localapi.DefaultAccountID))
+	caller, ok := botapp.CallerFromContext(r.Context())
+	if !ok || !caller.IsOwner || strings.TrimSpace(caller.Actor) == "" {
+		WriteHugodAuthError(w, r, localapi.ErrUnauthenticated)
+		return nil
 	}
-	return r
+	ctx := r.Context()
+	acctID := localapi.DefaultAccountID
+	if existing, acctErr := ports.RequireAccount(ctx); acctErr == nil && strings.TrimSpace(existing) != "" {
+		acctID = strings.TrimSpace(existing)
+	}
+	ctx = ports.WithAccount(ctx, acctID)
+	ctx = authzenforcer.WithPrincipal(ctx, authzenforcer.Principal{
+		Subject:   "role:owner",
+		UserID:    caller.Actor,
+		AccountID: acctID,
+	})
+	return r.WithContext(ctx)
 }
 
-func writeHugodAuthError(w http.ResponseWriter, r *http.Request, err error) {
+// WriteHugodAuthError maps localapi auth errors to RFC-9457 401 (with WWW-Authenticate) or 403.
+func WriteHugodAuthError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, localapi.ErrUnauthenticated):
 		w.Header().Set("WWW-Authenticate", `Bearer realm="hugod"`)

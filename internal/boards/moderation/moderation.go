@@ -65,8 +65,9 @@ func TopicAction(
 }
 
 // PostAction applies one moderation action (`hide`, `unhide`, `approve`) to postID on boardID,
-// writing a fail-closed audit row in the same transaction.
-// Returns the updated PostRow and whether it transitioned from pending_moderation -> delivered.
+// atomically updating delivery with a conditional WHERE clause and writing a fail-closed canonical
+// audit row in the same transaction. Returns 409 Conflict when the post is not in a valid source
+// state for the requested action.
 func PostAction(
 	ctx context.Context,
 	st *store.Store,
@@ -74,21 +75,11 @@ func PostAction(
 	now time.Time,
 ) (store.PostRow, bool, error) {
 	act := strings.TrimSpace(action)
-	var nextDelivery string
 	switch act {
-	case "hide":
-		nextDelivery = "hidden"
-	case "unhide", "approve":
-		nextDelivery = "delivered"
+	case "hide", "unhide", "approve":
 	default:
 		return store.PostRow{}, false, fmt.Errorf("%w: unknown post moderation action %q", ports.ErrInvalidInput, action)
 	}
-
-	cur, err := st.GetPost(ctx, accountID, boardID, postID)
-	if err != nil {
-		return store.PostRow{}, false, err
-	}
-	wasPending := cur.Delivery == "pending_moderation"
 
 	audit := &store.AuditEntry{
 		AccountID: accountID,
@@ -99,9 +90,5 @@ func PostAction(
 		Outcome:   act,
 		At:        now,
 	}
-	updated, err := st.UpdatePostDelivery(ctx, accountID, boardID, postID, nextDelivery, audit)
-	if err != nil {
-		return store.PostRow{}, false, err
-	}
-	return updated, wasPending && act == "approve", nil
+	return st.ModeratePostDelivery(ctx, accountID, boardID, postID, act, audit)
 }

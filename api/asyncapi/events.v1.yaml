@@ -1881,15 +1881,16 @@ components:
         intent:
           type: string
           enum:
-            - note
             - request
+            - question
             - result
             - status
-            - error
+            - fyi
         delivery:
           type: string
           enum:
             - delivered
+            - pending_approval
             - held
             - refused
         hop:
@@ -1920,8 +1921,10 @@ components:
           type: string
           enum:
             - direct_message
-            - board
-            - assignment
+            - board_mention
+            - delegate
+            - message_bot
+            - board_join
         status:
           type: string
           enum:
@@ -1957,8 +1960,10 @@ components:
           type: string
           enum:
             - direct_message
-            - board
-            - assignment
+            - board_mention
+            - delegate
+            - message_bot
+            - board_join
         status:
           type: string
           enum:
@@ -1992,10 +1997,10 @@ components:
         scope_kind:
           type: string
           enum:
-            - dm
-            - topic
             - board
-            - root
+            - topic
+            - dm
+            - root_run
             - bot
         scope_id:
           type: string
@@ -2036,8 +2041,10 @@ components:
             - pending_moderation
             - hidden
             - suppressed_rate
+            - suppressed_in_a_row
             - suppressed_loop
-            - suppressed_policy
+            - held_peer_policy
+            - refused_peer_policy
 
     BoardTopicUpdatedData:
       type: object
@@ -2095,8 +2102,8 @@ components:
           type: string
           enum:
             - subscribed
+            - digest
             - muted
-            - left
         notify:
           type: string
           enum:

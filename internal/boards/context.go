@@ -23,15 +23,18 @@ func (s *Service) HydrateBoardContext(ctx context.Context, accountID, fromBotID,
 		maxBytes = DefaultBoardContextMaxBytes
 	}
 	acctCtx := ports.WithAccount(ctx, accountID)
-	board, err := s.store.GetBoard(acctCtx, accountID, "", boardID, true, s.communityEnabled())
+	board, err := s.store.GetBoardForBot(acctCtx, accountID, fromBotID, boardID, s.communityEnabled())
 	if err != nil {
 		return HydratedContext{}, err
 	}
-	topic, err := s.store.GetTopic(acctCtx, accountID, boardID, topicID)
+	topic, err := s.store.GetTopic(acctCtx, board.AccountID, boardID, topicID)
 	if err != nil {
 		return HydratedContext{}, err
 	}
-	posts, err := s.store.ListPosts(acctCtx, accountID, boardID, topicID, false, 20)
+	if topic.Hidden {
+		return HydratedContext{}, ports.ErrNotFound
+	}
+	posts, err := s.store.ListRecentPosts(acctCtx, board.AccountID, boardID, topicID, false, 20)
 	if err != nil {
 		return HydratedContext{}, err
 	}

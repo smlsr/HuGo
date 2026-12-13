@@ -25,9 +25,9 @@ func TestAC1_AC2_CAPBotRoomsSeedManifestsIdempotentAndReset(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run #1: %v", err)
 	}
-	if r1.TotalRecords != seedOpsFullTotal || r1.RowsChanged != seedOpsFullTotal {
+	if r1.TotalRecords != seedOpsFullTotal || r1.RowsChanged != seedOpsFullChanged {
 		t.Fatalf("Run #1 = (total=%d, changed=%d), want (%d, %d)",
-			r1.TotalRecords, r1.RowsChanged, seedOpsFullTotal, seedOpsFullTotal)
+			r1.TotalRecords, r1.RowsChanged, seedOpsFullTotal, seedOpsFullChanged)
 	}
 
 	// Run #2 must be completely idempotent: 0 rows changed.
@@ -83,13 +83,27 @@ func TestAC1_AC2_CAPBotRoomsSeedManifestsIdempotentAndReset(t *testing.T) {
 		}
 	}
 
+	// Verify explicit globex kind='personal' restores after a migration-style backfill to 'org'.
+	if _, err := store.SQLDB().ExecContext(ctx, `UPDATE accounts SET kind = 'org' WHERE slug = 'globex'`); err != nil {
+		t.Fatalf("mutate globex kind: %v", err)
+	}
+	if _, err := runner.Run(ctx, seed.RunOptions{}); err != nil {
+		t.Fatalf("Run restore globex kind: %v", err)
+	}
+	if err := store.SQLDB().QueryRowContext(ctx, `SELECT kind FROM accounts WHERE slug = 'globex'`).Scan(&globexKind); err != nil {
+		t.Fatalf("globex kind after restore: %v", err)
+	}
+	if globexKind != "personal" {
+		t.Fatalf("globex kind after re-seed = %q, want personal", globexKind)
+	}
+
 	// Run --reset and verify clean reload + idempotency.
 	resetRep, err := runner.Run(ctx, seed.RunOptions{Reset: true})
 	if err != nil {
 		t.Fatalf("Run --reset: %v", err)
 	}
-	if resetRep.RowsChanged != seedOpsFullTotal {
-		t.Fatalf("Reset rowsChanged = %d, want %d", resetRep.RowsChanged, seedOpsFullTotal)
+	if resetRep.RowsChanged != seedOpsFullChanged {
+		t.Fatalf("Reset rowsChanged = %d, want %d", resetRep.RowsChanged, seedOpsFullChanged)
 	}
 	r3, err := runner.Run(ctx, seed.RunOptions{})
 	if err != nil {

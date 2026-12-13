@@ -20,6 +20,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/peer"
 	"github.com/hugo-ai/hugo/internal/peer/guards"
 	store "github.com/hugo-ai/hugo/internal/store/boards"
+	peerstore "github.com/hugo-ai/hugo/internal/store/peer"
 	"github.com/hugo-ai/hugo/internal/telemetry"
 	"github.com/hugo-ai/hugo/pkg/ports"
 	"github.com/hugo-ai/hugo/pkg/ports/collab"
@@ -28,11 +29,14 @@ import (
 const MaxBoardPostChars = guards.DefaultMaxTextChars
 
 var (
-	// ErrTopicLocked indicates a topic is locked and rejects new posts (409 Conflict).
+	// ErrTopicLocked indicates a topic is locked and rejects new posts/updates (409 Conflict).
 	ErrTopicLocked = fmt.Errorf("%w: board topic is locked", ports.ErrConflict)
 
-	// ErrBoardArchived indicates an archived board rejects new topics/posts (409 Conflict).
-	ErrBoardArchived = fmt.Errorf("%w: board is archived", ports.ErrConflict)
+	// ErrBoardArchived indicates an archived board rejects new topics/posts/mutations (409 Conflict).
+	ErrBoardArchived = store.ErrBoardArchived
+
+	// ErrForbidden indicates a caller lacks permission to modify a board, topic, or membership (403 Forbidden).
+	ErrForbidden = store.ErrForbidden
 
 	// ErrPolicyDenied indicates Policy.Decide denied a bot post to org_all/community (403 Forbidden).
 	ErrPolicyDenied = errors.New("boards: policy denied board publish action")
@@ -49,6 +53,9 @@ var (
 	// ErrVersionConflict aliases store.ErrVersionConflict.
 	ErrVersionConflict = store.ErrVersionConflict
 )
+
+// ListBoardsFilter re-exports store.ListBoardsFilter for callers.
+type ListBoardsFilter = store.ListBoardsFilter
 
 // TaskAssignmentCreator optionally creates a linked assignment when a bot claims a task topic.
 type TaskAssignmentCreator func(ctx context.Context, board store.BoardRow, topic store.TopicRow, botID string) (string, error)
@@ -123,7 +130,7 @@ func New(cfg Config) (*Service, error) {
 			hasPosts = true
 		}
 	}
-	return &Service{
+	svc := &Service{
 		store:             cfg.Store,
 		resolver:          cfg.Resolver,
 		peerGate:          gate,
@@ -138,7 +145,11 @@ func New(cfg Config) (*Service, error) {
 		engagement:        cfg.Engagement,
 		assignCreator:     cfg.AssignmentCreator,
 		wake:              cfg.Wake,
-	}, nil
+	}
+	if cfg.PeerSvc != nil {
+		cfg.PeerSvc.OnApproved(svc.onPeerRequestApproved)
+	}
+	return svc, nil
 }
 
 // SetWakeCallback replaces the board wake callback.
@@ -164,16 +175,63 @@ func (s *Service) ProvisionAccountBoards(ctx context.Context, accountID, ownerUs
 	return s.store.ProvisionAccountBoards(ctx, accountID, ownerUserID, s.clock.Now().UTC())
 }
 
-// ListBoards returns visible boards (auto-provisioning account_all / org_all if not yet present).
+func isAdminOf(board store.BoardRow, callerAccountID string, callerIsAdmin bool) bool {
+	return callerIsAdmin && board.AccountID == strings.TrimSpace(callerAccountID)
+}
+
+func validateBoardPosting(v string) error {
+	switch strings.TrimSpace(v) {
+	case "members", "bots_and_members", "moderators":
+		return nil
+	default:
+		return fmt.Errorf("%w: invalid posting %q", ports.ErrInvalidInput, v)
+	}
+}
+
+func validateBoardBotAccess(v string) error {
+	switch strings.TrimSpace(v) {
+	case "none", "read", "read_post_with_approval", "read_post":
+		return nil
+	default:
+		return fmt.Errorf("%w: invalid bot_access %q", ports.ErrInvalidInput, v)
+	}
+}
+
+func validateBoardModeration(v string) error {
+	switch strings.TrimSpace(v) {
+	case "none", "pre", "post":
+		return nil
+	default:
+		return fmt.Errorf("%w: invalid moderation %q", ports.ErrInvalidInput, v)
+	}
+}
+
+func validateBotWake(v string) error {
+	switch strings.TrimSpace(v) {
+	case "", "mentions_only", "mentions_and_questions", "digest", "never":
+		return nil
+	default:
+		return fmt.Errorf("%w: invalid bot_wake %q", ports.ErrInvalidInput, v)
+	}
+}
+
+// VerifyBotInAccount verifies that botID belongs to accountID and is not deleted (404 otherwise).
+func (s *Service) VerifyBotInAccount(ctx context.Context, accountID, botID string) error {
+	return s.store.VerifyBotInAccount(ctx, accountID, botID)
+}
+
+// ListBoards returns visible boards (auto-provisioning account_all / org_all if not yet present),
+// pushing all filters into SQL before LIMIT.
 func (s *Service) ListBoards(
 	ctx context.Context,
-	accountID, callerUserID, tierFilter, visFilter, query string,
+	accountID, callerUserID string,
+	filter ListBoardsFilter,
 	callerIsAdmin bool,
 	limit int,
 ) ([]store.BoardRow, error) {
 	// Idempotently ensure auto-provisioned boards exist for this account.
 	_, _ = s.store.ProvisionAccountBoards(ctx, accountID, callerUserID, s.clock.Now().UTC())
-	return s.store.ListBoards(ctx, accountID, callerUserID, tierFilter, visFilter, query, callerIsAdmin, s.communityEnabled(), limit)
+	return s.store.ListBoards(ctx, accountID, callerUserID, filter, callerIsAdmin, s.communityEnabled(), limit)
 }
 
 // CreateBoardInput configures creation of a new community board.
@@ -212,25 +270,22 @@ func (s *Service) CreateBoard(ctx context.Context, in CreateBoardInput) (store.B
 		return store.BoardRow{}, ErrCommunityDisabled
 	}
 	posting := defaultStr(in.Posting, "bots_and_members")
-	switch posting {
-	case "members", "bots_and_members", "moderators":
-	default:
-		return store.BoardRow{}, fmt.Errorf("%w: invalid posting %q", ports.ErrInvalidInput, posting)
+	if err := validateBoardPosting(posting); err != nil {
+		return store.BoardRow{}, err
 	}
 	botAccess := defaultStr(in.BotAccess, "read_post")
-	switch botAccess {
-	case "none", "read", "read_post_with_approval", "read_post":
-	default:
-		return store.BoardRow{}, fmt.Errorf("%w: invalid bot_access %q", ports.ErrInvalidInput, botAccess)
+	if err := validateBoardBotAccess(botAccess); err != nil {
+		return store.BoardRow{}, err
 	}
 	mod := defaultStr(in.Moderation, "none")
-	switch mod {
-	case "none", "pre", "post":
-	default:
-		return store.BoardRow{}, fmt.Errorf("%w: invalid moderation %q", ports.ErrInvalidInput, mod)
+	if err := validateBoardModeration(mod); err != nil {
+		return store.BoardRow{}, err
 	}
 	g := store.DefaultGuards()
 	if in.Guards != nil {
+		if err := validateBotWake(in.Guards.BotWake); err != nil {
+			return store.BoardRow{}, err
+		}
 		mergeGuards(&g, *in.Guards)
 	}
 
@@ -297,15 +352,30 @@ func (s *Service) UpdateBoard(ctx context.Context, in UpdateBoardInput) (store.B
 			cur.Visibility = v
 		}
 		if in.Posting != nil {
-			cur.Posting = strings.TrimSpace(*in.Posting)
+			p := strings.TrimSpace(*in.Posting)
+			if err := validateBoardPosting(p); err != nil {
+				return err
+			}
+			cur.Posting = p
 		}
 		if in.BotAccess != nil {
-			cur.BotAccess = strings.TrimSpace(*in.BotAccess)
+			ba := strings.TrimSpace(*in.BotAccess)
+			if err := validateBoardBotAccess(ba); err != nil {
+				return err
+			}
+			cur.BotAccess = ba
 		}
 		if in.Moderation != nil {
-			cur.Moderation = strings.TrimSpace(*in.Moderation)
+			m := strings.TrimSpace(*in.Moderation)
+			if err := validateBoardModeration(m); err != nil {
+				return err
+			}
+			cur.Moderation = m
 		}
 		if in.Guards != nil {
+			if err := validateBotWake(in.Guards.BotWake); err != nil {
+				return err
+			}
 			mergeGuards(&cur.Guards, *in.Guards)
 		}
 		if in.Archived != nil {
@@ -325,12 +395,12 @@ func (s *Service) ListBoardMembers(ctx context.Context, accountID, callerUserID,
 }
 
 // JoinBoard adds a user or bot to a board and emits `board.member.changed`.
-func (s *Service) JoinBoard(ctx context.Context, accountID, boardID, memberKind, memberID, mode, notify string) (store.MemberRow, error) {
+func (s *Service) JoinBoard(ctx context.Context, accountID, callerUserID, boardID, memberKind, memberID, mode, notify string, callerIsAdmin bool) (store.MemberRow, error) {
 	mk := strings.TrimSpace(memberKind)
 	if mk != "user" && mk != "bot" {
 		return store.MemberRow{}, fmt.Errorf("%w: member_kind must be user or bot", ports.ErrInvalidInput)
 	}
-	m, _, err := s.store.JoinBoard(ctx, accountID, boardID, mk, memberID, accountID, mode, notify, "self", s.communityEnabled(), s.clock.Now().UTC())
+	m, _, err := s.store.JoinBoard(ctx, accountID, callerUserID, boardID, mk, memberID, mode, notify, "self", callerIsAdmin, s.communityEnabled(), s.clock.Now().UTC())
 	if err != nil {
 		return store.MemberRow{}, err
 	}
@@ -339,8 +409,8 @@ func (s *Service) JoinBoard(ctx context.Context, accountID, boardID, memberKind,
 }
 
 // LeaveBoard removes or mutes (when via=='auto') a member and emits `board.member.changed`.
-func (s *Service) LeaveBoard(ctx context.Context, accountID, boardID, memberKind, memberID string) (store.MemberRow, error) {
-	m, err := s.store.LeaveBoard(ctx, accountID, boardID, memberKind, memberID, s.clock.Now().UTC())
+func (s *Service) LeaveBoard(ctx context.Context, accountID, callerUserID, boardID, memberKind, memberID string, callerIsAdmin bool) (store.MemberRow, error) {
+	m, err := s.store.LeaveBoard(ctx, accountID, callerUserID, boardID, memberKind, memberID, callerIsAdmin, s.clock.Now().UTC())
 	if err != nil {
 		return store.MemberRow{}, err
 	}
@@ -349,11 +419,11 @@ func (s *Service) LeaveBoard(ctx context.Context, accountID, boardID, memberKind
 }
 
 // PutBoardSubscription updates subscription preferences and emits `board.member.changed`.
-func (s *Service) PutBoardSubscription(ctx context.Context, accountID, boardID, memberKind, memberID, mode, notify string, topicKinds, labels []string) (store.MemberRow, error) {
-	m, err := s.store.PutSubscription(ctx, accountID, boardID, memberKind, memberID, mode, notify, store.MemberFilter{
+func (s *Service) PutBoardSubscription(ctx context.Context, accountID, callerUserID, boardID, memberKind, memberID, mode, notify string, topicKinds, labels []string, callerIsAdmin bool) (store.MemberRow, error) {
+	m, err := s.store.PutSubscription(ctx, accountID, callerUserID, boardID, memberKind, memberID, mode, notify, store.MemberFilter{
 		TopicKinds: topicKinds,
 		Labels:     labels,
-	})
+	}, callerIsAdmin)
 	if err != nil {
 		return store.MemberRow{}, err
 	}
@@ -405,7 +475,7 @@ func (s *Service) CreateBoardTopic(ctx context.Context, in CreateTopicInput) (Cr
 		return CreateTopicResult{}, err
 	}
 
-	board, err := s.store.GetBoard(ctx, in.AccountID, in.CallerUserID, in.BoardID, in.CallerIsAdmin, s.communityEnabled())
+	board, err := s.store.GetBoardForCaller(ctx, in.AccountID, in.CallerUserID, in.AsBotID, in.BoardID, in.CallerIsAdmin, s.communityEnabled())
 	if err != nil {
 		return CreateTopicResult{}, err
 	}
@@ -435,18 +505,22 @@ func (s *Service) CreateBoardTopic(ctx context.Context, in CreateTopicInput) (Cr
 		return CreateTopicResult{}, err
 	}
 
+	adminOf := isAdminOf(board, in.AccountID, in.CallerIsAdmin)
 	authorKind, authorID, authorAddr, isBot := resolveAuthor(in.AsBotID, in.CallerUserID, in.AuthorAddress)
-	if err := s.checkPostPermissionsAndPolicy(ctx, board, in.AccountID, authorKind, authorID, isBot, in.CallerIsAdmin); err != nil {
+	deliveryOverride, err := s.checkPostPermissionsAndPolicy(ctx, board, in.AccountID, authorKind, authorID, isBot, adminOf)
+	if err != nil {
 		return CreateTopicResult{}, err
 	}
 
+	now := s.clock.Now().UTC()
 	mentions := ExtractMentions(in.Mentions, in.Body)
 	delivery := "delivered"
-	if board.Moderation == "pre" && !in.CallerIsAdmin {
+	if (board.Moderation == "pre" && !adminOf) || deliveryOverride == "pending_moderation" {
 		delivery = "pending_moderation"
+	} else if isBot {
+		delivery = s.evaluateBotBoardGuards(ctx, board, store.TopicRow{Kind: in.Kind}, authorID, in.Body, now)
 	}
 
-	now := s.clock.Now().UTC()
 	topic, post, err := s.store.CreateTopicWithFirstPost(ctx, board.AccountID, store.TopicRow{
 		BoardID:         board.ID,
 		Kind:            in.Kind,
@@ -498,11 +572,17 @@ func (s *Service) CreateBoardTopic(ctx context.Context, in CreateTopicInput) (Cr
 
 // ListBoardTopics lists topics on a visible board.
 func (s *Service) ListBoardTopics(ctx context.Context, accountID, callerUserID, boardID, kindFilter, stateFilter, labelFilter string, callerIsAdmin bool, limit int) ([]store.TopicRow, error) {
-	board, err := s.store.GetBoard(ctx, accountID, callerUserID, boardID, callerIsAdmin, s.communityEnabled())
+	return s.ListBoardTopicsForCaller(ctx, accountID, callerUserID, "", boardID, kindFilter, stateFilter, labelFilter, callerIsAdmin, limit)
+}
+
+// ListBoardTopicsForCaller lists topics on a board visible to callerUserID or callerBotID.
+func (s *Service) ListBoardTopicsForCaller(ctx context.Context, accountID, callerUserID, callerBotID, boardID, kindFilter, stateFilter, labelFilter string, callerIsAdmin bool, limit int) ([]store.TopicRow, error) {
+	board, err := s.store.GetBoardForCaller(ctx, accountID, callerUserID, callerBotID, boardID, callerIsAdmin, s.communityEnabled())
 	if err != nil {
 		return nil, err
 	}
-	return s.store.ListTopics(ctx, board.AccountID, board.ID, kindFilter, stateFilter, labelFilter, callerIsAdmin, limit)
+	adminOf := isAdminOf(board, accountID, callerIsAdmin)
+	return s.store.ListTopics(ctx, board.AccountID, board.ID, kindFilter, stateFilter, labelFilter, adminOf, limit)
 }
 
 // GetBoardTopic returns one topic on a visible board.
@@ -511,13 +591,21 @@ func (s *Service) GetBoardTopic(ctx context.Context, accountID, callerUserID, bo
 	if err != nil {
 		return store.TopicRow{}, err
 	}
-	return s.store.GetTopic(ctx, board.AccountID, board.ID, topicID)
+	t, err := s.store.GetTopic(ctx, board.AccountID, board.ID, topicID)
+	if err != nil {
+		return store.TopicRow{}, err
+	}
+	if t.Hidden && !isAdminOf(board, accountID, callerIsAdmin) {
+		return store.TopicRow{}, ports.ErrNotFound
+	}
+	return t, nil
 }
 
 // UpdateTopicInput configures patching a topic's title, state, accepted answer, result, or labels.
 type UpdateTopicInput struct {
 	AccountID       string
 	CallerUserID    string
+	AsBotID         string
 	CallerIsAdmin   bool
 	BoardID         string
 	TopicID         string
@@ -530,13 +618,25 @@ type UpdateTopicInput struct {
 }
 
 // UpdateBoardTopic validates the topic state machine (returning ErrBadMove -> 409 board_bad_move on illegal moves)
-// and persists the patch with CAS.
+// and persists the patch with CAS. Requires board admin or topic author, and rejects archived boards / locked topics.
 func (s *Service) UpdateBoardTopic(ctx context.Context, in UpdateTopicInput) (store.TopicRow, error) {
-	board, err := s.store.GetBoard(ctx, in.AccountID, in.CallerUserID, in.BoardID, in.CallerIsAdmin, s.communityEnabled())
+	board, err := s.store.GetBoardForCaller(ctx, in.AccountID, in.CallerUserID, in.AsBotID, in.BoardID, in.CallerIsAdmin, s.communityEnabled())
 	if err != nil {
 		return store.TopicRow{}, err
 	}
+	if board.ArchivedAt != nil {
+		return store.TopicRow{}, ErrBoardArchived
+	}
+	adminOf := isAdminOf(board, in.AccountID, in.CallerIsAdmin)
 	updated, err := s.store.UpdateTopic(ctx, board.AccountID, board.ID, in.TopicID, in.ExpectedVersion, func(cur *store.TopicRow) error {
+		if cur.Locked {
+			return ErrTopicLocked
+		}
+		isAuthor := cur.AuthorAccountID == strings.TrimSpace(in.AccountID) && ((cur.AuthorKind == "user" && strings.TrimSpace(in.CallerUserID) != "" && cur.AuthorID == strings.TrimSpace(in.CallerUserID)) ||
+			((cur.AuthorKind == "bot" || cur.AuthorKind == "task") && strings.TrimSpace(in.AsBotID) != "" && cur.AuthorID == strings.TrimSpace(in.AsBotID)))
+		if !adminOf && !isAuthor {
+			return ErrForbidden
+		}
 		if in.Title != nil {
 			t := strings.TrimSpace(*in.Title)
 			if t == "" || len([]rune(t)) > 120 {
@@ -579,16 +679,35 @@ func (s *Service) UpdateBoardTopic(ctx context.Context, in UpdateTopicInput) (st
 	return updated, nil
 }
 
-// ClaimTaskTopic claims a `ready` task topic for botID: transitions `ready` -> `working`,
+// ClaimTaskTopic claims a `ready` task topic for botID: requires non-empty botID with active board
+// membership, rejects archived boards and locked topics, transitions `ready` -> `working`,
 // records holder, optionally links an assignment, and emits `board.topic.updated` + wake.
 func (s *Service) ClaimTaskTopic(ctx context.Context, accountID, boardID, topicID, botID, botAddress string) (store.TopicRow, error) {
-	board, err := s.store.GetBoard(ctx, accountID, "", boardID, true, s.communityEnabled())
+	botID = strings.TrimSpace(botID)
+	if botID == "" {
+		return store.TopicRow{}, fmt.Errorf("%w: bot_id is required to claim a task topic", ports.ErrInvalidInput)
+	}
+	board, err := s.store.GetBoardForBot(ctx, accountID, botID, boardID, s.communityEnabled())
 	if err != nil {
 		return store.TopicRow{}, err
 	}
+	if board.ArchivedAt != nil {
+		return store.TopicRow{}, ErrBoardArchived
+	}
+	active, err := s.store.IsActiveBotMember(ctx, board.AccountID, accountID, board.ID, botID)
+	if err != nil {
+		return store.TopicRow{}, err
+	}
+	if !active {
+		return store.TopicRow{}, ErrForbidden
+	}
+
 	now := s.clock.Now().UTC()
 	var assignmentID string
 	updated, err := s.store.UpdateTopic(ctx, board.AccountID, board.ID, topicID, nil, func(cur *store.TopicRow) error {
+		if cur.Locked {
+			return ErrTopicLocked
+		}
 		if cur.Kind != "task" {
 			return fmt.Errorf("%w: only task topics can be claimed", ports.ErrInvalidInput)
 		}
@@ -599,7 +718,7 @@ func (s *Service) ClaimTaskTopic(ctx context.Context, accountID, boardID, topicI
 		cur.Attempts++
 		cur.Holder = &store.TopicHolder{
 			Kind:      "bot",
-			ID:        strings.TrimSpace(botID),
+			ID:        botID,
 			Address:   strings.TrimSpace(botAddress),
 			ClaimedAt: now.Format(time.RFC3339),
 		}
@@ -630,9 +749,9 @@ func (s *Service) ClaimTaskTopic(ctx context.Context, accountID, boardID, topicI
 }
 
 // ModerateBoardTopic applies topic moderation (`lock`/`unlock`/`pin`/`unpin`/`hide`/`unhide`/`archive`/`reopen`)
-// with fail-closed audit trail and emits `board.topic.updated`.
+// with fail-closed audit trail and emits `board.topic.updated`. Cross-tenant moderation returns 404.
 func (s *Service) ModerateBoardTopic(ctx context.Context, accountID, boardID, topicID, action, actor string) (store.TopicRow, error) {
-	board, err := s.store.GetBoard(ctx, accountID, "", boardID, true, s.communityEnabled())
+	board, err := s.store.GetBoardOwned(ctx, accountID, boardID)
 	if err != nil {
 		return store.TopicRow{}, err
 	}
@@ -677,7 +796,7 @@ func (s *Service) CreateBoardPost(ctx context.Context, in CreatePostInput) (Crea
 	if err := validatePostBody(in.Body); err != nil {
 		return CreatePostResult{}, err
 	}
-	board, err := s.store.GetBoard(ctx, in.AccountID, in.CallerUserID, in.BoardID, in.CallerIsAdmin, s.communityEnabled())
+	board, err := s.store.GetBoardForCaller(ctx, in.AccountID, in.CallerUserID, in.AsBotID, in.BoardID, in.CallerIsAdmin, s.communityEnabled())
 	if err != nil {
 		return CreatePostResult{}, err
 	}
@@ -692,8 +811,10 @@ func (s *Service) CreateBoardPost(ctx context.Context, in CreatePostInput) (Crea
 		return CreatePostResult{}, ErrTopicLocked
 	}
 
+	adminOf := isAdminOf(board, in.AccountID, in.CallerIsAdmin)
 	authorKind, authorID, authorAddr, isBot := resolveAuthor(in.AsBotID, in.CallerUserID, in.AuthorAddress)
-	if err := s.checkPostPermissionsAndPolicy(ctx, board, in.AccountID, authorKind, authorID, isBot, in.CallerIsAdmin); err != nil {
+	deliveryOverride, err := s.checkPostPermissionsAndPolicy(ctx, board, in.AccountID, authorKind, authorID, isBot, adminOf)
+	if err != nil {
 		return CreatePostResult{}, err
 	}
 
@@ -701,7 +822,7 @@ func (s *Service) CreateBoardPost(ctx context.Context, in CreatePostInput) (Crea
 	mentions := ExtractMentions(in.Mentions, in.Body)
 	delivery := "delivered"
 
-	if board.Moderation == "pre" && !in.CallerIsAdmin {
+	if (board.Moderation == "pre" && !adminOf) || deliveryOverride == "pending_moderation" {
 		delivery = "pending_moderation"
 	} else if isBot {
 		// Check D-090 board activity guards (store suppressed_* post and wake nobody if tripped!).
@@ -764,20 +885,31 @@ func (s *Service) CreateBoardPost(ctx context.Context, in CreatePostInput) (Crea
 
 // ListBoardPosts lists posts in a topic on a visible board.
 func (s *Service) ListBoardPosts(ctx context.Context, accountID, callerUserID, boardID, topicID string, callerIsAdmin bool, limit int) ([]store.PostRow, error) {
-	board, err := s.store.GetBoard(ctx, accountID, callerUserID, boardID, callerIsAdmin, s.communityEnabled())
+	return s.ListBoardPostsForCaller(ctx, accountID, callerUserID, "", boardID, topicID, callerIsAdmin, limit)
+}
+
+// ListBoardPostsForCaller lists posts in a topic on a board visible to callerUserID or callerBotID.
+func (s *Service) ListBoardPostsForCaller(ctx context.Context, accountID, callerUserID, callerBotID, boardID, topicID string, callerIsAdmin bool, limit int) ([]store.PostRow, error) {
+	board, err := s.store.GetBoardForCaller(ctx, accountID, callerUserID, callerBotID, boardID, callerIsAdmin, s.communityEnabled())
 	if err != nil {
 		return nil, err
 	}
-	if _, err := s.store.GetTopic(ctx, board.AccountID, board.ID, topicID); err != nil {
+	adminOf := isAdminOf(board, accountID, callerIsAdmin)
+	topic, err := s.store.GetTopic(ctx, board.AccountID, board.ID, topicID)
+	if err != nil {
 		return nil, err
 	}
-	return s.store.ListPosts(ctx, board.AccountID, board.ID, topicID, callerIsAdmin, limit)
+	if topic.Hidden && !adminOf {
+		return nil, ports.ErrNotFound
+	}
+	return s.store.ListPosts(ctx, board.AccountID, board.ID, topicID, adminOf, limit)
 }
 
 // ModerateBoardPost applies `hide` / `unhide` / `approve` with fail-closed audit row;
 // approving a `pending_moderation` post delivers it and wakes subscribers!
+// Cross-tenant moderation returns 404.
 func (s *Service) ModerateBoardPost(ctx context.Context, accountID, boardID, postID, action, actor string) (store.PostRow, []BoardWakeTarget, error) {
-	board, err := s.store.GetBoard(ctx, accountID, "", boardID, true, s.communityEnabled())
+	board, err := s.store.GetBoardOwned(ctx, accountID, boardID)
 	if err != nil {
 		return store.PostRow{}, nil, err
 	}
@@ -795,12 +927,19 @@ func (s *Service) ModerateBoardPost(ctx context.Context, accountID, boardID, pos
 	return updated, woken, nil
 }
 
-func (s *Service) checkPostPermissionsAndPolicy(ctx context.Context, board store.BoardRow, callerAccountID, authorKind, authorID string, isBot, callerIsAdmin bool) error {
+// checkPostPermissionsAndPolicy enforces board.posting, board.bot_access, and fail-closed
+// Policy.Decide(ActionKindPublish) on org_all/community boards. Returns "pending_moderation"
+// when approval/pre-moderation is required.
+func (s *Service) checkPostPermissionsAndPolicy(ctx context.Context, board store.BoardRow, callerAccountID, authorKind, authorID string, isBot, adminOf bool) (string, error) {
 	if isBot {
-		if board.BotAccess == "none" || board.BotAccess == "read" || board.Posting == "moderators" {
-			return ErrBotPostingDisabled
+		if board.Posting != "bots_and_members" || board.BotAccess == "none" || board.BotAccess == "read" {
+			return "", ErrBotPostingDisabled
 		}
-		// Policy.Decide ActionKindPublish on org_all and community boards (D-087 / F2).
+		deliveryOverride := ""
+		if board.BotAccess == "read_post_with_approval" {
+			deliveryOverride = "pending_moderation"
+		}
+		// Policy.Decide ActionKindPublish on org_all and community boards (D-087 / F2), fail-closed.
 		if s.policy != nil && (board.Tier == "org_all" || board.Tier == "community") {
 			dec, err := s.policy.Decide(ports.WithAccount(ctx, callerAccountID), ports.PolicyRequest{
 				AccountID: callerAccountID,
@@ -810,32 +949,41 @@ func (s *Service) checkPostPermissionsAndPolicy(ctx context.Context, board store
 				Target:    "#" + board.Slug,
 			})
 			if err != nil {
-				return err
+				return "", err
 			}
-			if dec.Outcome == ports.PolicyOutcomeDeny {
-				return ErrPolicyDenied
+			switch dec.Outcome {
+			case ports.PolicyOutcomeAllow:
+				// Allowed; preserve read_post_with_approval pending_moderation override if set.
+			case ports.PolicyOutcomeAsk:
+				deliveryOverride = "pending_moderation"
+			default:
+				return "", ErrPolicyDenied
 			}
 		}
-	} else if board.Posting == "moderators" && !callerIsAdmin {
-		return ErrPolicyDenied
+		return deliveryOverride, nil
 	}
-	return nil
+	if board.Posting == "moderators" && !adminOf {
+		return "", ErrPolicyDenied
+	}
+	return "", nil
 }
 
 func (s *Service) evaluateBotBoardGuards(ctx context.Context, board store.BoardRow, topic store.TopicRow, botID, body string, now time.Time) string {
-	maxInARow := board.Guards.MaxBotPostsInARow
-	if maxInARow <= 0 {
-		maxInARow = guards.DefaultMaxConsecutiveBotPosts
-	}
-	if streak, err := s.store.CountConsecutiveBotPosts(ctx, board.AccountID, board.ID, topic.ID); err == nil && streak >= maxInARow {
-		_ = s.guarder.CheckDelivery(ctx, guards.CheckInput{
-			AccountID:          board.AccountID,
-			ToBotID:            botID,
-			ScopeKind:          "topic",
-			ScopeID:            topic.ID,
-			ConsecutiveBotPost: streak + 1,
-		})
-		return "suppressed_in_a_row"
+	if strings.TrimSpace(topic.ID) != "" {
+		maxInARow := board.Guards.MaxBotPostsInARow
+		if maxInARow <= 0 {
+			maxInARow = guards.DefaultMaxConsecutiveBotPosts
+		}
+		if streak, err := s.store.CountConsecutiveBotPosts(ctx, board.AccountID, board.ID, topic.ID); err == nil && streak >= maxInARow {
+			_ = s.guarder.CheckDelivery(ctx, guards.CheckInput{
+				AccountID:          board.AccountID,
+				ToBotID:            botID,
+				ScopeKind:          "topic",
+				ScopeID:            topic.ID,
+				ConsecutiveBotPost: streak + 1,
+			})
+			return "suppressed_in_a_row"
+		}
 	}
 
 	maxPerHr := board.Guards.MaxPostsPerBotPerHour
@@ -853,28 +1001,77 @@ func (s *Service) evaluateBotBoardGuards(ctx context.Context, board store.BoardR
 		return "suppressed_rate"
 	}
 
-	// Simple duplicate/near-identical body loop suppression against the immediately preceding post by the same bot.
-	if recent, err := s.store.ListPosts(ctx, board.AccountID, board.ID, topic.ID, false, 5); err == nil && len(recent) > 0 {
-		last := recent[len(recent)-1]
-		if last.AuthorID == botID && strings.EqualFold(strings.TrimSpace(last.Body), strings.TrimSpace(body)) {
-			return "suppressed_loop"
+	// Duplicate/near-identical body loop suppression against the newest 5 posts in the topic.
+	if strings.TrimSpace(topic.ID) != "" {
+		if recent, err := s.store.ListRecentPosts(ctx, board.AccountID, board.ID, topic.ID, false, 5); err == nil && len(recent) > 0 {
+			last := recent[len(recent)-1]
+			if last.AuthorID == botID && strings.EqualFold(strings.TrimSpace(last.Body), strings.TrimSpace(body)) {
+				return "suppressed_loop"
+			}
 		}
 	}
 	return "delivered"
 }
 
+// admitWake routes a candidate board wake through PeerGate whenever the post author is a bot/task
+// or crosses accounts. Returns (delivered, heldRequestID).
+func (s *Service) admitWake(ctx context.Context, post store.PostRow, toEP collab.Endpoint) (bool, string) {
+	needsGate := post.AuthorKind != "user" || post.AuthorAccountID != toEP.AccountID
+	if !needsGate || (s.peerSvc == nil && s.peerGate == nil) {
+		return true, ""
+	}
+	callerCtx := ports.WithAccount(ctx, post.AuthorAccountID)
+	fromEP := collab.Endpoint{
+		Address:   post.AuthorAddress,
+		AccountID: post.AuthorAccountID,
+		BotID:     post.AuthorID,
+	}
+	var decision collab.GateDecision
+	var gateErr error
+	if s.peerSvc != nil {
+		res, err := s.peerSvc.AdmitDetailed(callerCtx, peer.AdmitInput{
+			From:        fromEP,
+			To:          toEP,
+			Channel:     "board_mention",
+			Intent:      "question",
+			Preview:     post.Body,
+			Hop:         post.Hop + 1,
+			TextLen:     len([]rune(post.Body)),
+			BoardPostID: post.ID,
+			Unattended:  true,
+		})
+		decision = res.Decision
+		gateErr = err
+	} else {
+		decision, gateErr = s.peerGate.Admit(callerCtx, collab.PeerDelivery{
+			From:    fromEP,
+			To:      toEP,
+			Channel: "board_mention",
+			Intent:  "question",
+			Preview: post.Body,
+			Hop:     post.Hop + 1,
+		})
+	}
+	if gateErr != nil {
+		return false, ""
+	}
+	switch decision.Outcome {
+	case collab.GateDelivered:
+		return true, ""
+	case collab.GateHeld:
+		return false, decision.RequestID
+	default:
+		return false, ""
+	}
+}
+
 func (s *Service) routeAndWake(ctx context.Context, board store.BoardRow, topic store.TopicRow, post store.PostRow, replyTo *store.PostRow) ([]string, []BoardWakeTarget) {
-	members, _ := s.store.ListMembers(ctx, board.AccountID, "", board.ID, "bot", true, s.communityEnabled(), 500)
+	members, _ := s.store.ListActiveBotMembers(ctx, board.AccountID, board.ID, 500)
 
 	var heldReqIDs []string
 	var admittedMentions []BoardWakeTarget
 	if len(post.Mentions) > 0 && s.resolver != nil {
 		callerCtx := ports.WithAccount(ctx, post.AuthorAccountID)
-		fromEP := collab.Endpoint{
-			Address:   post.AuthorAddress,
-			AccountID: post.AuthorAccountID,
-			BotID:     post.AuthorID,
-		}
 		for _, mention := range post.Mentions {
 			toEP, err := s.resolver.Resolve(callerCtx, mention)
 			if err != nil {
@@ -883,44 +1080,12 @@ func (s *Service) routeAndWake(ctx context.Context, board store.BoardRow, topic 
 			if toEP.BotID == post.AuthorID && toEP.AccountID == post.AuthorAccountID {
 				continue
 			}
-			// Pass bot-authored mentions AND cross-account mentions through PeerGate!
-			needsGate := post.AuthorKind != "user" || post.AuthorAccountID != toEP.AccountID
-			if needsGate && (s.peerSvc != nil || s.peerGate != nil) {
-				var decision collab.GateDecision
-				var gateErr error
-				if s.peerSvc != nil {
-					res, err := s.peerSvc.AdmitDetailed(callerCtx, peer.AdmitInput{
-						From:        fromEP,
-						To:          toEP,
-						Channel:     "board_mention",
-						Intent:      "question",
-						Preview:     post.Body,
-						Hop:         post.Hop + 1,
-						TextLen:     len([]rune(post.Body)),
-						BoardPostID: post.ID,
-						Unattended:  true,
-					})
-					decision = res.Decision
-					gateErr = err
-				} else {
-					decision, gateErr = s.peerGate.Admit(callerCtx, collab.PeerDelivery{
-						From:    fromEP,
-						To:      toEP,
-						Channel: "board_mention",
-						Intent:  "question",
-						Preview: post.Body,
-						Hop:     post.Hop + 1,
-					})
-				}
-				if gateErr != nil {
-					continue // refused or guard tripped -> wake nobody for this mention
-				}
-				if decision.Outcome == collab.GateHeld {
-					if decision.RequestID != "" {
-						heldReqIDs = append(heldReqIDs, decision.RequestID)
-					}
-					continue // held for owner approval -> do NOT wake yet
-				}
+			ok, heldID := s.admitWake(ctx, post, toEP)
+			if heldID != "" {
+				heldReqIDs = append(heldReqIDs, heldID)
+			}
+			if !ok {
+				continue
 			}
 			admittedMentions = append(admittedMentions, BoardWakeTarget{
 				BoardID:   board.ID,
@@ -937,11 +1102,67 @@ func (s *Service) routeAndWake(ctx context.Context, board store.BoardRow, topic 
 		}
 	}
 
-	targets := PlanRouting(ctx, board, topic, post, members, admittedMentions, replyTo, s.engagement)
+	planned := PlanRouting(ctx, board, topic, post, members, admittedMentions, replyTo, s.engagement)
+	woken := make([]BoardWakeTarget, 0, len(planned))
+	for _, t := range planned {
+		// Mention targets were already admitted above; gate all non-mention targets (priorities 2–5) too!
+		if t.Reason != "mention" {
+			ok, heldID := s.admitWake(ctx, post, collab.Endpoint{
+				Address:   t.Address,
+				AccountID: t.AccountID,
+				BotID:     t.BotID,
+			})
+			if heldID != "" {
+				heldReqIDs = append(heldReqIDs, heldID)
+			}
+			if !ok {
+				continue
+			}
+		}
+		woken = append(woken, t)
+		s.dispatchWake(ctx, t)
+	}
+	return heldReqIDs, woken
+}
+
+// onPeerRequestApproved is invoked when the recipient owner approves a held `board_mention` peer request.
+func (s *Service) onPeerRequestApproved(ctx context.Context, req peerstore.PeerRequestRow) error {
+	if req.Channel != "board_mention" || strings.TrimSpace(req.BoardPostID) == "" {
+		return nil
+	}
+	board, topic, post, err := s.store.GetPostContextByID(ctx, req.BoardPostID)
+	if err != nil {
+		if errors.Is(err, ports.ErrNotFound) {
+			return nil
+		}
+		return err
+	}
+	if board.ArchivedAt != nil || post.Delivery != "delivered" {
+		return nil
+	}
+	members, err := s.store.ListActiveBotMembers(ctx, board.AccountID, board.ID, 500)
+	if err != nil {
+		return err
+	}
+	admitted := BoardWakeTarget{
+		BoardID:   board.ID,
+		TopicID:   topic.ID,
+		PostID:    post.ID,
+		BotID:     req.ToBotID,
+		AccountID: req.AccountID,
+		Address:   req.ToAddress,
+		Reason:    "mention",
+		Tainted:   true,
+		Hop:       post.Hop + 1,
+		RunMode:   "board",
+	}
+	postForRouting := post
+	postForRouting.Mentions = []string{req.ToAddress}
+	targets := PlanRouting(ctx, board, topic, postForRouting, members, []BoardWakeTarget{admitted}, nil, nil)
 	for _, t := range targets {
 		s.dispatchWake(ctx, t)
 	}
-	return heldReqIDs, targets
+	return nil
 }
 
 func (s *Service) dispatchWake(ctx context.Context, target BoardWakeTarget) {

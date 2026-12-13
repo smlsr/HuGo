@@ -60,7 +60,14 @@ func RegisterTools(reg *loop.ToolRegistry, svc *Service, opts ToolRegistrationOp
 			return loop.ToolResult{}, fmt.Errorf("%w: invalid dm_send args: %v", ports.ErrInvalidInput, err)
 		}
 		acctID := firstNonEmpty(opts.AccountID, accountFromCtx(ctx))
-		fromAddr := firstNonEmpty(args.FromAddress, opts.FromAddress)
+		boundFrom := strings.TrimSpace(opts.FromAddress)
+		if boundFrom == "" {
+			return loop.ToolResult{}, fmt.Errorf("%w: sender address is not bound in tool harness", ports.ErrInvalidInput)
+		}
+		if argFrom := strings.TrimSpace(args.FromAddress); argFrom != "" && !strings.EqualFold(argFrom, boundFrom) {
+			return loop.ToolResult{}, fmt.Errorf("%w: from_address must match bound bot address %s", ports.ErrInvalidInput, boundFrom)
+		}
+		fromAddr := boundFrom
 		toAddr := firstNonEmpty(args.ToAddress, args.To)
 		rootID := firstNonEmpty(opts.RootID, tc.RunID)
 
@@ -147,21 +154,48 @@ func RegisterTools(reg *loop.ToolRegistry, svc *Service, opts ToolRegistrationOp
 
 	if err := reg.Register(ToolDMRead, func(ctx context.Context, tc loop.ToolContext) (loop.ToolResult, error) {
 		var args struct {
-			DMID  string `json:"dm_id"`
-			Limit int    `json:"limit"`
+			DMID   string `json:"dm_id"`
+			Cursor string `json:"cursor"`
+			Limit  int    `json:"limit"`
 		}
 		if err := json.Unmarshal(tc.Call.Arguments, &args); err != nil {
 			return loop.ToolResult{}, fmt.Errorf("%w: invalid dm_read args: %v", ports.ErrInvalidInput, err)
 		}
 		acctID := firstNonEmpty(opts.AccountID, accountFromCtx(ctx))
-		msgs, err := svc.ListDirectMessageMessages(ports.WithAccount(ctx, acctID), acctID, args.DMID, args.Limit)
+		acctCtx := ports.WithAccount(ctx, acctID)
+
+		// Verify the bound caller endpoint is a participant in args.DMID (404 otherwise).
+		dm, err := svc.GetDirectMessage(acctCtx, acctID, args.DMID)
 		if err != nil {
 			return loop.ToolResult{}, err
 		}
-		raw, _ := json.Marshal(map[string]any{
+		boundFrom := strings.TrimSpace(opts.FromAddress)
+		boundBot := firstNonEmpty(opts.BotID, tc.BotID)
+		isParticipant := false
+		if boundFrom != "" {
+			if callerEP, rErr := svc.resolver.Resolve(acctCtx, boundFrom); rErr == nil && callerEP.AccountID == acctID {
+				isParticipant = matchesParticipant(callerEP, dm.Initiator) || matchesParticipant(callerEP, dm.Recipient)
+			}
+		} else if boundBot != "" {
+			isParticipant = (dm.Initiator.ParticipantAccountID == acctID && dm.Initiator.ParticipantBotID == boundBot) ||
+				(dm.Recipient.ParticipantAccountID == acctID && dm.Recipient.ParticipantBotID == boundBot)
+		}
+		if !isParticipant {
+			return loop.ToolResult{}, ports.ErrNotFound
+		}
+
+		msgs, nextCursor, err := svc.ListDirectMessageMessages(acctCtx, acctID, args.DMID, args.Cursor, args.Limit)
+		if err != nil {
+			return loop.ToolResult{}, err
+		}
+		payload := map[string]any{
 			"dm_id":    args.DMID,
 			"messages": msgs,
-		})
+		}
+		if nextCursor != "" {
+			payload["next_cursor"] = nextCursor
+		}
+		raw, _ := json.Marshal(payload)
 		return loop.ToolResult{
 			Content:   string(raw),
 			Untrusted: true,
@@ -176,6 +210,7 @@ func RegisterTools(reg *loop.ToolRegistry, svc *Service, opts ToolRegistrationOp
 		var args struct {
 			TaskSlug string `json:"task_slug"`
 			Status   string `json:"status"`
+			Cursor   string `json:"cursor"`
 			Limit    int    `json:"limit"`
 		}
 		if len(tc.Call.Arguments) > 0 {
@@ -183,13 +218,20 @@ func RegisterTools(reg *loop.ToolRegistry, svc *Service, opts ToolRegistrationOp
 		}
 		acctID := firstNonEmpty(opts.AccountID, accountFromCtx(ctx))
 		botID := firstNonEmpty(opts.BotID, tc.BotID)
-		dms, err := svc.ListBotDirectMessages(ports.WithAccount(ctx, acctID), acctID, botID, args.TaskSlug, args.Status, args.Limit)
+		if strings.TrimSpace(botID) == "" {
+			return loop.ToolResult{}, fmt.Errorf("%w: bot_id is required for dm_list", ports.ErrInvalidInput)
+		}
+		dms, nextCursor, err := svc.ListBotDirectMessages(ports.WithAccount(ctx, acctID), acctID, botID, args.TaskSlug, args.Status, args.Cursor, args.Limit)
 		if err != nil {
 			return loop.ToolResult{}, err
 		}
-		raw, _ := json.Marshal(map[string]any{
+		payload := map[string]any{
 			"dms": dms,
-		})
+		}
+		if nextCursor != "" {
+			payload["next_cursor"] = nextCursor
+		}
+		raw, _ := json.Marshal(payload)
 		return loop.ToolResult{
 			Content:   string(raw),
 			Untrusted: true,

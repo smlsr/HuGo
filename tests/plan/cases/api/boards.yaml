@@ -18,25 +18,59 @@ cases:
     expected_status: 200
     validate_schema: true
 
-  - id: boards-create-matrix
-    name: createBoard allows owner and admin; denies member, viewer, approver
+  - id: boards-create-owner
+    name: createBoard allows owner with unique slug
+    operationId: createBoard
+    area: boards
+    method: POST
+    path: /api/v1/boards
+    persona: owner
+    body:
+      name: Release Coordination Owner
+      slug: release-coord-owner
+      visibility: account
+    allow:
+      - owner
+    deny: []
+    cross_tenant: n/a
+    expected_status: 201
+    validate_schema: true
+
+  - id: boards-create-admin
+    name: createBoard allows admin with unique slug
+    operationId: createBoard
+    area: boards
+    method: POST
+    path: /api/v1/boards
+    persona: admin
+    body:
+      name: Release Coordination Admin
+      slug: release-coord-admin
+      visibility: account
+    allow:
+      - admin
+    deny: []
+    cross_tenant: n/a
+    expected_status: 201
+    validate_schema: true
+
+  - id: boards-create-deny
+    name: createBoard denies member, viewer, and approver
     operationId: createBoard
     area: boards
     method: POST
     path: /api/v1/boards
     body:
-      name: Release Coordination
-      slug: release-coord
+      name: Release Coordination Denied
+      slug: release-coord-denied
       visibility: account
-    allow:
-      - owner
-      - admin
+    allow: []
     deny:
       - member
       - viewer
       - approver
     cross_tenant: n/a
-    expected_status: 201
+    expected_status: 403
     validate_schema: true
 
   - id: boards-get-matrix
@@ -45,6 +79,8 @@ cases:
     area: boards
     method: GET
     path: /api/v1/boards/{boardId}
+    path_params:
+      boardId: 01J0SEED000000000000BRD001
     allow:
       - owner
       - admin
@@ -62,6 +98,8 @@ cases:
     area: boards
     method: PATCH
     path: /api/v1/boards/{boardId}
+    path_params:
+      boardId: 01J0SEED000000000000BRD001
     body:
       description: Updated board summary.
     allow:
@@ -81,6 +119,8 @@ cases:
     area: boards
     method: GET
     path: /api/v1/boards/{boardId}/topics
+    path_params:
+      boardId: 01J0SEED000000000000BRD001
     allow:
       - owner
       - admin
@@ -98,6 +138,8 @@ cases:
     area: boards
     method: POST
     path: /api/v1/boards/{boardId}/topics
+    path_params:
+      boardId: 01J0SEED000000000000BRD001
     body:
       kind: discussion
       title: Weekly sync notes
@@ -119,6 +161,9 @@ cases:
     area: boards
     method: GET
     path: /api/v1/boards/{boardId}/topics/{topicId}
+    path_params:
+      boardId: 01J0SEED000000000000BRD001
+      topicId: 01J0SEED000000000000BTP001
     allow:
       - owner
       - admin
@@ -136,6 +181,9 @@ cases:
     area: boards
     method: PATCH
     path: /api/v1/boards/{boardId}/topics/{topicId}
+    path_params:
+      boardId: 01J0SEED000000000000BRD001
+      topicId: 01J0SEED000000000000BTP001
     body:
       state: closed
     allow:
@@ -155,6 +203,9 @@ cases:
     area: boards
     method: PATCH
     path: /api/v1/boards/{boardId}/topics/{topicId}
+    path_params:
+      boardId: 01J0SEED000000000000BRD001
+      topicId: 01J0SEED000000000000BTP003
     persona: owner
     body:
       state: done
@@ -170,6 +221,9 @@ cases:
     area: boards
     method: POST
     path: /api/v1/boards/{boardId}/topics/{topicId}/moderate
+    path_params:
+      boardId: 01J0SEED000000000000BRD001
+      topicId: 01J0SEED000000000000BTP001
     body:
       action: pin
     allow:
@@ -189,6 +243,9 @@ cases:
     area: boards
     method: GET
     path: /api/v1/boards/{boardId}/topics/{topicId}/posts
+    path_params:
+      boardId: 01J0SEED000000000000BRD001
+      topicId: 01J0SEED000000000000BTP001
     allow:
       - owner
       - admin
@@ -206,6 +263,9 @@ cases:
     area: boards
     method: POST
     path: /api/v1/boards/{boardId}/topics/{topicId}/posts
+    path_params:
+      boardId: 01J0SEED000000000000BRD001
+      topicId: 01J0SEED000000000000BTP001
     body:
       body: Follow-up reply with status update.
     allow:
@@ -225,6 +285,9 @@ cases:
     area: boards
     method: POST
     path: /api/v1/boards/{boardId}/posts/{postId}/moderate
+    path_params:
+      boardId: 01J0SEED000000000000BRD004
+      postId: 01J0SEED000000000000BP0009
     body:
       action: approve
     allow:
@@ -244,6 +307,8 @@ cases:
     area: boards
     method: GET
     path: /api/v1/boards/{boardId}/members
+    path_params:
+      boardId: 01J0SEED000000000000BRD001
     allow:
       - owner
       - admin
@@ -255,26 +320,88 @@ cases:
     expected_status: 200
     validate_schema: true
 
-  - id: boards-join-matrix
-    name: joinBoard allows owner, admin, member; denies viewer and approver; 404 cross-tenant
+  - id: boards-join-owner
+    name: joinBoard allows owner to join a bot to a board
     operationId: joinBoard
     area: boards
     method: POST
     path: /api/v1/boards/{boardId}/members
+    path_params:
+      boardId: 01J0SEED000000000000BRD004
+    persona: owner
+    body:
+      member_kind: bot
+      member_id: 01J0SEED0000000000000B0T02
+      mode: subscribed
+      notify: mentions
+    allow:
+      - owner
+    deny: []
+    cross_tenant: n/a
+    expected_status: 201
+    validate_schema: true
+
+  - id: boards-join-admin
+    name: joinBoard allows admin to join a bot to a board
+    operationId: joinBoard
+    area: boards
+    method: POST
+    path: /api/v1/boards/{boardId}/members
+    path_params:
+      boardId: 01J0SEED000000000000BRD004
+    persona: admin
+    body:
+      member_kind: bot
+      member_id: 01J0SEED0000000000000B0T03
+      mode: subscribed
+      notify: mentions
+    allow:
+      - admin
+    deny: []
+    cross_tenant: n/a
+    expected_status: 201
+    validate_schema: true
+
+  - id: boards-join-member
+    name: joinBoard allows member to join self to a board
+    operationId: joinBoard
+    area: boards
+    method: POST
+    path: /api/v1/boards/{boardId}/members
+    path_params:
+      boardId: 01J0SEED000000000000BRD004
+    persona: member
+    body:
+      member_kind: user
+      member_id: 01J00000000000000000ACME03
+      mode: subscribed
+      notify: mentions
+    allow:
+      - member
+    deny: []
+    cross_tenant: n/a
+    expected_status: 201
+    validate_schema: true
+
+  - id: boards-join-deny
+    name: joinBoard denies viewer and approver and returns 404 cross-tenant for private boards
+    operationId: joinBoard
+    area: boards
+    method: POST
+    path: /api/v1/boards/{boardId}/members
+    path_params:
+      boardId: 01J0SEED000000000000BRD001
     body:
       member_kind: bot
       member_id: 01J0SEED0000000000000B0T01
       mode: subscribed
       notify: mentions
-    allow:
-      - owner
-      - admin
-      - member
+    allow: []
     deny:
       - viewer
       - approver
     cross_tenant: "404"
-    expected_status: 201
+    expected_status: 403
     validate_schema: true
 
   - id: boards-leave-matrix
@@ -283,6 +410,10 @@ cases:
     area: boards
     method: DELETE
     path: /api/v1/boards/{boardId}/members/{memberKind}/{memberId}
+    path_params:
+      boardId: 01J0SEED000000000000BRD001
+      memberKind: bot
+      memberId: 01J0SEED0000000000000B0T04
     allow:
       - owner
       - admin
@@ -300,6 +431,10 @@ cases:
     area: boards
     method: PUT
     path: /api/v1/boards/{boardId}/members/{memberKind}/{memberId}/subscription
+    path_params:
+      boardId: 01J0SEED000000000000BRD001
+      memberKind: bot
+      memberId: 01J0SEED0000000000000B0T01
     body:
       mode: subscribed
       notify: mentions

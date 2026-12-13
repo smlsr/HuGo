@@ -165,7 +165,61 @@ func New(db *gorm.DB, dialect Dialect, opts ...Option) (*Store, error) {
 			opt(s)
 		}
 	}
+	if dialect == DialectSQLite {
+		if err := ensureSQLiteAddressingSchema(db); err != nil {
+			return nil, err
+		}
+	}
 	return s, nil
+}
+
+func ensureSQLiteAddressingSchema(db *gorm.DB) error {
+	if err := db.Exec(`CREATE TABLE IF NOT EXISTS assignments (
+  id TEXT NOT NULL PRIMARY KEY,
+  account_id TEXT NOT NULL,
+  root_id TEXT NOT NULL,
+  parent_id TEXT,
+  depth INTEGER NOT NULL DEFAULT 0,
+  origin TEXT NOT NULL DEFAULT 'user',
+  requester TEXT NOT NULL DEFAULT '{}',
+  assignee TEXT NOT NULL DEFAULT '{}',
+  brief TEXT NOT NULL DEFAULT '',
+  mode TEXT NOT NULL DEFAULT 'work',
+  status TEXT NOT NULL DEFAULT 'open',
+  result TEXT,
+  deadline DATETIME,
+  task_slug TEXT,
+  task_title TEXT
+);`).Error; err != nil {
+		return err
+	}
+	for _, col := range []struct {
+		name string
+		ddl  string
+	}{
+		{"task_slug", `ALTER TABLE assignments ADD COLUMN task_slug TEXT`},
+		{"task_title", `ALTER TABLE assignments ADD COLUMN task_title TEXT`},
+	} {
+		var rows []struct {
+			Name string `gorm:"column:name"`
+		}
+		if err := db.Raw(`PRAGMA table_info("assignments")`).Scan(&rows).Error; err != nil {
+			return err
+		}
+		found := false
+		for _, r := range rows {
+			if strings.EqualFold(r.Name, col.name) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			if err := db.Exec(col.ddl).Error; err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // DB returns the underlying *gorm.DB.
@@ -518,8 +572,8 @@ func (s *Store) SetBotOwner(ctx context.Context, accountID, botID, ownerUserID s
 	return updated, err
 }
 
-// SetRunTaskName sets task_name and task_slug on a run, rejecting duplicate task_slug
-// among open runs on the same bot.
+// SetRunTaskName sets task_name and task_slug on a run, locking the owning bot row
+// and rejecting duplicate task_slug among active runs on the same bot.
 func (s *Store) SetRunTaskName(ctx context.Context, accountID, runID, taskName, taskSlug string) (BotTaskRow, error) {
 	var out BotTaskRow
 	err := s.withTenantTx(ctx, accountID, func(tx *gorm.DB) error {
@@ -539,10 +593,27 @@ func (s *Store) SetRunTaskName(ctx context.Context, accountID, runID, taskName, 
 			return err
 		}
 
+		// Lock owning bot row to serialize concurrent task slug claims for the same bot.
+		botQ := tx.Table("bots").
+			Select("id").
+			Where("account_id = ? AND id = ? AND deleted_at IS NULL", strings.TrimSpace(accountID), strings.TrimSpace(runRow.BotID))
+		if s.dialect == DialectPostgres {
+			botQ = botQ.Set("gorm:query_option", "FOR UPDATE")
+		}
+		var lockedBot struct {
+			ID string `gorm:"column:id"`
+		}
+		if err := botQ.Take(&lockedBot).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ports.ErrNotFound
+			}
+			return err
+		}
+
 		// Ensure task_slug is unique among open/active runs on the same bot.
 		var dupCount int64
 		if err := tx.Table("runs").
-			Where("account_id = ? AND bot_id = ? AND id <> ? AND lower(task_slug) = ? AND status NOT IN ('done', 'failed', 'cancelled')",
+			Where("account_id = ? AND bot_id = ? AND id <> ? AND lower(task_slug) = ? AND status NOT IN ('done', 'failed', 'cancelled', 'interrupted')",
 				strings.TrimSpace(accountID), strings.TrimSpace(runRow.BotID), strings.TrimSpace(runID), strings.ToLower(taskSlug)).
 			Count(&dupCount).Error; err != nil {
 			return err
@@ -664,42 +735,46 @@ func (s *Store) ListBotTasks(ctx context.Context, accountID, botID string) ([]Bo
 			}
 		}
 
-		// 3. Named assignments.
+		// 3. Named assignments (extract assignee bot id from jsonb `assignee` column; order by monotonic ULID id DESC).
 		var assignRows []struct {
 			ID        string         `gorm:"column:id"`
 			Status    string         `gorm:"column:status"`
 			TaskSlug  sql.NullString `gorm:"column:task_slug"`
 			TaskTitle sql.NullString `gorm:"column:task_title"`
-			CreatedAt time.Time      `gorm:"column:created_at"`
 		}
-		if err := tx.Table("assignments").
-			Select("id, status, task_slug, task_title, created_at").
-			Where("account_id = ? AND assignee_bot_id = ? AND task_slug IS NOT NULL AND task_slug <> ''",
-				strings.TrimSpace(accountID), strings.TrimSpace(botID)).
-			Order("created_at DESC, id DESC").
-			Find(&assignRows).Error; err != nil {
-			if !strings.Contains(strings.ToLower(err.Error()), "no such table") &&
-				!strings.Contains(strings.ToLower(err.Error()), "no such column") {
-				return err
-			}
+		cleanAcct := strings.TrimSpace(accountID)
+		cleanBot := strings.TrimSpace(botID)
+		assignQ := tx.Table("assignments").
+			Select("id, status, task_slug, task_title")
+		if s.dialect == DialectPostgres {
+			assignQ = assignQ.Where(
+				"account_id = ? AND (assignee->>'bot_id' = ? OR assignee->>'id' = ?) AND task_slug IS NOT NULL AND task_slug <> ''",
+				cleanAcct, cleanBot, cleanBot,
+			)
 		} else {
-			for _, a := range assignRows {
-				slug := strings.ToLower(strings.TrimSpace(a.TaskSlug.String))
-				if slug == "" {
-					continue
-				}
-				if _, exists := bySlug[slug]; exists {
-					continue
-				}
-				bySlug[slug] = BotTaskRow{
-					BotID:        strings.TrimSpace(botID),
-					Kind:         "assignment",
-					TaskSlug:     slug,
-					TaskName:     strings.TrimSpace(a.TaskTitle.String),
-					Status:       a.Status,
-					AssignmentID: strings.TrimSpace(a.ID),
-					UpdatedAt:    a.CreatedAt.UTC(),
-				}
+			assignQ = assignQ.Where(
+				"account_id = ? AND (json_extract(assignee, '$.bot_id') = ? OR json_extract(assignee, '$.id') = ?) AND task_slug IS NOT NULL AND task_slug <> ''",
+				cleanAcct, cleanBot, cleanBot,
+			)
+		}
+		if err := assignQ.Order("id DESC").Find(&assignRows).Error; err != nil {
+			return err
+		}
+		for _, a := range assignRows {
+			slug := strings.ToLower(strings.TrimSpace(a.TaskSlug.String))
+			if slug == "" {
+				continue
+			}
+			if _, exists := bySlug[slug]; exists {
+				continue
+			}
+			bySlug[slug] = BotTaskRow{
+				BotID:        cleanBot,
+				Kind:         "assignment",
+				TaskSlug:     slug,
+				TaskName:     strings.TrimSpace(a.TaskTitle.String),
+				Status:       a.Status,
+				AssignmentID: strings.TrimSpace(a.ID),
 			}
 		}
 
@@ -821,7 +896,7 @@ func (s *Store) ResolveBoardTopic(ctx context.Context, callerAccountID, boardSlu
 		Select("id, account_id, slug, visibility").
 		Where("kind = 'board' AND lower(slug) = ? AND archived_at IS NULL AND (account_id = ? OR (tier = 'community' AND visibility = 'public'))",
 			boardSlug, callerAccountID).
-		Order("CASE WHEN account_id = '" + strings.ReplaceAll(callerAccountID, "'", "") + "' THEN 0 ELSE 1 END, id ASC").
+		Order(gorm.Expr("CASE WHEN account_id = ? THEN 0 ELSE 1 END, id ASC", callerAccountID)).
 		Take(&boardRow).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {

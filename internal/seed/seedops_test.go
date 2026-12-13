@@ -71,15 +71,17 @@ const (
 	// + (1 publishers + 1 publisher_keys + 1 registry_plugins + 2 registry_versions) = 124 records.
 	seedOpsExpectedRecords = 124
 	// 255-xai-models.yaml (7), 165-knowledge.yaml (11), 235-storage-cache.yaml (16),
-	// 265-client-version-policy.yaml (7), 291-message-boards.yaml (52), and
+	// 265-client-version-policy.yaml (7), 291-message-boards.yaml (53), and
 	// 292-agent-dms-peer.yaml (16) also load via seed/manifests/000-index.yaml.
 	seedOpsXAIRecords           = 7
 	seedOpsKnowledgeRecords     = 11
 	seedOpsStorageRecords       = 16
 	seedOpsVersionPolicyRecords = 7
-	seedOpsBoardsRecords        = 52
+	seedOpsBoardsRecords        = 53
+	seedOpsBoardsNoopUpdates    = 1 // 291-message-boards asserts globex kind='personal' (idempotent no-op when column default already equals 'personal', restores after 0026 backfill)
 	seedOpsDmsPeerRecords       = 16
 	seedOpsFullTotal            = seedCoreExpectedTotalRecords + seedOpsXAIRecords + seedBotsExpectedRecords + seedOpsExpectedRecords + seedOpsKnowledgeRecords + seedOpsStorageRecords + seedOpsVersionPolicyRecords + seedOpsBoardsRecords + seedOpsDmsPeerRecords
+	seedOpsFullChanged          = seedOpsFullTotal - seedOpsBoardsNoopUpdates
 )
 
 var seedOpsManifestFiles = []string{
@@ -677,9 +679,9 @@ func TestSEEDOPS_AC1_EmptyDBDevicesComputersApprovalsAuditBillingRegistry(t *tes
 	if err != nil {
 		t.Fatalf("Runner.Run: %v", err)
 	}
-	if rep.TotalRecords != seedOpsFullTotal || rep.RowsChanged != seedOpsFullTotal {
+	if rep.TotalRecords != seedOpsFullTotal || rep.RowsChanged != seedOpsFullChanged {
 		t.Fatalf("Run #1 = (total=%d, changed=%d), want (%d, %d)",
-			rep.TotalRecords, rep.RowsChanged, seedOpsFullTotal, seedOpsFullTotal)
+			rep.TotalRecords, rep.RowsChanged, seedOpsFullTotal, seedOpsFullChanged)
 	}
 
 	// Verify exact row counts for every SEED-OPS table (plus combined price_list).
@@ -1195,8 +1197,8 @@ func TestSEEDOPS_AC2_IdempotentSecondRunZeroChanges(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run #1: %v", err)
 	}
-	if r1.RowsChanged != seedOpsFullTotal {
-		t.Fatalf("Run #1 rowsChanged = %d, want %d", r1.RowsChanged, seedOpsFullTotal)
+	if r1.RowsChanged != seedOpsFullChanged {
+		t.Fatalf("Run #1 rowsChanged = %d, want %d", r1.RowsChanged, seedOpsFullChanged)
 	}
 
 	r2, err := runner.Run(ctx, seed.RunOptions{})
@@ -1244,8 +1246,8 @@ func TestSEEDOPS_AC2_IdempotentSecondRunZeroChanges(t *testing.T) {
 		if err != nil {
 			t.Fatalf("pg Run #1 (--reset clean baseline): %v", err)
 		}
-		if pgR1.RowsChanged != seedOpsFullTotal {
-			t.Fatalf("pg Run #1 rowsChanged = %d, want %d", pgR1.RowsChanged, seedOpsFullTotal)
+		if pgR1.RowsChanged != seedOpsFullChanged {
+			t.Fatalf("pg Run #1 rowsChanged = %d, want %d", pgR1.RowsChanged, seedOpsFullChanged)
 		}
 		pgR2, err := pgRunner.Run(ctx, seed.RunOptions{})
 		if err != nil {
@@ -1263,9 +1265,9 @@ func TestSEEDOPS_AC2_IdempotentSecondRunZeroChanges(t *testing.T) {
 		if err != nil {
 			t.Fatalf("pg Run --reset: %v", err)
 		}
-		if pgReset.RowsReset < seedOpsFullTotal || pgReset.RowsChanged != seedOpsFullTotal {
+		if pgReset.RowsReset < seedOpsFullChanged || pgReset.RowsChanged != seedOpsFullChanged {
 			t.Fatalf("pg Run --reset = (reset=%d, changed=%d), want (>=[%d], %d)",
-				pgReset.RowsReset, pgReset.RowsChanged, seedOpsFullTotal, seedOpsFullTotal)
+				pgReset.RowsReset, pgReset.RowsChanged, seedOpsFullChanged, seedOpsFullChanged)
 		}
 		pgR3, err := pgRunner.Run(ctx, seed.RunOptions{})
 		if err != nil {
@@ -1334,8 +1336,8 @@ func TestSEEDOPS_AC3_ResetRestoresCanonicalStateAndOwnerAcmeUsable(t *testing.T)
 	if err != nil {
 		t.Fatalf("Runner.Run(--reset): %v", err)
 	}
-	if resetRep.RowsChanged != seedOpsFullTotal {
-		t.Fatalf("Reset rowsChanged = %d, want %d", resetRep.RowsChanged, seedOpsFullTotal)
+	if resetRep.RowsChanged != seedOpsFullChanged {
+		t.Fatalf("Reset rowsChanged = %d, want %d", resetRep.RowsChanged, seedOpsFullChanged)
 	}
 	followUp, err := runner.Run(ctx, seed.RunOptions{})
 	if err != nil {

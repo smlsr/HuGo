@@ -5,9 +5,7 @@ package boards
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,7 +15,9 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/hugo-ai/hugo/internal/store/approvals"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
+	peerstore "github.com/hugo-ai/hugo/internal/store/peer"
 	"github.com/hugo-ai/hugo/pkg/ports"
 )
 
@@ -35,7 +35,23 @@ var (
 
 	// ErrVersionConflict indicates an optimistic concurrency expected_version mismatch.
 	ErrVersionConflict = fmt.Errorf("%w: version mismatch", ports.ErrConflict)
+
+	// ErrBoardArchived indicates an archived board rejects mutations (409 Conflict).
+	ErrBoardArchived = fmt.Errorf("%w: board is archived", ports.ErrConflict)
+
+	// ErrForbidden indicates a caller lacks permission to modify a board, topic, or membership (403 Forbidden).
+	ErrForbidden = errors.New("boards: forbidden")
 )
+
+// ListBoardsFilter holds SQL push-down filters for ListBoards.
+type ListBoardsFilter struct {
+	Tier           string
+	Visibility     string
+	Query          string
+	BotID          string
+	SubscribedOnly bool
+	Discover       bool
+}
 
 // GuardsConfig represents the JSONB `channels.guards` configuration.
 type GuardsConfig struct {
@@ -293,6 +309,24 @@ func EnsureSQLiteSchema(db *gorm.DB) error {
 );`,
 		`CREATE INDEX IF NOT EXISTS idx_board_posts_topic ON board_posts (topic_id, created_at);`,
 		`CREATE INDEX IF NOT EXISTS idx_board_posts_account ON board_posts (account_id);`,
+		`CREATE TABLE IF NOT EXISTS audit_events (
+  id char(26) PRIMARY KEY,
+  account_id char(26) NOT NULL,
+  at datetime NOT NULL,
+  actor text NOT NULL,
+  bot_id char(26),
+  run_id char(26),
+  action text NOT NULL,
+  kind text,
+  target text,
+  rule_id text,
+  outcome text NOT NULL,
+  hash_prev text NOT NULL,
+  hash text NOT NULL
+);`,
+		`CREATE INDEX IF NOT EXISTS idx_audit_events_account ON audit_events (account_id);`,
+		`CREATE INDEX IF NOT EXISTS idx_audit_events_at ON audit_events (at);`,
+		`CREATE INDEX IF NOT EXISTS idx_audit_events_account_id_id ON audit_events (account_id, id DESC);`,
 	}
 	for _, stmt := range createStmts {
 		if err := db.Exec(stmt).Error; err != nil {
@@ -437,17 +471,22 @@ func (s *Store) ensureAutoBoardTx(tx *gorm.DB, accountID, tier, slug, name, owne
 		botQ = botQ.Where("owner_user_id = ? OR owner_user_id IS NULL OR owner_user_id = ''", ownerUserID)
 	}
 	var botIDs []string
-	if err := botQ.Pluck("id", &botIDs).Error; err == nil {
-		for _, bID := range botIDs {
-			bID = strings.TrimSpace(bID)
-			if bID == "" {
-				continue
-			}
-			_ = ensureMemberTx(tx, boardID, accountID, "bot", bID, accountID, "subscribed", "mentions", "auto", now)
+	if err := botQ.Pluck("id", &botIDs).Error; err != nil {
+		return BoardRow{}, err
+	}
+	for _, bID := range botIDs {
+		bID = strings.TrimSpace(bID)
+		if bID == "" {
+			continue
+		}
+		if err := ensureMemberTx(tx, boardID, accountID, "bot", bID, accountID, "subscribed", "mentions", "auto", now); err != nil {
+			return BoardRow{}, err
 		}
 	}
 	if ownerUserID != "" {
-		_ = ensureMemberTx(tx, boardID, accountID, "user", ownerUserID, accountID, "subscribed", "mentions", "auto", now)
+		if err := ensureMemberTx(tx, boardID, accountID, "user", ownerUserID, accountID, "subscribed", "mentions", "auto", now); err != nil {
+			return BoardRow{}, err
+		}
 	}
 
 	return s.loadBoardTx(tx, boardID)
@@ -528,16 +567,22 @@ func (s *Store) CreateBoard(
 		}
 
 		if strings.TrimSpace(creatorUserID) != "" {
-			_ = ensureMemberTx(tx, boardID, accountID, "user", strings.TrimSpace(creatorUserID), accountID, "subscribed", "mentions", "self", now)
+			if err := ensureMemberTx(tx, boardID, accountID, "user", strings.TrimSpace(creatorUserID), accountID, "subscribed", "mentions", "self", now); err != nil {
+				return err
+			}
 		}
 		for _, uID := range initialUserIDs {
 			if u := strings.TrimSpace(uID); u != "" {
-				_ = ensureMemberTx(tx, boardID, accountID, "user", u, accountID, "subscribed", "mentions", "invite", now)
+				if err := ensureMemberTx(tx, boardID, accountID, "user", u, accountID, "subscribed", "mentions", "invite", now); err != nil {
+					return err
+				}
 			}
 		}
 		for _, bID := range initialBotIDs {
 			if b := strings.TrimSpace(bID); b != "" {
-				_ = ensureMemberTx(tx, boardID, accountID, "bot", b, accountID, "subscribed", "mentions", "invite", now)
+				if err := ensureMemberTx(tx, boardID, accountID, "bot", b, accountID, "subscribed", "mentions", "invite", now); err != nil {
+					return err
+				}
 			}
 		}
 
@@ -550,17 +595,27 @@ func (s *Store) CreateBoard(
 
 // GetBoard fetches a board by ID enforcing visibility rules:
 // - same-account account/public boards: visible
-// - invite boards: visible only if callerAccountID/callerUserID is an active member (or admin)
+// - invite boards: visible only if callerUserID is an active member (or same-account admin)
 // - cross-account boards: visible ONLY when tier='community' AND visibility='public' AND archived_at IS NULL AND communityEnabled
 // Otherwise returns ports.ErrNotFound (404, zero existence leak).
 func (s *Store) GetBoard(ctx context.Context, callerAccountID, callerUserID, boardID string, callerIsAdmin, communityEnabled bool) (BoardRow, error) {
+	return s.GetBoardForCaller(ctx, callerAccountID, callerUserID, "", boardID, callerIsAdmin, communityEnabled)
+}
+
+// GetBoardForBot fetches a board visible to a specific bot in callerAccountID (never bypasses invite checks).
+func (s *Store) GetBoardForBot(ctx context.Context, callerAccountID, callerBotID, boardID string, communityEnabled bool) (BoardRow, error) {
+	return s.GetBoardForCaller(ctx, callerAccountID, "", callerBotID, boardID, false, communityEnabled)
+}
+
+// GetBoardForCaller fetches a board visible to either callerUserID or callerBotID in callerAccountID.
+func (s *Store) GetBoardForCaller(ctx context.Context, callerAccountID, callerUserID, callerBotID, boardID string, callerIsAdmin, communityEnabled bool) (BoardRow, error) {
 	var out BoardRow
 	err := s.withTx(ctx, callerAccountID, func(tx *gorm.DB) error {
 		b, err := s.loadBoardTx(tx, boardID)
 		if err != nil {
 			return err
 		}
-		if !s.canSeeBoardTx(tx, b, callerAccountID, callerUserID, callerIsAdmin, communityEnabled) {
+		if !s.canSeeBoardTx(tx, b, callerAccountID, callerUserID, callerBotID, callerIsAdmin, communityEnabled) {
 			return ports.ErrNotFound
 		}
 		out = b
@@ -569,51 +624,110 @@ func (s *Store) GetBoard(ctx context.Context, callerAccountID, callerUserID, boa
 	return out, err
 }
 
-// ListBoards lists boards visible to callerAccountID with optional tier/visibility/search filters.
+// GetBoardOwned fetches a board that MUST be owned by accountID (cross-tenant -> ports.ErrNotFound).
+func (s *Store) GetBoardOwned(ctx context.Context, accountID, boardID string) (BoardRow, error) {
+	var out BoardRow
+	err := s.withTx(ctx, accountID, func(tx *gorm.DB) error {
+		b, err := s.loadBoardTx(tx, boardID)
+		if err != nil {
+			return err
+		}
+		if b.AccountID != strings.TrimSpace(accountID) {
+			return ports.ErrNotFound
+		}
+		out = b
+		return nil
+	})
+	return out, err
+}
+
+// VerifyBotInAccount checks that botID exists, is not deleted, and belongs to accountID (404 otherwise).
+func (s *Store) VerifyBotInAccount(ctx context.Context, accountID, botID string) error {
+	return s.withTx(ctx, accountID, func(tx *gorm.DB) error {
+		var cnt int64
+		if err := tx.Table("bots").
+			Where("account_id = ? AND id = ? AND deleted_at IS NULL", strings.TrimSpace(accountID), strings.TrimSpace(botID)).
+			Count(&cnt).Error; err != nil {
+			return err
+		}
+		if cnt == 0 {
+			return ports.ErrNotFound
+		}
+		return nil
+	})
+}
+
+// ListBoards lists boards visible to callerAccountID with all filters pushed into SQL before LIMIT.
 func (s *Store) ListBoards(
 	ctx context.Context,
-	callerAccountID, callerUserID, tierFilter, visFilter, query string,
+	callerAccountID, callerUserID string,
+	filter ListBoardsFilter,
 	callerIsAdmin, communityEnabled bool,
 	limit int,
 ) ([]BoardRow, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
+	acct := strings.TrimSpace(callerAccountID)
+	uid := strings.TrimSpace(callerUserID)
+	botFilter := strings.TrimSpace(filter.BotID)
+
 	var out []BoardRow
-	err := s.withTx(ctx, callerAccountID, func(tx *gorm.DB) error {
+	err := s.withTx(ctx, acct, func(tx *gorm.DB) error {
 		q := tx.Table("channels").Select(boardSelectCols).Where("kind = 'board'")
-		if communityEnabled {
-			q = q.Where("(account_id = ? OR (tier = 'community' AND visibility = 'public' AND archived_at IS NULL))", strings.TrimSpace(callerAccountID))
+		if filter.Discover && communityEnabled {
+			q = q.Where("(account_id = ? OR (tier = 'community' AND visibility = 'public' AND archived_at IS NULL))", acct)
 		} else {
-			q = q.Where("account_id = ?", strings.TrimSpace(callerAccountID))
+			q = q.Where("account_id = ?", acct)
 		}
-		if t := strings.TrimSpace(tierFilter); t != "" {
+
+		// Push invite visibility rule into SQL before LIMIT so non-members cannot see invite boards.
+		if !callerIsAdmin {
+			switch {
+			case uid != "":
+				q = q.Where("(visibility <> 'invite' OR EXISTS (SELECT 1 FROM channel_members cm WHERE cm.channel_id = channels.id AND cm.member_kind = 'user' AND cm.member_id = ? AND cm.left_at IS NULL))", uid)
+			case botFilter != "":
+				q = q.Where("(visibility <> 'invite' OR EXISTS (SELECT 1 FROM channel_members cm WHERE cm.channel_id = channels.id AND cm.member_kind = 'bot' AND cm.member_id = ? AND cm.member_account_id = ? AND cm.left_at IS NULL))", botFilter, acct)
+			default:
+				q = q.Where("visibility <> 'invite'")
+			}
+		}
+
+		if t := strings.TrimSpace(filter.Tier); t != "" {
 			q = q.Where("tier = ?", t)
 		}
-		if v := strings.TrimSpace(visFilter); v != "" {
+		if v := strings.TrimSpace(filter.Visibility); v != "" {
 			q = q.Where("visibility = ?", v)
 		}
-		if search := strings.ToLower(strings.TrimSpace(query)); search != "" {
+		if search := strings.ToLower(strings.TrimSpace(filter.Query)); search != "" {
 			like := "%" + search + "%"
 			q = q.Where("(lower(name) LIKE ? OR lower(slug) LIKE ? OR lower(COALESCE(description, '')) LIKE ?)", like, like, like)
 		}
+		if botFilter != "" {
+			q = q.Where("EXISTS (SELECT 1 FROM channel_members cm WHERE cm.channel_id = channels.id AND cm.member_kind = 'bot' AND cm.member_id = ? AND COALESCE(cm.member_account_id, cm.account_id) = ? AND cm.left_at IS NULL)", botFilter, acct)
+		}
+		if filter.SubscribedOnly {
+			switch {
+			case uid != "":
+				q = q.Where("EXISTS (SELECT 1 FROM channel_members cm WHERE cm.channel_id = channels.id AND cm.member_kind = 'user' AND cm.member_id = ? AND cm.left_at IS NULL AND cm.mode <> 'muted')", uid)
+			case botFilter != "":
+				q = q.Where("EXISTS (SELECT 1 FROM channel_members cm WHERE cm.channel_id = channels.id AND cm.member_kind = 'bot' AND cm.member_id = ? AND COALESCE(cm.member_account_id, cm.account_id) = ? AND cm.left_at IS NULL AND cm.mode <> 'muted')", botFilter, acct)
+			default:
+				q = q.Where("1 = 0")
+			}
+		}
+
 		var rows []boardScan
-		if err := q.Order("tier ASC, name ASC, id ASC").Limit(limit * 2).Find(&rows).Error; err != nil {
+		if err := q.Order("tier ASC, name ASC, id ASC").Limit(limit).Find(&rows).Error; err != nil {
 			return err
 		}
 		out = make([]BoardRow, 0, len(rows))
 		for _, r := range rows {
 			b, err := s.enrichBoardTx(tx, r.toRow())
 			if err != nil {
-				continue
-			}
-			if !s.canSeeBoardTx(tx, b, callerAccountID, callerUserID, callerIsAdmin, communityEnabled) {
-				continue
+				return err
 			}
 			out = append(out, b)
-			if len(out) >= limit {
-				break
-			}
 		}
 		return nil
 	})
@@ -665,7 +779,7 @@ func (s *Store) UpdateBoard(
 		if res.RowsAffected == 0 {
 			return ErrVersionConflict
 		}
-		if err := AppendAuditTx(tx, AuditEntry{
+		if err := appendBoardAuditTx(tx, AuditEntry{
 			AccountID: accountID,
 			Actor:     actor,
 			Action:    "board.update",
@@ -682,46 +796,82 @@ func (s *Store) UpdateBoard(
 	return out, err
 }
 
-// JoinBoard adds or re-activates a user or bot member on a board (supports cross-account join on public community boards).
+// JoinBoard adds or re-activates a user or bot member on a board (supports cross-account join on
+// public community boards). Enforces tenant ownership of memberID, rejects archived boards,
+// rejects non-admin joins on invite-only boards, and verifies existing rows belong to callerAccountID.
 func (s *Store) JoinBoard(
 	ctx context.Context,
-	callerAccountID, boardID, memberKind, memberID, memberAccountID, mode, notify, via string,
-	communityEnabled bool,
+	callerAccountID, callerUserID, boardID, memberKind, memberID, mode, notify, via string,
+	callerIsAdmin, communityEnabled bool,
 	now time.Time,
 ) (MemberRow, BoardRow, error) {
+	acct := strings.TrimSpace(callerAccountID)
+	mk := strings.TrimSpace(memberKind)
+	mid := strings.TrimSpace(memberID)
+	if mk != "user" && mk != "bot" {
+		return MemberRow{}, BoardRow{}, fmt.Errorf("%w: member_kind must be user or bot", ports.ErrInvalidInput)
+	}
+	if mid == "" {
+		return MemberRow{}, BoardRow{}, fmt.Errorf("%w: member_id is required", ports.ErrInvalidInput)
+	}
+	if mode == "" {
+		mode = "subscribed"
+	}
+	if err := validateMemberMode(mode); err != nil {
+		return MemberRow{}, BoardRow{}, err
+	}
+	if notify == "" {
+		notify = "mentions"
+	}
+	if err := validateMemberNotify(notify); err != nil {
+		return MemberRow{}, BoardRow{}, err
+	}
+	if via == "" {
+		via = "self"
+	}
+
 	var member MemberRow
 	var board BoardRow
-	err := s.withTx(ctx, callerAccountID, func(tx *gorm.DB) error {
+	err := s.withTx(ctx, acct, func(tx *gorm.DB) error {
 		b, err := s.loadBoardTx(tx, boardID)
 		if err != nil {
 			return err
 		}
-		// Cross-account join allowed ONLY on non-archived public community boards when communityEnabled.
-		if b.AccountID != strings.TrimSpace(callerAccountID) {
-			if !communityEnabled || b.Tier != "community" || b.Visibility != "public" || b.ArchivedAt != nil {
+		if b.ArchivedAt != nil {
+			return ErrBoardArchived
+		}
+		adminOfBoard := callerIsAdmin && b.AccountID == acct
+		if b.AccountID != acct {
+			// Cross-account join allowed ONLY on non-archived public community boards when communityEnabled.
+			if !communityEnabled || b.Tier != "community" || b.Visibility != "public" {
 				return ports.ErrNotFound
 			}
+		} else if b.Visibility == "invite" && !adminOfBoard {
+			return ErrForbidden
 		}
-		if mode == "" {
-			mode = "subscribed"
+
+		// Verify target member belongs to callerAccountID.
+		if err := verifyMemberBelongsToAccountTx(tx, acct, strings.TrimSpace(callerUserID), mk, mid); err != nil {
+			return err
 		}
-		if notify == "" {
-			notify = "mentions"
+		// Non-admins may only join themselves or a bot they own in their own account.
+		if !callerIsAdmin {
+			if err := verifyCallerCanManageMemberTx(tx, acct, strings.TrimSpace(callerUserID), mk, mid); err != nil {
+				return err
+			}
 		}
-		if via == "" {
-			via = "self"
-		}
+
 		var existing memberScan
 		findErr := tx.Table("channel_members").
-			Where("channel_id = ? AND member_kind = ? AND member_id = ?", b.ID, memberKind, strings.TrimSpace(memberID)).
+			Where("channel_id = ? AND member_kind = ? AND member_id = ?", b.ID, mk, mid).
 			Take(&existing).Error
 		if errors.Is(findErr, gorm.ErrRecordNotFound) {
 			if err := tx.Table("channel_members").Create(map[string]any{
 				"channel_id":        b.ID,
-				"member_kind":       memberKind,
-				"member_id":         strings.TrimSpace(memberID),
+				"member_kind":       mk,
+				"member_id":         mid,
 				"account_id":        b.AccountID,
-				"member_account_id": strings.TrimSpace(memberAccountID),
+				"member_account_id": acct,
 				"mode":              mode,
 				"notify":            notify,
 				"filter":            "{}",
@@ -734,8 +884,12 @@ func (s *Store) JoinBoard(
 		} else if findErr != nil {
 			return findErr
 		} else {
+			exRow := existing.toRow()
+			if exRow.MemberAccountID != acct {
+				return ports.ErrNotFound
+			}
 			if err := tx.Table("channel_members").
-				Where("channel_id = ? AND member_kind = ? AND member_id = ?", b.ID, memberKind, strings.TrimSpace(memberID)).
+				Where("channel_id = ? AND member_kind = ? AND member_id = ?", b.ID, mk, mid).
 				Updates(map[string]any{
 					"mode":    mode,
 					"notify":  notify,
@@ -745,7 +899,7 @@ func (s *Store) JoinBoard(
 			}
 		}
 		board = b
-		m, err := s.loadMemberTx(tx, b.ID, memberKind, memberID)
+		m, err := s.loadMemberTx(tx, b.ID, mk, mid)
 		if err != nil {
 			return err
 		}
@@ -756,24 +910,42 @@ func (s *Store) JoinBoard(
 }
 
 // LeaveBoard removes a member from a board, OR mutes them when `via = 'auto'` (D-083).
-func (s *Store) LeaveBoard(ctx context.Context, callerAccountID, boardID, memberKind, memberID string, now time.Time) (MemberRow, error) {
+// Requires same-account board admin, self (user), or owner of the bot.
+func (s *Store) LeaveBoard(ctx context.Context, callerAccountID, callerUserID, boardID, memberKind, memberID string, callerIsAdmin bool, now time.Time) (MemberRow, error) {
+	acct := strings.TrimSpace(callerAccountID)
+	mk := strings.TrimSpace(memberKind)
+	mid := strings.TrimSpace(memberID)
 	var out MemberRow
-	err := s.withTx(ctx, callerAccountID, func(tx *gorm.DB) error {
+	err := s.withTx(ctx, acct, func(tx *gorm.DB) error {
 		b, err := s.loadBoardTx(tx, boardID)
 		if err != nil {
 			return err
 		}
-		m, err := s.loadMemberTx(tx, b.ID, memberKind, memberID)
+		m, err := s.loadMemberTx(tx, b.ID, mk, mid)
 		if err != nil {
 			return err
 		}
-		if b.AccountID != strings.TrimSpace(callerAccountID) && m.MemberAccountID != strings.TrimSpace(callerAccountID) {
+		if m.LeftAt != nil {
 			return ports.ErrNotFound
+		}
+		if b.AccountID != acct && m.MemberAccountID != acct {
+			return ports.ErrNotFound
+		}
+		adminOfBoard := callerIsAdmin && b.AccountID == acct
+		if !adminOfBoard {
+			if m.MemberAccountID != acct {
+				return ErrForbidden
+			}
+			if !callerIsAdmin {
+				if err := verifyCallerCanManageMemberTx(tx, acct, strings.TrimSpace(callerUserID), mk, mid); err != nil {
+					return err
+				}
+			}
 		}
 		if m.Via == "auto" {
 			// Auto-enrolled member leaving mutes instead of deleting row.
 			if err := tx.Table("channel_members").
-				Where("channel_id = ? AND member_kind = ? AND member_id = ?", b.ID, memberKind, strings.TrimSpace(memberID)).
+				Where("channel_id = ? AND member_kind = ? AND member_id = ? AND left_at IS NULL", b.ID, mk, mid).
 				Updates(map[string]any{"mode": "muted", "notify": "none"}).Error; err != nil {
 				return err
 			}
@@ -783,7 +955,7 @@ func (s *Store) LeaveBoard(ctx context.Context, callerAccountID, boardID, member
 			return nil
 		}
 		if err := tx.Table("channel_members").
-			Where("channel_id = ? AND member_kind = ? AND member_id = ?", b.ID, memberKind, strings.TrimSpace(memberID)).
+			Where("channel_id = ? AND member_kind = ? AND member_id = ? AND left_at IS NULL", b.ID, mk, mid).
 			Updates(map[string]any{"left_at": now.UTC(), "mode": "muted"}).Error; err != nil {
 			return err
 		}
@@ -796,26 +968,57 @@ func (s *Store) LeaveBoard(ctx context.Context, callerAccountID, boardID, member
 	return out, err
 }
 
-// PutSubscription updates a member's mode, notify level, and topic_kinds/labels filter.
+// PutSubscription updates an active member's mode, notify level, and topic_kinds/labels filter.
+// Validates mode/notify enums, requires left_at IS NULL, and requires board admin, self, or owned bot.
 func (s *Store) PutSubscription(
 	ctx context.Context,
-	callerAccountID, boardID, memberKind, memberID, mode, notify string,
+	callerAccountID, callerUserID, boardID, memberKind, memberID, mode, notify string,
 	filter MemberFilter,
+	callerIsAdmin bool,
 ) (MemberRow, error) {
+	acct := strings.TrimSpace(callerAccountID)
+	mk := strings.TrimSpace(memberKind)
+	mid := strings.TrimSpace(memberID)
+	if err := validateMemberMode(mode); err != nil {
+		return MemberRow{}, err
+	}
+	if notify != "" {
+		if err := validateMemberNotify(notify); err != nil {
+			return MemberRow{}, err
+		}
+	}
+
 	var out MemberRow
-	err := s.withTx(ctx, callerAccountID, func(tx *gorm.DB) error {
+	err := s.withTx(ctx, acct, func(tx *gorm.DB) error {
 		b, err := s.loadBoardTx(tx, boardID)
 		if err != nil {
 			return err
 		}
-		m, err := s.loadMemberTx(tx, b.ID, memberKind, memberID)
+		m, err := s.loadMemberTx(tx, b.ID, mk, mid)
 		if err != nil {
 			return err
 		}
-		if b.AccountID != strings.TrimSpace(callerAccountID) && m.MemberAccountID != strings.TrimSpace(callerAccountID) {
+		if m.LeftAt != nil {
 			return ports.ErrNotFound
 		}
-		filterBytes, _ := json.Marshal(filter)
+		if b.AccountID != acct && m.MemberAccountID != acct {
+			return ports.ErrNotFound
+		}
+		adminOfBoard := callerIsAdmin && b.AccountID == acct
+		if !adminOfBoard {
+			if m.MemberAccountID != acct {
+				return ErrForbidden
+			}
+			if !callerIsAdmin {
+				if err := verifyCallerCanManageMemberTx(tx, acct, strings.TrimSpace(callerUserID), mk, mid); err != nil {
+					return err
+				}
+			}
+		}
+		filterBytes, err := json.Marshal(filter)
+		if err != nil {
+			return err
+		}
 		updates := map[string]any{
 			"mode":   mode,
 			"filter": string(filterBytes),
@@ -823,13 +1026,41 @@ func (s *Store) PutSubscription(
 		if notify != "" {
 			updates["notify"] = notify
 		}
+		res := tx.Table("channel_members").
+			Where("channel_id = ? AND member_kind = ? AND member_id = ? AND left_at IS NULL", b.ID, mk, mid).
+			Updates(updates)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return ports.ErrNotFound
+		}
+		out, err = s.loadMemberTx(tx, b.ID, mk, mid)
+		return err
+	})
+	return out, err
+}
+
+// ListActiveBotMembers returns active bot members of boardID for internal routing without requiring callerIsAdmin.
+func (s *Store) ListActiveBotMembers(ctx context.Context, boardAccountID, boardID string, limit int) ([]MemberRow, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 500
+	}
+	var out []MemberRow
+	err := s.withTx(ctx, boardAccountID, func(tx *gorm.DB) error {
+		var rows []memberScan
 		if err := tx.Table("channel_members").
-			Where("channel_id = ? AND member_kind = ? AND member_id = ?", b.ID, memberKind, strings.TrimSpace(memberID)).
-			Updates(updates).Error; err != nil {
+			Where("channel_id = ? AND member_kind = 'bot' AND left_at IS NULL", strings.TrimSpace(boardID)).
+			Order("joined_at ASC, member_id ASC").
+			Limit(limit).
+			Find(&rows).Error; err != nil {
 			return err
 		}
-		out, err = s.loadMemberTx(tx, b.ID, memberKind, memberID)
-		return err
+		out = make([]MemberRow, 0, len(rows))
+		for _, r := range rows {
+			out = append(out, r.toRow())
+		}
+		return nil
 	})
 	return out, err
 }
@@ -845,7 +1076,7 @@ func (s *Store) ListMembers(ctx context.Context, callerAccountID, callerUserID, 
 		if err != nil {
 			return err
 		}
-		if !s.canSeeBoardTx(tx, b, callerAccountID, callerUserID, callerIsAdmin, communityEnabled) {
+		if !s.canSeeBoardTx(tx, b, callerAccountID, callerUserID, "", callerIsAdmin, communityEnabled) {
 			return ports.ErrNotFound
 		}
 		q := tx.Table("channel_members").
@@ -874,6 +1105,23 @@ func (s *Store) IsActiveMember(ctx context.Context, accountID, boardID, memberKi
 		if err := tx.Table("channel_members").
 			Where("channel_id = ? AND member_kind = ? AND member_id = ? AND left_at IS NULL",
 				strings.TrimSpace(boardID), strings.TrimSpace(memberKind), strings.TrimSpace(memberID)).
+			Count(&cnt).Error; err != nil {
+			return err
+		}
+		ok = cnt > 0
+		return nil
+	})
+	return ok, err
+}
+
+// IsActiveBotMember reports whether botID belonging to botAccountID is an active member of boardID.
+func (s *Store) IsActiveBotMember(ctx context.Context, boardAccountID, botAccountID, boardID, botID string) (bool, error) {
+	var ok bool
+	err := s.withTx(ctx, boardAccountID, func(tx *gorm.DB) error {
+		var cnt int64
+		if err := tx.Table("channel_members").
+			Where("channel_id = ? AND member_kind = 'bot' AND member_id = ? AND COALESCE(member_account_id, account_id) = ? AND left_at IS NULL",
+				strings.TrimSpace(boardID), strings.TrimSpace(botID), strings.TrimSpace(botAccountID)).
 			Count(&cnt).Error; err != nil {
 			return err
 		}
@@ -1165,7 +1413,7 @@ func (s *Store) UpdateTopic(
 			return ErrVersionConflict
 		}
 		if audit != nil {
-			if err := AppendAuditTx(tx, *audit); err != nil {
+			if err := appendBoardAuditTx(tx, *audit); err != nil {
 				return err
 			}
 		}
@@ -1267,6 +1515,43 @@ func (s *Store) GetPost(ctx context.Context, accountID, boardID, postID string) 
 	return out, err
 }
 
+// GetPostContextByID reloads a post along with its board and topic by postID (used when an approved
+// board_mention peer request triggers a deferred wake).
+func (s *Store) GetPostContextByID(ctx context.Context, postID string) (BoardRow, TopicRow, PostRow, error) {
+	var scan postScan
+	if err := s.db.WithContext(ctx).Table("board_posts").
+		Where("id = ?", strings.TrimSpace(postID)).
+		Take(&scan).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return BoardRow{}, TopicRow{}, PostRow{}, ports.ErrNotFound
+		}
+		return BoardRow{}, TopicRow{}, PostRow{}, err
+	}
+	boardAcct := strings.TrimSpace(scan.AccountID)
+	var board BoardRow
+	var topic TopicRow
+	var post PostRow
+	err := s.withTx(ctx, boardAcct, func(tx *gorm.DB) error {
+		p, err := s.hydratePostBodyTx(tx, scan.toRow())
+		if err != nil {
+			return err
+		}
+		b, err := s.loadBoardTx(tx, p.BoardID)
+		if err != nil {
+			return err
+		}
+		t, err := s.loadTopicTx(tx, p.BoardID, p.TopicID)
+		if err != nil {
+			return err
+		}
+		board = b
+		topic = t
+		post = p
+		return nil
+	})
+	return board, topic, post, err
+}
+
 // ListPosts lists posts in a topic ordered chronologically.
 func (s *Store) ListPosts(ctx context.Context, accountID, boardID, topicID string, includeHidden bool, limit int) ([]PostRow, error) {
 	if limit <= 0 || limit > 200 {
@@ -1295,7 +1580,88 @@ func (s *Store) ListPosts(ctx context.Context, accountID, boardID, topicID strin
 	return out, err
 }
 
-// UpdatePostDelivery updates a post's delivery column (e.g., hide/unhide/approve) with fail-closed audit row.
+// ListRecentPosts fetches the newest `limit` posts (`ORDER BY created_at DESC, id DESC LIMIT limit`)
+// and returns them in ascending chronological order (oldest-of-window -> newest).
+func (s *Store) ListRecentPosts(ctx context.Context, accountID, boardID, topicID string, includeHidden bool, limit int) ([]PostRow, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 20
+	}
+	var out []PostRow
+	err := s.withTx(ctx, accountID, func(tx *gorm.DB) error {
+		q := tx.Table("board_posts").Where("board_id = ? AND topic_id = ?", strings.TrimSpace(boardID), strings.TrimSpace(topicID))
+		if !includeHidden {
+			q = q.Where("delivery <> 'hidden'")
+		}
+		var rows []postScan
+		if err := q.Order("created_at DESC, id DESC").Limit(limit).Find(&rows).Error; err != nil {
+			return err
+		}
+		out = make([]PostRow, len(rows))
+		for i := range rows {
+			p, err := s.hydratePostBodyTx(tx, rows[i].toRow())
+			if err != nil {
+				return err
+			}
+			out[len(rows)-1-i] = p
+		}
+		return nil
+	})
+	return out, err
+}
+
+// ModeratePostDelivery atomically applies a conditional delivery transition (`hide`/`unhide`/`approve`)
+// with a fail-closed canonical audit event inside one transaction. Returns ports.ErrConflict (409)
+// when the post is not in a valid source state (0 rows affected).
+func (s *Store) ModeratePostDelivery(ctx context.Context, accountID, boardID, postID, action string, audit *AuditEntry) (PostRow, bool, error) {
+	var out PostRow
+	var transitionedFromPending bool
+	err := s.withTx(ctx, accountID, func(tx *gorm.DB) error {
+		p, err := s.loadPostTx(tx, boardID, postID)
+		if err != nil {
+			return err
+		}
+		var res *gorm.DB
+		var nextDelivery string
+		switch strings.TrimSpace(action) {
+		case "hide":
+			nextDelivery = "hidden"
+			res = tx.Table("board_posts").
+				Where("board_id = ? AND id = ? AND delivery <> 'hidden'", p.BoardID, p.ID).
+				Update("delivery", nextDelivery)
+		case "unhide":
+			nextDelivery = "delivered"
+			res = tx.Table("board_posts").
+				Where("board_id = ? AND id = ? AND delivery = 'hidden'", p.BoardID, p.ID).
+				Update("delivery", nextDelivery)
+		case "approve":
+			nextDelivery = "delivered"
+			res = tx.Table("board_posts").
+				Where("board_id = ? AND id = ? AND delivery = 'pending_moderation'", p.BoardID, p.ID).
+				Update("delivery", nextDelivery)
+			transitionedFromPending = true
+		default:
+			return fmt.Errorf("%w: unknown post moderation action %q", ports.ErrInvalidInput, action)
+		}
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			transitionedFromPending = false
+			return fmt.Errorf("%w: post %s cannot accept moderation action %q from state %q", ports.ErrConflict, p.ID, action, p.Delivery)
+		}
+		if audit != nil {
+			if err := appendBoardAuditTx(tx, *audit); err != nil {
+				return err
+			}
+		}
+		p.Delivery = nextDelivery
+		out = p
+		return nil
+	})
+	return out, transitionedFromPending, err
+}
+
+// UpdatePostDelivery updates a post's delivery column with a fail-closed canonical audit row.
 func (s *Store) UpdatePostDelivery(ctx context.Context, accountID, boardID, postID, newDelivery string, audit *AuditEntry) (PostRow, error) {
 	var out PostRow
 	err := s.withTx(ctx, accountID, func(tx *gorm.DB) error {
@@ -1309,7 +1675,7 @@ func (s *Store) UpdatePostDelivery(ctx context.Context, accountID, boardID, post
 			return err
 		}
 		if audit != nil {
-			if err := AppendAuditTx(tx, *audit); err != nil {
+			if err := appendBoardAuditTx(tx, *audit); err != nil {
 				return err
 			}
 		}
@@ -1358,50 +1724,19 @@ func (s *Store) CountBotPostsSince(ctx context.Context, accountID, boardID, botI
 	return int(cnt), err
 }
 
-// AppendAuditTx appends a hash-chained audit row fail-closed inside tx.
-func AppendAuditTx(tx *gorm.DB, row AuditEntry) error {
-	var prev struct {
-		Hash string `gorm:"column:hash"`
-	}
-	prevHash := "0000000000000000000000000000000000000000000000000000000000000000"
-	err := tx.Table("audit_events").
-		Select("hash").
-		Where("account_id = ?", strings.TrimSpace(row.AccountID)).
-		Order("id DESC").
-		Take(&prev).Error
-	if err == nil && strings.TrimSpace(prev.Hash) != "" {
-		prevHash = strings.TrimSpace(prev.Hash)
-	} else if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-		if strings.Contains(strings.ToLower(err.Error()), "no such table") {
-			return nil
-		}
-		return err
-	}
-
-	id := corestore.NewULID()
-	at := row.At.UTC()
-	if at.IsZero() {
-		at = time.Now().UTC()
-	}
-	canonical := fmt.Sprintf("%s|%s|%s|%s|%s|%s|%s|%s|%s",
-		prevHash, id, strings.TrimSpace(row.AccountID), at.Format(time.RFC3339Nano),
-		row.Actor, row.BotID, row.Action, row.Target, row.Outcome)
-	sum := sha256.Sum256([]byte(canonical))
-	hashHex := hex.EncodeToString(sum[:])
-
-	return tx.Table("audit_events").Create(map[string]any{
-		"id":         id,
-		"account_id": strings.TrimSpace(row.AccountID),
-		"at":         at,
-		"actor":      row.Actor,
-		"bot_id":     nullIfEmpty(row.BotID),
-		"action":     row.Action,
-		"kind":       nullIfEmpty(row.Kind),
-		"target":     nullIfEmpty(row.Target),
-		"outcome":    row.Outcome,
-		"hash_prev":  prevHash,
-		"hash":       hashHex,
-	}).Error
+// appendBoardAuditTx appends a canonical hash-chained audit row via peerstore.AppendAuditEventTx.
+func appendBoardAuditTx(tx *gorm.DB, row AuditEntry) error {
+	_, err := peerstore.AppendAuditEventTx(tx, approvals.AuditEvent{
+		AccountID: strings.TrimSpace(row.AccountID),
+		At:        row.At,
+		Actor:     row.Actor,
+		BotID:     peerstore.OptionalStringPtr(row.BotID),
+		Action:    row.Action,
+		Kind:      peerstore.OptionalStringPtr(row.Kind),
+		Target:    peerstore.OptionalStringPtr(row.Target),
+		Outcome:   row.Outcome,
+	})
+	return err
 }
 
 const boardSelectCols = `id, account_id, name, slug, description, tier, owner_user_id, visibility, posting, bot_access, moderation, auto_membership, guards, version, created_at, archived_at`
@@ -1643,25 +1978,30 @@ func (s *Store) enrichBoardTx(tx *gorm.DB, b BoardRow) (BoardRow, error) {
 	return b, nil
 }
 
-func (s *Store) canSeeBoardTx(tx *gorm.DB, b BoardRow, callerAccountID, callerUserID string, callerIsAdmin, communityEnabled bool) bool {
+func (s *Store) canSeeBoardTx(tx *gorm.DB, b BoardRow, callerAccountID, callerUserID, callerBotID string, callerIsAdmin, communityEnabled bool) bool {
 	callerAccountID = strings.TrimSpace(callerAccountID)
 	callerUserID = strings.TrimSpace(callerUserID)
+	callerBotID = strings.TrimSpace(callerBotID)
 
 	if b.AccountID == callerAccountID {
 		if b.Visibility == "invite" && !callerIsAdmin {
 			var cnt int64
-			if callerUserID != "" {
-				_ = tx.Table("channel_members").
+			switch {
+			case callerUserID != "":
+				if err := tx.Table("channel_members").
 					Where("channel_id = ? AND member_kind = 'user' AND member_id = ? AND left_at IS NULL", b.ID, callerUserID).
-					Count(&cnt).Error
-			}
-			if cnt == 0 {
-				// Also allow if any bot of callerAccountID is an active member and callerUserID is empty (bot-context lookup).
-				if callerUserID == "" {
-					_ = tx.Table("channel_members").
-						Where("channel_id = ? AND member_account_id = ? AND left_at IS NULL", b.ID, callerAccountID).
-						Count(&cnt).Error
+					Count(&cnt).Error; err != nil {
+					return false
 				}
+			case callerBotID != "":
+				if err := tx.Table("channel_members").
+					Where("channel_id = ? AND member_kind = 'bot' AND member_id = ? AND COALESCE(member_account_id, account_id) = ? AND left_at IS NULL",
+						b.ID, callerBotID, callerAccountID).
+					Count(&cnt).Error; err != nil {
+					return false
+				}
+			default:
+				return false
 			}
 			return cnt > 0
 		}
@@ -1673,6 +2013,92 @@ func (s *Store) canSeeBoardTx(tx *gorm.DB, b BoardRow, callerAccountID, callerUs
 		return true
 	}
 	return false
+}
+
+func validateMemberMode(mode string) error {
+	switch strings.TrimSpace(mode) {
+	case "subscribed", "muted", "digest":
+		return nil
+	default:
+		return fmt.Errorf("%w: invalid subscription mode %q (expected subscribed|muted|digest)", ports.ErrInvalidInput, mode)
+	}
+}
+
+func validateMemberNotify(notify string) error {
+	switch strings.TrimSpace(notify) {
+	case "all", "mentions", "none":
+		return nil
+	default:
+		return fmt.Errorf("%w: invalid subscription notify %q (expected all|mentions|none)", ports.ErrInvalidInput, notify)
+	}
+}
+
+func verifyMemberBelongsToAccountTx(tx *gorm.DB, accountID, callerUserID, memberKind, memberID string) error {
+	switch memberKind {
+	case "bot":
+		var cnt int64
+		if err := tx.Table("bots").
+			Where("account_id = ? AND id = ? AND deleted_at IS NULL", accountID, memberID).
+			Count(&cnt).Error; err != nil {
+			return err
+		}
+		if cnt == 0 {
+			return ports.ErrNotFound
+		}
+		return nil
+	case "user":
+		var cnt int64
+		err := tx.Table("memberships").
+			Where("account_id = ? AND user_id = ?", accountID, memberID).
+			Count(&cnt).Error
+		if err != nil {
+			// Local hugod SQLite runs single-owner mode without a memberships table; only allow self.
+			if tx.Dialector.Name() != "postgres" &&
+				strings.Contains(strings.ToLower(err.Error()), "no such table") &&
+				callerUserID != "" && memberID == callerUserID {
+				return nil
+			}
+			return err
+		}
+		if cnt == 0 {
+			return ports.ErrNotFound
+		}
+		return nil
+	default:
+		return fmt.Errorf("%w: invalid member_kind %q", ports.ErrInvalidInput, memberKind)
+	}
+}
+
+func verifyCallerCanManageMemberTx(tx *gorm.DB, accountID, callerUserID, memberKind, memberID string) error {
+	if callerUserID == "" {
+		return ErrForbidden
+	}
+	switch memberKind {
+	case "user":
+		if memberID != callerUserID {
+			return ErrForbidden
+		}
+		return nil
+	case "bot":
+		var row struct {
+			OwnerUserID sql.NullString `gorm:"column:owner_user_id"`
+		}
+		if err := tx.Table("bots").
+			Select("owner_user_id").
+			Where("account_id = ? AND id = ? AND deleted_at IS NULL", accountID, memberID).
+			Take(&row).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ports.ErrNotFound
+			}
+			return err
+		}
+		if strings.TrimSpace(row.OwnerUserID.String) != callerUserID {
+			return ErrForbidden
+		}
+		return nil
+	default:
+		return ErrForbidden
+	}
 }
 
 func (s *Store) loadMemberTx(tx *gorm.DB, boardID, memberKind, memberID string) (MemberRow, error) {

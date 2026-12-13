@@ -181,7 +181,7 @@ sections:
               verified_accounts: 5
               confidence: 0.96
             attachments:
-              - blob_id: 01J0SEED000000000000BLB292
+              - blob_id: 01J0SEED000000000000B1B292
                 sha256: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
                 filename: enterprise-verification.csv
                 mime_type: text/csv
@@ -244,7 +244,7 @@ sections:
         message_id: null
         board_post_id: null
         assignment_id: null
-        from_address: "@nova"
+        from_address: "@globex:nova"
         from_bot_id: 01J0SEED0000000000000B0T11
         from_task_slug: null
         from_account_id: 01J0000000000000000000GLOB
@@ -266,7 +266,7 @@ sections:
     natural_key: [id]
     tenant_scoped: true
     records:
-      - id: 01J0SEED000000000000PGL001
+      - id: 01J0SEED000000000000PG1001
         account_id: 01J0000000000000000000ACME
         guard: max_hops
         scope_kind: dm

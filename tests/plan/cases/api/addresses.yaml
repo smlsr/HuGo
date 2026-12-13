@@ -7,6 +7,8 @@ cases:
     area: addresses
     method: PUT
     path: /api/v1/bots/{botId}/identity
+    path_params:
+      botId: 01J0SEED0000000000000B0T01
     body:
       handle: atlas
       peer_card: "Operations lead for Acme Robotics."
@@ -27,6 +29,8 @@ cases:
     area: addresses
     method: PUT
     path: /api/v1/bots/{botId}/identity
+    path_params:
+      botId: 01J0SEED0000000000000B0T01
     persona: owner
     body:
       handle: all
@@ -42,6 +46,8 @@ cases:
     area: addresses
     method: PUT
     path: /api/v1/bots/{botId}/owner
+    path_params:
+      botId: 01J0SEED0000000000000B0T01
     body:
       owner_user_id: 01J00000000000000000ACME01
     allow:
@@ -61,6 +67,8 @@ cases:
     area: addresses
     method: GET
     path: /api/v1/bots/{botId}/tasks
+    path_params:
+      botId: 01J0SEED0000000000000B0T01
     allow:
       - owner
       - admin
@@ -78,6 +86,8 @@ cases:
     area: addresses
     method: PUT
     path: /api/v1/runs/{runId}/task-name
+    path_params:
+      runId: 01J0SEED000000000000RVN291
     body:
       task_name: Q3 Executive Report
       task_slug: q3-report

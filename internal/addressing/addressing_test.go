@@ -205,12 +205,76 @@ func TestAC3_CrossAccountPrivacyRequiresSharedPublicCommunityBoard(t *testing.T)
 		t.Fatalf("unexpected cross-account resolution: %+v", res)
 	}
 
-	// #board resolution works too.
-	boardRes, err := svc.ResolveAddress(ctx, acctGlobex, "#go-agents")
-	if err != nil {
-		t.Fatalf("ResolveAddress #go-agents: %v", err)
+	// #board and #board/topic are rejected with 422 ErrInvalidInput by ResolveAddress (OpenAPI contract).
+	if _, err := svc.ResolveAddress(ctx, acctGlobex, "#go-agents"); !errors.Is(err, ports.ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput for #go-agents, got %v", err)
 	}
-	if boardRes.BoardID != boardID {
-		t.Fatalf("expected board %q, got %+v", boardID, boardRes)
+	if _, err := svc.ResolveAddress(ctx, acctGlobex, "#go-agents/topic"); !errors.Is(err, ports.ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput for #go-agents/topic, got %v", err)
+	}
+	// Internal store.ResolveBoardTopic resolves safely with parameterized ordering.
+	bt, err := svc.Store().ResolveBoardTopic(ctx, acctGlobex, "go-agents", "")
+	if err != nil {
+		t.Fatalf("ResolveBoardTopic go-agents: %v", err)
+	}
+	if bt.BoardID != boardID {
+		t.Fatalf("expected board %q, got %+v", boardID, bt)
+	}
+}
+
+func TestAC5_TaskSlugConstraintsAndAssignmentsJSONB(t *testing.T) {
+	svc, cs := setupTestAddressing(t)
+	db := cs.DB()
+	ctx := context.Background()
+
+	// SlugifyTaskName ensures ^[a-z][a-z0-9-]{1,47}$ (t- prefix for digits / 1-char, capped at 48).
+	if got := addressing.SlugifyTaskName("2026 Q4 Launch"); got != "t-2026-q4-launch" || !addressing.TaskSlugPattern.MatchString(got) {
+		t.Fatalf("unexpected digit-leading slug: %q", got)
+	}
+	if got := addressing.SlugifyTaskName("x"); got != "t-x" || !addressing.TaskSlugPattern.MatchString(got) {
+		t.Fatalf("unexpected 1-char slug: %q", got)
+	}
+	if got := addressing.SlugifyTaskName(strings.Repeat("a", 100)); len(got) != 48 || !addressing.TaskSlugPattern.MatchString(got) {
+		t.Fatalf("expected 48-char capped slug, got len=%d (%q)", len(got), got)
+	}
+
+	// MaxTaskNameLen = 80 enforced.
+	if _, _, err := svc.SetRunTaskName(ctx, acctAcme, "01J000000000000000000RUN01", strings.Repeat("a", 81), nil); !errors.Is(err, ports.ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput for >80 char task_name, got %v", err)
+	}
+
+	// Interrupted runs are terminal and allow reusing the task_slug on a new run.
+	now := time.Now().UTC()
+	if err := db.Exec(`INSERT INTO runs (id, account_id, bot_id, conversation_id, origin, status, fence, started_at, task_name, task_slug) VALUES (?, ?, ?, ?, 'user', 'interrupted', 1, ?, 'Old Task', 'weekly-sync')`,
+		"01J000000000000000000RUN10", acctAcme, botAtlas, convAtlas, now).Error; err != nil {
+		t.Fatalf("insert interrupted run: %v", err)
+	}
+	if err := db.Exec(`INSERT INTO runs (id, account_id, bot_id, conversation_id, origin, status, fence, started_at) VALUES (?, ?, ?, ?, 'user', 'running', 1, ?)`,
+		"01J000000000000000000RUN11", acctAcme, botAtlas, convAtlas, now).Error; err != nil {
+		t.Fatalf("insert active run: %v", err)
+	}
+	slug := "weekly-sync"
+	if _, _, err := svc.SetRunTaskName(ctx, acctAcme, "01J000000000000000000RUN11", "New Sync", &slug); err != nil {
+		t.Fatalf("expected interrupted run not to block task_slug reuse, got %v", err)
+	}
+
+	// Assignments JSONB assignee extraction in ListBotTasks.
+	if err := db.Exec(`INSERT INTO assignments (id, account_id, root_id, depth, origin, requester, assignee, brief, mode, status, task_slug, task_title)
+	                   VALUES (?, ?, ?, 0, 'user', '{}', ?, 'triage', 'work', 'open', 'assign-triage', 'Triage Queue')`,
+		"01J000000000000000000ASN01", acctAcme, "01J000000000000000000ASN01", `{"bot_id":"`+botAtlas+`"}`).Error; err != nil {
+		t.Fatalf("insert assignment: %v", err)
+	}
+	page, err := svc.ListBotTasks(ctx, acctAcme, botAtlas, "", 50)
+	if err != nil {
+		t.Fatalf("ListBotTasks: %v", err)
+	}
+	foundAssign := false
+	for _, it := range page.Items {
+		if it.Kind == "assignment" && it.TaskSlug == "assign-triage" && it.TaskName == "Triage Queue" {
+			foundAssign = true
+		}
+	}
+	if !foundAssign {
+		t.Fatalf("expected assignment task from jsonb assignee, got %+v", page.Items)
 	}
 }

@@ -213,17 +213,17 @@ func (s *Service) AdmitDetailed(ctx context.Context, in AdmitInput) (AdmitResult
 		return AdmitResult{}, err
 	}
 
-	// 1. Evaluate D-090 loop & volume guards.
+	// 1. Evaluate D-090 loop & volume guards read-only; commit quota ONLY when delivered or held.
 	scopeKind := "bot"
 	scopeID := bot.ID
 	if in.DMID != "" {
 		scopeKind = "dm"
 		scopeID = in.DMID
 	} else if in.RootID != "" {
-		scopeKind = "root"
+		scopeKind = "root_run"
 		scopeID = in.RootID
 	}
-	if err := s.guarder.CheckDelivery(ctx, guards.CheckInput{
+	commitGuard, err := s.guarder.Evaluate(ctx, guards.CheckInput{
 		AccountID:         targetAccountID,
 		FromBotID:         in.From.BotID,
 		ToBotID:           bot.ID,
@@ -238,7 +238,8 @@ func (s *Service) AdmitDetailed(ctx context.Context, in AdmitInput) (AdmitResult
 		TextLen:           in.TextLen,
 		MaxInboundPerHour: bot.PeerMaxPerHour,
 		Unattended:        in.Unattended,
-	}); err != nil {
+	})
+	if err != nil {
 		s.recordDeliveryMetric(ctx, channel, "guard_tripped")
 		return AdmitResult{}, err
 	}
@@ -282,12 +283,18 @@ func (s *Service) AdmitDetailed(ctx context.Context, in AdmitInput) (AdmitResult
 		s.recordDeliveryMetric(ctx, channel, "refused")
 		return AdmitResult{}, collab.ErrPeerRefused
 	case "deliver":
+		if commitGuard != nil {
+			commitGuard()
+		}
 		s.recordDeliveryMetric(ctx, channel, "delivered")
 		return AdmitResult{
 			Decision: collab.GateDecision{Outcome: collab.GateDelivered},
 			Tainted:  true,
 		}, nil
 	case "hold":
+		if commitGuard != nil {
+			commitGuard()
+		}
 		s.recordDeliveryMetric(ctx, channel, "held")
 		if outcome.Created && outcome.Request != nil {
 			s.emitRequestCreated(ctx, *outcome.Request)
@@ -351,15 +358,18 @@ func (s *Service) PutBotPeerPolicy(
 
 // RevokePeerGrant revokes a standing peer grant after verifying ownership or bot:admin.
 func (s *Service) RevokePeerGrant(ctx context.Context, accountID, botID, grantID, callerUserID string, callerIsAdmin bool) error {
+	cleanUserID := strings.TrimSpace(callerUserID)
+	if cleanUserID == "" {
+		return ErrNotOwnerOrAdmin
+	}
 	cur, _, err := s.store.GetBotPolicy(ctx, accountID, botID)
 	if err != nil {
 		return err
 	}
-	if !callerCanManageBot(cur, callerUserID, callerIsAdmin) {
+	if !callerCanManageBot(cur, cleanUserID, callerIsAdmin) {
 		return ErrNotOwnerOrAdmin
 	}
-	actor := "user:" + strings.TrimSpace(callerUserID)
-	return s.store.RevokeGrant(ctx, accountID, botID, grantID, actor, s.clock.Now().UTC())
+	return s.store.RevokeGrant(ctx, accountID, botID, grantID, cleanUserID, s.clock.Now().UTC())
 }
 
 // ListPeerRequests lists peer requests for botID in accountID.
@@ -368,7 +378,7 @@ func (s *Service) ListPeerRequests(ctx context.Context, accountID, botID, status
 }
 
 // DecidePeerRequest decides a pending peer request.
-// Enforces human-only (callerUntrusted -> 403 + audit row) AND caller == owner_user_id || bot:admin.
+// Enforces human-only (callerUntrusted -> 403 + fail-closed audit row) AND caller == owner_user_id || bot:admin.
 // When approved (`allow_once` or `always_allow`), invokes registered delivery callbacks.
 func (s *Service) DecidePeerRequest(
 	ctx context.Context,
@@ -376,7 +386,7 @@ func (s *Service) DecidePeerRequest(
 	callerIsAdmin, callerUntrusted bool,
 ) (store.PeerRequestRow, error) {
 	if callerUntrusted || strings.TrimSpace(callerUserID) == "" {
-		_ = s.store.RecordAudit(ctx, store.AuditRow{
+		if auditErr := s.store.RecordAudit(ctx, store.AuditRow{
 			AccountID: accountID,
 			Actor:     "untrusted:" + strings.TrimSpace(callerUserID),
 			Action:    "peer.request.decide",
@@ -384,7 +394,9 @@ func (s *Service) DecidePeerRequest(
 			Target:    requestID,
 			Outcome:   "denied_untrusted",
 			At:        s.clock.Now().UTC(),
-		})
+		}); auditErr != nil {
+			return store.PeerRequestRow{}, fmt.Errorf("peer: record untrusted denial audit: %w", auditErr)
+		}
 		return store.PeerRequestRow{}, ErrUntrustedActor
 	}
 

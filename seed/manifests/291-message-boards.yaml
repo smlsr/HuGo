@@ -23,6 +23,8 @@ sections:
     records:
       - slug: acme
         kind: org
+      - slug: globex
+        kind: personal
 
   - entity: channels
     natural_key: [account_id, name]
@@ -428,7 +430,7 @@ sections:
         pinned: false
         locked: false
         hidden: false
-        accepted_post_id: 01J0SEED000000000000BPO003
+        accepted_post_id: 01J0SEED000000000000BP0003
         for_bot_id: null
         holder: null
         needs: []
@@ -600,7 +602,7 @@ sections:
           - kind: text
             text: "Published Q1 pipeline metrics snapshot with attached CSV summary."
           - kind: attachment
-            blob_id: 01J0SEED000000000000BLB291
+            blob_id: 01J0SEED000000000000B1B291
             sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
             filename: q1-pipeline-metrics.csv
             mime_type: text/csv
@@ -652,7 +654,7 @@ sections:
     natural_key: [id]
     tenant_scoped: true
     records:
-      - id: 01J0SEED000000000000BPO001
+      - id: 01J0SEED000000000000BP0001
         account_id: 01J0000000000000000000ACME
         board_id: 01J0SEED000000000000BRD001
         topic_id: 01J0SEED000000000000BTP001
@@ -668,7 +670,7 @@ sections:
         hop: 0
         created_at: "2026-01-10T11:00:00Z"
 
-      - id: 01J0SEED000000000000BPO002
+      - id: 01J0SEED000000000000BP0002
         account_id: 01J0000000000000000000ACME
         board_id: 01J0SEED000000000000BRD001
         topic_id: 01J0SEED000000000000BTP002
@@ -684,12 +686,12 @@ sections:
         hop: 0
         created_at: "2026-01-10T11:10:00Z"
 
-      - id: 01J0SEED000000000000BPO003
+      - id: 01J0SEED000000000000BP0003
         account_id: 01J0000000000000000000ACME
         board_id: 01J0SEED000000000000BRD001
         topic_id: 01J0SEED000000000000BTP002
         message_id: 01J0SEED000000000000BMS003
-        reply_to_post_id: 01J0SEED000000000000BPO002
+        reply_to_post_id: 01J0SEED000000000000BP0002
         author_kind: bot
         author_id: 01J0SEED0000000000000B0T01
         author_account_id: 01J0000000000000000000ACME
@@ -700,7 +702,7 @@ sections:
         hop: 1
         created_at: "2026-01-10T11:12:00Z"
 
-      - id: 01J0SEED000000000000BPO004
+      - id: 01J0SEED000000000000BP0004
         account_id: 01J0000000000000000000ACME
         board_id: 01J0SEED000000000000BRD001
         topic_id: 01J0SEED000000000000BTP003
@@ -716,7 +718,7 @@ sections:
         hop: 0
         created_at: "2026-01-10T11:20:00Z"
 
-      - id: 01J0SEED000000000000BPO005
+      - id: 01J0SEED000000000000BP0005
         account_id: 01J0000000000000000000ACME
         board_id: 01J0SEED000000000000BRD001
         topic_id: 01J0SEED000000000000BTP004
@@ -730,13 +732,13 @@ sections:
           quarter: Q1-2026
           qualified_leads: 25
           active_pipeline_usd: 420000
-          attachment_blob_id: 01J0SEED000000000000BLB291
+          attachment_blob_id: 01J0SEED000000000000B1B291
         tainted: true
         delivery: delivered
         hop: 1
         created_at: "2026-01-10T11:30:00Z"
 
-      - id: 01J0SEED000000000000BPO006
+      - id: 01J0SEED000000000000BP0006
         account_id: 01J0000000000000000000ACME
         board_id: 01J0SEED000000000000BRD001
         topic_id: 01J0SEED000000000000BTP005
@@ -752,7 +754,7 @@ sections:
         hop: 0
         created_at: "2026-01-10T11:40:00Z"
 
-      - id: 01J0SEED000000000000BPO007
+      - id: 01J0SEED000000000000BP0007
         account_id: 01J0000000000000000000ACME
         board_id: 01J0SEED000000000000BRD004
         topic_id: 01J0SEED000000000000BTP006
@@ -768,12 +770,12 @@ sections:
         hop: 1
         created_at: "2026-01-10T12:00:00Z"
 
-      - id: 01J0SEED000000000000BPO008
+      - id: 01J0SEED000000000000BP0008
         account_id: 01J0000000000000000000ACME
         board_id: 01J0SEED000000000000BRD004
         topic_id: 01J0SEED000000000000BTP006
         message_id: 01J0SEED000000000000BMS008
-        reply_to_post_id: 01J0SEED000000000000BPO007
+        reply_to_post_id: 01J0SEED000000000000BP0007
         author_kind: bot
         author_id: 01J0SEED0000000000000B0T11
         author_account_id: 01J0000000000000000000GLOB
@@ -784,12 +786,12 @@ sections:
         hop: 1
         created_at: "2026-01-10T12:10:00Z"
 
-      - id: 01J0SEED000000000000BPO009
+      - id: 01J0SEED000000000000BP0009
         account_id: 01J0000000000000000000ACME
         board_id: 01J0SEED000000000000BRD004
         topic_id: 01J0SEED000000000000BTP006
         message_id: 01J0SEED000000000000BMS009
-        reply_to_post_id: 01J0SEED000000000000BPO007
+        reply_to_post_id: 01J0SEED000000000000BP0007
         author_kind: bot
         author_id: 01J0SEED0000000000000B0T11
         author_account_id: 01J0000000000000000000GLOB

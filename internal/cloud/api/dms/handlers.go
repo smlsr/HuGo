@@ -20,14 +20,13 @@ import (
 	"github.com/hugo-ai/hugo/api/gen"
 	"github.com/hugo-ai/hugo/internal/addressing"
 	authzenforcer "github.com/hugo-ai/hugo/internal/authz/enforcer"
-	localapi "github.com/hugo-ai/hugo/internal/bot/api"
 	botapp "github.com/hugo-ai/hugo/internal/bot/app"
 	"github.com/hugo-ai/hugo/internal/buildinfo"
+	addressesapi "github.com/hugo-ai/hugo/internal/cloud/api/addresses"
 	peerapi "github.com/hugo-ai/hugo/internal/cloud/api/peer"
 	"github.com/hugo-ai/hugo/internal/cloud/app"
 	"github.com/hugo-ai/hugo/internal/dms"
 	"github.com/hugo-ai/hugo/internal/httpx"
-	"github.com/hugo-ai/hugo/internal/peer"
 	"github.com/hugo-ai/hugo/internal/peer/guards"
 	addrstore "github.com/hugo-ai/hugo/internal/store/addressing"
 	botsstore "github.com/hugo-ai/hugo/internal/store/bots"
@@ -99,7 +98,7 @@ func (h *Handler) authorize(ctx context.Context, obj, act string) (authzenforcer
 
 func (h *Handler) enforceBotDelegate(ctx context.Context, principal authzenforcer.Principal, accountID string) (int, string, string) {
 	if h.enforcer == nil {
-		return 0, "", ""
+		return http.StatusForbidden, httpx.CodeForbidden, "bot:delegate permission required when sending as a bot"
 	}
 	allowed, err := h.enforcer.Enforce(ctx, principal.Subject, authzenforcer.DomainForAccount(accountID), "bot", "delegate")
 	if err != nil {
@@ -133,6 +132,15 @@ func (h *Handler) writeServiceErr(w http.ResponseWriter, r *http.Request, err er
 			Status:  http.StatusForbidden,
 			Code:    CodePeerRefused,
 			Detail:  "peer communication refused",
+			TraceID: httpx.TraceIDFromContext(ctx),
+		})
+	case errors.Is(err, dms.ErrForbidden):
+		httpx.WriteProblem(w, httpx.Problem{
+			Type:    httpx.DefaultProblemType,
+			Title:   http.StatusText(http.StatusForbidden),
+			Status:  http.StatusForbidden,
+			Code:    httpx.CodeForbidden,
+			Detail:  err.Error(),
 			TraceID: httpx.TraceIDFromContext(ctx),
 		})
 	case errors.As(err, &tripErr):
@@ -397,11 +405,15 @@ func (h *Handler) ListBotDirectMessages(w http.ResponseWriter, r *http.Request, 
 	if params.Status != nil {
 		stFilter = string(*params.Status)
 	}
+	cursor := ""
+	if params.Cursor != nil {
+		cursor = strings.TrimSpace(*params.Cursor)
+	}
 	limit := 50
 	if params.Limit != nil {
 		limit = *params.Limit
 	}
-	rows, err := h.svc.ListBotDirectMessages(r.Context(), accountID, botId, taskSlug, stFilter, limit)
+	rows, nextCursor, err := h.svc.ListBotDirectMessages(r.Context(), accountID, botId, taskSlug, stFilter, cursor, limit)
 	if err != nil {
 		h.writeServiceErr(w, r, err, "/botId")
 		return
@@ -410,10 +422,9 @@ func (h *Handler) ListBotDirectMessages(w http.ResponseWriter, r *http.Request, 
 	for _, row := range rows {
 		items = append(items, toGenDM(row))
 	}
-	emptyCursor := ""
 	writeJSON(w, http.StatusOK, gen.DirectMessageList{
 		Items:      items,
-		NextCursor: &emptyCursor,
+		NextCursor: &nextCursor,
 	})
 }
 
@@ -495,11 +506,15 @@ func (h *Handler) ListDirectMessageMessages(w http.ResponseWriter, r *http.Reque
 		h.writeAuthProblem(w, r, status, code, detail)
 		return
 	}
+	cursor := ""
+	if params.Cursor != nil {
+		cursor = strings.TrimSpace(*params.Cursor)
+	}
 	limit := 50
 	if params.Limit != nil {
 		limit = *params.Limit
 	}
-	rows, err := h.svc.ListDirectMessageMessages(r.Context(), accountID, dmId, limit)
+	rows, nextCursor, err := h.svc.ListDirectMessageMessages(r.Context(), accountID, dmId, cursor, limit)
 	if err != nil {
 		h.writeServiceErr(w, r, err, "/dmId")
 		return
@@ -508,10 +523,9 @@ func (h *Handler) ListDirectMessageMessages(w http.ResponseWriter, r *http.Reque
 	for _, row := range rows {
 		items = append(items, toGenMessage(row))
 	}
-	emptyCursor := ""
 	writeJSON(w, http.StatusOK, gen.DirectMessageEntryList{
 		Items:      items,
-		NextCursor: &emptyCursor,
+		NextCursor: &nextCursor,
 	})
 }
 
@@ -535,6 +549,9 @@ func (h *Handler) SendDirectMessage(w http.ResponseWriter, r *http.Request, dmId
 			h.writeAuthProblem(w, r, st, c, d)
 			return
 		}
+	} else if strings.TrimSpace(principal.UserID) == "" {
+		h.writeAuthProblem(w, r, http.StatusForbidden, httpx.CodeForbidden, "authenticated user identity required")
+		return
 	}
 	var intent, reply string
 	if body.Intent != nil {
@@ -683,40 +700,18 @@ func WireApp(a *app.App) {
 		}
 	}
 
-	var peerSvc *peer.Service
-	var peerGate collab.PeerGate
-	if rawPeer, ok := a.Repos.Lookup(peerapi.RepoKeyService); ok {
-		peerSvc, _ = rawPeer.(*peer.Service)
-	}
-	if rawGate, ok := a.Repos.Lookup(peerapi.RepoKeyPeerGate); ok {
-		peerGate, _ = rawGate.(collab.PeerGate)
-	}
-	if peerSvc == nil && peerGate == nil {
-		pDialect := peerstore.DialectPostgres
-		if cs.Dialect() == corestore.DialectSQLite {
-			pDialect = peerstore.DialectSQLite
-		}
-		if pStore, err := peerstore.New(cs.DB(), pDialect); err == nil {
-			peerSvc, _ = peer.New(peer.Config{Store: pStore, Clock: a.Clock})
-			peerGate = peerSvc
-		}
-	}
-	if resolver == nil || (peerGate == nil && peerSvc == nil) {
+	peerSvc, err := peerapi.SharedService(a)
+	if err != nil || resolver == nil {
 		return
-	}
-
-	var bus ports.Bus
-	if rawBus, ok := a.Repos.Lookup("bus"); ok {
-		bus, _ = rawBus.(ports.Bus)
 	}
 
 	svc, err := dms.New(dms.Config{
 		Store:    dStore,
 		Resolver: resolver,
-		PeerGate: peerGate,
+		PeerGate: peerSvc,
 		PeerSvc:  peerSvc,
 		Clock:    a.Clock,
-		Bus:      bus,
+		Bus:      a.Bus,
 	})
 	if err != nil {
 		return
@@ -765,11 +760,7 @@ func WireHugod(a *botapp.App) error {
 	if err != nil {
 		return err
 	}
-	pStore, err := peerstore.New(bs.DB(), peerstore.DialectSQLite)
-	if err != nil {
-		return err
-	}
-	pSvc, err := peer.New(peer.Config{Store: pStore, Clock: a.Clock})
+	pSvc, err := peerapi.SharedHugodService(a)
 	if err != nil {
 		return err
 	}
@@ -780,13 +771,18 @@ func WireHugod(a *botapp.App) error {
 	svc, err := dms.New(dms.Config{
 		Store:    dStore,
 		Resolver: aSvc,
+		PeerGate: pSvc,
 		PeerSvc:  pSvc,
 		Clock:    a.Clock,
+		Bus:      a.Bus,
 	})
 	if err != nil {
 		return err
 	}
-	h, err := New(Config{Service: svc})
+	h, err := New(Config{
+		Service:  svc,
+		Enforcer: addressesapi.HugodEnforcer{App: a},
+	})
 	if err != nil {
 		return err
 	}
@@ -801,26 +797,11 @@ func WireHugod(a *botapp.App) error {
 			if rctx != nil {
 				key := gen.OperationKey{Method: strings.ToUpper(r.Method), Path: rctx.RoutePattern()}
 				if pair, ok := opAuthz[key]; ok {
-					localSrv := localapi.FromApp(a)
-					if localSrv != nil {
-						ident, authErr := localSrv.Authorize(r.Context(), pair.obj, pair.act)
-						if authErr != nil {
-							httpx.WriteProblem(w, httpx.Problem{
-								Type:   httpx.DefaultProblemType,
-								Title:  http.StatusText(http.StatusUnauthorized),
-								Status: http.StatusUnauthorized,
-								Code:   httpx.CodeInvalidCredentials,
-								Detail: "authentication required",
-							})
-							return
-						}
-						if _, acctErr := ports.RequireAccount(r.Context()); acctErr != nil && strings.TrimSpace(ident.AccountID) != "" {
-							r = r.WithContext(ports.WithAccount(r.Context(), strings.TrimSpace(ident.AccountID)))
-						}
-					} else if _, acctErr := ports.RequireAccount(r.Context()); acctErr != nil {
-						r = r.WithContext(ports.WithAccount(r.Context(), localapi.DefaultAccountID))
+					req := addressesapi.AuthorizeHugod(a, w, r, pair.obj, pair.act)
+					if req == nil {
+						return
 					}
-					sub.ServeHTTP(w, r)
+					sub.ServeHTTP(w, req)
 					return
 				}
 			}

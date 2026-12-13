@@ -6,6 +6,7 @@ package dms
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	"github.com/hugo-ai/hugo/pkg/ports"
@@ -222,11 +224,56 @@ func (e EndpointInput) kindAndID() (string, string) {
 	return "bot", strings.TrimSpace(e.BotID)
 }
 
+// FindDMByPairKey returns an existing DM matching pairKey if one exists.
+// Returns (DMRow{}, false, nil) when no DM exists for that pair yet.
+func (s *Store) FindDMByPairKey(ctx context.Context, callerAccountID, pairKey string) (DMRow, bool, error) {
+	var out DMRow
+	var found bool
+	err := s.withTx(ctx, callerAccountID, func(tx *gorm.DB) error {
+		var existing struct {
+			ConversationID string `gorm:"column:conversation_id"`
+		}
+		err := tx.Table("conversation_participants").
+			Select("conversation_id").
+			Where("pair_key = ?", strings.TrimSpace(pairKey)).
+			Limit(1).
+			Take(&existing).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		dm, err := s.loadDMTx(tx, callerAccountID, strings.TrimSpace(existing.ConversationID))
+		if err != nil {
+			return err
+		}
+		out = dm
+		found = true
+		return nil
+	})
+	return out, found, err
+}
+
 // OpenOrGetDM finds an existing DM for the unordered pair (initiator, recipient) or creates a new one.
 // Returns the DMRow and whether it was newly created.
 func (s *Store) OpenOrGetDM(
 	ctx context.Context,
 	accountID string,
+	initiator, recipient EndpointInput,
+	initialStatus string,
+	now time.Time,
+) (DMRow, bool, error) {
+	return s.OpenOrGetDMWithID(ctx, accountID, "", initiator, recipient, initialStatus, now)
+}
+
+// OpenOrGetDMWithID finds an existing DM for the unordered pair (initiator, recipient) or creates
+// a new one using preAllocatedDMID (generating one when empty). Concurrent pair-creation races on
+// `(pair_key, role)` are resolved via ON CONFLICT DO NOTHING followed by a re-select.
+func (s *Store) OpenOrGetDMWithID(
+	ctx context.Context,
+	accountID string,
+	preAllocatedDMID string,
 	initiator, recipient EndpointInput,
 	initialStatus string,
 	now time.Time,
@@ -238,6 +285,7 @@ func (s *Store) OpenOrGetDM(
 	if initialStatus == "" {
 		initialStatus = "open"
 	}
+	now = now.UTC().Truncate(time.Microsecond)
 
 	var out DMRow
 	var created bool
@@ -265,21 +313,27 @@ func (s *Store) OpenOrGetDM(
 			return findErr
 		}
 
-		dmID := corestore.NewULID()
-		metaBytes, _ := json.Marshal(dmTitleMeta{
+		dmID := strings.TrimSpace(preAllocatedDMID)
+		if dmID == "" {
+			dmID = corestore.NewULID()
+		}
+		metaBytes, err := json.Marshal(dmTitleMeta{
 			PairKey:      pairKey,
 			InitAddress:  initiator.Address,
 			InitTaskSlug: strings.ToLower(strings.TrimSpace(initiator.TaskSlug)),
 			RecAddress:   recipient.Address,
 			RecTaskSlug:  strings.ToLower(strings.TrimSpace(recipient.TaskSlug)),
 		})
+		if err != nil {
+			return err
+		}
 		if err := tx.Table("conversations").Create(map[string]any{
 			"id":         dmID,
 			"account_id": strings.TrimSpace(accountID),
 			"bot_id":     strings.TrimSpace(recipient.BotID),
 			"kind":       "direct_message",
 			"title":      string(metaBytes),
-			"created_at": now.UTC(),
+			"created_at": now,
 		}).Error; err != nil {
 			return err
 		}
@@ -287,7 +341,8 @@ func (s *Store) OpenOrGetDM(
 		initKind, initID := initiator.kindAndID()
 		recKind, recID := recipient.kindAndID()
 
-		if err := tx.Table("conversation_participants").Create(map[string]any{
+		initRes := tx.Clauses(clause.OnConflict{DoNothing: true}).
+			Table("conversation_participants").Create(map[string]any{
 			"conversation_id":        dmID,
 			"account_id":             strings.TrimSpace(accountID),
 			"participant_kind":       initKind,
@@ -298,11 +353,37 @@ func (s *Store) OpenOrGetDM(
 			"pair_key":               pairKey,
 			"hop":                    0,
 			"status":                 initialStatus,
-			"created_at":             now.UTC(),
-		}).Error; err != nil {
-			return err
+			"created_at":             now,
+		})
+		if initRes.Error != nil {
+			return initRes.Error
 		}
-		if err := tx.Table("conversation_participants").Create(map[string]any{
+		if initRes.RowsAffected == 0 {
+			// Concurrent transaction won the (pair_key, role) race; clean up our unused conversation row and reload winner.
+			if delErr := tx.Table("conversations").Where("id = ?", dmID).Delete(nil).Error; delErr != nil {
+				return delErr
+			}
+			var winner struct {
+				ConversationID string `gorm:"column:conversation_id"`
+			}
+			if err := tx.Table("conversation_participants").
+				Select("conversation_id").
+				Where("pair_key = ?", pairKey).
+				Limit(1).
+				Take(&winner).Error; err != nil {
+				return err
+			}
+			dm, err := s.loadDMTx(tx, accountID, strings.TrimSpace(winner.ConversationID))
+			if err != nil {
+				return err
+			}
+			out = dm
+			created = false
+			return nil
+		}
+
+		recRes := tx.Clauses(clause.OnConflict{DoNothing: true}).
+			Table("conversation_participants").Create(map[string]any{
 			"conversation_id":        dmID,
 			"account_id":             strings.TrimSpace(accountID),
 			"participant_kind":       recKind,
@@ -313,9 +394,35 @@ func (s *Store) OpenOrGetDM(
 			"pair_key":               pairKey,
 			"hop":                    0,
 			"status":                 initialStatus,
-			"created_at":             now.UTC(),
-		}).Error; err != nil {
-			return err
+			"created_at":             now,
+		})
+		if recRes.Error != nil {
+			return recRes.Error
+		}
+		if recRes.RowsAffected == 0 {
+			if delErr := tx.Table("conversation_participants").Where("conversation_id = ?", dmID).Delete(nil).Error; delErr != nil {
+				return delErr
+			}
+			if delErr := tx.Table("conversations").Where("id = ?", dmID).Delete(nil).Error; delErr != nil {
+				return delErr
+			}
+			var winner struct {
+				ConversationID string `gorm:"column:conversation_id"`
+			}
+			if err := tx.Table("conversation_participants").
+				Select("conversation_id").
+				Where("pair_key = ?", pairKey).
+				Limit(1).
+				Take(&winner).Error; err != nil {
+				return err
+			}
+			dm, err := s.loadDMTx(tx, accountID, strings.TrimSpace(winner.ConversationID))
+			if err != nil {
+				return err
+			}
+			out = dm
+			created = false
+			return nil
 		}
 
 		dm, err := s.loadDMTx(tx, accountID, dmID)
@@ -342,9 +449,9 @@ func (s *Store) AppendMessage(ctx context.Context, accountID, dmID string, msg M
 		if msgID == "" {
 			msgID = corestore.NewULID()
 		}
-		createdAt := msg.CreatedAt.UTC()
+		createdAt := msg.CreatedAt.UTC().Truncate(time.Microsecond)
 		if createdAt.IsZero() {
-			createdAt = time.Now().UTC()
+			createdAt = time.Now().UTC().Truncate(time.Microsecond)
 		}
 		env := dmMessageEnvelope{
 			FromAddress:   msg.FromAddress,
@@ -404,12 +511,27 @@ func (s *Store) AppendMessage(ctx context.Context, accountID, dmID string, msg M
 	return savedMsg, updatedDM, err
 }
 
-// MarkMessageDelivered flips a previously held DM message to `delivered` and opens the DM.
-func (s *Store) MarkMessageDelivered(ctx context.Context, accountID, dmID, messageID, peerRequestID string) (MessageRow, DMRow, error) {
+// MarkMessageDelivered atomically flips a previously `held` DM message to `delivered` on a
+// non-closed DM and opens the DM. Returns `(msg, dm, true, nil)` when flipped, or
+// `(MessageRow{}, DMRow{}, false, nil)` as an idempotent no-op when already delivered, missing,
+// or when the DM has been closed.
+func (s *Store) MarkMessageDelivered(ctx context.Context, accountID, dmID, messageID, peerRequestID string) (MessageRow, DMRow, bool, error) {
 	var deliveredMsg MessageRow
 	var updatedDM DMRow
+	var transitioned bool
 
 	err := s.withTx(ctx, accountID, func(tx *gorm.DB) error {
+		dm, err := s.loadDMTx(tx, accountID, dmID)
+		if err != nil {
+			if errors.Is(err, ports.ErrNotFound) {
+				return nil
+			}
+			return err
+		}
+		if dm.Status == "closed" {
+			return nil
+		}
+
 		var rows []msgScan
 		q := tx.Table("messages").Where("conversation_id = ?", strings.TrimSpace(dmID))
 		if strings.TrimSpace(messageID) != "" {
@@ -421,15 +543,18 @@ func (s *Store) MarkMessageDelivered(ctx context.Context, accountID, dmID, messa
 		var target *msgScan
 		for i := range rows {
 			m := rows[i].toRow()
-			if (messageID != "" && m.ID == strings.TrimSpace(messageID)) ||
-				(peerRequestID != "" && m.PeerRequestID == strings.TrimSpace(peerRequestID)) ||
-				(messageID == "" && peerRequestID == "" && m.Delivery == "held") {
+			if m.Delivery != "held" {
+				continue
+			}
+			if (strings.TrimSpace(messageID) != "" && m.ID == strings.TrimSpace(messageID)) ||
+				(strings.TrimSpace(peerRequestID) != "" && m.PeerRequestID == strings.TrimSpace(peerRequestID)) ||
+				(strings.TrimSpace(messageID) == "" && strings.TrimSpace(peerRequestID) == "") {
 				target = &rows[i]
 				break
 			}
 		}
 		if target == nil {
-			return ports.ErrNotFound
+			return nil
 		}
 		msg := target.toRow()
 		msg.Delivery = "delivered"
@@ -450,10 +575,16 @@ func (s *Store) MarkMessageDelivered(ctx context.Context, accountID, dmID, messa
 		if err != nil {
 			return err
 		}
-		if err := tx.Table("messages").
-			Where("id = ?", msg.ID).
-			Update("blocks", string(contentBytes)).Error; err != nil {
-			return err
+		// Conditional update guarded by original held blocks payload and non-closed DM state.
+		upd := tx.Table("messages").
+			Where("id = ? AND blocks = ? AND EXISTS (SELECT 1 FROM conversation_participants cp WHERE cp.conversation_id = ? AND cp.status <> 'closed')",
+				msg.ID, target.Blocks, strings.TrimSpace(dmID)).
+			Update("blocks", string(contentBytes))
+		if upd.Error != nil {
+			return upd.Error
+		}
+		if upd.RowsAffected == 0 {
+			return nil
 		}
 		if err := tx.Table("conversation_participants").
 			Where("conversation_id = ? AND status = 'pending'", strings.TrimSpace(dmID)).
@@ -461,14 +592,15 @@ func (s *Store) MarkMessageDelivered(ctx context.Context, accountID, dmID, messa
 			return err
 		}
 		deliveredMsg = msg
-		dm, err := s.loadDMTx(tx, accountID, dmID)
+		reloaded, err := s.loadDMTx(tx, accountID, dmID)
 		if err != nil {
 			return err
 		}
-		updatedDM = dm
+		updatedDM = reloaded
+		transitioned = true
 		return nil
 	})
-	return deliveredMsg, updatedDM, err
+	return deliveredMsg, updatedDM, transitioned, err
 }
 
 // AttachPeerRequestToMessage updates a held message's peer_request_id metadata.
@@ -517,12 +649,26 @@ func (s *Store) GetDM(ctx context.Context, callerAccountID, dmID string) (DMRow,
 	return out, err
 }
 
-// ListBotDMs lists all DMs where botID (and optional taskSlug) is a participant visible to callerAccountID.
-func (s *Store) ListBotDMs(ctx context.Context, callerAccountID, botID, taskSlug, statusFilter string, limit int) ([]DMRow, error) {
+// ListBotDMs lists DMs where botID (and optional taskSlug) is a participant visible to
+// callerAccountID, ordered in SQL by `last_message_at DESC NULLS LAST, created_at DESC, id DESC`
+// before LIMIT, with keyset cursor pagination.
+func (s *Store) ListBotDMs(ctx context.Context, callerAccountID, botID, taskSlug, statusFilter, cursor string, limit int) ([]DMRow, string, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
+	var cur dmListCursor
+	hasCursor := false
+	if strings.TrimSpace(cursor) != "" {
+		parsed, err := decodeDMListCursor(cursor)
+		if err != nil {
+			return nil, "", err
+		}
+		cur = parsed
+		hasCursor = true
+	}
+
 	var out []DMRow
+	var nextCursor string
 	err := s.withTx(ctx, callerAccountID, func(tx *gorm.DB) error {
 		// Verify bot exists in callerAccountID.
 		var botCount int64
@@ -535,70 +681,197 @@ func (s *Store) ListBotDMs(ctx context.Context, callerAccountID, botID, taskSlug
 			return ports.ErrNotFound
 		}
 
-		q := tx.Table("conversation_participants").
-			Select("DISTINCT conversation_id").
-			Where("participant_bot_id = ? AND participant_account_id = ?", strings.TrimSpace(botID), strings.TrimSpace(callerAccountID))
+		whereParts := []string{
+			"c.kind = 'direct_message'",
+			"cp.participant_bot_id = ?",
+			"cp.participant_account_id = ?",
+		}
+		args := []any{strings.TrimSpace(botID), strings.TrimSpace(callerAccountID)}
 		if slug := strings.ToLower(strings.TrimSpace(taskSlug)); slug != "" {
-			q = q.Where("participant_kind = 'task' AND participant_id = ?", strings.TrimSpace(botID)+"/"+slug)
+			whereParts = append(whereParts, "cp.participant_kind = 'task' AND cp.participant_id = ?")
+			args = append(args, strings.TrimSpace(botID)+"/"+slug)
 		}
 		if st := strings.TrimSpace(statusFilter); st != "" {
-			q = q.Where("status = ?", st)
+			whereParts = append(whereParts, "cp.status = ?")
+			args = append(args, st)
 		}
+
+		outerWhere := ""
+		if hasCursor {
+			if cur.HasLastMessage {
+				outerWhere = "WHERE last_message_at IS NULL OR last_message_at < ? OR (last_message_at = ? AND (created_at < ? OR (created_at = ? AND id < ?)))"
+				args = append(args, cur.LastMessageAt, cur.LastMessageAt, cur.CreatedAt, cur.CreatedAt, cur.ID)
+			} else {
+				outerWhere = "WHERE last_message_at IS NULL AND (created_at < ? OR (created_at = ? AND id < ?))"
+				args = append(args, cur.CreatedAt, cur.CreatedAt, cur.ID)
+			}
+		}
+		args = append(args, limit+1)
+
+		query := fmt.Sprintf(`
+WITH dm_candidates AS (
+  SELECT DISTINCT
+    c.id,
+    c.created_at,
+    (SELECT MAX(m.created_at) FROM messages m WHERE m.conversation_id = c.id) AS last_message_at
+  FROM conversations c
+  JOIN conversation_participants cp ON cp.conversation_id = c.id
+  WHERE %s
+)
+SELECT id
+FROM dm_candidates
+%s
+ORDER BY last_message_at DESC NULLS LAST, created_at DESC, id DESC
+LIMIT ?
+`, strings.Join(whereParts, " AND "), outerWhere)
+
 		var ids []string
-		if err := q.Limit(limit).Pluck("conversation_id", &ids).Error; err != nil {
+		if err := tx.Raw(query, args...).Scan(&ids).Error; err != nil {
 			return err
+		}
+
+		hasMore := len(ids) > limit
+		if hasMore {
+			ids = ids[:limit]
 		}
 		out = make([]DMRow, 0, len(ids))
 		for _, id := range ids {
 			dm, err := s.loadDMTx(tx, callerAccountID, strings.TrimSpace(id))
 			if err != nil {
-				continue
+				return err
 			}
 			out = append(out, dm)
 		}
-		sort.Slice(out, func(i, j int) bool {
-			ti, tj := out[i].CreatedAt, out[j].CreatedAt
-			if out[i].LastMessageAt != nil {
-				ti = *out[i].LastMessageAt
-			}
-			if out[j].LastMessageAt != nil {
-				tj = *out[j].LastMessageAt
-			}
-			if !ti.Equal(tj) {
-				return ti.After(tj)
-			}
-			return out[i].ID > out[j].ID
-		})
+		if hasMore && len(out) > 0 {
+			last := out[len(out)-1]
+			nextCursor = encodeDMListCursor(last)
+		}
 		return nil
 	})
-	return out, err
+	return out, nextCursor, err
 }
 
-// ListMessages returns messages in dmID visible to callerAccountID.
-func (s *Store) ListMessages(ctx context.Context, callerAccountID, dmID string, limit int) ([]MessageRow, error) {
+// ListMessages returns the latest page of messages in dmID visible to callerAccountID,
+// fetched descending on `(created_at, id)` with keyset cursor pagination and returned in
+// ascending chronological order along with `nextCursor` for fetching older messages.
+func (s *Store) ListMessages(ctx context.Context, callerAccountID, dmID, cursor string, limit int) ([]MessageRow, string, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
+	var curAt time.Time
+	var curID string
+	hasCursor := false
+	if strings.TrimSpace(cursor) != "" {
+		at, id, err := decodeMsgCursor(cursor)
+		if err != nil {
+			return nil, "", err
+		}
+		curAt = at
+		curID = id
+		hasCursor = true
+	}
+
 	var out []MessageRow
+	var nextCursor string
 	err := s.withTx(ctx, callerAccountID, func(tx *gorm.DB) error {
 		if _, err := s.loadDMTx(tx, callerAccountID, dmID); err != nil {
 			return err
 		}
+		q := tx.Table("messages").Where("conversation_id = ?", strings.TrimSpace(dmID))
+		if hasCursor {
+			q = q.Where("created_at < ? OR (created_at = ? AND id < ?)", curAt, curAt, curID)
+		}
 		var rows []msgScan
-		if err := tx.Table("messages").
-			Where("conversation_id = ?", strings.TrimSpace(dmID)).
-			Order("created_at ASC, id ASC").
-			Limit(limit).
-			Find(&rows).Error; err != nil {
+		if err := q.Order("created_at DESC, id DESC").Limit(limit + 1).Find(&rows).Error; err != nil {
 			return err
 		}
-		out = make([]MessageRow, 0, len(rows))
-		for _, r := range rows {
-			out = append(out, r.toRow())
+		hasMore := len(rows) > limit
+		if hasMore {
+			rows = rows[:limit]
+		}
+		if hasMore && len(rows) > 0 {
+			oldest := rows[len(rows)-1]
+			nextCursor = encodeMsgCursor(oldest.CreatedAt.UTC(), strings.TrimSpace(oldest.ID))
+		}
+		// Reverse descending page into ascending chronological order.
+		out = make([]MessageRow, len(rows))
+		for i := range rows {
+			out[len(rows)-1-i] = rows[i].toRow()
 		}
 		return nil
 	})
-	return out, err
+	return out, nextCursor, err
+}
+
+type dmListCursor struct {
+	HasLastMessage bool
+	LastMessageAt  time.Time
+	CreatedAt      time.Time
+	ID             string
+}
+
+func encodeDMListCursor(dm DMRow) string {
+	var raw string
+	if dm.LastMessageAt != nil {
+		raw = "1|" + dm.LastMessageAt.UTC().Format(time.RFC3339Nano) + "|" + dm.CreatedAt.UTC().Format(time.RFC3339Nano) + "|" + dm.ID
+	} else {
+		raw = "0||" + dm.CreatedAt.UTC().Format(time.RFC3339Nano) + "|" + dm.ID
+	}
+	return base64.RawURLEncoding.EncodeToString([]byte(raw))
+}
+
+func decodeDMListCursor(cursor string) (dmListCursor, error) {
+	b, err := base64.RawURLEncoding.DecodeString(strings.TrimSpace(cursor))
+	if err != nil {
+		return dmListCursor{}, fmt.Errorf("%w: invalid cursor", ports.ErrInvalidInput)
+	}
+	parts := strings.Split(string(b), "|")
+	if len(parts) != 4 || strings.TrimSpace(parts[3]) == "" {
+		return dmListCursor{}, fmt.Errorf("%w: invalid cursor", ports.ErrInvalidInput)
+	}
+	createdAt, err := time.Parse(time.RFC3339Nano, parts[2])
+	if err != nil {
+		return dmListCursor{}, fmt.Errorf("%w: invalid cursor", ports.ErrInvalidInput)
+	}
+	out := dmListCursor{
+		CreatedAt: createdAt.UTC(),
+		ID:        strings.TrimSpace(parts[3]),
+	}
+	switch parts[0] {
+	case "1":
+		lastAt, err := time.Parse(time.RFC3339Nano, parts[1])
+		if err != nil {
+			return dmListCursor{}, fmt.Errorf("%w: invalid cursor", ports.ErrInvalidInput)
+		}
+		out.HasLastMessage = true
+		out.LastMessageAt = lastAt.UTC()
+	case "0":
+		out.HasLastMessage = false
+	default:
+		return dmListCursor{}, fmt.Errorf("%w: invalid cursor", ports.ErrInvalidInput)
+	}
+	return out, nil
+}
+
+func encodeMsgCursor(createdAt time.Time, id string) string {
+	raw := createdAt.UTC().Format(time.RFC3339Nano) + "|" + strings.TrimSpace(id)
+	return base64.RawURLEncoding.EncodeToString([]byte(raw))
+}
+
+func decodeMsgCursor(cursor string) (time.Time, string, error) {
+	b, err := base64.RawURLEncoding.DecodeString(strings.TrimSpace(cursor))
+	if err != nil {
+		return time.Time{}, "", fmt.Errorf("%w: invalid cursor", ports.ErrInvalidInput)
+	}
+	parts := strings.Split(string(b), "|")
+	if len(parts) != 2 || strings.TrimSpace(parts[1]) == "" {
+		return time.Time{}, "", fmt.Errorf("%w: invalid cursor", ports.ErrInvalidInput)
+	}
+	at, err := time.Parse(time.RFC3339Nano, parts[0])
+	if err != nil {
+		return time.Time{}, "", fmt.Errorf("%w: invalid cursor", ports.ErrInvalidInput)
+	}
+	return at.UTC(), strings.TrimSpace(parts[1]), nil
 }
 
 // CloseDM transitions a DM to `closed` and records closed_at / close_reason.
@@ -617,13 +890,20 @@ func (s *Store) CloseDM(ctx context.Context, callerAccountID, dmID, reason strin
 		var conv struct {
 			Title sql.NullString `gorm:"column:title"`
 		}
-		_ = tx.Table("conversations").Select("title").Where("id = ?", dm.ID).Take(&conv).Error
+		if err := tx.Table("conversations").Select("title").Where("id = ?", dm.ID).Take(&conv).Error; err != nil {
+			return err
+		}
 		var meta dmTitleMeta
 		_ = json.Unmarshal([]byte(conv.Title.String), &meta)
 		meta.ClosedAt = now.UTC().Format(time.RFC3339)
 		meta.CloseReason = strings.TrimSpace(reason)
-		metaBytes, _ := json.Marshal(meta)
-		_ = tx.Table("conversations").Where("id = ?", dm.ID).Update("title", string(metaBytes)).Error
+		metaBytes, err := json.Marshal(meta)
+		if err != nil {
+			return err
+		}
+		if err := tx.Table("conversations").Where("id = ?", dm.ID).Update("title", string(metaBytes)).Error; err != nil {
+			return err
+		}
 
 		out, err = s.loadDMTx(tx, callerAccountID, dm.ID)
 		return err

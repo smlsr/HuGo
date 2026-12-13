@@ -1,13 +1,11 @@
 // Package peer implements dual-dialect (PostgreSQL + SQLite) storage for
 // CAP-BOT-ROOMS-02 inbound peer governance: bot peer policies, standing grants,
-// held peer requests, owner approval cards, and hash-chained audit rows.
+// held peer requests, owner approval cards, and canonical hash-chained audit rows.
 package peer
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +15,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/hugo-ai/hugo/internal/store/approvals"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	"github.com/hugo-ai/hugo/pkg/ports"
 )
@@ -109,6 +108,21 @@ type AuditRow struct {
 	At        time.Time
 }
 
+func (r AuditRow) toApprovalAuditEvent() approvals.AuditEvent {
+	return approvals.AuditEvent{
+		AccountID: strings.TrimSpace(r.AccountID),
+		At:        r.At,
+		Actor:     strings.TrimSpace(r.Actor),
+		BotID:     OptionalStringPtr(r.BotID),
+		RunID:     OptionalStringPtr(r.RunID),
+		Action:    strings.TrimSpace(r.Action),
+		Kind:      OptionalStringPtr(r.Kind),
+		Target:    OptionalStringPtr(r.Target),
+		RuleID:    OptionalStringPtr(r.RuleID),
+		Outcome:   strings.TrimSpace(r.Outcome),
+	}
+}
+
 // Store provides dual-dialect transactional storage for CAP-BOT-ROOMS-02.
 type Store struct {
 	db       *gorm.DB
@@ -136,7 +150,7 @@ func New(db *gorm.DB, dialect Dialect) (*Store, error) {
 // DB exposes the underlying *gorm.DB for tests and cross-store transactions.
 func (s *Store) DB() *gorm.DB { return s.db }
 
-// EnsureSQLiteSchema idempotently ensures 0026 peer tables exist on SQLite.
+// EnsureSQLiteSchema idempotently ensures 0026 peer tables plus audit_events and approvals exist on SQLite.
 func EnsureSQLiteSchema(db *gorm.DB) error {
 	stmts := []string{
 		`CREATE TABLE IF NOT EXISTS peer_requests (
@@ -195,6 +209,38 @@ func EnsureSQLiteSchema(db *gorm.DB) error {
   detail TEXT NOT NULL DEFAULT '{}',
   tripped_at DATETIME NOT NULL
 );`,
+		`CREATE TABLE IF NOT EXISTS audit_events (
+  id char(26) PRIMARY KEY,
+  account_id char(26) NOT NULL,
+  at datetime NOT NULL,
+  actor text NOT NULL,
+  bot_id char(26),
+  run_id char(26),
+  action text NOT NULL,
+  kind text,
+  target text,
+  rule_id text,
+  outcome text NOT NULL,
+  hash_prev text NOT NULL,
+  hash text NOT NULL
+);`,
+		`CREATE INDEX IF NOT EXISTS idx_audit_events_account ON audit_events (account_id);`,
+		`CREATE INDEX IF NOT EXISTS idx_audit_events_at ON audit_events (at);`,
+		`CREATE TABLE IF NOT EXISTS approvals (
+  id TEXT NOT NULL PRIMARY KEY,
+  account_id TEXT NOT NULL,
+  run_id TEXT NOT NULL,
+  tool_call_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  detail TEXT NOT NULL,
+  status TEXT NOT NULL,
+  answer TEXT,
+  answered_by TEXT,
+  answered_at DATETIME,
+  created_at DATETIME NOT NULL
+);`,
+		`CREATE INDEX IF NOT EXISTS idx_approvals_account_status ON approvals (account_id, status);`,
 	}
 	for _, stmt := range stmts {
 		if err := db.Exec(stmt).Error; err != nil {
@@ -433,7 +479,7 @@ func (s *Store) PutBotPolicy(
 			return ErrVersionConflict
 		}
 
-		if err := appendAuditTx(tx, AuditRow{
+		if _, err := AppendAuditEventTx(tx, (AuditRow{
 			AccountID: accountID,
 			Actor:     actor,
 			BotID:     cur.ID,
@@ -442,7 +488,7 @@ func (s *Store) PutBotPolicy(
 			Target:    cur.ID,
 			Outcome:   inboundMode,
 			At:        now,
-		}); err != nil {
+		}).toApprovalAuditEvent()); err != nil {
 			return err
 		}
 
@@ -467,8 +513,13 @@ func (s *Store) PutBotPolicy(
 	return bot, grants, err
 }
 
-// RevokeGrant marks a standing peer grant revoked and writes an audit row.
-func (s *Store) RevokeGrant(ctx context.Context, accountID, botID, grantID, actor string, now time.Time) error {
+// RevokeGrant marks a standing peer grant revoked and writes a canonical hash-chained audit row.
+// decidedByUserID must be the raw 26-character user ULID stored in peer_grants.decided_by (char(26)).
+func (s *Store) RevokeGrant(ctx context.Context, accountID, botID, grantID, decidedByUserID string, now time.Time) error {
+	decidedByUserID = strings.TrimSpace(decidedByUserID)
+	if decidedByUserID == "" {
+		return fmt.Errorf("%w: decided_by user id is required", ports.ErrInvalidInput)
+	}
 	return s.withTenantTx(ctx, accountID, func(tx *gorm.DB) error {
 		if _, err := s.loadBotTx(tx, accountID, botID, true); err != nil {
 			return err
@@ -487,28 +538,29 @@ func (s *Store) RevokeGrant(ctx context.Context, accountID, botID, grantID, acto
 			Where("account_id = ? AND id = ?", strings.TrimSpace(accountID), strings.TrimSpace(grantID)).
 			Updates(map[string]any{
 				"status":     "revoked",
-				"decided_by": actor,
+				"decided_by": decidedByUserID,
 				"decided_at": now.UTC(),
 			}).Error; err != nil {
 			return err
 		}
-		return appendAuditTx(tx, AuditRow{
+		_, err := AppendAuditEventTx(tx, (AuditRow{
 			AccountID: accountID,
-			Actor:     actor,
+			Actor:     "user:" + decidedByUserID,
 			BotID:     strings.TrimSpace(botID),
 			Action:    "peer.grant.revoke",
 			Kind:      "peer_grant",
 			Target:    strings.TrimSpace(grantID),
 			Outcome:   "revoked",
 			At:        now,
-		})
+		}).toApprovalAuditEvent())
+		return err
 	})
 }
 
 // EvaluateAdmissionOutcome describes the transactional admission result inside the store.
 type EvaluateAdmissionOutcome struct {
 	Decision string          // "deliver" | "hold" | "refuse"
-	Reason   string          // "allow_all" | "grant_approved" | "deny_all" | "grant_blocked" | "approve_requests" | "cross_account" | "existing_pending"
+	Reason   string          // "allow_all" | "grant_approved" | "deny_all" | "grant_blocked" | "reopen_cooldown" | "approve_requests" | "cross_account" | "existing_pending"
 	Request  *PeerRequestRow // populated when Decision == "hold"
 	Created  bool            // true if a new pending peer_request was inserted
 	Bot      BotPeerRow
@@ -537,7 +589,8 @@ type EvaluateAdmissionInput struct {
 
 // EvaluateAdmission runs inside a row-locked transaction on targetBot:
 // expires stale pending requests for the pair, checks deny_all / peer_grants / allow_all,
-// writes refusal audit rows fail-closed, or inserts/returns a single pending peer_request + approval card.
+// writes refusal audit rows fail-closed (and commits before returning refuse outcomes),
+// or inserts/returns a single pending peer_request + approval card.
 func (s *Store) EvaluateAdmission(ctx context.Context, in EvaluateAdmissionInput) (EvaluateAdmissionOutcome, error) {
 	var out EvaluateAdmissionOutcome
 	err := s.withTenantTx(ctx, in.TargetAccountID, func(tx *gorm.DB) error {
@@ -549,7 +602,7 @@ func (s *Store) EvaluateAdmission(ctx context.Context, in EvaluateAdmissionInput
 
 		// 1. deny_all refuses immediately after writing a fail-closed refusal audit row.
 		if bot.PeerInboundMode == "deny_all" {
-			if err := appendAuditTx(tx, AuditRow{
+			if _, err := AppendAuditEventTx(tx, (AuditRow{
 				AccountID: in.TargetAccountID,
 				Actor:     "bot:" + strings.TrimSpace(in.FromBotID),
 				BotID:     bot.ID,
@@ -558,7 +611,7 @@ func (s *Store) EvaluateAdmission(ctx context.Context, in EvaluateAdmissionInput
 				Target:    in.FromAddress + "->" + in.ToAddress,
 				Outcome:   "refused_deny_all",
 				At:        in.Now,
-			}); err != nil {
+			}).toApprovalAuditEvent()); err != nil {
 				return err
 			}
 			out.Decision = "refuse"
@@ -573,7 +626,7 @@ func (s *Store) EvaluateAdmission(ctx context.Context, in EvaluateAdmissionInput
 		}
 		if foundGrant {
 			if grant.Status == "blocked" {
-				if err := appendAuditTx(tx, AuditRow{
+				if _, err := AppendAuditEventTx(tx, (AuditRow{
 					AccountID: in.TargetAccountID,
 					Actor:     "bot:" + strings.TrimSpace(in.FromBotID),
 					BotID:     bot.ID,
@@ -582,7 +635,7 @@ func (s *Store) EvaluateAdmission(ctx context.Context, in EvaluateAdmissionInput
 					Target:    in.FromAddress + "->" + in.ToAddress,
 					Outcome:   "refused_blocked",
 					At:        in.Now,
-				}); err != nil {
+				}).toApprovalAuditEvent()); err != nil {
 					return err
 				}
 				out.Decision = "refuse"
@@ -613,17 +666,31 @@ func (s *Store) EvaluateAdmission(ctx context.Context, in EvaluateAdmissionInput
 		if pendingErr == nil {
 			row := existingPending.toRow()
 			if !row.ExpiresAt.After(in.Now.UTC()) {
-				// Expire counts as deny.
+				// Expire counts as deny; commit-safe with decided_at = row.ExpiresAt.
 				if err := tx.Table("peer_requests").
-					Where("account_id = ? AND id = ?", strings.TrimSpace(in.TargetAccountID), row.ID).
+					Where("account_id = ? AND id = ? AND status = 'pending'", strings.TrimSpace(in.TargetAccountID), row.ID).
 					Updates(map[string]any{
 						"status":     "expired",
 						"decision":   "deny",
-						"decided_at": in.Now.UTC(),
+						"decided_at": row.ExpiresAt,
 					}).Error; err != nil {
 					return err
 				}
-				_ = markLinkedApprovalTx(tx, in.TargetAccountID, row.ApprovalID, "expired", "deny", "system:expiry", in.Now)
+				if err := markLinkedApprovalTx(tx, in.TargetAccountID, row.ApprovalID, "expired", "deny", "", row.ExpiresAt); err != nil {
+					return err
+				}
+				if _, err := AppendAuditEventTx(tx, (AuditRow{
+					AccountID: in.TargetAccountID,
+					Actor:     "system:expiry",
+					BotID:     bot.ID,
+					Action:    "peer.request.expire",
+					Kind:      "peer_request",
+					Target:    row.ID,
+					Outcome:   "expired",
+					At:        in.Now,
+				}).toApprovalAuditEvent()); err != nil {
+					return err
+				}
 			} else {
 				// Single pending request per pair: reuse existing pending request.
 				out.Decision = "hold"
@@ -652,7 +719,7 @@ func (s *Store) EvaluateAdmission(ctx context.Context, in EvaluateAdmissionInput
 					refTime = *prior.DecidedAt
 				}
 				if in.Now.UTC().Sub(refTime) < 24*time.Hour {
-					if err := appendAuditTx(tx, AuditRow{
+					if _, err := AppendAuditEventTx(tx, (AuditRow{
 						AccountID: in.TargetAccountID,
 						Actor:     "bot:" + strings.TrimSpace(in.FromBotID),
 						BotID:     bot.ID,
@@ -661,10 +728,13 @@ func (s *Store) EvaluateAdmission(ctx context.Context, in EvaluateAdmissionInput
 						Target:    in.FromAddress + "->" + in.ToAddress,
 						Outcome:   "refused_reopen_cooldown",
 						At:        in.Now,
-					}); err != nil {
+					}).toApprovalAuditEvent()); err != nil {
 						return err
 					}
-					return ErrReopenCooldown
+					// Return nil so lazy expiry and refusal audit commit; caller maps to ErrPeerRefused.
+					out.Decision = "refuse"
+					out.Reason = "reopen_cooldown"
+					return nil
 				}
 			}
 			reqVersion = prior.RequestVersion + 1
@@ -677,7 +747,7 @@ func (s *Store) EvaluateAdmission(ctx context.Context, in EvaluateAdmissionInput
 		expiresAt := in.Now.UTC().Add(in.TTL)
 		preview := truncatePreview(in.Preview, 280)
 
-		approvalID, err := createLinkedApprovalTx(tx, in.TargetAccountID, bot.ID, reqID, in.FromAddress, in.ToAddress, in.Channel, preview, in.Now)
+		approvalID, err := s.createLinkedApprovalTx(tx, in.TargetAccountID, bot.ID, reqID, in.FromAddress, in.ToAddress, in.Channel, preview, in.Now)
 		if err != nil {
 			return err
 		}
@@ -791,15 +861,44 @@ func (s *Store) ListPeerRequests(ctx context.Context, accountID, botID, statusFi
 		if _, err := s.loadBotTx(tx, accountID, botID, false); err != nil {
 			return err
 		}
-		// Lazy expiry of past-due pending rows for this bot.
-		_ = tx.Table("peer_requests").
+		// Lazy expiry of past-due pending rows for this bot, using row.expires_at for decided_at.
+		var stale []reqScan
+		if err := tx.Table("peer_requests").
 			Where("account_id = ? AND to_bot_id = ? AND status = 'pending' AND expires_at <= ?",
 				strings.TrimSpace(accountID), strings.TrimSpace(botID), now.UTC()).
-			Updates(map[string]any{
-				"status":     "expired",
-				"decision":   "deny",
-				"decided_at": now.UTC(),
-			}).Error
+			Find(&stale).Error; err != nil {
+			return err
+		}
+		for _, r := range stale {
+			row := r.toRow()
+			res := tx.Table("peer_requests").
+				Where("account_id = ? AND id = ? AND status = 'pending'", strings.TrimSpace(accountID), row.ID).
+				Updates(map[string]any{
+					"status":     "expired",
+					"decision":   "deny",
+					"decided_at": row.ExpiresAt,
+				})
+			if res.Error != nil {
+				return res.Error
+			}
+			if res.RowsAffected > 0 {
+				if err := markLinkedApprovalTx(tx, accountID, row.ApprovalID, "expired", "deny", "", row.ExpiresAt); err != nil {
+					return err
+				}
+				if _, err := AppendAuditEventTx(tx, (AuditRow{
+					AccountID: accountID,
+					Actor:     "system:expiry",
+					BotID:     row.ToBotID,
+					Action:    "peer.request.expire",
+					Kind:      "peer_request",
+					Target:    row.ID,
+					Outcome:   "expired",
+					At:        now,
+				}).toApprovalAuditEvent()); err != nil {
+					return err
+				}
+			}
+		}
 
 		q := tx.Table("peer_requests").
 			Where("account_id = ? AND to_bot_id = ?", strings.TrimSpace(accountID), strings.TrimSpace(botID))
@@ -820,28 +919,41 @@ func (s *Store) ListPeerRequests(ctx context.Context, accountID, botID, statusFi
 }
 
 // DecidePeerRequest transitions a pending peer request and optionally creates a standing peer grant.
-// Returns the updated PeerRequestRow and the target bot row (so caller can verify owner/admin).
+// Lock order: unlocked read for to_bot_id -> lock target bot -> FOR UPDATE re-read of request ->
+// conditional UPDATE ... WHERE status='pending'. Lazy expiry commits before returning ErrRequestNotPending.
+// decidedByUserID must be the raw 26-character user ULID stored in peer_requests.decided_by and peer_grants.decided_by.
 func (s *Store) DecidePeerRequest(
 	ctx context.Context,
-	accountID, requestID, decision, decidedBy string,
+	accountID, requestID, decision, decidedByUserID string,
 	now time.Time,
 	authorizeTarget func(bot BotPeerRow) error,
 ) (PeerRequestRow, *PeerGrantRow, error) {
+	decidedByUserID = strings.TrimSpace(decidedByUserID)
+	if decidedByUserID == "" {
+		return PeerRequestRow{}, nil, fmt.Errorf("%w: decided_by user id is required", ports.ErrInvalidInput)
+	}
+
 	var updated PeerRequestRow
 	var createdGrant *PeerGrantRow
+	var lazyExpired bool
 
 	err := s.withTenantTx(ctx, accountID, func(tx *gorm.DB) error {
-		var scan reqScan
+		// 1. Unlocked read to locate to_bot_id so we can lock bot before request (matching EvaluateAdmission lock order).
+		var targetRef struct {
+			ToBotID string `gorm:"column:to_bot_id"`
+		}
 		if err := tx.Table("peer_requests").
+			Select("to_bot_id").
 			Where("account_id = ? AND id = ?", strings.TrimSpace(accountID), strings.TrimSpace(requestID)).
-			Take(&scan).Error; err != nil {
+			Take(&targetRef).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ports.ErrNotFound
 			}
 			return err
 		}
-		row := scan.toRow()
-		bot, err := s.loadBotTx(tx, accountID, row.ToBotID, true)
+
+		// 2. Lock target bot FIRST.
+		bot, err := s.loadBotTx(tx, accountID, strings.TrimSpace(targetRef.ToBotID), true)
 		if err != nil {
 			return err
 		}
@@ -850,22 +962,56 @@ func (s *Store) DecidePeerRequest(
 				return err
 			}
 		}
+
+		// 3. Re-read peer_requests row WITH FOR UPDATE lock.
+		reqQuery := tx.Table("peer_requests").
+			Where("account_id = ? AND id = ?", strings.TrimSpace(accountID), strings.TrimSpace(requestID))
+		if s.dialect == DialectPostgres {
+			reqQuery = reqQuery.Set("gorm:query_option", "FOR UPDATE")
+		}
+		var scan reqScan
+		if err := reqQuery.Take(&scan).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ports.ErrNotFound
+			}
+			return err
+		}
+		row := scan.toRow()
 		if row.Status != "pending" {
 			return ErrRequestNotPending
 		}
-		// Check expiry before allowing decision.
+
+		// 4. Lazy expiry check: persist expiry & commit, then return ErrRequestNotPending outside tx.
 		if !row.ExpiresAt.After(now.UTC()) {
-			if err := tx.Table("peer_requests").
-				Where("account_id = ? AND id = ?", strings.TrimSpace(accountID), row.ID).
+			res := tx.Table("peer_requests").
+				Where("account_id = ? AND id = ? AND status = 'pending'", strings.TrimSpace(accountID), row.ID).
 				Updates(map[string]any{
 					"status":     "expired",
 					"decision":   "deny",
-					"decided_at": now.UTC(),
-				}).Error; err != nil {
-				return err
+					"decided_at": row.ExpiresAt,
+				})
+			if res.Error != nil {
+				return res.Error
 			}
-			_ = markLinkedApprovalTx(tx, accountID, row.ApprovalID, "expired", "deny", "system:expiry", now)
-			return ErrRequestNotPending
+			if res.RowsAffected > 0 {
+				if err := markLinkedApprovalTx(tx, accountID, row.ApprovalID, "expired", "deny", "", row.ExpiresAt); err != nil {
+					return err
+				}
+				if _, err := AppendAuditEventTx(tx, (AuditRow{
+					AccountID: accountID,
+					Actor:     "system:expiry",
+					BotID:     row.ToBotID,
+					Action:    "peer.request.expire",
+					Kind:      "peer_request",
+					Target:    row.ID,
+					Outcome:   "expired",
+					At:        now,
+				}).toApprovalAuditEvent()); err != nil {
+					return err
+				}
+			}
+			lazyExpired = true
+			return nil
 		}
 
 		var newStatus string
@@ -892,18 +1038,24 @@ func (s *Store) DecidePeerRequest(
 		}
 
 		decNow := now.UTC()
-		if err := tx.Table("peer_requests").
+		res := tx.Table("peer_requests").
 			Where("account_id = ? AND id = ? AND status = 'pending'", strings.TrimSpace(accountID), row.ID).
 			Updates(map[string]any{
 				"status":     newStatus,
 				"decision":   decision,
-				"decided_by": decidedBy,
+				"decided_by": decidedByUserID,
 				"decided_at": decNow,
-			}).Error; err != nil {
-			return err
+			})
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return ErrRequestNotPending
 		}
 
-		_ = markLinkedApprovalTx(tx, accountID, row.ApprovalID, approvalStatus, approvalAnswer, decidedBy, decNow)
+		if err := markLinkedApprovalTx(tx, accountID, row.ApprovalID, approvalStatus, approvalAnswer, decidedByUserID, decNow); err != nil {
+			return err
+		}
 
 		// Upsert standing peer_grants row on always_allow or block.
 		if decision == "always_allow" || decision == "block" {
@@ -917,15 +1069,16 @@ func (s *Store) DecidePeerRequest(
 				peerKind = "task"
 				peerID = row.FromBotID + "/" + row.FromTaskSlug
 			}
-			// Revoke any prior live grant for this exact peer before inserting the new standing grant.
-			_ = tx.Table("peer_grants").
+			if err := tx.Table("peer_grants").
 				Where("account_id = ? AND target_bot_id = ? AND peer_kind = ? AND peer_id = ? AND COALESCE(dm_id, '') = '' AND status <> 'revoked'",
 					strings.TrimSpace(accountID), row.ToBotID, peerKind, peerID).
 				Updates(map[string]any{
 					"status":     "revoked",
-					"decided_by": decidedBy,
+					"decided_by": decidedByUserID,
 					"decided_at": decNow,
-				}).Error
+				}).Error; err != nil {
+				return err
+			}
 
 			grantID := corestore.NewULID()
 			if err := tx.Table("peer_grants").Create(map[string]any{
@@ -939,7 +1092,7 @@ func (s *Store) DecidePeerRequest(
 				"status":          grantStatus,
 				"scope":           "always",
 				"dm_id":           nil,
-				"decided_by":      decidedBy,
+				"decided_by":      decidedByUserID,
 				"decided_at":      decNow,
 				"created_at":      decNow,
 			}).Error; err != nil {
@@ -955,33 +1108,39 @@ func (s *Store) DecidePeerRequest(
 				PeerAccountID: row.FromAccountID,
 				Status:        grantStatus,
 				Scope:         "always",
-				DecidedBy:     decidedBy,
+				DecidedBy:     decidedByUserID,
 				DecidedAt:     decNow,
 				CreatedAt:     decNow,
 			}
 		}
 
-		if err := appendAuditTx(tx, AuditRow{
+		if _, err := AppendAuditEventTx(tx, (AuditRow{
 			AccountID: accountID,
-			Actor:     decidedBy,
+			Actor:     "user:" + decidedByUserID,
 			BotID:     row.ToBotID,
 			Action:    "peer.request.decide",
 			Kind:      "peer_request",
 			Target:    row.ID,
 			Outcome:   decision,
 			At:        decNow,
-		}); err != nil {
+		}).toApprovalAuditEvent()); err != nil {
 			return err
 		}
 
 		row.Status = newStatus
 		row.Decision = decision
-		row.DecidedBy = decidedBy
+		row.DecidedBy = decidedByUserID
 		row.DecidedAt = &decNow
 		updated = row
 		return nil
 	})
-	return updated, createdGrant, err
+	if err != nil {
+		return PeerRequestRow{}, nil, err
+	}
+	if lazyExpired {
+		return PeerRequestRow{}, nil, ErrRequestNotPending
+	}
+	return updated, createdGrant, nil
 }
 
 // ExpirePendingRequests expires all pending peer requests whose expires_at <= now across accountID
@@ -998,20 +1157,26 @@ func (s *Store) ExpirePendingRequests(ctx context.Context, accountID string, now
 		if len(rows) == 0 {
 			return nil
 		}
-		decNow := now.UTC()
 		for _, r := range rows {
 			row := r.toRow()
-			if err := tx.Table("peer_requests").
+			decAt := row.ExpiresAt
+			res := tx.Table("peer_requests").
 				Where("account_id = ? AND id = ? AND status = 'pending'", strings.TrimSpace(accountID), row.ID).
 				Updates(map[string]any{
 					"status":     "expired",
 					"decision":   "deny",
-					"decided_at": decNow,
-				}).Error; err != nil {
+					"decided_at": decAt,
+				})
+			if res.Error != nil {
+				return res.Error
+			}
+			if res.RowsAffected == 0 {
+				continue
+			}
+			if err := markLinkedApprovalTx(tx, accountID, row.ApprovalID, "expired", "deny", "", decAt); err != nil {
 				return err
 			}
-			_ = markLinkedApprovalTx(tx, accountID, row.ApprovalID, "expired", "deny", "system:expiry", decNow)
-			_ = appendAuditTx(tx, AuditRow{
+			if _, err := AppendAuditEventTx(tx, (AuditRow{
 				AccountID: accountID,
 				Actor:     "system:expiry",
 				BotID:     row.ToBotID,
@@ -1019,11 +1184,13 @@ func (s *Store) ExpirePendingRequests(ctx context.Context, accountID string, now
 				Kind:      "peer_request",
 				Target:    row.ID,
 				Outcome:   "expired",
-				At:        decNow,
-			})
+				At:        now,
+			}).toApprovalAuditEvent()); err != nil {
+				return err
+			}
 			row.Status = "expired"
 			row.Decision = "deny"
-			row.DecidedAt = &decNow
+			row.DecidedAt = &decAt
 			expired = append(expired, row)
 		}
 		return nil
@@ -1031,10 +1198,11 @@ func (s *Store) ExpirePendingRequests(ctx context.Context, accountID string, now
 	return expired, err
 }
 
-// RecordAudit writes a standalone hash-chained audit row (e.g., untrusted actor denial).
+// RecordAudit writes a standalone canonical hash-chained audit row (e.g., untrusted actor denial).
 func (s *Store) RecordAudit(ctx context.Context, row AuditRow) error {
 	return s.withTenantTx(ctx, row.AccountID, func(tx *gorm.DB) error {
-		return appendAuditTx(tx, row)
+		_, err := AppendAuditEventTx(tx, row.toApprovalAuditEvent())
+		return err
 	})
 }
 
@@ -1072,9 +1240,7 @@ func findLiveGrantTx(tx *gorm.DB, accountID, targetBotID, fromBotID, fromTaskSlu
 	return *best, true, nil
 }
 
-func createLinkedApprovalTx(tx *gorm.DB, accountID, botID, requestID, fromAddr, toAddr, channel, preview string, now time.Time) (string, error) {
-	// Look up an existing run on this bot to satisfy approvals.run_id FK; if none exists, create a
-	// lightweight system peer-governance conversation & run so FK is satisfied cleanly on Postgres & SQLite.
+func (s *Store) createLinkedApprovalTx(tx *gorm.DB, accountID, botID, requestID, fromAddr, toAddr, channel, preview string, now time.Time) (string, error) {
 	var runRow struct {
 		ID string `gorm:"column:id"`
 	}
@@ -1095,7 +1261,7 @@ func createLinkedApprovalTx(tx *gorm.DB, accountID, botID, requestID, fromAddr, 
 			"title":      "Peer governance",
 			"created_at": now.UTC(),
 		}).Error; cErr != nil {
-			return "", nil // if conversations table is unavailable in minimal unit test, skip approval card cleanly
+			return "", fmt.Errorf("peer: create approval conversation: %w", cErr)
 		}
 		if rErr := tx.Table("runs").Create(map[string]any{
 			"id":              runID,
@@ -1107,17 +1273,14 @@ func createLinkedApprovalTx(tx *gorm.DB, accountID, botID, requestID, fromAddr, 
 			"fence":           1,
 			"started_at":      now.UTC(),
 		}).Error; rErr != nil {
-			return "", nil
+			return "", fmt.Errorf("peer: create approval run: %w", rErr)
 		}
 	} else if err != nil {
-		if strings.Contains(strings.ToLower(err.Error()), "no such table") {
-			return "", nil
-		}
-		return "", err
+		return "", fmt.Errorf("peer: lookup bot run for approval: %w", err)
 	}
 
 	approvalID := corestore.NewULID()
-	detailBytes, _ := json.Marshal(map[string]any{
+	detailBytes, err := json.Marshal(map[string]any{
 		"peer_request_id": requestID,
 		"from_address":    fromAddr,
 		"to_address":      toAddr,
@@ -1125,6 +1288,13 @@ func createLinkedApprovalTx(tx *gorm.DB, accountID, botID, requestID, fromAddr, 
 		"preview":         preview,
 		"untrusted":       true,
 	})
+	if err != nil {
+		return "", fmt.Errorf("peer: marshal approval detail: %w", err)
+	}
+	var detailVal any = string(detailBytes)
+	if s.dialect == DialectPostgres {
+		detailVal = gorm.Expr("?::jsonb", string(detailBytes))
+	}
 	summary := fmt.Sprintf("Peer request from %s to %s (%s)", fromAddr, toAddr, channel)
 	if err := tx.Table("approvals").Create(map[string]any{
 		"id":           approvalID,
@@ -1133,19 +1303,16 @@ func createLinkedApprovalTx(tx *gorm.DB, accountID, botID, requestID, fromAddr, 
 		"tool_call_id": requestID,
 		"kind":         "peer_request",
 		"summary":      summary,
-		"detail":       string(detailBytes),
+		"detail":       detailVal,
 		"status":       "open",
 		"created_at":   now.UTC(),
 	}).Error; err != nil {
-		if strings.Contains(strings.ToLower(err.Error()), "no such table") {
-			return "", nil
-		}
-		return "", err
+		return "", fmt.Errorf("peer: create linked approval: %w", err)
 	}
 	return approvalID, nil
 }
 
-func markLinkedApprovalTx(tx *gorm.DB, accountID, approvalID, status, answer, actor string, now time.Time) error {
+func markLinkedApprovalTx(tx *gorm.DB, accountID, approvalID, status, answer, answeredByUserID string, now time.Time) error {
 	if strings.TrimSpace(approvalID) == "" {
 		return nil
 	}
@@ -1158,56 +1325,9 @@ func markLinkedApprovalTx(tx *gorm.DB, accountID, approvalID, status, answer, ac
 		Updates(map[string]any{
 			"status":      st,
 			"answer":      answer,
-			"answered_by": nullIfEmpty(actor),
+			"answered_by": nullIfEmpty(answeredByUserID),
 			"answered_at": now.UTC(),
 		}).Error
-}
-
-func appendAuditTx(tx *gorm.DB, row AuditRow) error {
-	var prev struct {
-		Hash string `gorm:"column:hash"`
-	}
-	prevHash := "0000000000000000000000000000000000000000000000000000000000000000"
-	err := tx.Table("audit_events").
-		Select("hash").
-		Where("account_id = ?", strings.TrimSpace(row.AccountID)).
-		Order("id DESC").
-		Take(&prev).Error
-	if err == nil && strings.TrimSpace(prev.Hash) != "" {
-		prevHash = strings.TrimSpace(prev.Hash)
-	} else if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-		if strings.Contains(strings.ToLower(err.Error()), "no such table") {
-			return nil
-		}
-		return err
-	}
-
-	id := corestore.NewULID()
-	at := row.At.UTC()
-	if at.IsZero() {
-		at = time.Now().UTC()
-	}
-	canonical := fmt.Sprintf("%s|%s|%s|%s|%s|%s|%s|%s|%s",
-		prevHash, id, strings.TrimSpace(row.AccountID), at.Format(time.RFC3339Nano),
-		row.Actor, row.BotID, row.Action, row.Target, row.Outcome)
-	sum := sha256.Sum256([]byte(canonical))
-	hashHex := hex.EncodeToString(sum[:])
-
-	return tx.Table("audit_events").Create(map[string]any{
-		"id":         id,
-		"account_id": strings.TrimSpace(row.AccountID),
-		"at":         at,
-		"actor":      row.Actor,
-		"bot_id":     nullIfEmpty(row.BotID),
-		"run_id":     nullIfEmpty(row.RunID),
-		"action":     row.Action,
-		"kind":       nullIfEmpty(row.Kind),
-		"target":     nullIfEmpty(row.Target),
-		"rule_id":    nullIfEmpty(row.RuleID),
-		"outcome":    row.Outcome,
-		"hash_prev":  prevHash,
-		"hash":       hashHex,
-	}).Error
 }
 
 func truncatePreview(s string, maxChars int) string {

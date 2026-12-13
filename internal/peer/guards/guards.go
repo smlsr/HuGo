@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"strconv"
 	"strings"
@@ -69,6 +70,7 @@ type TripError struct {
 	ScopeID   string
 	BotID     string
 	Detail    string
+	LedgerErr error
 }
 
 func (e *TripError) Error() string {
@@ -94,10 +96,11 @@ type Config struct {
 	MaxTextChars              int
 	DefaultMaxInboundPerHour  int
 
-	Clock ports.Clock
-	Bus   ports.Bus
-	DB    *gorm.DB
-	Meter metric.Meter
+	Clock  ports.Clock
+	Bus    ports.Bus
+	DB     *gorm.DB
+	Meter  metric.Meter
+	Logger *slog.Logger
 }
 
 // DefaultConfig returns a Config populated with D-090 defaults and HUGO_PEER_MAX_HOP env override.
@@ -133,7 +136,7 @@ type CheckInput struct {
 	FromBotID          string
 	ToBotID            string
 	Channel            string // "direct_message", "board", "delegate", etc.
-	ScopeKind          string // "dm", "topic", "root", "bot"
+	ScopeKind          string // "dm", "topic", "board", "root_run", "bot"
 	ScopeID            string
 	RootID             string
 	PairKey            string
@@ -164,7 +167,6 @@ type rootCounters struct {
 	requests            int
 	executions          int
 	wakesNoProgress     int
-	unattendedExecs     int
 	failedHandoffs      int
 	continuationsNoProg int
 	lastError           string
@@ -177,6 +179,7 @@ type Guarder struct {
 	clock      ports.Clock
 	bus        ports.Bus
 	db         *gorm.DB
+	logger     *slog.Logger
 	counter    telemetry.Int64Counter
 	hasCounter bool
 
@@ -244,7 +247,7 @@ func New(cfg Config) *Guarder {
 			hasCtr = true
 		}
 	}
-	if cfg.DB != nil {
+	if cfg.DB != nil && (cfg.DB.Dialector == nil || cfg.DB.Dialector.Name() != "postgres") {
 		_ = EnsureLedgerSchema(cfg.DB)
 	}
 	return &Guarder{
@@ -252,6 +255,7 @@ func New(cfg Config) *Guarder {
 		clock:          clk,
 		bus:            cfg.Bus,
 		db:             cfg.DB,
+		logger:         cfg.Logger,
 		counter:        ctr,
 		hasCounter:     hasCtr,
 		inboundByBot:   make(map[string][]time.Time),
@@ -260,7 +264,7 @@ func New(cfg Config) *Guarder {
 	}
 }
 
-// EnsureLedgerSchema creates the peer_guard_ledger table idempotently on SQLite/Postgres if absent.
+// EnsureLedgerSchema creates the peer_guard_ledger table idempotently on SQLite if absent.
 func EnsureLedgerSchema(db *gorm.DB) error {
 	if db == nil {
 		return nil
@@ -288,10 +292,10 @@ func EffectiveHop(currentHop int, fromPerson bool) int {
 	return currentHop + 1
 }
 
-// CheckDelivery evaluates all D-090 delivery guards (text size, hop, delegation depth,
-// consecutive bot posts, hourly inbound rate, ping-pong breaker, and root request budget).
-// When all checks pass, it records the delivery timestamp for rate and ping-pong tracking.
-func (g *Guarder) CheckDelivery(ctx context.Context, in CheckInput) error {
+// Evaluate checks all D-090 delivery guards without charging rate, ping-pong, or
+// root-request quotas. Callers must invoke the returned commit function ONLY
+// after admission confirms the delivery is delivered or held (never on refusal).
+func (g *Guarder) Evaluate(ctx context.Context, in CheckInput) (func(), error) {
 	now := g.clock.Now().UTC()
 
 	scopeKind := strings.TrimSpace(in.ScopeKind)
@@ -305,78 +309,113 @@ func (g *Guarder) CheckDelivery(ctx context.Context, in CheckInput) error {
 
 	// 1. Max text size (8000 chars).
 	if in.TextLen > g.cfg.MaxTextChars {
-		return g.trip(ctx, in.AccountID, GuardMaxTextChars, scopeKind, scopeID, in.ToBotID,
+		return nil, g.trip(ctx, in.AccountID, GuardMaxTextChars, scopeKind, scopeID, in.ToBotID,
 			fmt.Sprintf("text length %d exceeds max %d characters", in.TextLen, g.cfg.MaxTextChars))
 	}
 
 	// Person messages reset hop and bypass bot-loop ceilings.
 	if in.FromPerson {
-		if in.PairKey != "" {
-			g.RecordToolSuccess(in.PairKey, in.RootID)
-		}
-		return nil
+		var once sync.Once
+		return func() {
+			once.Do(func() {
+				if in.PairKey != "" || in.RootID != "" {
+					g.RecordToolSuccess(in.PairKey, in.RootID)
+				}
+			})
+		}, nil
 	}
 
 	// 2. Hop ceiling.
 	if in.Hop > g.cfg.MaxHop {
-		return g.trip(ctx, in.AccountID, GuardHopLimit, scopeKind, scopeID, in.ToBotID,
+		return nil, g.trip(ctx, in.AccountID, GuardHopLimit, scopeKind, scopeID, in.ToBotID,
 			fmt.Sprintf("hop %d exceeds HUGO_PEER_MAX_HOP (%d)", in.Hop, g.cfg.MaxHop))
 	}
 
 	// 3. Delegation depth ceiling.
 	if in.DelegationDepth > g.cfg.MaxDelegationDepth {
-		return g.trip(ctx, in.AccountID, GuardDelegationDepth, scopeKind, scopeID, in.ToBotID,
+		return nil, g.trip(ctx, in.AccountID, GuardDelegationDepth, scopeKind, scopeID, in.ToBotID,
 			fmt.Sprintf("delegation depth %d exceeds max %d", in.DelegationDepth, g.cfg.MaxDelegationDepth))
 	}
 
 	// 4. Consecutive bot posts in a topic.
 	if in.ConsecutiveBotPost > g.cfg.MaxConsecutiveBotPosts {
-		return g.trip(ctx, in.AccountID, GuardConsecutiveBotPosts, scopeKind, scopeID, in.ToBotID,
+		return nil, g.trip(ctx, in.AccountID, GuardConsecutiveBotPosts, scopeKind, scopeID, in.ToBotID,
 			fmt.Sprintf("consecutive bot posts %d exceeds max %d", in.ConsecutiveBotPost, g.cfg.MaxConsecutiveBotPosts))
 	}
 
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
-	// 5. Per-bot hourly inbound rate limit.
-	if botID := strings.TrimSpace(in.ToBotID); botID != "" {
+	// 5. Per-bot hourly inbound rate limit (read-only check; commit charges quota).
+	botID := strings.TrimSpace(in.ToBotID)
+	if botID != "" {
 		limit := in.MaxInboundPerHour
 		if limit <= 0 {
 			limit = g.cfg.DefaultMaxInboundPerHour
 		}
 		cutoff := now.Add(-time.Hour)
 		ts := pruneOlderThan(g.inboundByBot[botID], cutoff)
+		g.inboundByBot[botID] = ts
 		if len(ts) >= limit {
-			g.inboundByBot[botID] = ts
-			return g.tripLocked(ctx, in.AccountID, GuardInboundRateLimit, "bot", botID, botID,
+			return nil, g.tripLocked(ctx, in.AccountID, GuardInboundRateLimit, "bot", botID, botID,
 				fmt.Sprintf("inbound peer rate %d/hour reached limit %d", len(ts), limit))
 		}
-		g.inboundByBot[botID] = append(ts, now)
 	}
 
-	// 6. Ping-pong breaker (>6 DMs between a pair in 10m without tool success).
-	if in.Channel == "direct_message" && strings.TrimSpace(in.PairKey) != "" {
-		pair := strings.TrimSpace(in.PairKey)
+	// 6. Ping-pong breaker (>6 DMs between a pair in 10m without tool success; read-only check).
+	pair := strings.TrimSpace(in.PairKey)
+	if in.Channel == "direct_message" && pair != "" {
 		cutoff := now.Add(-g.cfg.PingPongWindow)
 		ts := pruneOlderThan(g.pingPongByPair[pair], cutoff)
+		g.pingPongByPair[pair] = ts
 		if len(ts) >= g.cfg.PingPongMaxDMs {
-			g.pingPongByPair[pair] = ts
-			return g.tripLocked(ctx, in.AccountID, GuardPingPong, "dm", pair, in.ToBotID,
+			return nil, g.tripLocked(ctx, in.AccountID, GuardPingPong, "dm", pair, in.ToBotID,
 				fmt.Sprintf("pair exceeded %d DMs within %s without tool success", g.cfg.PingPongMaxDMs, g.cfg.PingPongWindow))
 		}
-		g.pingPongByPair[pair] = append(ts, now)
 	}
 
-	// 7. Per-root request budget.
-	if rootID := strings.TrimSpace(in.RootID); rootID != "" {
-		rc := g.rootLocked(rootID)
-		if rc.requests >= g.cfg.MaxRootRequests {
-			return g.tripLocked(ctx, in.AccountID, GuardRootRequests, "root", rootID, in.ToBotID,
+	// 7. Per-root request budget (read-only check).
+	rootID := strings.TrimSpace(in.RootID)
+	if rootID != "" {
+		if rc, ok := g.roots[rootID]; ok && rc.requests >= g.cfg.MaxRootRequests {
+			return nil, g.tripLocked(ctx, in.AccountID, GuardRootRequests, "root_run", rootID, in.ToBotID,
 				fmt.Sprintf("root requests reached budget %d", g.cfg.MaxRootRequests))
 		}
-		rc.requests++
 	}
 
+	var once sync.Once
+	commit := func() {
+		once.Do(func() {
+			commitNow := g.clock.Now().UTC()
+			g.mu.Lock()
+			defer g.mu.Unlock()
+			if botID != "" {
+				ts := pruneOlderThan(g.inboundByBot[botID], commitNow.Add(-time.Hour))
+				g.inboundByBot[botID] = append(ts, commitNow)
+			}
+			if in.Channel == "direct_message" && pair != "" {
+				ts := pruneOlderThan(g.pingPongByPair[pair], commitNow.Add(-g.cfg.PingPongWindow))
+				g.pingPongByPair[pair] = append(ts, commitNow)
+			}
+			if rootID != "" {
+				rc := g.rootLocked(rootID)
+				rc.requests++
+			}
+		})
+	}
+	return commit, nil
+}
+
+// CheckDelivery evaluates all D-090 delivery guards and immediately commits the
+// delivery quota when all checks pass.
+func (g *Guarder) CheckDelivery(ctx context.Context, in CheckInput) error {
+	commit, err := g.Evaluate(ctx, in)
+	if err != nil {
+		return err
+	}
+	if commit != nil {
+		commit()
+	}
 	return nil
 }
 
@@ -389,21 +428,20 @@ func (g *Guarder) RecordExecution(ctx context.Context, accountID, rootID, botID 
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	rc := g.rootLocked(rootID)
-	if rc.executions >= g.cfg.MaxRootExecutions {
-		return g.tripLocked(ctx, accountID, GuardRootExecutions, "root", rootID, botID,
-			fmt.Sprintf("root executions reached budget %d", g.cfg.MaxRootExecutions))
+	limit := g.cfg.MaxRootExecutions
+	guardName := GuardRootExecutions
+	if unattended {
+		limit = g.cfg.MaxRootUnattendedExecs
+		guardName = GuardRootUnattendedExecutions
+	}
+	if rc.executions >= limit {
+		return g.tripLocked(ctx, accountID, guardName, "root_run", rootID, botID,
+			fmt.Sprintf("root executions reached budget %d", limit))
 	}
 	rc.executions++
-	if unattended {
-		if rc.unattendedExecs >= g.cfg.MaxRootUnattendedExecs {
-			return g.tripLocked(ctx, accountID, GuardRootUnattendedExecutions, "root", rootID, botID,
-				fmt.Sprintf("root unattended executions reached budget %d", g.cfg.MaxRootUnattendedExecs))
-		}
-		rc.unattendedExecs++
-	}
 	if !hadProgress {
 		if rc.wakesNoProgress >= g.cfg.MaxRootWakesNoProgress {
-			return g.tripLocked(ctx, accountID, GuardRootWakesNoProgress, "root", rootID, botID,
+			return g.tripLocked(ctx, accountID, GuardRootWakesNoProgress, "root_run", rootID, botID,
 				fmt.Sprintf("root wakes without progress reached budget %d", g.cfg.MaxRootWakesNoProgress))
 		}
 		rc.wakesNoProgress++
@@ -425,7 +463,7 @@ func (g *Guarder) RecordContinuationNoProgress(ctx context.Context, accountID, r
 	rc := g.rootLocked(rootID)
 	rc.continuationsNoProg++
 	if rc.continuationsNoProg >= g.cfg.MaxNoProgressContinuation {
-		return g.tripLocked(ctx, accountID, GuardNoProgressContinuations, "root", rootID, botID,
+		return g.tripLocked(ctx, accountID, GuardNoProgressContinuations, "root_run", rootID, botID,
 			fmt.Sprintf("%d continuations without tool success", rc.continuationsNoProg))
 	}
 	return nil
@@ -442,7 +480,7 @@ func (g *Guarder) RecordFailedHandoff(ctx context.Context, accountID, rootID, bo
 	rc := g.rootLocked(rootID)
 	rc.failedHandoffs++
 	if rc.failedHandoffs >= g.cfg.MaxConsecutiveFailedHO {
-		return g.tripLocked(ctx, accountID, GuardConsecutiveFailedHandoffs, "root", rootID, botID,
+		return g.tripLocked(ctx, accountID, GuardConsecutiveFailedHandoffs, "root_run", rootID, botID,
 			fmt.Sprintf("%d consecutive failed hand-offs", rc.failedHandoffs))
 	}
 	return nil
@@ -465,7 +503,7 @@ func (g *Guarder) RecordError(ctx context.Context, accountID, rootID, botID, err
 		rc.repeatedErrorCount = 1
 	}
 	if rc.repeatedErrorCount >= g.cfg.MaxRepeatedError {
-		return g.tripLocked(ctx, accountID, GuardRepeatedError, "root", rootID, botID,
+		return g.tripLocked(ctx, accountID, GuardRepeatedError, "root_run", rootID, botID,
 			fmt.Sprintf("same error repeated %d times", rc.repeatedErrorCount))
 	}
 	return nil
@@ -516,20 +554,32 @@ func (g *Guarder) trip(ctx context.Context, accountID, guard, scopeKind, scopeID
 func (g *Guarder) tripLocked(ctx context.Context, accountID, guard, scopeKind, scopeID, botID, detail string) error {
 	scopeKind = normalizeLedgerScope(scopeKind)
 	detailJSON, _ := json.Marshal(map[string]string{"message": detail})
+	cleanAcct := strings.TrimSpace(accountID)
+	cleanBot := strings.TrimSpace(botID)
+	trippedAt := g.clock.Now().UTC()
 	entry := LedgerEntry{
 		ID:        corestore.NewULID(),
-		AccountID: strings.TrimSpace(accountID),
+		AccountID: cleanAcct,
 		Guard:     guard,
 		ScopeKind: scopeKind,
 		ScopeID:   scopeID,
-		BotID:     strings.TrimSpace(botID),
+		BotID:     cleanBot,
 		Detail:    string(detailJSON),
-		TrippedAt: g.clock.Now().UTC(),
+		TrippedAt: trippedAt,
 	}
 	g.trips = append(g.trips, entry)
 
-	if g.db != nil && entry.AccountID != "" {
-		_ = g.db.WithContext(ctx).Table("peer_guard_ledger").Create(&entry).Error
+	var ledgerErr error
+	if g.db != nil && cleanAcct != "" {
+		ledgerErr = g.persistTripTx(ctx, entry)
+		if ledgerErr != nil && g.logger != nil {
+			g.logger.ErrorContext(ctx, "peer.guard.ledger_write_failed",
+				slog.String("account_id", cleanAcct),
+				slog.String("guard", guard),
+				slog.String("scope_kind", scopeKind),
+				slog.String("error", ledgerErr.Error()),
+			)
+		}
 	}
 	if g.hasCounter {
 		g.counter.Add(ctx, 1,
@@ -542,7 +592,7 @@ func (g *Guarder) tripLocked(ctx context.Context, accountID, guard, scopeKind, s
 			Guard:     guard,
 			ScopeKind: scopeKind,
 			ScopeID:   scopeID,
-			BotID:     strings.TrimSpace(botID),
+			BotID:     cleanBot,
 		}
 		if payload, err := json.Marshal(evt); err == nil {
 			_ = g.bus.Publish(ctx, evt.Type(), payload)
@@ -553,9 +603,39 @@ func (g *Guarder) tripLocked(ctx context.Context, accountID, guard, scopeKind, s
 		Guard:     guard,
 		ScopeKind: scopeKind,
 		ScopeID:   scopeID,
-		BotID:     strings.TrimSpace(botID),
+		BotID:     cleanBot,
 		Detail:    detail,
+		LedgerErr: ledgerErr,
 	}
+}
+
+func (g *Guarder) persistTripTx(ctx context.Context, entry LedgerEntry) error {
+	return g.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		isPG := tx.Dialector != nil && tx.Dialector.Name() == "postgres"
+		if isPG {
+			if err := tx.Exec("SELECT set_config('app.account_id', ?, true)", entry.AccountID).Error; err != nil {
+				return err
+			}
+		}
+		var botVal any
+		if entry.BotID != "" {
+			botVal = entry.BotID
+		}
+		var detailVal any = entry.Detail
+		if isPG {
+			detailVal = gorm.Expr("?::jsonb", entry.Detail)
+		}
+		return tx.Table("peer_guard_ledger").Create(map[string]any{
+			"id":         entry.ID,
+			"account_id": entry.AccountID,
+			"guard":      entry.Guard,
+			"scope_kind": entry.ScopeKind,
+			"scope_id":   entry.ScopeID,
+			"bot_id":     botVal,
+			"detail":     detailVal,
+			"tripped_at": entry.TrippedAt,
+		}).Error
+	})
 }
 
 func normalizeLedgerScope(s string) string {

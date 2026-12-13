@@ -119,17 +119,20 @@ func TestAC1_AC2_AC3_AC4_PeerGovernanceHTTPMatrix(t *testing.T) {
 	memberSub := "user:" + userMember
 	botSub := "bot:" + botScout
 	authz := roleAuthz{allow: map[string]bool{
-		ownerSub + "|bot:read":   true,
-		ownerSub + "|bot:write":  true,
-		ownerSub + "|bot:admin":  true,
-		ownerSub + "|dm:read":    true,
-		ownerSub + "|dm:write":   true,
-		memberSub + "|bot:read":  true,
-		memberSub + "|bot:write": true,
-		memberSub + "|dm:read":   true,
-		memberSub + "|dm:write":  true,
-		botSub + "|dm:write":     true,
-		botSub + "|bot:write":    true,
+		ownerSub + "|bot:read":         true,
+		ownerSub + "|bot:write":        true,
+		ownerSub + "|bot:admin":        true,
+		ownerSub + "|dm:read":          true,
+		ownerSub + "|dm:write":         true,
+		ownerSub + "|approval:answer":  true,
+		memberSub + "|bot:read":        true,
+		memberSub + "|bot:write":       true,
+		memberSub + "|dm:read":         true,
+		memberSub + "|dm:write":        true,
+		memberSub + "|approval:answer": true,
+		botSub + "|dm:write":           true,
+		botSub + "|bot:write":          true,
+		botSub + "|approval:answer":    true,
 	}}
 
 	r, svc := newPeerTestRouter(t, authz)
@@ -224,5 +227,41 @@ func TestAC1_AC2_AC3_AC4_PeerGovernanceHTTPMatrix(t *testing.T) {
 	})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("owner putBotPeerPolicy = %d, want 200 (%s)", rec.Code, rec.Body.String())
+	}
+}
+
+func TestAC5_DecideRequiresApprovalAnswerAndNilEnforcerFailClosed(t *testing.T) {
+	// Caller with dm:write ONLY (missing approval:answer) must get 403 on decidePeerRequest.
+	ownerSub := "user:" + userOwner
+	r, svc := newPeerTestRouter(t, roleAuthz{allow: map[string]bool{
+		ownerSub + "|dm:write": true,
+	}})
+	ctx := ports.WithAccount(context.Background(), acctAcme)
+	admit, err := svc.AdmitDetailed(ctx, peer.AdmitInput{
+		From:    collab.Endpoint{Address: "@scout", AccountID: acctAcme, BotID: botScout},
+		To:      collab.Endpoint{Address: "@atlas", AccountID: acctAcme, BotID: botAtlas},
+		Channel: "direct_message",
+		Intent:  "question",
+		Preview: "Ping",
+		Hop:     1,
+		TextLen: 4,
+	})
+	if err != nil || admit.Request == nil {
+		t.Fatalf("AdmitDetailed: %+v, %v", admit, err)
+	}
+	rec := doReq(r, http.MethodPost, "/api/v1/peer-requests/"+admit.Request.ID+"/decision", acctAcme, ownerSub, userOwner, "session", map[string]any{
+		"decision": "allow_once",
+	})
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("decidePeerRequest without approval:answer = %d, want 403", rec.Code)
+	}
+
+	// Nil Enforcer fails closed on isBotAdmin: non-owner member must still receive 403.
+	rNil, _ := newPeerTestRouter(t, nil)
+	recNil := doReq(rNil, http.MethodPut, "/api/v1/bots/"+botAtlas+"/peer-policy", acctAcme, "user:"+userMember, userMember, "session", map[string]any{
+		"inbound_mode": "allow_all",
+	})
+	if recNil.Code != http.StatusForbidden {
+		t.Fatalf("non-owner putBotPeerPolicy with nil enforcer = %d, want 403 (fail closed)", recNil.Code)
 	}
 }

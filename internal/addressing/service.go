@@ -244,22 +244,7 @@ func (s *Service) ResolveAddress(ctx context.Context, callerAccountID, rawAddres
 	}
 
 	if parsed.Kind == ParsedKindBoard || parsed.Kind == ParsedKindBoardTopic {
-		bt, err := s.store.ResolveBoardTopic(ctx, callerAccountID, parsed.BoardSlug, parsed.TopicRef)
-		if err != nil {
-			return ResolutionResult{}, err
-		}
-		addr := "#" + bt.BoardSlug
-		if bt.TopicID != "" {
-			addr += "/" + bt.TopicID
-		}
-		return ResolutionResult{
-			Address:      addr,
-			Kind:         string(parsed.Kind),
-			AccountID:    bt.AccountID,
-			BoardID:      bt.BoardID,
-			TopicID:      bt.TopicID,
-			CrossAccount: bt.AccountID != callerAccountID,
-		}, nil
+		return ResolutionResult{}, fmt.Errorf("%w: #board addresses are not supported by /api/v1/addresses/resolve", ports.ErrInvalidInput)
 	}
 
 	callerAcct, err := s.store.GetAccountByID(ctx, callerAccountID)

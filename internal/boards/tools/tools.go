@@ -46,7 +46,16 @@ func Register(reg *loop.ToolRegistry, svc *boards.Service, opts Options) error {
 			_ = json.Unmarshal(tc.Call.Arguments, &args)
 		}
 		acct := firstNonEmpty(opts.AccountID, accountFromCtx(ctx))
-		list, err := svc.ListBoards(ports.WithAccount(ctx, acct), acct, "", args.Tier, args.Visibility, args.Query, false, args.Limit)
+		botID := firstNonEmpty(opts.BotID, tc.BotID)
+		if strings.TrimSpace(botID) == "" {
+			return loop.ToolResult{}, fmt.Errorf("%w: bot_id is required for board_list", ports.ErrInvalidInput)
+		}
+		list, err := svc.ListBoards(ports.WithAccount(ctx, acct), acct, "", boards.ListBoardsFilter{
+			Tier:       args.Tier,
+			Visibility: args.Visibility,
+			Query:      args.Query,
+			BotID:      botID,
+		}, false, args.Limit)
 		if err != nil {
 			return loop.ToolResult{}, err
 		}
@@ -71,8 +80,12 @@ func Register(reg *loop.ToolRegistry, svc *boards.Service, opts Options) error {
 			return loop.ToolResult{}, fmt.Errorf("%w: invalid board_read args: %v", ports.ErrInvalidInput, err)
 		}
 		acct := firstNonEmpty(opts.AccountID, accountFromCtx(ctx))
+		botID := firstNonEmpty(opts.BotID, tc.BotID)
+		if strings.TrimSpace(botID) == "" {
+			return loop.ToolResult{}, fmt.Errorf("%w: bot_id is required for board_read", ports.ErrInvalidInput)
+		}
 		if strings.TrimSpace(args.TopicID) != "" {
-			posts, err := svc.ListBoardPosts(ports.WithAccount(ctx, acct), acct, "", args.BoardID, args.TopicID, false, args.Limit)
+			posts, err := svc.ListBoardPostsForCaller(ports.WithAccount(ctx, acct), acct, "", botID, args.BoardID, args.TopicID, false, args.Limit)
 			if err != nil {
 				return loop.ToolResult{}, err
 			}
@@ -84,7 +97,7 @@ func Register(reg *loop.ToolRegistry, svc *boards.Service, opts Options) error {
 				Summary:   fmt.Sprintf("read %d posts from topic %s", len(posts), args.TopicID),
 			}, nil
 		}
-		topics, err := svc.ListBoardTopics(ports.WithAccount(ctx, acct), acct, "", args.BoardID, "", "", "", false, args.Limit)
+		topics, err := svc.ListBoardTopicsForCaller(ports.WithAccount(ctx, acct), acct, "", botID, args.BoardID, "", "", "", false, args.Limit)
 		if err != nil {
 			return loop.ToolResult{}, err
 		}
@@ -113,6 +126,9 @@ func Register(reg *loop.ToolRegistry, svc *boards.Service, opts Options) error {
 		}
 		acct := firstNonEmpty(opts.AccountID, accountFromCtx(ctx))
 		botID := firstNonEmpty(opts.BotID, tc.BotID)
+		if strings.TrimSpace(botID) == "" {
+			return loop.ToolResult{}, fmt.Errorf("%w: bot_id is required for board_post", ports.ErrInvalidInput)
+		}
 		res, err := svc.CreateBoardPost(ports.WithAccount(ctx, acct), boards.CreatePostInput{
 			AccountID:     acct,
 			BoardID:       args.BoardID,
@@ -158,6 +174,9 @@ func Register(reg *loop.ToolRegistry, svc *boards.Service, opts Options) error {
 		}
 		acct := firstNonEmpty(opts.AccountID, accountFromCtx(ctx))
 		botID := firstNonEmpty(opts.BotID, tc.BotID)
+		if strings.TrimSpace(botID) == "" {
+			return loop.ToolResult{}, fmt.Errorf("%w: bot_id is required for board_topic_create", ports.ErrInvalidInput)
+		}
 		res, err := svc.CreateBoardTopic(ports.WithAccount(ctx, acct), boards.CreateTopicInput{
 			AccountID:       acct,
 			BoardID:         args.BoardID,
@@ -202,6 +221,9 @@ func Register(reg *loop.ToolRegistry, svc *boards.Service, opts Options) error {
 		}
 		acct := firstNonEmpty(opts.AccountID, accountFromCtx(ctx))
 		botID := firstNonEmpty(opts.BotID, tc.BotID)
+		if strings.TrimSpace(botID) == "" {
+			return loop.ToolResult{}, fmt.Errorf("%w: bot_id is required for board_claim", ports.ErrInvalidInput)
+		}
 		topic, err := svc.ClaimTaskTopic(ports.WithAccount(ctx, acct), acct, args.BoardID, args.TopicID, botID, opts.BotAddress)
 		if err != nil {
 			return loop.ToolResult{}, err

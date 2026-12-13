@@ -3,7 +3,7 @@
 //   - PUT    /api/v1/bots/{botId}/peer-policy           (putBotPeerPolicy)
 //   - DELETE /api/v1/bots/{botId}/peer-grants/{grantId} (revokePeerGrant)
 //   - GET    /api/v1/bots/{botId}/peer-requests         (listPeerRequests)
-//   - POST   /api/v1/peer-requests/{requestId}/decide   (decidePeerRequest)
+//   - POST   /api/v1/peer-requests/{requestId}/decision (decidePeerRequest)
 package peer
 
 import (
@@ -13,15 +13,16 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 
 	"github.com/hugo-ai/hugo/api/gen"
 	authzenforcer "github.com/hugo-ai/hugo/internal/authz/enforcer"
-	localapi "github.com/hugo-ai/hugo/internal/bot/api"
 	botapp "github.com/hugo-ai/hugo/internal/bot/app"
 	"github.com/hugo-ai/hugo/internal/buildinfo"
+	addressesapi "github.com/hugo-ai/hugo/internal/cloud/api/addresses"
 	approvalsapi "github.com/hugo-ai/hugo/internal/cloud/api/approvals"
 	"github.com/hugo-ai/hugo/internal/cloud/app"
 	"github.com/hugo-ai/hugo/internal/httpx"
@@ -97,7 +98,7 @@ func (h *Handler) authorize(ctx context.Context, obj, act string) (authzenforcer
 
 func (h *Handler) isBotAdmin(ctx context.Context, principal authzenforcer.Principal, accountID string) bool {
 	if h.enforcer == nil {
-		return true
+		return false
 	}
 	ok, err := h.enforcer.Enforce(ctx, principal.Subject, authzenforcer.DomainForAccount(accountID), "bot", "admin")
 	return err == nil && ok
@@ -431,9 +432,9 @@ func (h *Handler) ListPeerRequests(w http.ResponseWriter, r *http.Request, botId
 	})
 }
 
-// DecidePeerRequest implements POST /api/v1/peer-requests/{requestId}/decide.
+// DecidePeerRequest implements POST /api/v1/peer-requests/{requestId}/decision.
 func (h *Handler) DecidePeerRequest(w http.ResponseWriter, r *http.Request, requestId string, _ gen.DecidePeerRequestParams) {
-	principal, accountID, status, code, detail := h.authorize(r.Context(), "dm", "write")
+	principal, accountID, status, code, detail := h.authorize(r.Context(), "approval", "answer")
 	if status != 0 {
 		h.writeAuthProblem(w, r, status, code, detail)
 		return
@@ -508,18 +509,38 @@ func (d *dynamicAppAuthorizer) Enforce(ctx context.Context, sub, dom, obj, act s
 	return d.app.Enforcer.Enforce(ctx, sub, dom, obj, act)
 }
 
-// WireApp attaches CAP-BOT-ROOMS-02 peer governance to the cloud app.
-func WireApp(a *app.App) {
-	if a == nil || a.Config.Role != app.RoleAPI || a.Repos == nil {
-		return
+var (
+	cloudPeerMu       sync.Mutex
+	hugodPeerMu       sync.Mutex
+	hugodPeerServices sync.Map // map[*botapp.App]*peer.Service
+)
+
+// SharedService returns the singleton *peer.Service registered on a.Repos, creating and
+// registering RepoKeyService, RepoKeyPeerGate, and approvalsapi.SetPeerApprovalHook once
+// regardless of init()/registration order across wire_boards, wire_dms, and wire_peer.
+func SharedService(a *app.App) (*peer.Service, error) {
+	if a == nil || a.Repos == nil {
+		return nil, errors.New("peer api: app and repos are required")
+	}
+	if rawPeer, ok := a.Repos.Lookup(RepoKeyService); ok {
+		if svc, ok := rawPeer.(*peer.Service); ok && svc != nil {
+			return svc, nil
+		}
+	}
+	cloudPeerMu.Lock()
+	defer cloudPeerMu.Unlock()
+	if rawPeer, ok := a.Repos.Lookup(RepoKeyService); ok {
+		if svc, ok := rawPeer.(*peer.Service); ok && svc != nil {
+			return svc, nil
+		}
 	}
 	rawCore, ok := a.Repos.Lookup("core.store")
 	if !ok {
-		return
+		return nil, errors.New("peer api: core.store not registered")
 	}
 	cs, ok := rawCore.(*corestore.Store)
 	if !ok || cs == nil || cs.DB() == nil {
-		return
+		return nil, errors.New("peer api: core.store DB unavailable")
 	}
 	dialect := peerstore.DialectPostgres
 	if cs.Dialect() == corestore.DialectSQLite {
@@ -527,19 +548,71 @@ func WireApp(a *app.App) {
 	}
 	st, err := peerstore.New(cs.DB(), dialect)
 	if err != nil {
-		return
-	}
-	var bus ports.Bus
-	if rawBus, ok := a.Repos.Lookup("bus"); ok {
-		if b, ok := rawBus.(ports.Bus); ok {
-			bus = b
-		}
+		return nil, err
 	}
 	svc, err := peer.New(peer.Config{
 		Store: st,
-		Bus:   bus,
+		Bus:   a.Bus,
 		Clock: a.Clock,
 	})
+	if err != nil {
+		return nil, err
+	}
+	a.Repos.Register(RepoKeyService, svc)
+	a.Repos.Register(RepoKeyPeerGate, collab.PeerGate(svc))
+	approvalsapi.SetPeerApprovalHook(svc)
+	return svc, nil
+}
+
+// SharedHugodService returns the memoized singleton *peer.Service for a hugod *botapp.App,
+// registering a close hook to clean up the entry when the app shuts down.
+func SharedHugodService(a *botapp.App) (*peer.Service, error) {
+	if a == nil || a.Store == nil || a.Store.DB() == nil {
+		return nil, errors.New("peer api: hugod app and store are required")
+	}
+	if existing, ok := hugodPeerServices.Load(a); ok {
+		if svc, ok := existing.(*peer.Service); ok && svc != nil {
+			return svc, nil
+		}
+	}
+	hugodPeerMu.Lock()
+	defer hugodPeerMu.Unlock()
+	if existing, ok := hugodPeerServices.Load(a); ok {
+		if svc, ok := existing.(*peer.Service); ok && svc != nil {
+			return svc, nil
+		}
+	}
+	bs, err := botsstore.NewFromSQL(a.Store.DB(), botsstore.DialectSQLite, botsstore.WithClock(a.Clock), botsstore.WithLogger(a.Logger))
+	if err != nil {
+		return nil, err
+	}
+	st, err := peerstore.New(bs.DB(), peerstore.DialectSQLite)
+	if err != nil {
+		return nil, err
+	}
+	svc, err := peer.New(peer.Config{
+		Store: st,
+		Bus:   a.Bus,
+		Clock: a.Clock,
+	})
+	if err != nil {
+		return nil, err
+	}
+	hugodPeerServices.Store(a, svc)
+	approvalsapi.SetPeerApprovalHook(svc)
+	a.AddCloseHook(func(context.Context) error {
+		hugodPeerServices.Delete(a)
+		return nil
+	})
+	return svc, nil
+}
+
+// WireApp attaches CAP-BOT-ROOMS-02 peer governance to the cloud app.
+func WireApp(a *app.App) {
+	if a == nil || a.Config.Role != app.RoleAPI || a.Repos == nil {
+		return
+	}
+	svc, err := SharedService(a)
 	if err != nil {
 		return
 	}
@@ -550,9 +623,6 @@ func WireApp(a *app.App) {
 	if err != nil {
 		return
 	}
-	a.Repos.Register(RepoKeyService, svc)
-	a.Repos.Register(RepoKeyPeerGate, collab.PeerGate(svc))
-	approvalsapi.SetPeerApprovalHook(svc)
 	a.Server = WrapServer(a.Server, h)
 }
 
@@ -567,7 +637,7 @@ func peerOpAuthz() map[gen.OperationKey]authzPair {
 		{Method: http.MethodPut, Path: "/api/v1/bots/{botId}/peer-policy"}:              {obj: "bot", act: "write"},
 		{Method: http.MethodDelete, Path: "/api/v1/bots/{botId}/peer-grants/{grantId}"}: {obj: "bot", act: "write"},
 		{Method: http.MethodGet, Path: "/api/v1/bots/{botId}/peer-requests"}:            {obj: "dm", act: "read"},
-		{Method: http.MethodPost, Path: "/api/v1/peer-requests/{requestId}/decision"}:   {obj: "dm", act: "write"},
+		{Method: http.MethodPost, Path: "/api/v1/peer-requests/{requestId}/decision"}:   {obj: "approval", act: "answer"},
 	}
 }
 
@@ -576,23 +646,17 @@ func WireHugod(a *botapp.App) error {
 	if a == nil || a.Store == nil || a.Store.DB() == nil {
 		return nil
 	}
-	bs, err := botsstore.NewFromSQL(a.Store.DB(), botsstore.DialectSQLite, botsstore.WithClock(a.Clock), botsstore.WithLogger(a.Logger))
+	svc, err := SharedHugodService(a)
 	if err != nil {
 		return err
 	}
-	st, err := peerstore.New(bs.DB(), peerstore.DialectSQLite)
+	h, err := New(Config{
+		Service:  svc,
+		Enforcer: addressesapi.HugodEnforcer{App: a},
+	})
 	if err != nil {
 		return err
 	}
-	svc, err := peer.New(peer.Config{Store: st, Clock: a.Clock})
-	if err != nil {
-		return err
-	}
-	h, err := New(Config{Service: svc})
-	if err != nil {
-		return err
-	}
-	approvalsapi.SetPeerApprovalHook(svc)
 
 	sub := chi.NewRouter()
 	gen.HandlerFromMux(WrapServer(gen.Unimplemented{}, h), sub)
@@ -604,26 +668,11 @@ func WireHugod(a *botapp.App) error {
 			if rctx != nil {
 				key := gen.OperationKey{Method: strings.ToUpper(r.Method), Path: rctx.RoutePattern()}
 				if pair, ok := opAuthz[key]; ok {
-					localSrv := localapi.FromApp(a)
-					if localSrv != nil {
-						ident, authErr := localSrv.Authorize(r.Context(), pair.obj, pair.act)
-						if authErr != nil {
-							httpx.WriteProblem(w, httpx.Problem{
-								Type:   httpx.DefaultProblemType,
-								Title:  http.StatusText(http.StatusUnauthorized),
-								Status: http.StatusUnauthorized,
-								Code:   httpx.CodeInvalidCredentials,
-								Detail: "authentication required",
-							})
-							return
-						}
-						if _, acctErr := ports.RequireAccount(r.Context()); acctErr != nil && strings.TrimSpace(ident.AccountID) != "" {
-							r = r.WithContext(ports.WithAccount(r.Context(), strings.TrimSpace(ident.AccountID)))
-						}
-					} else if _, acctErr := ports.RequireAccount(r.Context()); acctErr != nil {
-						r = r.WithContext(ports.WithAccount(r.Context(), localapi.DefaultAccountID))
+					req := addressesapi.AuthorizeHugod(a, w, r, pair.obj, pair.act)
+					if req == nil {
+						return
 					}
-					sub.ServeHTTP(w, r)
+					sub.ServeHTTP(w, req)
 					return
 				}
 			}

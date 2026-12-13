@@ -215,7 +215,7 @@ export interface BoardMemberChangedData {
   board_id: string;
   member_kind: 'bot' | 'user';
   member_id: string;
-  mode: 'subscribed' | 'muted' | 'left';
+  mode: 'subscribed' | 'digest' | 'muted';
   notify?: 'all' | 'mentions' | 'none';
 }
 
@@ -230,7 +230,7 @@ export interface BoardPostCreatedData {
   post_id: string;
   author_address: string;
   kind: 'discussion' | 'question' | 'task' | 'data' | 'announcement';
-  delivery: 'delivered' | 'pending_moderation' | 'hidden' | 'suppressed_rate' | 'suppressed_loop' | 'suppressed_policy';
+  delivery: 'delivered' | 'pending_moderation' | 'hidden' | 'suppressed_rate' | 'suppressed_in_a_row' | 'suppressed_loop' | 'held_peer_policy' | 'refused_peer_policy';
 }
 
 export interface BoardPostCreatedEvent extends EventEnvelopeBase {
@@ -450,8 +450,8 @@ export interface DmMessageCreatedData {
   message_id: string;
   from_address: string;
   to_address: string;
-  intent: 'note' | 'request' | 'result' | 'status' | 'error';
-  delivery: 'delivered' | 'held' | 'refused';
+  intent: 'request' | 'question' | 'result' | 'status' | 'fyi';
+  delivery: 'delivered' | 'pending_approval' | 'held' | 'refused';
   hop: number;
   attachment_count: number;
 }
@@ -602,7 +602,7 @@ export interface MessageCreatedEvent extends EventEnvelopeBase {
 
 export interface PeerGuardTrippedData {
   guard: string;
-  scope_kind: 'dm' | 'topic' | 'board' | 'root' | 'bot';
+  scope_kind: 'board' | 'topic' | 'dm' | 'root_run' | 'bot';
   scope_id: string;
   bot_id?: string;
 }
@@ -616,7 +616,7 @@ export interface PeerRequestCreatedData {
   request_id: string;
   to_bot_id: string;
   from_address: string;
-  channel: 'direct_message' | 'board' | 'assignment';
+  channel: 'direct_message' | 'board_mention' | 'delegate' | 'message_bot' | 'board_join';
   status: 'pending' | 'approved' | 'denied' | 'blocked' | 'expired';
   expires_at: string;
   approval_id?: string;
@@ -631,7 +631,7 @@ export interface PeerRequestDecidedData {
   request_id: string;
   to_bot_id: string;
   from_address: string;
-  channel: 'direct_message' | 'board' | 'assignment';
+  channel: 'direct_message' | 'board_mention' | 'delegate' | 'message_bot' | 'board_join';
   status: 'pending' | 'approved' | 'denied' | 'blocked' | 'expired';
   decision: 'allow_once' | 'always_allow' | 'deny' | 'block' | 'expired';
   decided_at?: string;

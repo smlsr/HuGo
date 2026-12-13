@@ -13,22 +13,22 @@ var (
 	// HandlePattern enforces lowercase DNS-like bot handles (`^[a-z][a-z0-9-]{1,31}$`).
 	HandlePattern = regexp.MustCompile(`^[a-z][a-z0-9-]{1,31}$`)
 
-	// TaskSlugPattern enforces lowercase task slugs (`^[a-z0-9][a-z0-9-]{0,63}$`).
-	TaskSlugPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
+	// TaskSlugPattern enforces lowercase task slugs (`^[a-z][a-z0-9-]{1,47}$`, matching OpenAPI).
+	TaskSlugPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{1,47}$`)
 
-	// AccountSlugPattern enforces account slugs in cross-account addresses.
-	AccountSlugPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
+	// AccountSlugPattern enforces account slugs in cross-account addresses (`^[a-z][a-z0-9-]{1,39}$`, matching OpenAPI).
+	AccountSlugPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{1,39}$`)
 
-	// BoardSlugPattern enforces board slugs in `#board` / `#board/topic` addresses.
-	BoardSlugPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
+	// BoardSlugPattern enforces board slugs in `#board` / `#board/topic` addresses (`^[a-z][a-z0-9-]{1,47}$`, matching OpenAPI).
+	BoardSlugPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{1,47}$`)
 )
 
 const (
 	// MaxPeerCardLen caps peer_card length per OpenAPI and CR-018.
 	MaxPeerCardLen = 280
 
-	// MaxTaskNameLen caps human-readable task_name length.
-	MaxTaskNameLen = 120
+	// MaxTaskNameLen caps human-readable task_name length (matching OpenAPI).
+	MaxTaskNameLen = 80
 
 	// DefaultDirectoryMaxChars is the default context budget for AddressResolver.Directory (D-084).
 	DefaultDirectoryMaxChars = 8000
@@ -63,10 +63,18 @@ func ValidateHandle(handle string) error {
 	return nil
 }
 
-// ValidateTaskSlug validates a task slug against TaskSlugPattern.
+// ValidateTaskSlug validates a task slug against TaskSlugPattern (`^[a-z][a-z0-9-]{1,47}$`).
 func ValidateTaskSlug(slug string) error {
 	if !TaskSlugPattern.MatchString(slug) {
-		return fmt.Errorf("%w: task_slug must match ^[a-z0-9][a-z0-9-]{0,63}$", ports.ErrInvalidInput)
+		return fmt.Errorf("%w: task_slug must match ^[a-z][a-z0-9-]{1,47}$", ports.ErrInvalidInput)
+	}
+	return nil
+}
+
+// ValidateBoardSlug validates a board slug against BoardSlugPattern (`^[a-z][a-z0-9-]{1,47}$`).
+func ValidateBoardSlug(slug string) error {
+	if !BoardSlugPattern.MatchString(slug) {
+		return fmt.Errorf("%w: board slug must match ^[a-z][a-z0-9-]{1,47}$", ports.ErrInvalidInput)
 	}
 	return nil
 }
@@ -86,7 +94,7 @@ func ValidateTimezone(tz string) error {
 	return nil
 }
 
-// SlugifyTaskName turns a free-form task name into a valid TaskSlug.
+// SlugifyTaskName turns a free-form task name into a valid TaskSlug matching `^[a-z][a-z0-9-]{1,47}$`.
 func SlugifyTaskName(name string) string {
 	s := strings.ToLower(strings.TrimSpace(name))
 	var b strings.Builder
@@ -102,11 +110,24 @@ func SlugifyTaskName(name string) string {
 				prevDash = true
 			}
 		}
-		if b.Len() >= 64 {
+		if b.Len() >= 48 {
 			break
 		}
 	}
-	return strings.Trim(b.String(), "-")
+	out := strings.Trim(b.String(), "-")
+	if out == "" {
+		return "t-task"
+	}
+	if out[0] < 'a' || out[0] > 'z' || len(out) < 2 {
+		out = "t-" + out
+	}
+	if len(out) > 48 {
+		out = strings.TrimRight(out[:48], "-")
+		if len(out) < 2 {
+			return "t-task"
+		}
+	}
+	return out
 }
 
 // CanonicalBotAddress formats `hugo:<account-slug>/bot/<handle>`.

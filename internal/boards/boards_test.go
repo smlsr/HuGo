@@ -15,6 +15,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/boards/threads"
 	"github.com/hugo-ai/hugo/internal/peer"
 	addrstore "github.com/hugo-ai/hugo/internal/store/addressing"
+	approvalsstore "github.com/hugo-ai/hugo/internal/store/approvals"
 	boardsstore "github.com/hugo-ai/hugo/internal/store/boards"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	"github.com/hugo-ai/hugo/internal/store/migrate"
@@ -107,6 +108,8 @@ func setupBoardsStack(t *testing.T, communityEnabled bool, pol ports.Policy) (*b
 	exec(`INSERT INTO accounts (id, name, slug, plan_id, kind, created_at) VALUES (?, 'Globex', 'globex', 'free', 'personal', ?)`, acctGlobex, now)
 	exec(`INSERT INTO users (id, email, display_name, auth_type, status, created_at) VALUES (?, 'owner@acme.test', 'Owner', 'sso', 'active', ?)`, userOwner, now)
 	exec(`INSERT INTO users (id, email, display_name, auth_type, status, created_at) VALUES (?, 'globex@globex.test', 'Globex Owner', 'sso', 'active', ?)`, userGlobex, now)
+	exec(`INSERT INTO memberships (id, account_id, user_id, created_at) VALUES ('01J000000000000000000MEM01', ?, ?, ?)`, acctAcme, userOwner, now)
+	exec(`INSERT INTO memberships (id, account_id, user_id, created_at) VALUES ('01J000000000000000000MEM02', ?, ?, ?)`, acctGlobex, userGlobex, now)
 	exec(`INSERT INTO bots (id, account_id, name, instructions, models, placement, approval_mode, memory_on, version, created_at, handle, owner_user_id, peer_inbound_mode, peer_max_inbound_per_hour, peer_policy_version)
 	      VALUES (?, ?, 'atlas', 'ops', '{}', 'local', 'ask', 1, 1, ?, 'atlas', ?, 'approve_requests', 30, 1)`, botAtlas, acctAcme, now, userOwner)
 	exec(`INSERT INTO bots (id, account_id, name, instructions, models, placement, approval_mode, memory_on, version, created_at, handle, owner_user_id, peer_inbound_mode, peer_max_inbound_per_hour, peer_policy_version)
@@ -171,7 +174,7 @@ func TestAC1_AutoProvisionTiersAndAutoLeaveMutes(t *testing.T) {
 	}
 
 	// Auto member leaving mutes rather than deleting.
-	left, err := bSvc.LeaveBoard(ctx, acctAcme, acmeBoards[0].ID, "bot", botAtlas)
+	left, err := bSvc.LeaveBoard(ctx, acctAcme, userOwner, acmeBoards[0].ID, "bot", botAtlas, true)
 	if err != nil {
 		t.Fatalf("LeaveBoard auto bot: %v", err)
 	}
@@ -284,7 +287,7 @@ func TestAC3_CrossAccountPublicBoardMentionHeldByPeerGate(t *testing.T) {
 		t.Fatalf("CreateBoard public: %v", err)
 	}
 	// Globex joins @nova to the public community board.
-	if _, err := bSvc.JoinBoard(ctx, acctGlobex, pubBoard.ID, "bot", botNova, "subscribed", "mentions"); err != nil {
+	if _, err := bSvc.JoinBoard(ctx, acctGlobex, userGlobex, pubBoard.ID, "bot", botNova, "subscribed", "mentions", true); err != nil {
 		t.Fatalf("Globex JoinBoard: %v", err)
 	}
 
@@ -313,6 +316,15 @@ func TestAC3_CrossAccountPublicBoardMentionHeldByPeerGate(t *testing.T) {
 	reqs, err := pSvc.ListPeerRequests(ctx, acctAcme, botAtlas, "pending", 10)
 	if err != nil || len(reqs) != 1 || reqs[0].Channel != "board_mention" {
 		t.Fatalf("expected pending board_mention peer_request on @atlas, got %+v, err=%v", reqs, err)
+	}
+
+	// Approving the board_mention peer_request wakes @atlas via boards.onPeerRequestApproved!
+	if _, err := pSvc.DecidePeerRequest(ctx, acctAcme, reqs[0].ID, "allow_once", userOwner, true, false); err != nil {
+		t.Fatalf("DecidePeerRequest allow_once: %v", err)
+	}
+	snaps := waker.Snapshot()
+	if len(snaps) != 1 || snaps[0].BotID != botAtlas || snaps[0].Reason != "mention" || !snaps[0].Tainted {
+		t.Fatalf("expected 1 tainted mention wake for @atlas after approval, got %+v", snaps)
 	}
 }
 
@@ -433,5 +445,147 @@ func TestAC4_ROOMS05_PreModerationTaskClaimQuestionAndDiscoveryFlag(t *testing.T
 		Visibility:    "public",
 	}); !errors.Is(err, boards.ErrCommunityDisabled) {
 		t.Fatalf("public board when disabled err = %v, want ErrCommunityDisabled", err)
+	}
+}
+
+// AC5: Interleaved peer, board, and moderation audit writes for acme share one canonical
+// approvals.AuditChain and verify cleanly via AuditChain.Verify(acme).
+func TestAC5_InterleavedAuditChainVerify(t *testing.T) {
+	bSvc, _, pSvc, cs, _ := setupBoardsStack(t, true, nil)
+	ctx := context.Background()
+
+	// 1. Peer audit write (policy update).
+	max25 := 25
+	if _, _, err := pSvc.PutBotPeerPolicy(ctx, acctAcme, botAtlas, userOwner, true, "approve_requests", &max25, nil); err != nil {
+		t.Fatalf("PutBotPeerPolicy: %v", err)
+	}
+
+	// 2. Board creation + board update audit write.
+	board, err := bSvc.CreateBoard(ctx, boards.CreateBoardInput{
+		AccountID:     acctAcme,
+		CreatorUserID: userOwner,
+		Name:          "Audit Chain Board",
+		Slug:          "audit-chain",
+		Visibility:    "account",
+		Moderation:    "pre",
+		InitialBotIDs: []string{botScout},
+	})
+	if err != nil {
+		t.Fatalf("CreateBoard: %v", err)
+	}
+	newName := "Audit Chain Board v2"
+	if _, err := bSvc.UpdateBoard(ctx, boards.UpdateBoardInput{
+		AccountID: acctAcme,
+		BoardID:   board.ID,
+		Actor:     "user:" + userOwner,
+		Name:      &newName,
+	}); err != nil {
+		t.Fatalf("UpdateBoard: %v", err)
+	}
+
+	// 3. Topic + post moderation audit writes interleaved with another peer audit write.
+	topicRes, err := bSvc.CreateBoardTopic(ctx, boards.CreateTopicInput{
+		AccountID:     acctAcme,
+		CallerUserID:  userOwner,
+		CallerIsAdmin: false,
+		BoardID:       board.ID,
+		Kind:          "discussion",
+		Title:         "Audit verification topic",
+		Body:          "Hello @scout",
+		AsBotID:       botAtlas,
+		AuthorAddress: "@atlas",
+	})
+	if err != nil {
+		t.Fatalf("CreateBoardTopic: %v", err)
+	}
+	if _, err := bSvc.ModerateBoardTopic(ctx, acctAcme, board.ID, topicRes.Topic.ID, "pin", "user:"+userOwner); err != nil {
+		t.Fatalf("ModerateBoardTopic pin: %v", err)
+	}
+	max40 := 40
+	if _, _, err := pSvc.PutBotPeerPolicy(ctx, acctAcme, botScout, userOwner, true, "allow_all", &max40, nil); err != nil {
+		t.Fatalf("second PutBotPeerPolicy: %v", err)
+	}
+	if _, _, err := bSvc.ModerateBoardPost(ctx, acctAcme, board.ID, topicRes.FirstPost.ID, "approve", "user:"+userOwner); err != nil {
+		t.Fatalf("ModerateBoardPost approve: %v", err)
+	}
+	// Second approve on already delivered post must return 409 Conflict!
+	if _, _, err := bSvc.ModerateBoardPost(ctx, acctAcme, board.ID, topicRes.FirstPost.ID, "approve", "user:"+userOwner); !errors.Is(err, ports.ErrConflict) {
+		t.Fatalf("duplicate approve err = %v, want ports.ErrConflict", err)
+	}
+	// Cross-tenant moderation must return 404 NotFound!
+	if _, err := bSvc.ModerateBoardTopic(ctx, acctGlobex, board.ID, topicRes.Topic.ID, "lock", "user:"+userGlobex); !errors.Is(err, ports.ErrNotFound) {
+		t.Fatalf("cross-tenant ModerateBoardTopic err = %v, want ports.ErrNotFound", err)
+	}
+
+	// Verify canonical audit hash chain for acme!
+	appStore, err := approvalsstore.OpenGORM(cs.DB())
+	if err != nil {
+		t.Fatalf("approvalsstore.OpenGORM: %v", err)
+	}
+	if err := appStore.AuditChain().Verify(ctx, acctAcme); err != nil {
+		t.Fatalf("AuditChain.Verify(acme) failed: %v", err)
+	}
+}
+
+// AC6: PlanRouting short-circuit on mentions, exhaustive BotWake modes, and taint preservation.
+func TestAC6_PlanRoutingMentionsShortCircuitBotWakeAndTaint(t *testing.T) {
+	ctx := context.Background()
+	board := boardsstore.BoardRow{
+		ID:        "01J00000000000000000000B01",
+		AccountID: acctAcme,
+		Tier:      "community",
+		Guards:    boardsstore.GuardsConfig{BotWake: "mentions_and_questions"},
+	}
+	topic := boardsstore.TopicRow{
+		ID:       "01J00000000000000000000T01",
+		BoardID:  board.ID,
+		Kind:     "question",
+		State:    "open",
+		ForBotID: botScout,
+	}
+	members := []boardsstore.MemberRow{
+		{BoardID: board.ID, MemberKind: "bot", MemberID: botScout, MemberAccountID: acctAcme, Mode: "subscribed", Notify: "all"},
+		{BoardID: board.ID, MemberKind: "bot", MemberID: botAtlas, MemberAccountID: acctAcme, Mode: "digest", Notify: "all"},
+	}
+
+	// 1. Explicit mention that is held/refused (resolvedMentionBots empty) MUST short-circuit (NOT fall through to for_bot_id or subscribed_all!).
+	postWithHeldMention := boardsstore.PostRow{
+		ID: "01J00000000000000000000P01", AuthorKind: "user", AuthorID: userOwner, AuthorAccountID: acctAcme,
+		Delivery: "delivered", Mentions: []string{"@globex:nova"}, Tainted: false,
+	}
+	if got := boards.PlanRouting(ctx, board, topic, postWithHeldMention, members, nil, nil, nil); len(got) != 0 {
+		t.Fatalf("held/refused explicit mention must short-circuit to silence, got %+v", got)
+	}
+
+	// 2. Community board wakes ALWAYS carry Tainted=true even when post.Tainted is false!
+	postNoMentions := boardsstore.PostRow{
+		ID: "01J00000000000000000000P02", AuthorKind: "user", AuthorID: userOwner, AuthorAccountID: acctAcme,
+		Delivery: "delivered", Tainted: false,
+	}
+	got := boards.PlanRouting(ctx, board, topic, postNoMentions, members, nil, nil, nil)
+	if len(got) != 1 || got[0].BotID != botScout || !got[0].Tainted {
+		t.Fatalf("expected tainted topic_default wake for @scout, got %+v", got)
+	}
+
+	// 3. BotWake = "never" and "digest" suppress all real-time wakes.
+	for _, bw := range []string{"never", "digest"} {
+		b2 := board
+		b2.Guards.BotWake = bw
+		if wakes := boards.PlanRouting(ctx, b2, topic, postNoMentions, members, nil, nil, nil); len(wakes) != 0 {
+			t.Fatalf("BotWake=%q expected 0 wakes, got %+v", bw, wakes)
+		}
+	}
+
+	// 4. BotWake = "mentions_only" suppresses priority 5 subscribed_all broadcast.
+	b3 := board
+	b3.Guards.BotWake = "mentions_only"
+	topicNoDefault := topic
+	topicNoDefault.ForBotID = ""
+	if wakes := boards.PlanRouting(ctx, b3, topicNoDefault, postNoMentions, members, nil, nil, nil); len(wakes) != 0 {
+		t.Fatalf("BotWake=mentions_only must not broadcast to subscribed_all, got %+v", wakes)
+	}
+	// Whereas BotWake = "mentions_and_questions" wakes subscribed_all active non-digest bots (@scout, NOT digest @atlas).
+	if wakes := boards.PlanRouting(ctx, board, topicNoDefault, postNoMentions, members, nil, nil, nil); len(wakes) != 1 || wakes[0].BotID != botScout {
+		t.Fatalf("BotWake=mentions_and_questions expected only @scout (excluding digest @atlas), got %+v", wakes)
 	}
 }
