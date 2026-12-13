@@ -40,7 +40,7 @@
         {
           "name": "message_bot",
           "arguments": {
-            "bot": "db-bot",
+            "bot_id": "01J0SHWCASE000000000000B01",
             "text": "Review db/migrations/0042_export.sql for lock safety"
           }
         }
@@ -75,12 +75,14 @@
   ],
   "approvals": [
     "allow_once",
+    "allow_once",
     "deny"
   ],
   "expect": {
     "engine": "anthropic",
     "model": "claude-opus-4-6",
     "asked": [
+      "message_bot",
       "github__create_issue",
       "github__merge_pull_request"
     ],

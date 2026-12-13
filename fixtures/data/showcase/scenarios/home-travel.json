@@ -61,7 +61,7 @@
           }
         },
         {
-          "name": "browser_open",
+          "name": "browser_navigate",
           "arguments": {
             "url": "https://www.delta.com"
           }
@@ -71,10 +71,11 @@
     {
       "tool_calls": [
         {
-          "name": "credential_use",
+          "name": "browser_use_credential",
           "arguments": {
-            "site": "delta.com",
-            "credential": "delta.com"
+            "credential_id": "01J0SHWCASECRED00000000001",
+            "field": "password",
+            "ref": "e3"
           }
         }
       ]
@@ -84,9 +85,8 @@
         {
           "name": "browser_click",
           "arguments": {
-            "site": "delta.com",
-            "selector": "#hold-fare",
-            "amount_usd": 742
+            "ref": "e12",
+            "button_label": "Hold fare ($742)"
           }
         }
       ]
@@ -97,19 +97,21 @@
   ],
   "approvals": [
     "allow_once",
+    "allow_once",
     "deny"
   ],
   "expect": {
     "engine": "anthropic",
     "check_items": 2,
     "asked": [
-      "credential_use",
+      "browser_navigate",
+      "browser_use_credential",
       "browser_click"
     ],
     "dispatched": [
       "web__fetch_page",
-      "browser_open",
-      "credential_use"
+      "browser_navigate",
+      "browser_use_credential"
     ],
     "not_dispatched": [
       "browser_click"

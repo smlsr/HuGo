@@ -47,10 +47,10 @@ tools:
   - {integration: web, tool: fetch_page, purpose: "Read the fare and availability pages the taught skills open."}
   - {integration: web, tool: browser_snapshot, purpose: "Capture the hold screen for the approval card."}
   - {integration: vault-mfa, tool: list_vault_items, purpose: "Find the loyalty login reference (never its secret)."}
-  - {builtin: browser_open, purpose: "Open the airline and hotel portals in the persistent profile."}
+  - {builtin: browser_navigate, purpose: "Open the airline and hotel portals in the persistent profile."}
   - {builtin: browser_type, purpose: "Fill passenger details."}
   - {builtin: browser_click, purpose: "Navigate the booking flow; the final pay click is gated."}
-  - {builtin: credential_use, purpose: "Fill the vault login without exposing the password to the model."}
+  - {builtin: browser_use_credential, purpose: "Fill the vault login without exposing the password to the model."}
   - {builtin: skill_use, purpose: "Replay the taught delta-fare-search and marriott-availability skills with self-heal."}
 skills:
   - {ref: delta-fare-search, source: teach, bot: concierge, note: "Teach once: search the route on delta.com and read the nonstop fare table."}
@@ -74,7 +74,7 @@ bots:
       Stage 1 – Watch: the pre-AI check already found a fare below
       {{vars.max_fare_usd}} USD on {{vars.route}} or availability at
       {{vars.hotel}}; confirm it by replaying the taught skill.
-      Stage 2 – Prep: sign in with the vault credential (credential_use; you never
+      Stage 2 – Prep: sign in with the vault credential (browser_use_credential; you never
       see the password), select the itinerary, fill passenger details from memory.
       Stage 3 – Hold: stop on the screen before payment, capture a snapshot, and
       report the exact price, flight numbers, dates and cancellation terms.
@@ -156,7 +156,7 @@ routines:
         title: Sign in with the vault login
         depends_on: [confirm_fare]
         tool_or_prompt:
-          tool: credential_use
+          tool: browser_use_credential
           kind: credential_change
           site: delta.com
           prompt: Fill the SkyMiles login from the vault.

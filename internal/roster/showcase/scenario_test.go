@@ -914,3 +914,297 @@ func countStepsUsing(steps []prodcap.DAGStepSpec, tool string) int {
 	}
 	return n
 }
+
+type jsonToolSchema struct {
+	Required             []string `json:"required"`
+	AdditionalProperties *bool    `json:"additionalProperties"`
+	Properties           map[string]struct {
+		Type string   `json:"type"`
+		Enum []string `json:"enum"`
+	} `json:"properties"`
+}
+
+// TestAC5_ScenarioToolCallsMatchBackendSchemas validates every scripted tool
+// call across all 8 showcase scenario fixtures against the real Top-20
+// connector inputSchemas in fixtures/data/integrations/top20/*.json and the
+// real registered builtin tool parameter contracts (preventing schema drift).
+func TestAC5_ScenarioToolCallsMatchBackendSchemas(t *testing.T) {
+	ctx := context.Background()
+	root := repoRoot(t)
+	ic := integrationsCatalog(t)
+	cat, err := showcase.Default()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	schemas := map[string]jsonToolSchema{}
+	top20Dir := filepath.Join(root, "fixtures", "data", "integrations", "top20")
+	entries, err := os.ReadDir(top20Dir)
+	if err != nil {
+		t.Fatalf("read top20 fixtures: %v", err)
+	}
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(top20Dir, e.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc struct {
+			ID    string `json:"id"`
+			Tools []struct {
+				Name        string         `json:"name"`
+				InputSchema jsonToolSchema `json:"inputSchema"`
+			} `json:"tools"`
+		}
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			t.Fatalf("%s: %v", e.Name(), err)
+		}
+		for _, tool := range doc.Tools {
+			schemas[doc.ID+"__"+tool.Name] = tool.InputSchema
+		}
+	}
+
+	// Real registered builtin tool schemas (matching internal/tools/*,
+	// internal/browser/*, internal/skills/*, internal/roster/delegate).
+	noExtra := false
+	builtinSchemas := map[string]jsonToolSchema{
+		"read_file": {
+			Required:             []string{"path"},
+			AdditionalProperties: &noExtra,
+			Properties: map[string]struct {
+				Type string   `json:"type"`
+				Enum []string `json:"enum"`
+			}{
+				"path": {Type: "string"},
+			},
+		},
+		"write_file": {
+			Required:             []string{"path", "content"},
+			AdditionalProperties: &noExtra,
+			Properties: map[string]struct {
+				Type string   `json:"type"`
+				Enum []string `json:"enum"`
+			}{
+				"path":    {Type: "string"},
+				"content": {Type: "string"},
+			},
+		},
+		"skill_run_script": {
+			Required:             []string{"skill", "script"},
+			AdditionalProperties: &noExtra,
+			Properties: map[string]struct {
+				Type string   `json:"type"`
+				Enum []string `json:"enum"`
+			}{
+				"skill":  {Type: "string"},
+				"script": {Type: "string"},
+				"args":   {Type: "array"},
+			},
+		},
+		"browser_navigate": {
+			Required:             []string{"url"},
+			AdditionalProperties: &noExtra,
+			Properties: map[string]struct {
+				Type string   `json:"type"`
+				Enum []string `json:"enum"`
+			}{
+				"url": {Type: "string"},
+			},
+		},
+		"browser_snapshot": {
+			AdditionalProperties: &noExtra,
+			Properties: map[string]struct {
+				Type string   `json:"type"`
+				Enum []string `json:"enum"`
+			}{
+				"interactive_only": {Type: "boolean"},
+				"max_depth":        {Type: "integer"},
+			},
+		},
+		"browser_click": {
+			Required:             []string{"ref"},
+			AdditionalProperties: &noExtra,
+			Properties: map[string]struct {
+				Type string   `json:"type"`
+				Enum []string `json:"enum"`
+			}{
+				"ref":          {Type: "string"},
+				"button_label": {Type: "string"},
+			},
+		},
+		"browser_type": {
+			Required:             []string{"ref", "text"},
+			AdditionalProperties: &noExtra,
+			Properties: map[string]struct {
+				Type string   `json:"type"`
+				Enum []string `json:"enum"`
+			}{
+				"ref":        {Type: "string"},
+				"field_name": {Type: "string"},
+				"text":       {Type: "string"},
+			},
+		},
+		"browser_use_credential": {
+			Required:             []string{"credential_id", "field", "ref"},
+			AdditionalProperties: &noExtra,
+			Properties: map[string]struct {
+				Type string   `json:"type"`
+				Enum []string `json:"enum"`
+			}{
+				"credential_id": {Type: "string"},
+				"field":         {Type: "string", Enum: []string{"username", "password", "totp"}},
+				"ref":           {Type: "string"},
+				"clear_first":   {Type: "boolean"},
+				"submit":        {Type: "boolean"},
+			},
+		},
+		"message_bot": {
+			Required:             []string{"bot_id", "text"},
+			AdditionalProperties: &noExtra,
+			Properties: map[string]struct {
+				Type string   `json:"type"`
+				Enum []string `json:"enum"`
+			}{
+				"bot_id":          {Type: "string"},
+				"text":            {Type: "string"},
+				"conversation_id": {Type: "string"},
+				"timeout_ms":      {Type: "integer"},
+			},
+		},
+		"spawn_subagents": {
+			Required:             []string{"tasks"},
+			AdditionalProperties: &noExtra,
+			Properties: map[string]struct {
+				Type string   `json:"type"`
+				Enum []string `json:"enum"`
+			}{
+				"tasks":         {Type: "array"},
+				"allowed_tools": {Type: "array"},
+				"max_parallel":  {Type: "integer"},
+				"timeout_ms":    {Type: "integer"},
+			},
+		},
+	}
+	for k, v := range builtinSchemas {
+		schemas[k] = v
+	}
+
+	scenarios := loadScenarios(t)
+	if len(scenarios) != 8 {
+		t.Fatalf("want 8 scenarios, got %d", len(scenarios))
+	}
+	for _, sc := range scenarios {
+		t.Run(sc.Template, func(t *testing.T) {
+			m, err := cat.Get(sc.Template)
+			if err != nil {
+				t.Fatal(err)
+			}
+			plan, err := showcase.Render(ctx, m, sc.Variables, ic)
+			if err != nil {
+				t.Fatal(err)
+			}
+			boundTools := map[string]bool{}
+			for _, tb := range plan.Tools {
+				boundTools[tb.Name] = true
+			}
+			for stepIdx, step := range sc.Script {
+				for callIdx, tc := range step.ToolCalls {
+					if !boundTools[tc.Name] {
+						t.Errorf("step[%d].tool_calls[%d]: tool %q is not bound on template %s", stepIdx, callIdx, tc.Name, sc.Template)
+					}
+					schema, ok := schemas[tc.Name]
+					if !ok {
+						t.Errorf("step[%d].tool_calls[%d]: tool %q has no connector or builtin schema", stepIdx, callIdx, tc.Name)
+						continue
+					}
+					var args map[string]any
+					if len(tc.Arguments) > 0 {
+						if err := json.Unmarshal(tc.Arguments, &args); err != nil {
+							t.Errorf("step[%d].tool_calls[%d] (%s): invalid JSON args: %v", stepIdx, callIdx, tc.Name, err)
+							continue
+						}
+					}
+					if args == nil {
+						args = map[string]any{}
+					}
+					for _, req := range schema.Required {
+						v, exists := args[req]
+						if !exists || v == nil {
+							t.Errorf("step[%d].tool_calls[%d] (%s): missing required field %q", stepIdx, callIdx, tc.Name, req)
+						}
+					}
+					for k, v := range args {
+						prop, declared := schema.Properties[k]
+						if !declared {
+							if schema.AdditionalProperties == nil || !*schema.AdditionalProperties {
+								t.Errorf("step[%d].tool_calls[%d] (%s): unknown argument %q not in schema properties %v", stepIdx, callIdx, tc.Name, k, schema.Properties)
+							}
+							continue
+						}
+						if !matchesJSONType(v, prop.Type) {
+							t.Errorf("step[%d].tool_calls[%d] (%s): field %q value %#v does not match schema type %q", stepIdx, callIdx, tc.Name, k, v, prop.Type)
+						}
+						if len(prop.Enum) > 0 {
+							s, _ := v.(string)
+							if !slices.Contains(prop.Enum, s) {
+								t.Errorf("step[%d].tool_calls[%d] (%s): field %q value %q not in enum %v", stepIdx, callIdx, tc.Name, k, s, prop.Enum)
+							}
+						}
+					}
+					if tc.Name == "skill_run_script" {
+						script, _ := args["script"].(string)
+						if !strings.HasPrefix(script, "scripts/") {
+							t.Errorf("step[%d].tool_calls[%d] (skill_run_script): script %q must start with scripts/", stepIdx, callIdx, script)
+						}
+					}
+					if tc.Name == "spawn_subagents" {
+						tasks, _ := args["tasks"].([]any)
+						if len(tasks) == 0 {
+							t.Errorf("step[%d].tool_calls[%d] (spawn_subagents): tasks must be non-empty", stepIdx, callIdx)
+						}
+						for ti, rawTask := range tasks {
+							tm, ok := rawTask.(map[string]any)
+							if !ok {
+								t.Errorf("step[%d].tool_calls[%d] (spawn_subagents): tasks[%d] must be an object, got %T", stepIdx, callIdx, ti, rawTask)
+								continue
+							}
+							if brief, _ := tm["brief"].(string); strings.TrimSpace(brief) == "" {
+								t.Errorf("step[%d].tool_calls[%d] (spawn_subagents): tasks[%d] missing non-empty brief", stepIdx, callIdx, ti)
+							}
+						}
+					}
+				}
+			}
+		})
+	}
+}
+
+func matchesJSONType(v any, want string) bool {
+	if want == "" {
+		return true
+	}
+	switch want {
+	case "string":
+		_, ok := v.(string)
+		return ok
+	case "boolean":
+		_, ok := v.(bool)
+		return ok
+	case "integer":
+		f, ok := v.(float64)
+		return ok && f == float64(int64(f))
+	case "number":
+		_, ok := v.(float64)
+		return ok
+	case "array":
+		_, ok := v.([]any)
+		return ok
+	case "object":
+		_, ok := v.(map[string]any)
+		return ok
+	default:
+		return true
+	}
+}

@@ -10,8 +10,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
+	intcatalog "github.com/hugo-ai/hugo/internal/integrations/catalog"
 	"github.com/hugo-ai/hugo/internal/roster/showcase"
 	"github.com/hugo-ai/hugo/internal/routines/cloud"
 	"github.com/hugo-ai/hugo/internal/routines/fire"
@@ -240,12 +242,17 @@ func TestAC2_InvalidTemplatesAreRejected(t *testing.T) {
 }
 
 // TestAC1_PlanRendersEveryCreationStepInOrder: the one-click plan creates
-// bots first, then the channel, routines and the policy rules, with each step's
-// authorization and every `{{vars.*}}` resolved.
+// bots first, then org policy rules, then the channel and routines (D-077),
+// with each step's authorization and every `{{vars.*}}` resolved.
 func TestAC1_PlanRendersEveryCreationStepInOrder(t *testing.T) {
 	ctx := context.Background()
 	ic := integrationsCatalog(t)
-	order := map[showcase.Operation]int{showcase.OpImportBot: 0, showcase.OpCreateChannel: 1, showcase.OpCreateRoutine: 2, showcase.OpPutPolicyRules: 3}
+	order := map[showcase.Operation]int{
+		showcase.OpImportBot:      0,
+		showcase.OpPutPolicyRules: 1,
+		showcase.OpCreateChannel:  2,
+		showcase.OpCreateRoutine:  3,
+	}
 	for _, m := range defaultCatalog(t).List("") {
 		t.Run(m.ID, func(t *testing.T) {
 			plan, err := showcase.Render(ctx, m, nil, ic)
@@ -379,22 +386,32 @@ func TestAC1_ApplyBindsCreatedIDsIntoLaterSteps(t *testing.T) {
 	if !strings.Contains(string(grants), res.Bots["db-bot"]) || !strings.Contains(string(grants), res.Bots["ci-triage"]) {
 		t.Fatalf("lead delegate grants not bound: %s", grants)
 	}
-	if api.bodies[3]["lead_bot_id"] != res.Bots["lead"] {
-		t.Fatalf("channel lead %v, want %s", api.bodies[3]["lead_bot_id"], res.Bots["lead"])
-	}
-	if api.steps[4].PathParams["botId"] != res.Bots["lead"] {
-		t.Fatalf("routine created on %q, want lead %s", api.steps[4].PathParams["botId"], res.Bots["lead"])
-	}
 	for _, id := range res.PolicyRules {
 		if !strings.HasPrefix(id, "showcase.builder-pr-squad.") {
 			t.Fatalf("rule id %q", id)
 		}
 	}
-	rules, _ := json.Marshal(api.bodies[5])
+	rawRules, _ := api.bodies[3]["rules"].([]any)
 	for _, id := range res.Bots {
-		if !strings.Contains(string(rules), `action.bot == \"`+id+`\"`) {
-			t.Fatalf("rules not scoped to created bot %s: %s", id, rules)
+		matched := false
+		prefix := `action.bot == "` + id + `" && (`
+		for _, rr := range rawRules {
+			if rm, ok := rr.(map[string]any); ok {
+				if wc, _ := rm["when_cel"].(string); strings.HasPrefix(wc, prefix) {
+					matched = true
+					break
+				}
+			}
 		}
+		if !matched {
+			t.Fatalf("rules not wrapped and scoped to created bot %s: %+v", id, rawRules)
+		}
+	}
+	if api.bodies[4]["lead_bot_id"] != res.Bots["lead"] {
+		t.Fatalf("channel lead %v, want %s", api.bodies[4]["lead_bot_id"], res.Bots["lead"])
+	}
+	if api.steps[5].PathParams["botId"] != res.Bots["lead"] {
+		t.Fatalf("routine created on %q, want lead %s", api.steps[5].PathParams["botId"], res.Bots["lead"])
 	}
 	for i, k := range api.keys {
 		if k != "click-1:builder-pr-squad:"+plan.Steps[i].Key {
@@ -558,4 +575,437 @@ func TestAC6_ConnectorThresholdCheckComparesAndKeysByValue(t *testing.T) {
 			t.Fatalf("bad config accepted: %s", bad)
 		}
 	}
+}
+
+func catalogWithBlockedTool(t *testing.T, integrationID, toolName string) *intcatalog.Catalog {
+	t.Helper()
+	dir := filepath.Join(repoRoot(t), "internal", "integrations", "catalog", "manifests")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read integration manifests: %v", err)
+	}
+	mfs := fstest.MapFS{}
+	patched := false
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".yaml") {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if e.Name() == integrationID+".yaml" {
+			lines := strings.Split(string(raw), "\n")
+			inTool := false
+			for i, line := range lines {
+				trimmed := strings.TrimSpace(line)
+				if trimmed == "- name: "+toolName {
+					inTool = true
+					continue
+				}
+				if inTool && strings.HasPrefix(trimmed, "- name: ") {
+					inTool = false
+				}
+				if inTool && strings.HasPrefix(trimmed, "policy:") {
+					lines[i] = strings.Replace(line, trimmed, "policy: block", 1)
+					patched = true
+					inTool = false
+				}
+				if strings.HasPrefix(trimmed, toolName+":") {
+					lines[i] = strings.Replace(line, trimmed, toolName+": block", 1)
+				}
+			}
+			raw = []byte(strings.Join(lines, "\n"))
+		}
+		mfs[e.Name()] = &fstest.MapFile{Data: raw}
+	}
+	if !patched {
+		t.Fatalf("did not patch policy_default for %s.%s", integrationID, toolName)
+	}
+	cat, err := intcatalog.LoadFromFS(mfs)
+	if err != nil {
+		t.Fatalf("LoadFromFS with blocked tool: %v", err)
+	}
+	return cat
+}
+
+// TestAC2_RegressionValidatorHardening covers the Bugbot Round 1 & Opus consult
+// safety invariants: delegate tools as ActionKindShare, unregistered builtins,
+// duplicate rule_ids, raw CEL disjunction bot isolation, DAG side_effects and
+// alias fields, multi-origin checkGated, ToolPolicyBlock rejection, template
+// token injection in VarString, post-render validation, ReadOnlyTools single
+// source of truth, and RenderRuleSpecs default/botID enforcement.
+func TestAC2_RegressionValidatorHardening(t *testing.T) {
+	ctx := context.Background()
+	ic := integrationsCatalog(t)
+
+	t.Run("delegate tools resolve as ActionKindShare (AlwaysAsks)", func(t *testing.T) {
+		for _, pair := range []struct{ tpl, tool string }{
+			{"builder-pr-squad", "message_bot"},
+			{"work-research-pdf", "spawn_subagents"},
+		} {
+			m := mustParse(t, pair.tpl)
+			tools, err := showcase.ResolveTools(ctx, m, ic)
+			if err != nil {
+				t.Fatalf("%s ResolveTools: %v", pair.tpl, err)
+			}
+			found := false
+			for _, tb := range tools {
+				if tb.Name == pair.tool {
+					found = true
+					if tb.Kind != ports.ActionKindShare || !tb.Kind.AlwaysAsks() {
+						t.Fatalf("%s tool %s kind=%q, want share (AlwaysAsks)", pair.tpl, pair.tool, tb.Kind)
+					}
+				}
+			}
+			if !found {
+				t.Fatalf("%s missing resolved tool %s", pair.tpl, pair.tool)
+			}
+		}
+	})
+
+	t.Run("blocked connector tool is rejected", func(t *testing.T) {
+		m := mustParse(t, "founder-ops")
+		blocked := catalogWithBlockedTool(t, "stripe", "create_charge")
+		if _, err := showcase.ResolveTools(ctx, m, blocked); !errors.Is(err, showcase.ErrInvalidManifest) {
+			t.Fatalf("ResolveTools accepted blocked tool: %v", err)
+		}
+		if err := showcase.Validate(ctx, m, blocked); !errors.Is(err, showcase.ErrInvalidManifest) {
+			t.Fatalf("Validate accepted blocked tool: %v", err)
+		}
+	})
+
+	t.Run("unregistered builtin tools are rejected", func(t *testing.T) {
+		for _, bad := range []string{"browser_open", "browser_screenshot", "browser_extract", "credential_use", "file_read", "file_write", "web_search", "web_fetch"} {
+			m := mustParse(t, "home-finances")
+			m.Tools = append(m.Tools, showcase.ToolRef{Builtin: bad, Purpose: "x"})
+			if err := showcase.Validate(ctx, m, ic); !errors.Is(err, showcase.ErrInvalidManifest) {
+				t.Errorf("Validate accepted unregistered builtin %q: %v", bad, err)
+			}
+		}
+	})
+
+	t.Run("duplicate manifest rule_id is rejected", func(t *testing.T) {
+		m := mustParse(t, "builder-pr-squad")
+		m.PolicyRules[1].RuleID = m.PolicyRules[0].RuleID
+		if err := showcase.Validate(ctx, m, ic); !errors.Is(err, showcase.ErrInvalidManifest) {
+			t.Fatalf("Validate accepted duplicate rule_id: %v", err)
+		}
+	})
+
+	t.Run("unparenthesized CEL disjunction escaping bot scope is rejected", func(t *testing.T) {
+		m := mustParse(t, "builder-pr-squad")
+		m.PolicyRules[0].WhenCEL = `action.bot == "{{bot.id}}" && action.tool == "github__merge_pull_request" || action.tool == "github__create_release"`
+		if err := showcase.Validate(ctx, m, ic); !errors.Is(err, showcase.ErrInvalidManifest) {
+			t.Fatalf("Validate accepted bot-scope-escaping disjunction: %v", err)
+		}
+	})
+
+	t.Run("origin-restricted policy rule fails full-mode gating check", func(t *testing.T) {
+		m := mustParse(t, "builder-pr-squad")
+		m.PolicyRules[0].WhenCEL = `action.bot == "{{bot.id}}" && action.origin == "routine" && (action.tool == "github__merge_pull_request" || action.tool == "github__create_release" || action.tool == "github__create_commit")`
+		if err := showcase.Validate(ctx, m, ic); !errors.Is(err, showcase.ErrInvalidManifest) {
+			t.Fatalf("Validate accepted origin-restricted gating rule: %v", err)
+		}
+	})
+
+	t.Run("DAG side_effects aliases, unknown kinds, read_only lies and compiler tools rejected", func(t *testing.T) {
+		badCases := []struct {
+			name   string
+			id     string
+			mutate func(*showcase.Manifest)
+		}{
+			{"side_effects array weaker kind", "work-sales-dossier", func(m *showcase.Manifest) {
+				m.Routines[0].Steps[0].ToolOrPrompt["side_effects"] = []any{
+					map[string]any{"tool": "mail__send_message", "kind": "change"},
+				}
+			}},
+			{"tool_name alias with weaker kind", "work-sales-dossier", func(m *showcase.Manifest) {
+				m.Routines[0].Steps[0].ToolOrPrompt = map[string]any{"tool_name": "mail__send_message", "kind": "change"}
+			}},
+			{"action_kind invalid", "work-sales-dossier", func(m *showcase.Manifest) {
+				m.Routines[0].Steps[0].ToolOrPrompt = map[string]any{"tool": "mail__send_message", "action_kind": "teleport"}
+			}},
+			{"read_only true on mutating tool", "work-sales-dossier", func(m *showcase.Manifest) {
+				m.Routines[0].Steps[len(m.Routines[0].Steps)-1].ToolOrPrompt["read_only"] = true
+			}},
+			{"always-ask kind mismatch (pay marked as share)", "founder-ops", func(m *showcase.Manifest) {
+				m.Routines[0].Steps[0].ToolOrPrompt = map[string]any{"tool": "stripe__create_charge", "kind": "share"}
+			}},
+			{"compiler step carrying a tool", "home-morning", func(m *showcase.Manifest) {
+				for i, s := range m.Routines[0].Steps {
+					if s.StepKey == "compile" {
+						m.Routines[0].Steps[i].ToolOrPrompt["kind"] = "compiler"
+						m.Routines[0].Steps[i].ToolOrPrompt["tool"] = "mail__send_message"
+					}
+				}
+			}},
+			{"unknown tool_or_prompt key", "home-morning", func(m *showcase.Manifest) {
+				m.Routines[0].Steps[0].ToolOrPrompt["surprise"] = true
+			}},
+		}
+		for _, tc := range badCases {
+			t.Run(tc.name, func(t *testing.T) {
+				m := mustParse(t, tc.id)
+				tc.mutate(&m)
+				if err := showcase.Validate(ctx, m, ic); !errors.Is(err, showcase.ErrInvalidManifest) {
+					t.Fatalf("Validate accepted %s: %v", tc.name, err)
+				}
+			})
+		}
+	})
+
+	t.Run("builtin read_file rejected in pre-AI check via ReadOnlyTools", func(t *testing.T) {
+		m := mustParse(t, "home-finances")
+		tools, err := showcase.ResolveTools(ctx, m, ic)
+		if err != nil {
+			t.Fatal(err)
+		}
+		isRO := showcase.ReadOnlyTools(tools)
+		if isRO("read_file") {
+			t.Fatal("ReadOnlyTools allowed builtin read_file in pre-AI checks")
+		}
+		morningTools, err := showcase.ResolveTools(ctx, mustParse(t, "home-morning"), ic)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !showcase.ReadOnlyTools(morningTools)("mail__search_messages") {
+			t.Fatal("ReadOnlyTools rejected read-only connector tool mail__search_messages")
+		}
+		m.Routines[0].Triggers[0].Spec["checks"] = []any{
+			map[string]any{"kind": showcase.CheckConnectorThreshold, "config": map[string]any{
+				"tool": "read_file", "items_path": "items", "key_field": "id", "value_field": "n", "op": "gt", "threshold": 1,
+			}},
+		}
+		if err := showcase.Validate(ctx, m, ic); !errors.Is(err, showcase.ErrInvalidManifest) {
+			t.Fatalf("Validate accepted builtin read_file in pre-AI check: %v", err)
+		}
+	})
+
+	t.Run("template delimiters in string override and bad timezone fail Render", func(t *testing.T) {
+		m := mustParse(t, "home-morning")
+		if _, err := showcase.Render(ctx, m, map[string]any{"timezone": "{{bots.helper.id}}"}, ic); !errors.Is(err, showcase.ErrInvalidManifest) {
+			t.Fatalf("Render accepted {{ token in string override: %v", err)
+		}
+		if _, err := showcase.Render(ctx, m, map[string]any{"timezone": "Not/A_Real_Zone"}, ic); !errors.Is(err, showcase.ErrInvalidManifest) {
+			t.Fatalf("Render accepted invalid timezone override: %v", err)
+		}
+	})
+
+	t.Run("RenderRuleSpecs merges defaults, wraps bot isolation, and rejects missing bot IDs", func(t *testing.T) {
+		m := mustParse(t, "work-expenses")
+		if _, err := showcase.RenderRuleSpecs(m, map[string]string{}, nil); !errors.Is(err, showcase.ErrInvalidManifest) {
+			t.Fatalf("RenderRuleSpecs accepted missing botID: %v", err)
+		}
+		specs, err := showcase.RenderRuleSpecs(m, map[string]string{"clerk": "01J0SHWCASEB0T000000000001"}, nil)
+		if err != nil {
+			t.Fatalf("RenderRuleSpecs with nil overrides: %v", err)
+		}
+		if len(specs) == 0 || !strings.HasPrefix(specs[0].When, `action.bot == "01J0SHWCASEB0T000000000001" && (`) {
+			t.Fatalf("RenderRuleSpecs did not wrap bot isolation: %+v", specs)
+		}
+		if strings.Contains(specs[0].When, "{{") {
+			t.Fatalf("RenderRuleSpecs left unresolved vars with nil overrides: %s", specs[0].When)
+		}
+	})
+}
+
+type richFakeAPI struct {
+	fakeAPI
+	preflightStatus int
+	preflightCalled bool
+	activated       []struct{ botID, mode, key string }
+	activateStatus  int
+	policyStatus    int
+	policyResp      string
+	storedRules     []showcase.StoredPolicyRule
+}
+
+func (r *richFakeAPI) PreflightPolicyAdmin(_ context.Context, key string) (int, []byte, error) {
+	r.preflightCalled = true
+	r.keys = append(r.keys, key)
+	if r.preflightStatus != 0 {
+		return r.preflightStatus, []byte(`{"code":"forbidden"}`), nil
+	}
+	return 200, []byte(`{"decision":"allow"}`), nil
+}
+
+func (r *richFakeAPI) UpdateBot(_ context.Context, botID string, body []byte, key string) (int, []byte, error) {
+	var m map[string]any
+	_ = json.Unmarshal(body, &m)
+	mode, _ := m["approval_mode"].(string)
+	r.activated = append(r.activated, struct{ botID, mode, key string }{botID, mode, key})
+	if r.activateStatus != 0 {
+		return r.activateStatus, []byte(`{"code":"error"}`), nil
+	}
+	return 200, []byte(`{"id":"` + botID + `"}`), nil
+}
+
+func (r *richFakeAPI) ListOrgPolicyRules(_ context.Context) ([]showcase.StoredPolicyRule, error) {
+	return r.storedRules, nil
+}
+
+func (r *richFakeAPI) Do(ctx context.Context, step showcase.PlanStep, body []byte, key string) (int, []byte, error) {
+	if step.Operation == showcase.OpPutPolicyRules && r.policyStatus != 0 {
+		var decoded map[string]any
+		_ = json.Unmarshal(body, &decoded)
+		r.steps = append(r.steps, step)
+		r.bodies = append(r.bodies, decoded)
+		r.keys = append(r.keys, key)
+		resp := r.policyResp
+		if resp == "" {
+			resp = `{"code":"conflict"}`
+		}
+		return r.policyStatus, []byte(resp), nil
+	}
+	return r.fakeAPI.Do(ctx, step, body, key)
+}
+
+// TestAC1_RegressionExecutorSafetyOrderAndResume verifies D-077 preflight,
+// two-phase bot activation, Idempotency-Key validation, ruleID deduplication,
+// and 409 resume verification.
+func TestAC1_RegressionExecutorSafetyOrderAndResume(t *testing.T) {
+	ctx := context.Background()
+	m := mustParse(t, "builder-pr-squad")
+	plan, err := showcase.Render(ctx, m, nil, integrationsCatalog(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("preflight 403 aborts before creating any resources", func(t *testing.T) {
+		api := &richFakeAPI{preflightStatus: 403}
+		exec, err := showcase.NewExecutor(api, "preflight-deny")
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := exec.Apply(ctx, plan)
+		var apiErr *showcase.APIError
+		if !errors.As(err, &apiErr) || apiErr.Status != 403 || apiErr.Step != "policy_preflight" {
+			t.Fatalf("got err=%v, want 403 policy_preflight", err)
+		}
+		if !api.preflightCalled || len(api.steps) != 0 || len(res.Bots) != 0 || len(res.Routines) != 0 {
+			t.Fatalf("expected zero mutation steps after preflight failure: steps=%d res=%+v", len(api.steps), res)
+		}
+	})
+
+	t.Run("putPolicyRules failure leaves full bots in ask mode and creates no routines", func(t *testing.T) {
+		api := &richFakeAPI{policyStatus: 500}
+		exec, _ := showcase.NewExecutor(api, "policy-fail")
+		res, err := exec.Apply(ctx, plan)
+		if err == nil {
+			t.Fatal("expected putPolicyRules failure")
+		}
+		if len(res.Bots) != 3 || res.ChannelID != "" || len(res.Routines) != 0 {
+			t.Fatalf("unexpected partial state: %+v", res)
+		}
+		if len(api.activated) != 0 {
+			t.Fatalf("bots activated despite failed putPolicyRules: %+v", api.activated)
+		}
+		for i := 0; i < 3; i++ {
+			botObj := api.bodies[i]["bot"].(map[string]any)
+			if botObj["approval_mode"] != "ask" {
+				t.Fatalf("bot %d imported with mode %v, want temporary ask", i, botObj["approval_mode"])
+			}
+		}
+	})
+
+	t.Run("two-phase activation upgrades full bots right after putPolicyRules", func(t *testing.T) {
+		api := &richFakeAPI{}
+		exec, _ := showcase.NewExecutor(api, "two-phase-ok")
+		res, err := exec.Apply(ctx, plan)
+		if err != nil {
+			t.Fatalf("Apply: %v", err)
+		}
+		if len(api.activated) != 3 {
+			t.Fatalf("activated=%d, want 3 full-mode bots", len(api.activated))
+		}
+		for _, a := range api.activated {
+			if a.mode != "full" || !strings.HasSuffix(a.key, ":activate") {
+				t.Fatalf("unexpected activation %+v", a)
+			}
+		}
+		if len(res.Routines) != 1 || res.ChannelID == "" {
+			t.Fatalf("result incomplete: %+v", res)
+		}
+	})
+
+	t.Run("ruleIDs deduplicates overlapping items, rules, and rule_id fields", func(t *testing.T) {
+		api := &richFakeAPI{
+			policyStatus: 200,
+			policyResp:   `{"rule_id":"r1","items":[{"rule_id":"r1"},{"rule_id":"r2"}],"rules":[{"rule_id":"r2"},{"rule_id":"r3"}]}`,
+		}
+		exec, _ := showcase.NewExecutor(api, "dedup-rules")
+		res, err := exec.Apply(ctx, plan)
+		if err != nil {
+			t.Fatalf("Apply: %v", err)
+		}
+		if !slices.Equal(res.PolicyRules, []string{"r1", "r2", "r3"}) {
+			t.Fatalf("PolicyRules=%v, want [r1 r2 r3]", res.PolicyRules)
+		}
+	})
+
+	t.Run("409 on putPolicyRules resumes iff stored rules match identically", func(t *testing.T) {
+		// First capture the exact rendered rules from a normal run.
+		probe := &richFakeAPI{}
+		probeExec, _ := showcase.NewExecutor(probe, "probe-1")
+		if _, err := probeExec.Apply(ctx, plan); err != nil {
+			t.Fatal(err)
+		}
+		var stored []showcase.StoredPolicyRule
+		for _, raw := range probe.bodies[3]["rules"].([]any) {
+			rm := raw.(map[string]any)
+			granted, _ := rm["granted_on_kind_card"].(bool)
+			stored = append(stored, showcase.StoredPolicyRule{
+				Scope:             rm["scope"].(string),
+				RuleID:            rm["rule_id"].(string),
+				WhenCEL:           rm["when_cel"].(string),
+				Then:              rm["then"].(string),
+				Reason:            rm["reason"].(string),
+				GrantedOnKindCard: granted,
+			})
+		}
+
+		// Identical rules -> 409 treated as idempotent success.
+		same := &richFakeAPI{policyStatus: 409, storedRules: stored}
+		execSame, _ := showcase.NewExecutor(same, "resume-ok")
+		res, err := execSame.Apply(ctx, plan)
+		if err != nil {
+			t.Fatalf("identical 409 resume failed: %v", err)
+		}
+		if len(res.PolicyRules) != len(stored) {
+			t.Fatalf("resumed rules=%v, want %d", res.PolicyRules, len(stored))
+		}
+
+		// Drifted rule -> 409 fails closed.
+		drifted := slices.Clone(stored)
+		drifted[0].Then = "allow"
+		diff := &richFakeAPI{policyStatus: 409, storedRules: drifted}
+		execDiff, _ := showcase.NewExecutor(diff, "resume-drift")
+		if _, err := execDiff.Apply(ctx, plan); err == nil {
+			t.Fatal("drifted 409 resume was accepted")
+		}
+	})
+
+	t.Run("idempotency scope validation rejects invalid chars and overlong composed keys", func(t *testing.T) {
+		for _, bad := range []string{"", "has space", "bad\nkey", "café", strings.Repeat("a", 129)} {
+			if _, err := showcase.NewExecutor(&fakeAPI{}, bad); !errors.Is(err, ports.ErrInvalidInput) {
+				t.Errorf("NewExecutor accepted bad scope %q: %v", bad, err)
+			}
+		}
+		overlong := strings.Repeat("x", 110)
+		if err := showcase.ValidateScope(overlong, plan); !errors.Is(err, ports.ErrInvalidInput) {
+			t.Fatalf("ValidateScope accepted overlong composed key: %v", err)
+		}
+		api := &fakeAPI{}
+		exec, err := showcase.NewExecutor(api, overlong)
+		if err != nil {
+			t.Fatalf("NewExecutor(%d chars) unexpectedly rejected base scope: %v", len(overlong), err)
+		}
+		if _, err := exec.Apply(ctx, plan); !errors.Is(err, ports.ErrInvalidInput) {
+			t.Fatalf("Apply accepted overlong composed key: %v", err)
+		}
+		if len(api.steps) != 0 {
+			t.Fatalf("Apply sent %d calls despite invalid composed key", len(api.steps))
+		}
+	})
 }

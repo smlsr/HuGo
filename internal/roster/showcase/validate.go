@@ -12,6 +12,7 @@ import (
 
 	intcatalog "github.com/hugo-ai/hugo/internal/integrations/catalog"
 	"github.com/hugo-ai/hugo/internal/policy/cel"
+	"github.com/hugo-ai/hugo/internal/policy/kinds"
 	"github.com/hugo-ai/hugo/internal/routines/cloud"
 	"github.com/hugo-ai/hugo/internal/routines/fire"
 	"github.com/hugo-ai/hugo/internal/routines/orchestrator"
@@ -27,6 +28,7 @@ var (
 	ruleKeyPattern  = regexp.MustCompile(`^[a-z][a-z0-9-]{0,40}$`)
 	gapPattern      = regexp.MustCompile(`^G-\d{3}$`)
 	grantKindFormat = regexp.MustCompile(`^[a-z][a-z0-9_.-]{0,63}$`)
+	celQuotedLit    = regexp.MustCompile(`"([^"\\]*)"`)
 )
 
 var (
@@ -34,7 +36,48 @@ var (
 	validPlacements    = []string{"host", "companion", "host_with_failover", "local", "cloud", "hybrid"}
 	validPrereqKinds   = []string{"integration", "credential", "skill", "plugin", "model", "workspace"}
 	validDeliver       = []string{"conversation", "channel", "slack", "workspace"}
+	allCheckOrigins    = []string{"routine", "chat", "channel", "webhook", "delegation", "person", "email", "bot", "api", "other"}
 )
+
+// allowedStepToolOrPromptKeys enumerates the keys a routine DAG step's
+// tool_or_prompt map may declare so unexpected fields cannot smuggle side
+// effects past Validate into orchestrator.ParseSideEffects.
+var allowedStepToolOrPromptKeys = map[string]bool{
+	"tool":              true,
+	"tool_name":         true,
+	"action":            true,
+	"kind":              true,
+	"action_kind":       true,
+	"read_only":         true,
+	"read_only_hint":    true,
+	"side_effects":      true,
+	"step_type":         true,
+	"prompt":            true,
+	"summary":           true,
+	"site":              true,
+	"domain":            true,
+	"mfa_domain":        true,
+	"mfa_strategy":      true,
+	"requires_mfa":      true,
+	"requires_approval": true,
+	"skill":             true,
+	"path":              true,
+	"delegate_to":       true,
+	"formats":           true,
+	"args":              true,
+	"arguments":         true,
+	"url":               true,
+	"endpoint":          true,
+	"target":            true,
+	"channel":           true,
+	"recipient":         true,
+	"recipients":        true,
+	"to":                true,
+	"repo":              true,
+	"resource":          true,
+	"amount":            true,
+	"amount_usd":        true,
+}
 
 // placeholderBotIDs stands in for created bot ids while validating rendered
 // rule CEL; each is a distinct, syntactically valid ULID.
@@ -48,8 +91,9 @@ func placeholderBotIDs(m Manifest) map[string]string {
 
 // Validate checks m end to end: copy, modes, variables, tool bindings against
 // the integration catalog, bots, channel, routines (schedule specs, checks, DAG
-// steps), policy rules (CEL compiles), and the safety invariant that every
-// catalog-`ask` tool a full/auto bot can reach is still gated.
+// steps), policy rules (CEL compiles and stays scoped to the target bot), and
+// the safety invariant that every catalog-`ask` tool a full/auto bot can reach
+// is still gated across every origin.
 func Validate(ctx context.Context, m Manifest, integrations *intcatalog.Catalog) error {
 	var errs []error
 	fail := func(format string, args ...any) {
@@ -142,10 +186,7 @@ func Validate(ctx context.Context, m Manifest, integrations *intcatalog.Catalog)
 			fail("integrations: %q has no bound tool", id)
 		}
 	}
-	readOnly := func(name string) bool {
-		b, ok := byName[name]
-		return ok && b.ReadOnly
-	}
+	readOnly := ReadOnlyTools(tools)
 
 	for i, p := range m.Prerequisites {
 		if !slices.Contains(validPrereqKinds, p.Kind) || strings.TrimSpace(p.Ref) == "" || strings.TrimSpace(p.Note) == "" {
@@ -240,7 +281,7 @@ func Validate(ctx context.Context, m Manifest, integrations *intcatalog.Catalog)
 		errs = append(errs, validateRoutine(ctx, m, r, vars, botIndex, byName, readOnly, seenRoutines)...)
 	}
 
-	rules, ruleErrs := compileRules(m)
+	rules, ruleErrs := compileRules(ctx, m, vars, tools)
 	errs = append(errs, ruleErrs...)
 	if rules != nil {
 		errs = append(errs, checkGated(ctx, m, tools, rules)...)
@@ -287,8 +328,19 @@ func validateRoutine(
 	if r.Retry != "none" && r.Retry != "safe" {
 		fail("retry must be none or safe")
 	}
+	errs = append(errs, validateRoutineTriggers(m.ID, r, vars, readOnly)...)
+	errs = append(errs, validateRoutineWorkflow(ctx, m.ID, r, vars, byName)...)
+	return errs
+}
+
+func validateRoutineTriggers(templateID string, r RoutineSpec, vars map[string]any, readOnly func(string) bool) []error {
+	var errs []error
+	fail := func(format string, args ...any) {
+		errs = append(errs, fmt.Errorf("%w: %s routine %q: %s", ErrInvalidManifest, templateID, r.Key, fmt.Sprintf(format, args...)))
+	}
 	if len(r.Triggers) == 0 || len(r.Triggers) > 32 {
 		fail("1..32 triggers are required")
+		return errs
 	}
 	for i, t := range r.Triggers {
 		kind := fire.TriggerKind(t.Kind)
@@ -330,7 +382,14 @@ func validateRoutine(
 			}
 		}
 	}
+	return errs
+}
 
+func validateRoutineWorkflow(ctx context.Context, templateID string, r RoutineSpec, vars map[string]any, byName map[string]ToolBinding) []error {
+	var errs []error
+	fail := func(format string, args ...any) {
+		errs = append(errs, fmt.Errorf("%w: %s routine %q: %s", ErrInvalidManifest, templateID, r.Key, fmt.Sprintf(format, args...)))
+	}
 	switch r.WorkflowMode {
 	case "single":
 		if len(r.Steps) > 0 {
@@ -357,25 +416,34 @@ func validateRoutine(
 			default:
 				fail("steps.%s: on_failure must be continue, abort or fallback", s.StepKey)
 			}
-			if tool, _ := s.ToolOrPrompt["tool"].(string); tool != "" {
-				b, ok := byName[tool]
-				if !ok {
-					fail("steps.%s: tool %q is not a bound tool", s.StepKey, tool)
-				} else if declared, _ := s.ToolOrPrompt["kind"].(string); declared == "" || kindRank(ports.ActionKind(declared)) < kindRank(b.Kind) {
-					fail("steps.%s: kind %q must be set and at least as strict as %s's %q", s.StepKey, declared, tool, b.Kind)
+			renderedTop, err := substitute(s.ToolOrPrompt, vars, map[string]struct{}{})
+			if err != nil {
+				fail("steps.%s: %v", s.StepKey, err)
+				continue
+			}
+			topMap, _ := renderedTop.(map[string]any)
+			renderedCond := s.ConditionCEL
+			if renderedCond != "" {
+				condVal, err := substitute(renderedCond, vars, map[string]struct{}{})
+				if err != nil {
+					fail("steps.%s: condition_cel: %v", s.StepKey, err)
+				} else {
+					renderedCond = fmt.Sprint(condVal)
 				}
 			}
-			specs = append(specs, prodcap.DAGStepSpec{
+			dagSpec := prodcap.DAGStepSpec{
 				StepKey:      s.StepKey,
 				Title:        s.Title,
 				StepOrder:    i + 1,
 				DependsOn:    s.DependsOn,
-				ConditionCEL: s.ConditionCEL,
-				ToolOrPrompt: s.ToolOrPrompt,
+				ConditionCEL: renderedCond,
+				ToolOrPrompt: topMap,
 				TimeoutSec:   s.TimeoutSec,
 				RetryPolicy:  s.RetryPolicy,
 				OnFailure:    prodcap.StepFailureAction(s.OnFailure),
-			})
+			}
+			errs = append(errs, validateStepToolOrPrompt(templateID, r.Key, dagSpec, byName)...)
+			specs = append(specs, dagSpec)
 		}
 		res, err := orchestrator.ValidateDAG(ctx, specs)
 		if err != nil {
@@ -389,28 +457,218 @@ func validateRoutine(
 	return errs
 }
 
+func validateStepToolOrPrompt(templateID, routineKey string, spec prodcap.DAGStepSpec, byName map[string]ToolBinding) []error {
+	var errs []error
+	fail := func(format string, args ...any) {
+		errs = append(errs, fmt.Errorf("%w: %s routine %q steps.%s: %s", ErrInvalidManifest, templateID, routineKey, spec.StepKey, fmt.Sprintf(format, args...)))
+	}
+	top := spec.ToolOrPrompt
+	for k := range top {
+		if !allowedStepToolOrPromptKeys[k] {
+			fail("unsupported tool_or_prompt key %q", k)
+		}
+	}
+
+	isCompiler := false
+	if k, ok := top["kind"].(string); ok && strings.EqualFold(strings.TrimSpace(k), "compiler") {
+		isCompiler = true
+	}
+	if st, ok := top["step_type"].(string); ok && strings.EqualFold(strings.TrimSpace(st), "compiler") {
+		isCompiler = true
+	}
+	if isCompiler {
+		for _, forbidden := range []string{"side_effects", "tool", "tool_name", "action"} {
+			if _, present := top[forbidden]; present {
+				fail("compiler step must not declare %q", forbidden)
+			}
+		}
+		return errs
+	}
+
+	if rawList, hasList := top["side_effects"]; hasList && rawList != nil {
+		items, ok := rawList.([]any)
+		if !ok || len(items) == 0 {
+			fail("side_effects must be a non-empty array of objects")
+		} else {
+			for idx, rawItem := range items {
+				m, ok := rawItem.(map[string]any)
+				if !ok {
+					fail("side_effects[%d] must be an object", idx)
+					continue
+				}
+				errs = append(errs, validateSideEffectMap(templateID, routineKey, fmt.Sprintf("%s.side_effects[%d]", spec.StepKey, idx), m, byName)...)
+			}
+		}
+	}
+
+	errs = append(errs, validateSideEffectMap(templateID, routineKey, spec.StepKey, top, byName)...)
+
+	// Cross-check directly against orchestrator.ParseSideEffects so runtime
+	// side-effect parsing can never diverge from validation.
+	for idx, eff := range orchestrator.ParseSideEffects(spec) {
+		name := strings.TrimSpace(eff.Call.Name)
+		b, ok := byName[name]
+		if !ok {
+			fail("parsed side effect[%d] references unbound tool %q", idx, name)
+			continue
+		}
+		if eff.ReadOnlyHint && !b.ReadOnly {
+			fail("parsed side effect[%d] marks non-read-only tool %q as read-only", idx, name)
+		}
+		if !kinds.Valid(eff.Kind) {
+			fail("parsed side effect[%d] has invalid action kind %q", idx, eff.Kind)
+			continue
+		}
+		if b.Kind.AlwaysAsks() {
+			if eff.Kind != b.Kind {
+				fail("parsed side effect[%d] for always-ask tool %q has kind %q, want %q", idx, name, eff.Kind, b.Kind)
+			}
+		} else if kindRank(eff.Kind) < kindRank(b.Kind) {
+			fail("parsed side effect[%d] for tool %q has kind %q, weaker than %q", idx, name, eff.Kind, b.Kind)
+		}
+	}
+
+	return errs
+}
+
+func validateSideEffectMap(templateID, routineKey, label string, m map[string]any, byName map[string]ToolBinding) []error {
+	var errs []error
+	fail := func(format string, args ...any) {
+		errs = append(errs, fmt.Errorf("%w: %s routine %q steps.%s: %s", ErrInvalidManifest, templateID, routineKey, label, fmt.Sprintf(format, args...)))
+	}
+	for k := range m {
+		if !allowedStepToolOrPromptKeys[k] {
+			fail("unsupported key %q", k)
+		}
+	}
+
+	toolName := ""
+	for _, key := range []string{"tool", "tool_name", "action"} {
+		raw, present := m[key]
+		if !present || raw == nil {
+			continue
+		}
+		s, ok := raw.(string)
+		if !ok {
+			fail("%s must be a string", key)
+			continue
+		}
+		s = strings.TrimSpace(s)
+		if s == "" {
+			continue
+		}
+		if toolName != "" && toolName != s {
+			fail("conflicting tool names %q and %q", toolName, s)
+			continue
+		}
+		toolName = s
+	}
+
+	rawKind := ""
+	for _, key := range []string{"action_kind", "kind"} {
+		raw, present := m[key]
+		if !present || raw == nil {
+			continue
+		}
+		s, ok := raw.(string)
+		if !ok {
+			fail("%s must be a string", key)
+			continue
+		}
+		s = strings.ToLower(strings.TrimSpace(s))
+		if s == "" {
+			continue
+		}
+		if rawKind != "" && rawKind != s {
+			fail("conflicting action kinds %q and %q", rawKind, s)
+			continue
+		}
+		rawKind = s
+	}
+
+	readOnlyFlag := false
+	for _, key := range []string{"read_only", "read_only_hint"} {
+		raw, present := m[key]
+		if !present || raw == nil {
+			continue
+		}
+		b, ok := raw.(bool)
+		if !ok {
+			fail("%s must be a boolean", key)
+			continue
+		}
+		if b {
+			readOnlyFlag = true
+		}
+	}
+
+	if rawKind != "" && !kinds.Valid(ports.ActionKind(rawKind)) {
+		fail("unknown action kind %q", rawKind)
+	}
+
+	if toolName == "" {
+		return errs
+	}
+	b, ok := byName[toolName]
+	if !ok {
+		fail("tool %q is not a bound tool", toolName)
+		return errs
+	}
+	if readOnlyFlag && !b.ReadOnly {
+		fail("cannot set read_only on non-read-only tool %q", toolName)
+	}
+	if rawKind == "" {
+		fail("kind must be set for tool %q (expected %q)", toolName, b.Kind)
+		return errs
+	}
+	declared := ports.ActionKind(rawKind)
+	if !kinds.Valid(declared) {
+		return errs
+	}
+	if b.Kind.AlwaysAsks() {
+		if declared != b.Kind {
+			fail("kind %q for always-ask tool %s must exactly match %q", declared, toolName, b.Kind)
+		}
+	} else if kindRank(declared) < kindRank(b.Kind) {
+		fail("kind %q must be at least as strict as %s's %q", declared, toolName, b.Kind)
+	}
+	return errs
+}
+
+func wrapBotScopedCEL(botID, expr string) string {
+	return fmt.Sprintf(`action.bot == %q && (%s)`, botID, expr)
+}
+
 // RenderRuleSpecs returns the template's policy rules with `{{bot.id}}` bound
-// to the given bot ids and `{{vars.*}}` to vars, ready for cel.Compile. This is
-// exactly what the plan's putPolicyRules step stores (scope org).
+// to the given bot ids and `{{vars.*}}` resolved (merging manifest defaults),
+// wrapped with `action.bot == "<botID>" && (...)` and ready for cel.Compile.
+// This matches what the plan's putPolicyRules step stores (scope org).
 func RenderRuleSpecs(m Manifest, botIDs map[string]string, vars map[string]any) ([]cel.RuleSpec, error) {
-	if err := checkCELVariables(m, vars); err != nil {
+	resolved, err := ResolveVariables(m, vars)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkCELVariables(m, resolved); err != nil {
 		return nil, err
 	}
 	out := make([]cel.RuleSpec, 0, len(m.PolicyRules))
 	for _, r := range m.PolicyRules {
-		id := botIDs[r.Bot]
+		id := strings.TrimSpace(botIDs[r.Bot])
+		if id == "" {
+			return nil, fmt.Errorf("%w: %s policy rule %q: missing bot id for bot %q", ErrInvalidManifest, m.ID, r.RuleID, r.Bot)
+		}
 		then, err := cel.ParseOutcome(r.Then)
 		if err != nil {
 			return nil, fmt.Errorf("%w: %s policy rule %q: %v", ErrInvalidManifest, m.ID, r.RuleID, err)
 		}
-		when, err := substitute(strings.ReplaceAll(r.WhenCEL, "{{bot.id}}", id), vars, map[string]struct{}{})
+		when, err := substitute(strings.ReplaceAll(r.WhenCEL, "{{bot.id}}", id), resolved, map[string]struct{}{})
 		if err != nil {
 			return nil, err
 		}
 		out = append(out, cel.RuleSpec{
 			ID:                RuleID(m.ID, r.RuleID, id),
 			Scope:             cel.ScopeOrg,
-			When:              fmt.Sprint(when),
+			When:              wrapBotScopedCEL(id, fmt.Sprint(when)),
 			Then:              then,
 			Reason:            r.Reason,
 			GrantedOnKindCard: r.GrantedOnKindCard,
@@ -419,15 +677,15 @@ func RenderRuleSpecs(m Manifest, botIDs map[string]string, vars map[string]any) 
 	return out, nil
 }
 
-func compileRules(m Manifest) (*cel.RuleSet, []error) {
+func compileRules(ctx context.Context, m Manifest, vars map[string]any, tools []ToolBinding) (*cel.RuleSet, []error) {
 	var errs []error
 	seen := map[string]bool{}
 	ids := placeholderBotIDs(m)
 	for _, r := range m.PolicyRules {
-		if !ruleKeyPattern.MatchString(r.RuleID) || seen[r.RuleID+"\x00"+r.Bot] {
-			errs = append(errs, fmt.Errorf("%w: %s policy rule %q: invalid rule_id or duplicate for bot %q", ErrInvalidManifest, m.ID, r.RuleID, r.Bot))
+		if !ruleKeyPattern.MatchString(r.RuleID) || seen[r.RuleID] {
+			errs = append(errs, fmt.Errorf("%w: %s policy rule %q: invalid or duplicate rule_id", ErrInvalidManifest, m.ID, r.RuleID))
 		}
-		seen[r.RuleID+"\x00"+r.Bot] = true
+		seen[r.RuleID] = true
 		if _, ok := m.Bot(r.Bot); !ok {
 			errs = append(errs, fmt.Errorf("%w: %s policy rule %q: unknown bot %q", ErrInvalidManifest, m.ID, r.RuleID, r.Bot))
 		}
@@ -443,18 +701,52 @@ func compileRules(m Manifest) (*cel.RuleSet, []error) {
 		if !strings.Contains(r.WhenCEL, "{{bot.id}}") {
 			errs = append(errs, fmt.Errorf("%w: %s policy rule %q: when_cel must scope to action.bot == \"{{bot.id}}\"", ErrInvalidManifest, m.ID, r.RuleID))
 		}
-		if len(RuleID(m.ID, r.RuleID, ids[m.PrimaryBot().Key])) > 128 {
+		if len(RuleID(m.ID, r.RuleID, ids[r.Bot])) > 128 {
 			errs = append(errs, fmt.Errorf("%w: %s policy rule %q: rendered rule_id exceeds 128 characters", ErrInvalidManifest, m.ID, r.RuleID))
 		}
 	}
 	if len(errs) > 0 {
 		return nil, errs
 	}
-	vars, err := ResolveVariables(m, nil)
+	resolved, err := ResolveVariables(m, vars)
 	if err != nil {
 		return nil, []error{err}
 	}
-	specs, err := RenderRuleSpecs(m, ids, vars)
+	if err := checkCELVariables(m, resolved); err != nil {
+		return nil, []error{err}
+	}
+	// Check each raw (unwrapped) rule_cel against a non-target bot so an
+	// unparenthesized disjunction in a manifest is rejected at Validate time,
+	// in addition to RenderRuleSpecs wrapping every rendered expression.
+	for _, r := range m.PolicyRules {
+		botID := ids[r.Bot]
+		then, _ := cel.ParseOutcome(r.Then)
+		rawWhen, err := substitute(strings.ReplaceAll(r.WhenCEL, "{{bot.id}}", botID), resolved, map[string]struct{}{})
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		rawRS, err := cel.Compile([]cel.RuleSpec{{
+			ID:                RuleID(m.ID, r.RuleID, botID),
+			Scope:             cel.ScopeOrg,
+			When:              fmt.Sprint(rawWhen),
+			Then:              then,
+			Reason:            r.Reason,
+			GrantedOnKindCard: r.GrantedOnKindCard,
+		}})
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%w: %s policy rule %q: %v", ErrInvalidManifest, m.ID, r.RuleID, err))
+			continue
+		}
+		if isoErr := verifyRuleBotIsolation(ctx, m.ID, r.RuleID, fmt.Sprint(rawWhen), rawRS, tools, resolved); isoErr != nil {
+			errs = append(errs, isoErr)
+		}
+	}
+	if len(errs) > 0 {
+		return nil, errs
+	}
+
+	specs, err := RenderRuleSpecs(m, ids, resolved)
 	if err != nil {
 		return nil, []error{err}
 	}
@@ -465,10 +757,79 @@ func compileRules(m Manifest) (*cel.RuleSet, []error) {
 	return rs, nil
 }
 
+func verifyRuleBotIsolation(
+	ctx context.Context,
+	templateID, ruleID, expr string,
+	rs *cel.RuleSet,
+	tools []ToolBinding,
+	vars map[string]any,
+) error {
+	const otherBot = "01J0OTHERBOT00000000000000"
+	sampleTools := []string{"__other_tool__", "deploy"}
+	for _, t := range tools {
+		sampleTools = append(sampleTools, t.Name)
+	}
+	sampleSites := []string{"", "example.com"}
+	for _, val := range vars {
+		if s, ok := val.(string); ok && s != "" {
+			sampleSites = append(sampleSites, s)
+		}
+	}
+	for _, match := range celQuotedLit.FindAllStringSubmatch(expr, -1) {
+		lit := match[1]
+		if lit == "" || strings.HasPrefix(lit, "01J0SHWCASE") {
+			continue
+		}
+		sampleTools = append(sampleTools, lit)
+		sampleSites = append(sampleSites, lit)
+	}
+
+	check := func(act cel.Action) error {
+		dec := rs.EvaluateWithMeta(ctx, act, cel.EvalMeta{BotID: otherBot})
+		if dec.Outcome != ports.PolicyOutcomeUnset {
+			return fmt.Errorf("%w: %s policy rule %q matches non-target bot (outcome=%s for kind=%s tool=%s site=%s origin=%s)",
+				ErrInvalidManifest, templateID, ruleID, dec.Outcome, act.Kind, act.Tool, act.Site, act.Origin)
+		}
+		return nil
+	}
+
+	for _, k := range kinds.All() {
+		for _, tool := range sampleTools {
+			if err := check(cel.Action{
+				Bot: otherBot, Kind: string(k), Tool: tool, Site: "example.com",
+				Origin: "routine", AmountUSD: 10000, Recipients: []string{"ext@example.com"}, Tainted: true,
+			}); err != nil {
+				return err
+			}
+		}
+		for _, origin := range allCheckOrigins {
+			if err := check(cel.Action{
+				Bot: otherBot, Kind: string(k), Tool: sampleTools[0], Site: "example.com",
+				Origin: origin, AmountUSD: 10000, Recipients: []string{"ext@example.com"}, Tainted: false,
+			}); err != nil {
+				return err
+			}
+		}
+	}
+	for _, tool := range sampleTools {
+		for _, site := range sampleSites {
+			for _, tainted := range []bool{false, true} {
+				if err := check(cel.Action{
+					Bot: otherBot, Kind: string(ports.ActionKindChange), Tool: tool, Site: site,
+					Origin: "routine", AmountUSD: 10000, Recipients: []string{site}, Tainted: tainted,
+				}); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
 // checkGated enforces the safety invariant: for every bot that does not run in
-// `ask` mode, each tool the integration catalog defaults to `ask` must still
-// stop for a human, either because its kind always asks or because a template
-// rule asks, blocks or denies it.
+// `ask` mode, each tool the integration catalog defaults to `ask` (or exec)
+// must still stop for a human across every origin, either because its kind
+// always asks or because a template rule asks or denies it.
 func checkGated(ctx context.Context, m Manifest, tools []ToolBinding, rules *cel.RuleSet) []error {
 	var errs []error
 	ids := placeholderBotIDs(m)
@@ -480,17 +841,19 @@ func checkGated(ctx context.Context, m Manifest, tools []ToolBinding, rules *cel
 			if t.ReadOnly || t.Kind.AlwaysAsks() || (!t.CatalogAsk && t.Kind != ports.ActionKindExec) {
 				continue
 			}
-			dec := rules.EvaluateWithMeta(ctx, cel.Action{
-				Kind:       string(t.Kind),
-				Tool:       t.Name,
-				Bot:        ids[b.Key],
-				Origin:     "routine",
-				Recipients: []string{},
-			}, cel.EvalMeta{BotID: ids[b.Key]})
-			switch dec.Outcome {
-			case ports.PolicyOutcomeAsk, ports.PolicyOutcomeDeny:
-			default:
-				errs = append(errs, fmt.Errorf("%w: %s: bot %q runs %q but tool %s (%s, catalog ask) is not gated by a template rule", ErrInvalidManifest, m.ID, b.Key, b.ApprovalMode, t.Name, t.Kind))
+			for _, origin := range allCheckOrigins {
+				dec := rules.EvaluateWithMeta(ctx, cel.Action{
+					Kind:       string(t.Kind),
+					Tool:       t.Name,
+					Bot:        ids[b.Key],
+					Origin:     origin,
+					Recipients: []string{},
+				}, cel.EvalMeta{BotID: ids[b.Key]})
+				switch dec.Outcome {
+				case ports.PolicyOutcomeAsk, ports.PolicyOutcomeDeny:
+				default:
+					errs = append(errs, fmt.Errorf("%w: %s: bot %q runs %q but tool %s (%s, catalog ask) is not gated by a template rule for origin %s", ErrInvalidManifest, m.ID, b.Key, b.ApprovalMode, t.Name, t.Kind, origin))
+				}
 			}
 		}
 	}

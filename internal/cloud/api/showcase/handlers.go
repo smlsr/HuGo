@@ -1,7 +1,7 @@
 // Package showcase serves the hugo.smldev.net showcase bot task templates
 // (CAP-SHOWCASE-TASKS): listShowcaseTemplates, getShowcaseTemplate and
-// planShowcaseTemplate. Casbin enforcement (`showcase_template:read`) is done
-// by the generated x-authz middleware before these handlers run.
+// planShowcaseTemplate. Casbin enforcement (`showcase_template:read`) runs
+// both in the generated x-authz middleware and fail-closed inside Handler.
 package showcase
 
 import (
@@ -23,14 +23,22 @@ import (
 )
 
 const (
-	logEvent        = "api.api_showcase"
-	maxPlanBodySize = 64 << 10
+	logEvent         = "api.api_showcase"
+	maxPlanBodySize  = 64 << 10
+	authzObjShowcase = "showcase_template"
+	authzActRead     = "read"
 )
+
+// Authorizer evaluates Casbin authorization rules (typically *enforcer.Enforcer).
+type Authorizer interface {
+	Enforce(ctx context.Context, sub, dom, obj, act string) (bool, error)
+}
 
 // Config wires the handler's read-only dependencies.
 type Config struct {
 	Catalog      *rostershowcase.Catalog
 	Integrations *intcatalog.Catalog
+	Authorizer   Authorizer
 	Logger       *slog.Logger
 }
 
@@ -38,10 +46,12 @@ type Config struct {
 type Handler struct {
 	catalog      *rostershowcase.Catalog
 	integrations *intcatalog.Catalog
+	authorizer   Authorizer
 	logger       *slog.Logger
 }
 
-// NewHandler validates cfg and returns a Handler.
+// NewHandler validates cfg and returns a Handler. Authorizer is required so
+// every handler method enforces tenant-scoped Casbin authorization fail-closed.
 func NewHandler(cfg Config) (*Handler, error) {
 	if cfg.Catalog == nil {
 		return nil, fmt.Errorf("%w: showcase catalog is required", ports.ErrInvalidInput)
@@ -49,19 +59,84 @@ func NewHandler(cfg Config) (*Handler, error) {
 	if cfg.Integrations == nil {
 		return nil, fmt.Errorf("%w: integration catalog is required", ports.ErrInvalidInput)
 	}
-	return &Handler{catalog: cfg.Catalog, integrations: cfg.Integrations, logger: cfg.Logger}, nil
+	if cfg.Authorizer == nil {
+		return nil, fmt.Errorf("%w: showcase authorizer is required", ports.ErrInvalidInput)
+	}
+	return &Handler{
+		catalog:      cfg.Catalog,
+		integrations: cfg.Integrations,
+		authorizer:   cfg.Authorizer,
+		logger:       cfg.Logger,
+	}, nil
+}
+
+func (h *Handler) authorize(w http.ResponseWriter, r *http.Request) bool {
+	ctx := r.Context()
+	if h.authorizer == nil {
+		h.log(ctx, "authz_unconfigured")
+		httpx.ErrorContext(w, ctx, http.StatusServiceUnavailable, httpx.CodeUnavailable, errors.New("authorization service unavailable"))
+		return false
+	}
+	principal, hasPrincipal := enforcer.PrincipalFromContext(ctx)
+	acct, err := ports.RequireAccount(ctx)
+	if err != nil {
+		if hasPrincipal && strings.TrimSpace(principal.AccountID) != "" {
+			acct = strings.TrimSpace(principal.AccountID)
+		} else {
+			h.log(ctx, "unauthorized")
+			httpx.ErrorContext(w, ctx, http.StatusUnauthorized, httpx.CodeInvalidCredentials, errors.New("authentication required"))
+			return false
+		}
+	}
+	if !hasPrincipal || strings.TrimSpace(principal.Subject) == "" {
+		h.log(ctx, "unauthorized")
+		httpx.ErrorContext(w, ctx, http.StatusUnauthorized, httpx.CodeInvalidCredentials, errors.New("authentication required"))
+		return false
+	}
+	if strings.TrimSpace(principal.AccountID) != "" && strings.TrimSpace(principal.AccountID) != acct {
+		h.log(ctx, "not_found")
+		httpx.ErrorContext(w, ctx, http.StatusNotFound, httpx.CodeNotFound, errors.New("resource not found"))
+		return false
+	}
+	dom := principal.Domain()
+	if dom == "" {
+		dom = enforcer.DomainForAccount(acct)
+	}
+	allowed, enfErr := h.authorizer.Enforce(ctx, principal.Subject, dom, authzObjShowcase, authzActRead)
+	if enfErr != nil {
+		h.log(ctx, "authz_error")
+		httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("authorization check failed"))
+		return false
+	}
+	if !allowed && strings.HasPrefix(principal.Subject, "operator:") {
+		allowed, enfErr = h.authorizer.Enforce(ctx, principal.Subject, enforcer.PlatformDomain, authzObjShowcase, authzActRead)
+		if enfErr != nil {
+			h.log(ctx, "authz_error")
+			httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("authorization check failed"))
+			return false
+		}
+	}
+	if !allowed {
+		h.log(ctx, "forbidden")
+		httpx.ErrorContext(w, ctx, http.StatusForbidden, httpx.CodeForbidden, errors.New("forbidden"))
+		return false
+	}
+	return true
 }
 
 // ListShowcaseTemplates implements GET /api/v1/showcase-templates.
 func (h *Handler) ListShowcaseTemplates(w http.ResponseWriter, r *http.Request, params gen.ListShowcaseTemplatesParams) {
+	if !h.authorize(w, r) {
+		return
+	}
 	var realm rostershowcase.Realm
 	if params.Realm != nil {
-		parsed, err := rostershowcase.ParseRealm(string(*params.Realm))
-		if err != nil {
+		candidate := rostershowcase.Realm(*params.Realm)
+		if !candidate.Valid() {
 			h.fail(w, r, &httpx.FieldError{Field: "/realm", Message: "realm must be one of at_home, at_work, for_builders, for_founders"})
 			return
 		}
-		realm = parsed
+		realm = candidate
 	}
 	manifests := h.catalog.List(realm)
 	items := make([]gen.ShowcaseTemplateSummary, 0, len(manifests))
@@ -76,6 +151,9 @@ func (h *Handler) ListShowcaseTemplates(w http.ResponseWriter, r *http.Request, 
 
 // GetShowcaseTemplate implements GET /api/v1/showcase-templates/{templateId}.
 func (h *Handler) GetShowcaseTemplate(w http.ResponseWriter, r *http.Request, templateID gen.ShowcaseTemplateId) {
+	if !h.authorize(w, r) {
+		return
+	}
 	m, err := h.catalog.Get(templateID)
 	if err != nil {
 		h.fail(w, r, err)
@@ -93,6 +171,9 @@ func (h *Handler) GetShowcaseTemplate(w http.ResponseWriter, r *http.Request, te
 // PlanShowcaseTemplate implements POST /api/v1/showcase-templates/{templateId}/plan.
 // It renders the ordered API calls without creating anything.
 func (h *Handler) PlanShowcaseTemplate(w http.ResponseWriter, r *http.Request, templateID gen.ShowcaseTemplateId) {
+	if !h.authorize(w, r) {
+		return
+	}
 	m, err := h.catalog.Get(templateID)
 	if err != nil {
 		h.fail(w, r, err)
@@ -202,13 +283,21 @@ func decodeOptionalJSON(w http.ResponseWriter, r *http.Request, dst any) error {
 	if err != nil {
 		return err
 	}
-	if strings.TrimSpace(string(raw)) == "" {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" {
 		return nil
 	}
-	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	if !strings.HasPrefix(trimmed, "{") {
+		return &httpx.FieldError{Field: "/", Message: "request body must be a ShowcasePlanRequest object"}
+	}
+	dec := json.NewDecoder(strings.NewReader(trimmed))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
 		return &httpx.FieldError{Field: "/", Message: "request body must be a ShowcasePlanRequest object"}
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+		return &httpx.FieldError{Field: "/", Message: "request body must contain a single JSON object"}
 	}
 	return nil
 }

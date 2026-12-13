@@ -178,7 +178,8 @@ routines:
         condition_cel: "true"
         tool_or_prompt:
           tool: message_bot
-          kind: change
+          kind: share
+          requires_approval: true
           delegate_to: db-bot
           prompt: Check migrations, indexes and schema drift in the changed files.
         timeout_sec: 900
@@ -202,21 +203,21 @@ routines:
         timeout_sec: 120
         on_failure: abort
 policy_rules:
-  - rule_id: ask-merge-commit-deploy
+  - rule_id: lead-ask-merge-commit-deploy
     bot: lead
     when_cel: >-
       action.bot == "{{bot.id}}" && (action.tool in ["github__merge_pull_request",
       "github__create_commit", "github__create_issue"] || action.tool.contains("deploy"))
     then: ask
     reason: Never merges, commits or deploys without explicit approval on desktop or iPhone.
-  - rule_id: ask-merge-commit-deploy
+  - rule_id: ci-triage-ask-merge-commit-deploy
     bot: ci-triage
     when_cel: >-
       action.bot == "{{bot.id}}" && (action.tool in ["github__merge_pull_request",
       "github__create_commit", "github__create_issue"] || action.tool.contains("deploy"))
     then: ask
     reason: The triager may read and report but never change the repository unattended.
-  - rule_id: ask-merge-commit-deploy
+  - rule_id: db-bot-ask-merge-commit-deploy
     bot: db-bot
     when_cel: >-
       action.bot == "{{bot.id}}" && (action.tool in ["github__merge_pull_request",

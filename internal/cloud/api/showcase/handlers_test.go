@@ -31,6 +31,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/cloud/app"
 	"github.com/hugo-ai/hugo/internal/cloud/fleet"
 	"github.com/hugo-ai/hugo/internal/httpx"
+	intcatalog "github.com/hugo-ai/hugo/internal/integrations/catalog"
 	rostershowcase "github.com/hugo-ai/hugo/internal/roster/showcase"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	"github.com/hugo-ai/hugo/internal/store/devices"
@@ -442,6 +443,9 @@ func TestAC4_EveryPlanAppliesThroughRealAPIsAsAcmeOwner(t *testing.T) {
 				if bot.Name == nil || *bot.Name != spec.Name {
 					t.Errorf("bot %s name=%v, want %q", key, bot.Name, spec.Name)
 				}
+				if bot.ApprovalMode == nil || string(*bot.ApprovalMode) != spec.ApprovalMode {
+					t.Errorf("bot %s approval_mode=%v, want %q", key, bot.ApprovalMode, spec.ApprovalMode)
+				}
 				if strings.Contains(string(body), `"credential"`) {
 					t.Errorf("bot %s carries a credential grant: %s", key, body)
 				}
@@ -497,4 +501,225 @@ func TestAC4_EveryPlanAppliesThroughRealAPIsAsAcmeOwner(t *testing.T) {
 			}
 		})
 	}
+}
+
+type stubAuthorizer struct {
+	allow bool
+}
+
+func (s stubAuthorizer) Enforce(_ context.Context, _, _, _, _ string) (bool, error) {
+	return s.allow, nil
+}
+
+// TestAC3_RegressionAuthzWireAndInputValidation verifies Finding #23 (RoleAPI-only
+// wiring + handler-level fail-closed Casbin enforcement), Finding #27 (reject
+// null / trailing JSON on plan), and Finding #28 (strict realm enum on list).
+func TestAC3_RegressionAuthzWireAndInputValidation(t *testing.T) {
+	fx := setup(t)
+	owner := mintToken(t, "owner@acme.test", "acme")
+
+	t.Run("non-API roles skip WireApp without warnings", func(t *testing.T) {
+		for _, role := range []app.Role{app.RoleScheduler, app.RoleWorker} {
+			buf := &syncBuffer{}
+			logger := slog.New(slog.NewJSONHandler(buf, &slog.HandlerOptions{Level: slog.LevelWarn}))
+			a, err := app.New(context.Background(), app.Config{Role: role, Env: "local", BaseURL: "https://hugo.localtest.me"},
+				app.WithRegistrations(
+					func(a *app.App) { a.Logger = logger },
+					showcaseapi.WireApp,
+				),
+			)
+			if err != nil {
+				t.Fatalf("app.New(%s): %v", role, err)
+			}
+			_ = a.Close(context.Background())
+			if strings.Contains(buf.String(), `"api.api_showcase"`) || strings.Contains(buf.String(), "enforcer_missing") {
+				t.Fatalf("role %s logged unexpected showcase warning: %s", role, buf.String())
+			}
+		}
+	})
+
+	t.Run("direct Handler enforces authz fail-closed without middleware", func(t *testing.T) {
+		cat, err := rostershowcase.Default()
+		if err != nil {
+			t.Fatal(err)
+		}
+		ic, err := intcatalog.New()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := showcaseapi.NewHandler(showcaseapi.Config{Catalog: cat, Integrations: ic}); err == nil {
+			t.Fatal("NewHandler accepted nil Authorizer")
+		}
+		denyH, err := showcaseapi.NewHandler(showcaseapi.Config{Catalog: cat, Integrations: ic, Authorizer: stubAuthorizer{allow: false}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		allowH, err := showcaseapi.NewHandler(showcaseapi.Config{Catalog: cat, Integrations: ic, Authorizer: stubAuthorizer{allow: true}})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// No principal -> 401
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/showcase-templates", nil)
+		allowH.ListShowcaseTemplates(rec, req, gen.ListShowcaseTemplatesParams{})
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("missing principal status=%d, want 401", rec.Code)
+		}
+
+		// Cross-tenant mismatch -> 404
+		rec = httptest.NewRecorder()
+		ctx := ports.WithAccount(context.Background(), globexAccountID)
+		ctx = enforcer.WithPrincipal(ctx, enforcer.Principal{Subject: "user:" + acmeOwnerID, AccountID: acmeAccountID})
+		req = httptest.NewRequest(http.MethodGet, "/api/v1/showcase-templates", nil).WithContext(ctx)
+		allowH.ListShowcaseTemplates(rec, req, gen.ListShowcaseTemplatesParams{})
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("cross-tenant mismatch status=%d, want 404", rec.Code)
+		}
+
+		// Authorizer denies -> 403
+		rec = httptest.NewRecorder()
+		ctx = ports.WithAccount(context.Background(), acmeAccountID)
+		ctx = enforcer.WithPrincipal(ctx, enforcer.Principal{Subject: "user:" + acmeApproverID, AccountID: acmeAccountID})
+		req = httptest.NewRequest(http.MethodGet, "/api/v1/showcase-templates", nil).WithContext(ctx)
+		denyH.ListShowcaseTemplates(rec, req, gen.ListShowcaseTemplatesParams{})
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("denied principal status=%d, want 403", rec.Code)
+		}
+
+		// Authorizer allows -> 200
+		rec = httptest.NewRecorder()
+		req = httptest.NewRequest(http.MethodGet, "/api/v1/showcase-templates", nil).WithContext(ctx)
+		allowH.ListShowcaseTemplates(rec, req, gen.ListShowcaseTemplatesParams{})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("allowed principal status=%d, want 200", rec.Code)
+		}
+	})
+
+	t.Run("plan rejects null and trailing JSON bodies with 422", func(t *testing.T) {
+		for name, rawBody := range map[string]string{
+			"null literal":     "null",
+			"array literal":    "[]",
+			"trailing object":  `{} {"variables":{}}`,
+			"trailing garbage": `{"variables":{}} true`,
+		} {
+			req, err := http.NewRequest(http.MethodPost, fx.server.URL+"/api/v1/showcase-templates/founder-ops/plan", strings.NewReader(rawBody))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer "+owner)
+			resp, err := fx.server.Client().Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = resp.Body.Close()
+			if resp.StatusCode != http.StatusUnprocessableEntity {
+				t.Errorf("%s: status=%d, want 422", name, resp.StatusCode)
+			}
+		}
+	})
+
+	t.Run("list rejects loose realm labels outside the OpenAPI enum with 422", func(t *testing.T) {
+		for _, bad := range []string{"AT+HOME", "for-builders", "At+Work", "invalid"} {
+			status, _ := doJSON(t, fx.server, http.MethodGet, "/api/v1/showcase-templates?realm="+bad, owner, nil)
+			if status != http.StatusUnprocessableEntity {
+				t.Errorf("realm=%s status=%d, want 422", bad, status)
+			}
+		}
+	})
+}
+
+// TestAC4_RegressionMemberPreflightAndPolicy409Resume verifies Finding #13
+// (member without policy:admin fails preflight with 403 and zero created bots)
+// and N4 (re-applying with a new scope resumes cleanly across 409 conflict
+// when identical rules already exist).
+func TestAC4_RegressionMemberPreflightAndPolicy409Resume(t *testing.T) {
+	fx := setup(t)
+	ctx := context.Background()
+	owner := mintToken(t, "owner@acme.test", "acme")
+	member := mintToken(t, "member@acme.test", "acme")
+
+	t.Run("member without policy:admin fails preflight with zero created bots", func(t *testing.T) {
+		status, body := doJSON(t, fx.server, http.MethodPost, "/api/v1/showcase-templates/builder-pr-squad/plan", member, map[string]any{})
+		if status != http.StatusOK {
+			t.Fatalf("member plan status=%d body=%s", status, body)
+		}
+		var plan rostershowcase.Plan
+		if err := json.Unmarshal(body, &plan); err != nil {
+			t.Fatal(err)
+		}
+		memberClient := rostershowcase.NewGenClient(genClient(t, fx.server, member))
+		exec, err := rostershowcase.NewExecutor(memberClient, "member-preflight-1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := exec.Apply(ctx, plan)
+		if err == nil {
+			t.Fatal("expected member Apply to fail preflight with 403")
+		}
+		if len(res.Bots) != 0 || len(res.Routines) != 0 || res.ChannelID != "" {
+			t.Fatalf("member Apply created partial resources: %+v", res)
+		}
+		status, botsBody := doJSON(t, fx.server, http.MethodGet, "/api/v1/bots", owner, nil)
+		if status != http.StatusOK {
+			t.Fatalf("list bots status=%d", status)
+		}
+		if strings.Contains(string(botsBody), "PR Lead") || strings.Contains(string(botsBody), "CI Triage") {
+			t.Fatalf("orphaned bots left in DB after member preflight failure: %s", botsBody)
+		}
+	})
+
+	t.Run("putPolicyRules 409 resumes idempotently when rules already match", func(t *testing.T) {
+		status, body := doJSON(t, fx.server, http.MethodPost, "/api/v1/showcase-templates/home-morning/plan", owner, map[string]any{})
+		if status != http.StatusOK {
+			t.Fatalf("plan status=%d", status)
+		}
+		var plan rostershowcase.Plan
+		if err := json.Unmarshal(body, &plan); err != nil {
+			t.Fatal(err)
+		}
+		ownerClient := rostershowcase.NewGenClient(genClient(t, fx.server, owner))
+		exec1, _ := rostershowcase.NewExecutor(ownerClient, "resume-first")
+		res1, err := exec1.Apply(ctx, plan)
+		if err != nil {
+			t.Fatalf("first Apply: %v", err)
+		}
+		if len(res1.PolicyRules) == 0 {
+			t.Fatal("first Apply created no policy rules")
+		}
+		// Simulate re-running putPolicyRules with the same bound bot IDs after
+		// idempotency cache expiry (new scope triggers HTTP 409 from base_version:0).
+		policyStep := plan.Steps[1]
+		if policyStep.Operation != rostershowcase.OpPutPolicyRules {
+			t.Fatalf("expected step 1 to be putPolicyRules, got %s", policyStep.Operation)
+		}
+		boundRulesPlan := rostershowcase.Plan{
+			TemplateID: plan.TemplateID,
+			Steps:      []rostershowcase.PlanStep{plan.Steps[0], policyStep},
+		}
+		// Reuse step 0's idempotency key via a wrapper that returns the same bot ID
+		// while giving putPolicyRules a brand new Idempotency-Key.
+		sameBotClient := &rebindBotIDClient{GenClient: ownerClient, fixedBotID: res1.Bots["chief"]}
+		exec2, _ := rostershowcase.NewExecutor(sameBotClient, "resume-after-expiry")
+		res2, err := exec2.Apply(ctx, boundRulesPlan)
+		if err != nil {
+			t.Fatalf("409 resume Apply failed: %v", err)
+		}
+		if !slices.Equal(res2.PolicyRules, res1.PolicyRules) {
+			t.Fatalf("resumed rules=%v, want %v", res2.PolicyRules, res1.PolicyRules)
+		}
+	})
+}
+
+type rebindBotIDClient struct {
+	*rostershowcase.GenClient
+	fixedBotID string
+}
+
+func (c *rebindBotIDClient) Do(ctx context.Context, step rostershowcase.PlanStep, body []byte, key string) (int, []byte, error) {
+	if step.Operation == rostershowcase.OpImportBot {
+		return http.StatusOK, []byte(`{"id":"` + c.fixedBotID + `"}`), nil
+	}
+	return c.GenClient.Do(ctx, step, body, key)
 }

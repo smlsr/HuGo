@@ -496,7 +496,7 @@ sections:
           kind: credential_change
           prompt: Fill the SkyMiles login from the vault.
           site: delta.com
-          tool: credential_use
+          tool: browser_use_credential
       - account_id: 01J0000000000000000000ACME
         created_at: "2026-01-03T00:00:00Z"
         depends_on:
@@ -548,7 +548,7 @@ sections:
           kind: read
           path: tax-inbox
           prompt: List every PDF with size and page count.
-          tool: file_read
+          tool: read_file
       - account_id: 01J0000000000000000000ACME
         created_at: "2026-01-03T00:00:00Z"
         depends_on:
@@ -584,7 +584,7 @@ sections:
           kind: change
           path: tax-2026.csv
           prompt: One row per document with category and review flag.
-          tool: file_write
+          tool: write_file
       - account_id: 01J0000000000000000000ACME
         created_at: "2026-01-03T00:00:00Z"
         depends_on:
@@ -896,7 +896,7 @@ sections:
             handoff.
           requires_mfa: true
           site: expenses.acme.test
-          tool: credential_use
+          tool: browser_use_credential
       - account_id: 01J0000000000000000000ACME
         created_at: "2026-01-03T00:00:00Z"
         depends_on:
@@ -926,11 +926,11 @@ sections:
         step_key: screenshot
         step_order: 5
         timeout_sec: 60
-        title: Screenshot the filled report
+        title: Capture the filled report snapshot
         tool_or_prompt:
           kind: read
           site: expenses.acme.test
-          tool: browser_screenshot
+          tool: browser_snapshot
       - account_id: 01J0000000000000000000ACME
         created_at: "2026-01-03T00:00:00Z"
         depends_on:
@@ -1027,8 +1027,9 @@ sections:
         title: Delegate schema and query checks to @db-bot
         tool_or_prompt:
           delegate_to: db-bot
-          kind: change
+          kind: share
           prompt: Check migrations, indexes and schema drift in the changed files.
+          requires_approval: true
           tool: message_bot
       - account_id: 01J0000000000000000000ACME
         created_at: "2026-01-03T00:00:00Z"

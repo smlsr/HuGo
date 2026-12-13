@@ -5,9 +5,17 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/hugo-ai/hugo/internal/browser/actions"
+	"github.com/hugo-ai/hugo/internal/browser/signin"
+	"github.com/hugo-ai/hugo/internal/browser/snapshot"
 	intcatalog "github.com/hugo-ai/hugo/internal/integrations/catalog"
 	"github.com/hugo-ai/hugo/internal/mcp/registry"
+	memorystore "github.com/hugo-ai/hugo/internal/memory/store"
 	"github.com/hugo-ai/hugo/internal/policy/kinds"
+	"github.com/hugo-ai/hugo/internal/roster/delegate"
+	skillloader "github.com/hugo-ai/hugo/internal/skills/loader"
+	skillrunner "github.com/hugo-ai/hugo/internal/skills/runner"
+	toolsfs "github.com/hugo-ai/hugo/internal/tools/fs"
 	"github.com/hugo-ai/hugo/pkg/ports"
 )
 
@@ -28,28 +36,30 @@ type ToolBinding struct {
 }
 
 // builtinKinds is the declared action kind for each built-in bot tool a
-// showcase template may bind. Classification can only make these stricter.
+// showcase template may bind, sourced from the packages that register those
+// tools on loop.ToolRegistry. Classification can only make these stricter.
 var builtinKinds = map[string]ports.ActionKind{
-	"browser_open":       ports.ActionKindRead,
-	"browser_navigate":   ports.ActionKindRead,
-	"browser_snapshot":   ports.ActionKindRead,
-	"browser_extract":    ports.ActionKindRead,
-	"browser_screenshot": ports.ActionKindRead,
-	"browser_type":       ports.ActionKindChange,
-	"browser_select":     ports.ActionKindChange,
-	"browser_upload":     ports.ActionKindChange,
-	"browser_click":      ports.ActionKindChange,
-	"credential_use":     ports.ActionKindChange,
-	"skill_use":          ports.ActionKindChange,
-	"skill_run_script":   ports.ActionKindExec,
-	"file_read":          ports.ActionKindRead,
-	"file_write":         ports.ActionKindChange,
-	"memory_read":        ports.ActionKindRead,
-	"memory_write":       ports.ActionKindChange,
-	"web_search":         ports.ActionKindRead,
-	"web_fetch":          ports.ActionKindRead,
-	"message_bot":        ports.ActionKindChange,
-	"spawn_subagents":    ports.ActionKindChange,
+	actions.ToolBrowserNavigate:        ports.ActionKindChange,
+	snapshot.ToolNameSnapshot:          ports.ActionKindRead,
+	actions.ToolBrowserType:            ports.ActionKindChange,
+	actions.ToolBrowserSelect:          ports.ActionKindChange,
+	actions.ToolBrowserUpload:          ports.ActionKindChange,
+	actions.ToolBrowserClick:           ports.ActionKindChange,
+	actions.ToolBrowserPress:           ports.ActionKindChange,
+	actions.ToolBrowserWait:            ports.ActionKindRead,
+	actions.ToolBrowserDownload:        ports.ActionKindChange,
+	signin.ToolBrowserUseCredential:    ports.ActionKindCredentialChange,
+	skillloader.SkillUseToolName:       ports.ActionKindChange,
+	skillrunner.SkillRunScriptToolName: ports.ActionKindExec,
+	toolsfs.ToolReadFile:               ports.ActionKindRead,
+	toolsfs.ToolWriteFile:              ports.ActionKindChange,
+	toolsfs.ToolListDir:                ports.ActionKindRead,
+	toolsfs.ToolShell:                  ports.ActionKindExec,
+	memorystore.ToolMemoryRead:         ports.ActionKindRead,
+	memorystore.ToolMemoryWrite:        ports.ActionKindChange,
+	delegate.ToolMessageBot:            ports.ActionKindShare,
+	delegate.ToolSpawnSubagents:        ports.ActionKindShare,
+	delegate.ToolDelegate:              ports.ActionKindShare,
 }
 
 // IsKnownBuiltin reports whether name is a built-in tool templates may bind.
@@ -140,11 +150,14 @@ func ResolveTools(ctx context.Context, m Manifest, integrations *intcatalog.Cata
 				if t.Name != ref.Tool {
 					continue
 				}
+				name := ConnectorToolName(ref.Integration, ref.Tool)
+				if t.Policy == registry.ToolPolicyBlock {
+					return nil, fmt.Errorf("%w: %s tools[%d]: tool %s is blocked by integration catalog policy", ErrInvalidManifest, m.ID, i, name)
+				}
 				declared, err := catalogKind(t.ActionKind)
 				if err != nil {
 					return nil, err
 				}
-				name := ConnectorToolName(ref.Integration, ref.Tool)
 				b = ToolBinding{
 					Name:        name,
 					Integration: ref.Integration,

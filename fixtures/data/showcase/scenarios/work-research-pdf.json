@@ -9,10 +9,28 @@
           "name": "spawn_subagents",
           "arguments": {
             "tasks": [
-              "filings",
-              "news",
-              "pricing",
-              "complaints"
+              {
+                "id": "filings",
+                "brief": "Gather SEC 10-K and 8-K filings and acquisitions for Initech"
+              },
+              {
+                "id": "news",
+                "brief": "Gather last 12 months of news and press feeds for Initech"
+              },
+              {
+                "id": "pricing",
+                "brief": "Gather pricing tiers and SOC 2 posture for Initech"
+              },
+              {
+                "id": "complaints",
+                "brief": "Gather customer reviews and complaints for Initech"
+              }
+            ],
+            "allowed_tools": [
+              "research-news__search_filings",
+              "research-news__fetch_feed",
+              "web__fetch_page",
+              "web__web_search"
             ]
           }
         }
@@ -23,13 +41,14 @@
         {
           "name": "research-news__search_filings",
           "arguments": {
-            "company": "Initech"
+            "ticker": "INIT",
+            "form": "10-K"
           }
         },
         {
           "name": "research-news__fetch_feed",
           "arguments": {
-            "query": "Initech"
+            "url": "https://initech.test/feed.xml"
           }
         },
         {

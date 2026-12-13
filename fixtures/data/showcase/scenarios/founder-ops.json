@@ -63,15 +63,13 @@
         {
           "name": "stripe__list_invoices",
           "arguments": {
-            "status": "open"
+            "customer": "cus_globex"
           }
         },
         {
           "name": "stripe__list_customers",
           "arguments": {
-            "ids": [
-              "cus_globex"
-            ]
+            "email": "billing@globex.test"
           }
         }
       ]
@@ -93,7 +91,8 @@
           "name": "stripe__create_charge",
           "arguments": {
             "customer": "cus_globex",
-            "amount_usd": 4800
+            "amount": 480000,
+            "currency": "usd"
           }
         }
       ]

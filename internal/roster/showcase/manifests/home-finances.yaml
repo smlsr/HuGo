@@ -39,8 +39,8 @@ variables:
     default: "llama3.1:8b"
 integrations: []
 tools:
-  - {builtin: file_read, purpose: "Read the PDFs and the extracted CSV inside the workspace."}
-  - {builtin: file_write, purpose: "Write the categorized workbook into the workspace."}
+  - {builtin: read_file, purpose: "Read the PDFs and the extracted CSV inside the workspace."}
+  - {builtin: write_file, purpose: "Write the categorized workbook into the workspace."}
   - {builtin: skill_run_script, purpose: "Run the tax-receipt-sorter extraction script in the sandbox after checksum consent."}
 skills:
   - {ref: tax-receipt-sorter, source: plugin, bot: ledger, note: "Script skill from plugin hugo-filesystem: extracts date, vendor, total and category from PDFs with pdfplumber; SHA-256 consent before first run."}
@@ -100,7 +100,7 @@ routines:
         title: List the imported PDFs
         depends_on: []
         tool_or_prompt:
-          tool: file_read
+          tool: read_file
           kind: read
           path: "{{vars.inbox_folder}}"
           prompt: List every PDF with size and page count.
@@ -122,7 +122,7 @@ routines:
         title: Write the categorized workbook
         depends_on: [extract]
         tool_or_prompt:
-          tool: file_write
+          tool: write_file
           kind: change
           path: "tax-{{vars.tax_year}}.csv"
           prompt: One row per document with category and review flag.

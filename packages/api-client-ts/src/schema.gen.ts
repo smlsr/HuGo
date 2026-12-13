@@ -5383,17 +5383,20 @@ export interface paths {
         /**
          * Render a showcase template into a creation plan
          * @description Renders a template with variable overrides into the ordered list of existing API
-         *     calls that instantiate it: `importBot` for each bot, `createChannel`, `createRoutine`
-         *     for each routine and one `putPolicyRules`. Rendering has no side effects; the caller
-         *     (Web, Flutter, `hugo showcase create`, or any API client) executes the steps with its
-         *     own credentials, so each step is authorized by that step's own `x-authz`.
+         *     calls that instantiate it: `importBot` for each bot, one `putPolicyRules` (applied
+         *     before any channel or routine so org `ask`/`deny` guardrails are live first; `D-077`),
+         *     optional `createChannel`, and `createRoutine` for each routine. Rendering has no side
+         *     effects; the caller (Web, Flutter, `hugo showcase create`, or any API client) executes
+         *     the steps with its own credentials, so each step is authorized by that step's own
+         *     `x-authz`.
          *
          *     - Bodies may contain `{{bots.<key>.id}}` / `{{channel.id}}` references to ids
          *       created by earlier steps (listed in `requires`); the client substitutes them.
          *     - Credentials and secrets are never part of a plan; they are listed in `prerequisites`.
          *     - Enforced by Casbin (`x-authz: {obj: showcase_template, act: read}`).
-         *     - Unknown `templateId` returns `404 not_found`; an unknown variable, a wrong type, or a
-         *       value unsafe inside a policy expression returns `422 validation_failed`.
+         *     - Unknown `templateId` returns `404 not_found`; an unknown variable, a wrong type,
+         *       template delimiters (`{{`/`}}`), an invalid rendered schedule/DAG/check, or a value
+         *       unsafe inside a policy expression returns `422 validation_failed`.
          */
         post: operations["planShowcaseTemplate"];
         delete?: never;
@@ -24702,8 +24705,8 @@ export interface operations {
                      *       ],
                      *       "tools": [
                      *         {
-                     *           "name": "file_read",
-                     *           "tool": "file_read",
+                     *           "name": "read_file",
+                     *           "tool": "read_file",
                      *           "builtin": true,
                      *           "kind": "read",
                      *           "read_only": true,

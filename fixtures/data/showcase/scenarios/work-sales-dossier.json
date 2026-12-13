@@ -75,31 +75,31 @@
         {
           "name": "crm__search_contacts",
           "arguments": {
-            "company": "Globex"
+            "query": "Globex"
           }
         },
         {
           "name": "crm__list_deals",
           "arguments": {
-            "company": "Globex"
+            "stage": "Negotiation"
           }
         },
         {
           "name": "zendesk__list_tickets",
           "arguments": {
-            "org": "Globex"
+            "status": "open"
           }
         },
         {
           "name": "meetings__get_transcript",
           "arguments": {
-            "meeting": "last"
+            "recording_id": "rec-globex-001"
           }
         },
         {
           "name": "research-news__fetch_feed",
           "arguments": {
-            "query": "Globex"
+            "url": "https://globex.test/press/feed.xml"
           }
         }
       ]

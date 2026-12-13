@@ -41,13 +41,13 @@ tools:
   - {integration: mail, tool: read_message, purpose: "Extract line-item totals from each receipt."}
   - {integration: vault-mfa, tool: list_vault_items, purpose: "Find the portal login and TOTP references."}
   - {integration: vault-mfa, tool: resolve_totp, purpose: "Answer the portal 2FA prompt through the MFA broker."}
-  - {builtin: browser_open, purpose: "Open the portal in the bot's persistent browser profile."}
+  - {builtin: browser_navigate, purpose: "Open the portal in the bot's persistent browser profile."}
   - {builtin: browser_type, purpose: "Fill each expense line."}
   - {builtin: browser_select, purpose: "Choose categories and cost centers."}
   - {builtin: browser_upload, purpose: "Attach each receipt PDF."}
-  - {builtin: browser_screenshot, purpose: "Capture the filled report for the approval card."}
+  - {builtin: browser_snapshot, purpose: "Capture the filled report accessibility snapshot for the approval card."}
   - {builtin: browser_click, purpose: "Navigate the portal; the Submit click is gated."}
-  - {builtin: credential_use, purpose: "Sign in with the vault login without exposing the password."}
+  - {builtin: browser_use_credential, purpose: "Sign in with the vault login without exposing the password."}
   - {builtin: skill_use, purpose: "Replay the taught expense-portal-entry skill with self-heal."}
 skills:
   - {ref: expense-portal-entry, source: teach, bot: clerk, note: "Teach once: open a new report, add one line with date, merchant, category, amount and receipt, then stop before Submit."}
@@ -126,7 +126,7 @@ routines:
         title: Sign in to the portal (vault + MFA)
         depends_on: [extract]
         tool_or_prompt:
-          tool: credential_use
+          tool: browser_use_credential
           kind: credential_change
           site: "{{vars.portal_domain}}"
           requires_mfa: true
@@ -147,10 +147,10 @@ routines:
         timeout_sec: 1800
         on_failure: abort
       - step_key: screenshot
-        title: Screenshot the filled report
+        title: Capture the filled report snapshot
         depends_on: [enter_lines]
         tool_or_prompt:
-          tool: browser_screenshot
+          tool: browser_snapshot
           kind: read
           site: "{{vars.portal_domain}}"
         timeout_sec: 60

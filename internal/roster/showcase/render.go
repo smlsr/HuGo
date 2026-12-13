@@ -2,6 +2,7 @@ package showcase
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -128,7 +129,11 @@ func coerce(v Variable, raw any) (any, error) {
 		if !ok || strings.TrimSpace(s) == "" || len(s) > 512 {
 			return nil, bad
 		}
-		return strings.TrimSpace(s), nil
+		trimmed := strings.TrimSpace(s)
+		if strings.Contains(trimmed, "{{") || strings.Contains(trimmed, "}}") {
+			return nil, fmt.Errorf("%w: variable %q must not contain template delimiters", ErrInvalidManifest, v.Key)
+		}
+		return trimmed, nil
 	case VarInt:
 		f, ok := toFloat(raw)
 		if !ok || f != math.Trunc(f) || math.Abs(f) > 1e12 {
@@ -259,6 +264,10 @@ func checkCELVariables(m Manifest, vars map[string]any) error {
 }
 
 // Render produces the instantiation plan for m with variable overrides.
+// Steps are ordered strictly: importBot -> putPolicyRules -> createChannel ->
+// createRoutine so org policy rules are always persisted before any channel or
+// enabled routine exists (D-077). Every schedule, check, DAG step and CEL rule
+// is re-validated against the caller's substituted overrides before returning.
 func Render(ctx context.Context, m Manifest, overrides map[string]any, integrations *intcatalog.Catalog) (Plan, error) {
 	vars, err := ResolveVariables(m, overrides)
 	if err != nil {
@@ -271,6 +280,31 @@ func Render(ctx context.Context, m Manifest, overrides map[string]any, integrati
 	if err != nil {
 		return Plan{}, err
 	}
+
+	// Re-validate substituted triggers, checks, DAG steps and CEL policy rules
+	// against the resolved overrides so invalid overrides (e.g. bad timezone)
+	// fail fast with 422 before any partial Apply.
+	byName := make(map[string]ToolBinding, len(tools))
+	for _, t := range tools {
+		byName[t.Name] = t
+	}
+	readOnly := ReadOnlyTools(tools)
+	var renderErrs []error
+	for _, r := range m.Routines {
+		renderErrs = append(renderErrs, validateRoutineTriggers(m.ID, r, vars, readOnly)...)
+		renderErrs = append(renderErrs, validateRoutineWorkflow(ctx, m.ID, r, vars, byName)...)
+	}
+	if len(m.PolicyRules) > 0 {
+		rules, ruleErrs := compileRules(ctx, m, vars, tools)
+		renderErrs = append(renderErrs, ruleErrs...)
+		if rules != nil {
+			renderErrs = append(renderErrs, checkGated(ctx, m, tools, rules)...)
+		}
+	}
+	if len(renderErrs) > 0 {
+		return Plan{}, errors.Join(renderErrs...)
+	}
+
 	plan := Plan{
 		TemplateID:    m.ID,
 		Realm:         m.Realm,
@@ -344,6 +378,11 @@ func Render(ctx context.Context, m Manifest, overrides map[string]any, integrati
 			return Plan{}, err
 		}
 	}
+	if len(m.PolicyRules) > 0 {
+		if err := add("policy_rules", OpPutPolicyRules, policyBody(m), nil, ""); err != nil {
+			return Plan{}, err
+		}
+	}
 	if m.Channel != nil {
 		if err := add("channel", OpCreateChannel, channelBody(*m.Channel), nil, ChannelBinding); err != nil {
 			return Plan{}, err
@@ -352,11 +391,6 @@ func Render(ctx context.Context, m Manifest, overrides map[string]any, integrati
 	for _, r := range m.Routines {
 		pp := map[string]string{"botId": BotRef(r.Bot)}
 		if err := add("routine:"+r.Key, OpCreateRoutine, routineBody(r), pp, ""); err != nil {
-			return Plan{}, err
-		}
-	}
-	if len(m.PolicyRules) > 0 {
-		if err := add("policy_rules", OpPutPolicyRules, policyBody(m), nil, ""); err != nil {
 			return Plan{}, err
 		}
 	}
@@ -452,10 +486,12 @@ func routineBody(r RoutineSpec) map[string]any {
 func policyBody(m Manifest) map[string]any {
 	rules := make([]any, 0, len(m.PolicyRules))
 	for _, r := range m.PolicyRules {
+		ref := BotRef(r.Bot)
+		rawWhen := strings.ReplaceAll(r.WhenCEL, "{{bot.id}}", ref)
 		rules = append(rules, map[string]any{
 			"scope":                "org",
-			"rule_id":              RuleID(m.ID, r.RuleID, BotRef(r.Bot)),
-			"when_cel":             strings.ReplaceAll(r.WhenCEL, "{{bot.id}}", BotRef(r.Bot)),
+			"rule_id":              RuleID(m.ID, r.RuleID, ref),
+			"when_cel":             fmt.Sprintf(`action.bot == "%s" && (%s)`, ref, rawWhen),
 			"then":                 r.Then,
 			"reason":               r.Reason,
 			"granted_on_kind_card": r.GrantedOnKindCard,

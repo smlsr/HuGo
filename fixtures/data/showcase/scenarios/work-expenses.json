@@ -33,7 +33,7 @@
         {
           "name": "mail__read_message",
           "arguments": {
-            "id": "r-hotel-1"
+            "message_id": "r-hotel-1"
           }
         }
       ]
@@ -41,10 +41,11 @@
     {
       "tool_calls": [
         {
-          "name": "credential_use",
+          "name": "browser_use_credential",
           "arguments": {
-            "site": "expenses.acme.test",
-            "credential": "expenses.acme.test"
+            "credential_id": "01J0SHWCASECRED00000000002",
+            "field": "password",
+            "ref": "e3"
           }
         }
       ]
@@ -54,15 +55,15 @@
         {
           "name": "browser_type",
           "arguments": {
-            "site": "expenses.acme.test",
-            "selector": "#amount",
+            "ref": "e14",
+            "field_name": "Amount",
             "text": "38.20"
           }
         },
         {
-          "name": "browser_screenshot",
+          "name": "browser_snapshot",
           "arguments": {
-            "site": "expenses.acme.test"
+            "interactive_only": true
           }
         }
       ]
@@ -72,8 +73,8 @@
         {
           "name": "browser_click",
           "arguments": {
-            "site": "expenses.acme.test",
-            "selector": "#submit-report"
+            "ref": "e42",
+            "button_label": "Submit report"
           }
         }
       ]
@@ -90,16 +91,16 @@
   "expect": {
     "engine": "anthropic",
     "asked": [
-      "credential_use",
+      "browser_use_credential",
       "browser_type",
       "browser_click"
     ],
     "dispatched": [
       "mail__search_messages",
       "mail__read_message",
-      "credential_use",
+      "browser_use_credential",
       "browser_type",
-      "browser_screenshot"
+      "browser_snapshot"
     ],
     "not_dispatched": [
       "browser_click"

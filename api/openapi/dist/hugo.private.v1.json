@@ -38079,10 +38079,10 @@
                       "builtin": true,
                       "catalog_ask": false,
                       "kind": "read",
-                      "name": "file_read",
+                      "name": "read_file",
                       "purpose": "Read receipts in the inbox folder.",
                       "read_only": true,
-                      "tool": "file_read"
+                      "tool": "read_file"
                     }
                   ],
                   "variables": [
@@ -38165,7 +38165,7 @@
     },
     "/api/v1/showcase-templates/{templateId}/plan": {
       "post": {
-        "description": "Renders a template with variable overrides into the ordered list of existing API\ncalls that instantiate it: `importBot` for each bot, `createChannel`, `createRoutine`\nfor each routine and one `putPolicyRules`. Rendering has no side effects; the caller\n(Web, Flutter, `hugo showcase create`, or any API client) executes the steps with its\nown credentials, so each step is authorized by that step's own `x-authz`.\n\n- Bodies may contain `{{bots.\u003ckey\u003e.id}}` / `{{channel.id}}` references to ids\n  created by earlier steps (listed in `requires`); the client substitutes them.\n- Credentials and secrets are never part of a plan; they are listed in `prerequisites`.\n- Enforced by Casbin (`x-authz: {obj: showcase_template, act: read}`).\n- Unknown `templateId` returns `404 not_found`; an unknown variable, a wrong type, or a\n  value unsafe inside a policy expression returns `422 validation_failed`.\n",
+        "description": "Renders a template with variable overrides into the ordered list of existing API\ncalls that instantiate it: `importBot` for each bot, one `putPolicyRules` (applied\nbefore any channel or routine so org `ask`/`deny` guardrails are live first; `D-077`),\noptional `createChannel`, and `createRoutine` for each routine. Rendering has no side\neffects; the caller (Web, Flutter, `hugo showcase create`, or any API client) executes\nthe steps with its own credentials, so each step is authorized by that step's own\n`x-authz`.\n\n- Bodies may contain `{{bots.\u003ckey\u003e.id}}` / `{{channel.id}}` references to ids\n  created by earlier steps (listed in `requires`); the client substitutes them.\n- Credentials and secrets are never part of a plan; they are listed in `prerequisites`.\n- Enforced by Casbin (`x-authz: {obj: showcase_template, act: read}`).\n- Unknown `templateId` returns `404 not_found`; an unknown variable, a wrong type,\n  template delimiters (`{{`/`}}`), an invalid rendered schedule/DAG/check, or a value\n  unsafe inside a policy expression returns `422 validation_failed`.\n",
         "operationId": "planShowcaseTemplate",
         "parameters": [
           {

@@ -41,14 +41,24 @@ func (s *Server) PlanShowcaseTemplate(w http.ResponseWriter, r *http.Request, te
 	s.handler.PlanShowcaseTemplate(w, r, templateID)
 }
 
-// WireApp registers the showcase handlers on hugo-cloud's API role. The
-// catalog is compiled in, so the only precondition is an active Casbin
-// enforcer; without one the routes stay unimplemented (fail closed).
+// WireApp registers the showcase handlers strictly on hugo-cloud's API role
+// (non-API roles such as scheduler and worker do not mount authz.enforcer and
+// must return silently without warnings). Without an active Casbin enforcer
+// on RoleAPI, the routes stay unimplemented (fail closed).
 func WireApp(a *app.App) {
-	if a == nil || !a.Config.Role.UsesPostgres() || a.Repos == nil {
+	if a == nil || a.Config.Role != app.RoleAPI || a.Repos == nil {
 		return
 	}
-	if _, ok := a.Repos.Lookup("authz.enforcer"); !ok && a.Enforcer == nil {
+	var authz Authorizer
+	if rawEnf, ok := a.Repos.Lookup("authz.enforcer"); ok {
+		if enf, ok := rawEnf.(Authorizer); ok && enf != nil {
+			authz = enf
+		}
+	}
+	if authz == nil && a.Enforcer != nil {
+		authz = a.Enforcer
+	}
+	if authz == nil {
 		warn(a, "enforcer_missing")
 		return
 	}
@@ -62,7 +72,12 @@ func WireApp(a *app.App) {
 		warn(a, "integrations_invalid")
 		return
 	}
-	h, err := NewHandler(Config{Catalog: cat, Integrations: integrations, Logger: a.Logger})
+	h, err := NewHandler(Config{
+		Catalog:      cat,
+		Integrations: integrations,
+		Authorizer:   authz,
+		Logger:       a.Logger,
+	})
 	if err != nil {
 		warn(a, "wire_skipped")
 		return

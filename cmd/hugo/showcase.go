@@ -5,7 +5,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
+	"sort"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 
@@ -85,10 +88,11 @@ func newShowcaseListCommand(deps *core.Deps) *cobra.Command {
 	cmd := showcaseSubcommand("list", "List showcase templates in website order", 0, func(cmd *cobra.Command, _ []string) error {
 		params := &gen.ListShowcaseTemplatesParams{}
 		if r := strings.TrimSpace(realm); r != "" {
-			if _, err := rostershowcase.ParseRealm(r); err != nil {
+			parsed, err := rostershowcase.ParseRealm(r)
+			if err != nil {
 				return &core.UsageError{Msg: "hugo showcase list: --realm must be at_home, at_work, for_builders, or for_founders"}
 			}
-			sr := gen.ShowcaseRealm(r)
+			sr := gen.ShowcaseRealm(parsed)
 			params.Realm = &sr
 		}
 		client, err := showcaseClient(cmd, deps)
@@ -172,7 +176,7 @@ func newShowcasePlanCommand(deps *core.Deps) *cobra.Command {
 		}
 		return nil
 	})
-	cmd.Flags().StringArrayVar(&vars, "var", nil, "Variable override key=value (repeatable; JSON values such as 5 or true are typed)")
+	cmd.Flags().StringArrayVar(&vars, "var", nil, "Variable override key=value (repeatable; parsed according to the template's variable type)")
 	return cmd
 }
 
@@ -181,7 +185,12 @@ func newShowcaseCreateCommand(deps *core.Deps) *cobra.Command {
 		vars  []string
 		scope string
 	)
-	cmd := showcaseSubcommand("create <template>", "Create a showcase template's bots, channel, routines and policy rules", 1, func(cmd *cobra.Command, args []string) error {
+	cmd := showcaseSubcommand("create <template>", "Create a showcase template's bots, policy rules, channel and routines", 1, func(cmd *cobra.Command, args []string) error {
+		if cmd.Flags().Changed("idempotency-scope") {
+			if err := rostershowcase.ValidateIdempotencyKey(scope); err != nil {
+				return &core.UsageError{Msg: fmt.Sprintf("hugo showcase create: invalid --idempotency-scope: %v", err)}
+			}
+		}
 		plan, _, err := fetchShowcasePlan(cmd, deps, args[0], vars)
 		if err != nil {
 			return err
@@ -190,12 +199,18 @@ func newShowcaseCreateCommand(deps *core.Deps) *cobra.Command {
 		if err != nil {
 			return err
 		}
-		s := strings.TrimSpace(scope)
-		if s == "" {
+		s := scope
+		if !cmd.Flags().Changed("idempotency-scope") {
 			s, err = newShowcaseScope(deps)
 			if err != nil {
 				return err
 			}
+		}
+		if err := rostershowcase.ValidateScope(s, plan); err != nil {
+			return &core.UsageError{Msg: fmt.Sprintf("hugo showcase create: invalid --idempotency-scope: %v", err)}
+		}
+		if err := preflightShowcasePermissions(cmd, client, plan); err != nil {
+			return err
 		}
 		exec, err := rostershowcase.NewExecutor(rostershowcase.NewGenClient(client.ClientInterface), s)
 		if err != nil {
@@ -213,25 +228,93 @@ func newShowcaseCreateCommand(deps *core.Deps) *cobra.Command {
 		}
 		w := stdoutOf(deps)
 		_, _ = fmt.Fprintf(w, "Created %s (idempotency scope %s)\n", res.TemplateID, s)
-		for key, id := range res.Bots {
-			_, _ = fmt.Fprintf(w, "bot      %s  %s\n", key, id)
+		botKeys := make([]string, 0, len(res.Bots))
+		for key := range res.Bots {
+			botKeys = append(botKeys, key)
+		}
+		sort.Strings(botKeys)
+		for _, key := range botKeys {
+			_, _ = fmt.Fprintf(w, "bot      %s  %s\n", key, res.Bots[key])
 		}
 		if res.ChannelID != "" {
 			_, _ = fmt.Fprintf(w, "channel  %s\n", res.ChannelID)
 		}
-		for key, id := range res.Routines {
-			_, _ = fmt.Fprintf(w, "routine  %s  %s (disabled until you enable it)\n", key, id)
+		enabledByKey := routineEnabledByKey(plan)
+		routineKeys := make([]string, 0, len(res.Routines))
+		for key := range res.Routines {
+			routineKeys = append(routineKeys, key)
+		}
+		sort.Strings(routineKeys)
+		for _, key := range routineKeys {
+			state := "disabled until you enable it"
+			if enabledByKey[key] {
+				state = "enabled"
+			}
+			_, _ = fmt.Fprintf(w, "routine  %s  %s (%s)\n", key, res.Routines[key], state)
 		}
 		_, _ = fmt.Fprintf(w, "policy   %d rules\n", len(res.PolicyRules))
 		return nil
 	})
-	cmd.Flags().StringArrayVar(&vars, "var", nil, "Variable override key=value (repeatable; JSON values such as 5 or true are typed)")
+	cmd.Flags().StringArrayVar(&vars, "var", nil, "Variable override key=value (repeatable; parsed according to the template's variable type)")
 	cmd.Flags().StringVar(&scope, "idempotency-scope", "", "Reuse a previous run's scope to resume it without creating duplicates")
 	return cmd
 }
 
+func preflightShowcasePermissions(cmd *cobra.Command, client *gen.ClientWithResponses, plan rostershowcase.Plan) error {
+	required := make(map[rostershowcase.Authz]struct{})
+	for _, s := range plan.Steps {
+		if s.Authz.Obj != "" && s.Authz.Act != "" {
+			required[s.Authz] = struct{}{}
+		}
+	}
+	if len(required) == 0 {
+		return nil
+	}
+	resp, err := client.GetMyPermissionsWithResponse(cmd.Context())
+	if err != nil {
+		return fmt.Errorf("check permissions before create: %w", err)
+	}
+	if resp.StatusCode() != http.StatusOK || resp.JSON200 == nil {
+		return core.FormatAPIError("check permissions", resp.StatusCode(), resp.Body, nil)
+	}
+	granted := make(map[rostershowcase.Authz]bool, len(resp.JSON200.Permissions))
+	for _, p := range resp.JSON200.Permissions {
+		granted[rostershowcase.Authz{Obj: p.Obj, Act: p.Act}] = true
+	}
+	var missing []string
+	for need := range required {
+		if !granted[need] {
+			missing = append(missing, need.Obj+":"+need.Act)
+		}
+	}
+	if len(missing) > 0 {
+		sort.Strings(missing)
+		return &core.ExitError{
+			Code: 1,
+			Msg:  fmt.Sprintf("create %s: missing required permission(s) %s; no resources were created", plan.TemplateID, strings.Join(missing, ", ")),
+		}
+	}
+	return nil
+}
+
+func routineEnabledByKey(plan rostershowcase.Plan) map[string]bool {
+	out := make(map[string]bool)
+	for _, step := range plan.Steps {
+		if step.Operation != rostershowcase.OpCreateRoutine {
+			continue
+		}
+		key := strings.TrimPrefix(step.Key, "routine:")
+		enabled := true
+		if v, ok := step.Body["enabled"].(bool); ok {
+			enabled = v
+		}
+		out[key] = enabled
+	}
+	return out
+}
+
 func fetchShowcasePlan(cmd *cobra.Command, deps *core.Deps, templateID string, vars []string) (rostershowcase.Plan, []byte, error) {
-	overrides, err := parseShowcaseVars(vars)
+	pairs, err := splitShowcaseVarPairs(vars)
 	if err != nil {
 		return rostershowcase.Plan{}, nil, err
 	}
@@ -239,11 +322,24 @@ func fetchShowcasePlan(cmd *cobra.Command, deps *core.Deps, templateID string, v
 	if err != nil {
 		return rostershowcase.Plan{}, nil, err
 	}
+	id := strings.TrimSpace(templateID)
 	body := gen.PlanShowcaseTemplateJSONRequestBody{}
-	if len(overrides) > 0 {
+	if len(pairs) > 0 {
+		tplResp, err := client.GetShowcaseTemplateWithResponse(cmd.Context(), id)
+		if err != nil {
+			return rostershowcase.Plan{}, nil, fmt.Errorf("get showcase template: %w", err)
+		}
+		if tplResp.StatusCode() != http.StatusOK || tplResp.JSON200 == nil {
+			return rostershowcase.Plan{}, nil, core.FormatAPIError("get showcase template", tplResp.StatusCode(), tplResp.Body, nil)
+		}
+		varTypes := make(map[string]gen.ShowcaseVariableType, len(tplResp.JSON200.Variables))
+		for _, v := range tplResp.JSON200.Variables {
+			varTypes[v.Key] = v.Type
+		}
+		overrides := parseTypedShowcaseVars(pairs, varTypes)
 		body.Variables = &overrides
 	}
-	resp, err := client.PlanShowcaseTemplateWithResponse(cmd.Context(), strings.TrimSpace(templateID), body)
+	resp, err := client.PlanShowcaseTemplateWithResponse(cmd.Context(), id, body)
 	if err != nil {
 		return rostershowcase.Plan{}, nil, fmt.Errorf("plan showcase template: %w", err)
 	}
@@ -257,25 +353,55 @@ func fetchShowcasePlan(cmd *cobra.Command, deps *core.Deps, templateID string, v
 	return plan, resp.Body, nil
 }
 
-func parseShowcaseVars(pairs []string) (map[string]any, error) {
-	out := make(map[string]any, len(pairs))
-	for _, p := range pairs {
+type varPair struct {
+	key, val string
+}
+
+func splitShowcaseVarPairs(raw []string) ([]varPair, error) {
+	out := make([]varPair, 0, len(raw))
+	for _, p := range raw {
 		k, v, ok := strings.Cut(p, "=")
 		k = strings.TrimSpace(k)
 		if !ok || k == "" {
 			return nil, &core.UsageError{Msg: "hugo showcase: --var must be key=value"}
 		}
-		var typed any
-		if err := json.Unmarshal([]byte(v), &typed); err == nil {
-			switch typed.(type) {
-			case float64, bool:
-				out[k] = typed
-				continue
-			}
-		}
-		out[k] = v
+		out = append(out, varPair{key: k, val: v})
 	}
 	return out, nil
+}
+
+func parseTypedShowcaseVars(pairs []varPair, types map[string]gen.ShowcaseVariableType) map[string]any {
+	out := make(map[string]any, len(pairs))
+	for _, p := range pairs {
+		switch types[p.key] {
+		case gen.String:
+			out[p.key] = p.val
+		case gen.Int:
+			if n, err := strconv.ParseInt(strings.TrimSpace(p.val), 10, 64); err == nil {
+				out[p.key] = n
+			} else {
+				out[p.key] = p.val
+			}
+		case gen.Number:
+			if n, err := strconv.ParseFloat(strings.TrimSpace(p.val), 64); err == nil && !math.IsNaN(n) && !math.IsInf(n, 0) {
+				out[p.key] = n
+			} else {
+				out[p.key] = p.val
+			}
+		case gen.Bool:
+			switch strings.TrimSpace(p.val) {
+			case "true":
+				out[p.key] = true
+			case "false":
+				out[p.key] = false
+			default:
+				out[p.key] = p.val
+			}
+		default:
+			out[p.key] = p.val
+		}
+	}
+	return out
 }
 
 func newShowcaseScope(deps *core.Deps) (string, error) {
