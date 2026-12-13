@@ -413,6 +413,14 @@ export const WEB_SCREEN_ROUTES: readonly ScreenRouteDefinition[] = [
     requiredPermissions: [{ obj: 'self', act: 'read' }],
   },
   {
+    id: 'S44',
+    path: '/settings/profile',
+    title: 'User Profile & Active Tokens',
+    description: 'Edit profile metadata, inspect linked OIDC auth methods, revoke active tokens, and answer re-auth prompts.',
+    testId: 'screen-settings-profile',
+    requiredPermissions: [{ obj: 'self', act: 'read' }],
+  },
+  {
     id: 'S23',
     path: '/portal/billing',
     title: 'Billing and usage',

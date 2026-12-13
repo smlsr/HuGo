@@ -12,6 +12,7 @@ import (
 	cachemanager "github.com/hugo-ai/hugo/internal/cache/manager"
 	cloudaudit "github.com/hugo-ai/hugo/internal/cloud/api/audit"
 	computersapi "github.com/hugo-ai/hugo/internal/cloud/api/computers"
+	profileapi "github.com/hugo-ai/hugo/internal/cloud/api/profile"
 	storageapi "github.com/hugo-ai/hugo/internal/cloud/api/storage"
 	"github.com/hugo-ai/hugo/internal/engine/selection"
 	"github.com/hugo-ai/hugo/internal/engine/xai"
@@ -72,4 +73,5 @@ func init() {
 	register(teachsession.WireHugod)
 	register(companion.Wire)
 	register(gatherer.Wire)
+	register(profileapi.WireHugod)
 }

@@ -69,6 +69,7 @@ import {
   type ShellTheme,
 } from './routes';
 import { VersionFooter, fetchFleetHealthFromApi } from './VersionFooter';
+import { SettingsProfileScreen } from '../routes/settings-profile';
 
 export {
   SHELL_NAV_ITEMS,
@@ -315,6 +316,21 @@ export function ShellScreenView({
             tone={online ? 'ok' : 'warn'}
             label={online ? 'Ready' : 'Offline'}
           />
+          {definition.id === 'S22' && (
+            <Link
+              to="/settings/profile"
+              data-testid="settings-open-profile"
+              className="hugo-focus-ring hugo-transition inline-flex items-center border px-3 py-1.5 text-sm font-medium"
+              style={{
+                borderColor: 'var(--hugo-fill-border-strong)',
+                backgroundColor: 'var(--hugo-fill-control)',
+                color: 'var(--hugo-ink-primary)',
+                borderRadius: 'var(--hugo-radius-md)',
+              }}
+            >
+              Profile &amp; tokens
+            </Link>
+          )}
           {definition.id === 'S02' && (
             <PermissionGate require={{ obj: 'bot', act: 'write' }}>
               <Link
@@ -689,7 +705,13 @@ export function createAppRouter({
       path: def.path,
       component: () => {
         const Custom = screens?.[def.id];
-        return Custom ? <Custom /> : <ShellScreenView definition={def} />;
+        if (Custom) {
+          return <Custom />;
+        }
+        if (def.id === 'S44') {
+          return <SettingsProfileScreen />;
+        }
+        return <ShellScreenView definition={def} />;
       },
     }),
   );

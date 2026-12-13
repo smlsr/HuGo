@@ -83,3 +83,6 @@ manifests:
   - file: 265-client-version-policy.yaml
     owner: CAP-UPDATE-GATE
     description: Default client_version_policies rows for all 7 platforms aligned to root VERSION (D-051).
+  - file: 282-user-profiles.yaml
+    owner: CAP-USER-PROFILE
+    description: Seeded user profile metadata for owner@acme.test, admin@acme.test, member@acme.test, and owner@globex.test (CR-017).

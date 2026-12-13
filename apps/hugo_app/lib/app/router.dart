@@ -4,6 +4,7 @@ import 'package:hugo_ui/hugo_ui.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../features/about/about.dart';
+import '../features/profile/profile.dart';
 import '../platform/build_info.dart';
 import 'auth_state.dart';
 import 'logging.dart';
@@ -34,6 +35,7 @@ abstract final class HugoRoutes {
   static const String audit = '/audit'; // S20
   static const String health = '/health'; // S21
   static const String settings = '/settings'; // S22
+  static const String settingsProfile = '/settings/profile'; // S44
   static const String link = '/link'; // S30
 
   static String chatPath(
@@ -153,6 +155,7 @@ class HugoScreenRegistry {
     this.auditBuilder,
     this.healthBuilder,
     this.settingsBuilder,
+    this.settingsProfileBuilder,
     this.linkBuilder,
   });
 
@@ -177,6 +180,7 @@ class HugoScreenRegistry {
   final ScreenBuilder? auditBuilder;
   final ScreenBuilder? healthBuilder;
   final ScreenBuilder? settingsBuilder;
+  final ScreenBuilder? settingsProfileBuilder;
   final ScreenBuilder? linkBuilder;
 }
 
@@ -478,6 +482,12 @@ final hugoRouterProvider = Provider<GoRouter>((ref) {
                 const _SettingsPlaceholderView(),
           ),
           GoRoute(
+            path: HugoRoutes.settingsProfile,
+            builder: (BuildContext context, GoRouterState state) =>
+                registry.settingsProfileBuilder?.call(context, state) ??
+                const ProfileScreen(),
+          ),
+          GoRoute(
             path: HugoRoutes.link,
             builder: (BuildContext context, GoRouterState state) =>
                 registry.linkBuilder?.call(context, state) ??
@@ -671,6 +681,11 @@ class _SettingsPlaceholderView extends ConsumerWidget {
       title: 'Account and settings',
       subtitle: 'Profile, theme, notifications, push tokens, and sign out.',
       actions: <Widget>[
+        HugoButton(
+          key: const Key('settings-open-profile'),
+          label: 'Profile & tokens',
+          onPressed: () => context.go(HugoRoutes.settingsProfile),
+        ),
         HugoButton(
           key: const Key('settings-about-open'),
           label: 'About HuGo',

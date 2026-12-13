@@ -267,11 +267,11 @@ Each `CR-017` backend implementation ticket owns its own isolated, expand-only P
 | `oidc_providers` (additive `ALTER`) | tenant | adds `provider_preset` text nn default `'custom'` (`custom\|google\|okta\|entra\|fake`), `jit_provision` bool nn default `false`, `jit_default_plan_id` text nn default `'free'`, `allowed_domains` jsonb nn default `'[]'` |
 | `users` (additive `ALTER`, `IF NOT EXISTS`) | global | adds `avatar_url` text, `locale` text, `email_verified_at` ts |
 
-### 0021_user_profiles (`CAP-USER-PROFILE`)
+### 0021_user_profiles (`CAP-USER-PROFILE`, implemented)
 
 | Table | Scope | Columns (type, flags) |
 | --- | --- | --- |
-| `users` (additive `ALTER`, `IF NOT EXISTS`) | global | adds `avatar_url` text, `locale` text, `timezone` text, `bio` text, `job_title` text, `notification_preferences` jsonb nn default `'{}'`, `profile_version` bigint nn default `1`, `updated_at` ts nn default `now()` |
+| `users` (additive `ALTER`, `IF NOT EXISTS`; dual-dialect Postgres + SQLite helper in `internal/store/profile`) | global | adds `avatar_url` text, `locale` text, `timezone` text, `bio` text, `job_title` text, `notification_preferences` jsonb nn default `'{}'`, `profile_version` bigint nn default `1`, `updated_at` ts nn default `now()` |
 
 ### 0022_universal_notifications (`CAP-NOTIFY-UNIVERSAL`)
 
