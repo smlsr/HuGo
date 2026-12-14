@@ -261,13 +261,27 @@ function readWorkspaceFixture(): { serviceConfig: string; metricsJson: string } 
   };
 }
 
-function extractMessageText(msg: {
+interface ConversationMessageItem {
+  id?: string;
+  kind?: string;
+  role?: string;
+  title?: string;
   text?: string;
   content?: string;
-  blocks?: Array<{ type?: string; text?: string }>;
-}): string {
+  created_at?: string;
+  blocks?: Array<{ kind?: string; type?: string; text?: string }>;
+}
+
+function getMessageRole(msg: ConversationMessageItem): string {
+  return String(msg.role || msg.kind || '').trim().toLowerCase();
+}
+
+function extractMessageText(msg: ConversationMessageItem): string {
   if (typeof msg.text === 'string' && msg.text.trim()) {
     return msg.text.trim();
+  }
+  if (typeof msg.title === 'string' && msg.title.trim()) {
+    return msg.title.trim();
   }
   if (typeof msg.content === 'string' && msg.content.trim()) {
     return msg.content.trim();
@@ -332,6 +346,7 @@ async function selectAutoModel(
     if (resp.ok()) {
       const data = (await resp.json()) as {
         selection_id?: string;
+        resolved_target?: string;
         model_id?: string;
         target?: string;
         resolved_model?: string;
@@ -339,7 +354,12 @@ async function selectAutoModel(
       };
       return {
         selectionId: data.selection_id,
-        resolvedModel: data.resolved_model || data.model_id || data.target || 'auto',
+        resolvedModel:
+          data.resolved_target ||
+          data.resolved_model ||
+          data.model_id ||
+          data.target ||
+          'auto',
         decisionSource: data.decision_source || 'auto',
       };
     }
@@ -443,10 +463,10 @@ async function sendTaskAndWaitForReply(
     );
     if (listResp.ok()) {
       const payload = (await listResp.json()) as
-        | Array<{ role?: string; text?: string; content?: string; blocks?: Array<{ text?: string }> }>
-        | { items?: Array<{ role?: string; text?: string; content?: string; blocks?: Array<{ text?: string }> }> };
+        | ConversationMessageItem[]
+        | { items?: ConversationMessageItem[] };
       const items = Array.isArray(payload) ? payload : payload.items ?? [];
-      const assistantMessages = items.filter((m) => m.role === 'assistant');
+      const assistantMessages = items.filter((m) => getMessageRole(m) === 'assistant');
       if (assistantMessages.length > priorAssistantCount) {
         const latest = assistantMessages[assistantMessages.length - 1];
         const candidate = latest ? extractMessageText(latest) : '';
@@ -576,7 +596,7 @@ test.describe.serial('0- LIVE E2E: Individual Companion + HuGo Inference AUTO Mo
           headers: authHeaders(token),
           data: {
             instructions,
-            placement: 'companion',
+            placement: 'host_with_failover',
             approval_mode: 'auto',
             memory_on: true,
             default_selection: { mode: 'cloud', reasoning_effort: 'auto' },
@@ -595,7 +615,7 @@ test.describe.serial('0- LIVE E2E: Individual Companion + HuGo Inference AUTO Mo
         data: {
           name: BOT_NAME,
           instructions,
-          placement: 'companion',
+          placement: 'host_with_failover',
           approval_mode: 'auto',
           memory_on: true,
           default_selection: { mode: 'cloud', reasoning_effort: 'auto' },
@@ -648,9 +668,12 @@ test.describe.serial('0- LIVE E2E: Individual Companion + HuGo Inference AUTO Mo
     ).toContain(BOT_NAME);
     assertNoTemplateLeaks(combinedPreview, 'POST /api/v1/prompt-preview');
 
-    // Capture Prompt Studio screenshot when reachable.
-    await page.goto(`${BASE_URL}/prompts`, { waitUntil: 'domcontentloaded' });
-    await page.waitForTimeout(1_000);
+    // Capture Prompt Studio screenshot on the registered bot-scoped S46 route.
+    await page.goto(
+      `${BASE_URL}/bots/${encodeURIComponent(evidence.bot_id)}/prompts`,
+      { waitUntil: 'domcontentloaded' },
+    );
+    await page.waitForTimeout(1_500);
     const ss3 = path.join(ARTIFACTS_DIR, '03-prompt-preview-identity.png');
     await page.screenshot({ path: ss3, fullPage: true });
     evidence.screenshots.push(ss3);
@@ -756,11 +779,12 @@ test.describe.serial('0- LIVE E2E: Individual Companion + HuGo Inference AUTO Mo
     assertNoTemplateLeaks(t2.replyText, 'Task 2 assistant response');
     evidence.checks.task2_validated = true;
 
-    // Reload chat UI in Playwright to verify durable persisted history rendering.
+    // Reload chat UI in Playwright on the registered conversation route to verify durable persisted history rendering.
     await signInViaUI(page, token);
-    await page.goto(`${BASE_URL}/bots/${encodeURIComponent(evidence.bot_id)}`, {
-      waitUntil: 'domcontentloaded',
-    });
+    await page.goto(
+      `${BASE_URL}/bots/${encodeURIComponent(evidence.bot_id)}/c/${encodeURIComponent(evidence.conversation_id)}`,
+      { waitUntil: 'domcontentloaded' },
+    );
     await page.waitForTimeout(2_000);
     await page.reload({ waitUntil: 'domcontentloaded' });
     await page.waitForTimeout(2_000);
@@ -786,8 +810,8 @@ test.describe.serial('0- LIVE E2E: Individual Companion + HuGo Inference AUTO Mo
       `GET /api/v1/conversations/${evidence.conversation_id}/messages failed: HTTP ${msgListResp.status()}`,
     ).toBe(true);
     const msgPayload = (await msgListResp.json()) as
-      | Array<{ id?: string; role?: string; created_at?: string; text?: string; blocks?: Array<{ text?: string }> }>
-      | { items?: Array<{ id?: string; role?: string; created_at?: string; text?: string; blocks?: Array<{ text?: string }> }> };
+      | ConversationMessageItem[]
+      | { items?: ConversationMessageItem[] };
     const messages = Array.isArray(msgPayload) ? msgPayload : msgPayload.items ?? [];
     writeArtifactJSON('history.json', {
       conversation_id: evidence.conversation_id,
@@ -796,8 +820,8 @@ test.describe.serial('0- LIVE E2E: Individual Companion + HuGo Inference AUTO Mo
       messages,
     });
 
-    const userCount = messages.filter((m) => m.role === 'user').length;
-    const assistantCount = messages.filter((m) => m.role === 'assistant').length;
+    const userCount = messages.filter((m) => getMessageRole(m) === 'user').length;
+    const assistantCount = messages.filter((m) => getMessageRole(m) === 'assistant').length;
     expect(userCount, 'Expected >= 2 persisted user messages').toBeGreaterThanOrEqual(2);
     expect(assistantCount, 'Expected >= 2 persisted assistant messages').toBeGreaterThanOrEqual(2);
     evidence.checks.history_persisted = true;
@@ -838,11 +862,18 @@ test.describe.serial('0- LIVE E2E: Individual Companion + HuGo Inference AUTO Mo
     let billedMicros = 0;
     let jevDipFound = false;
     for (const item of usageItems) {
-      const toks = Number(item.total_tokens ?? 0);
-      const inToks = Number(item.input_tokens ?? 0);
-      const outToks = Number(item.output_tokens ?? 0);
+      // gen.RunUsageItem nests token counts under `tokens` and cost under `billed_cost_micros`.
+      const nestedTokens =
+        item.tokens && typeof item.tokens === 'object'
+          ? (item.tokens as Record<string, unknown>)
+          : null;
+      const toks = Number(nestedTokens?.total_tokens ?? item.total_tokens ?? 0);
+      const inToks = Number(nestedTokens?.input_tokens ?? item.input_tokens ?? 0);
+      const outToks = Number(nestedTokens?.output_tokens ?? item.output_tokens ?? 0);
       totalTokens += toks > 0 ? toks : inToks + outToks;
-      billedMicros += Number(item.billed_micros ?? item.cost_micros ?? 0);
+      billedMicros += Number(
+        item.billed_cost_micros ?? item.billed_micros ?? item.cost_micros ?? 0,
+      );
       const kind = String(item.kind ?? item.call_kind ?? item.event_type ?? item.model ?? '').toLowerCase();
       if (kind === 'jev-decision-dip' || kind.includes('jev') || kind === 'router' || kind.includes('decision-dip')) {
         jevDipFound = true;

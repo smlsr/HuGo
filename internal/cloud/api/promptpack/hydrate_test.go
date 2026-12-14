@@ -287,9 +287,10 @@ func TestAC4_SampleVarsBotNameOverrideAndCloudPlacementAndNullLastSeen(t *testin
 		t.Fatalf("expected sample_vars Bot.Name override to win over hydrated DisplayName, got: %s", rr.Body.String())
 	}
 
-	// 2. Cloud-placed bot without computer_id must resolve to HuGo Cloud (not an unrelated companion device).
-	if err := db.Exec(`INSERT INTO bots (id, account_id, name, handle, instructions, approval_mode, placement)
-		VALUES ('01J0SEED0000000000000B0T02', ?, 'Cloud Only Bot', 'cloud-only', 'Running on {{companion_name}}', 'auto', 'cloud')`, acctAcme).Error; err != nil {
+	// 2. Cloud-placed bot without computer_id must resolve to HuGo Cloud (not an unrelated companion device),
+	//    and CR-010 _default_selection persisted inside bots.models JSON must hydrate Routing.Mode = auto.
+	if err := db.Exec(`INSERT INTO bots (id, account_id, name, handle, instructions, models, approval_mode, placement)
+		VALUES ('01J0SEED0000000000000B0T02', ?, 'Cloud Only Bot', 'cloud-only', 'Running on {{companion_name}} in {{routing_mode}} mode', '{"_default_selection":{"mode":"cloud","reasoning_effort":"auto"}}', 'auto', 'cloud')`, acctAcme).Error; err != nil {
 		t.Fatalf("insert cloud bot: %v", err)
 	}
 	rrCloud := doReq(t, router, http.MethodPost, "/api/v1/prompt-preview", ownerAcme, acctAcme, map[string]any{
@@ -301,6 +302,9 @@ func TestAC4_SampleVarsBotNameOverrideAndCloudPlacementAndNullLastSeen(t *testin
 	}
 	if !strings.Contains(rrCloud.Body.String(), "HuGo Cloud") || strings.Contains(rrCloud.Body.String(), "Live VM Companion") {
 		t.Fatalf("cloud-placed bot should attribute HuGo Cloud rather than companion device: %s", rrCloud.Body.String())
+	}
+	if !strings.Contains(rrCloud.Body.String(), "Running on HuGo Cloud in auto mode") {
+		t.Fatalf("_default_selection inside bots.models should hydrate routing_mode=auto: %s", rrCloud.Body.String())
 	}
 
 	// 3. Companion device with NULL last_seen_at must NOT sort ahead of connected companion device.

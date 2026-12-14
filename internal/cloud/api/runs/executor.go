@@ -2899,6 +2899,19 @@ func (e *CloudExecutor) buildCloudRunIdentity(
 		id.CompanionKind = "cloud"
 	}
 
+	scanOpt := func(tx *gorm.DB, query string, args []any, dest ...any) bool {
+		if err := tx.Exec("SAVEPOINT sp_cloud_id_opt").Error; err != nil {
+			return false
+		}
+		if err := tx.Raw(query, args...).Row().Scan(dest...); err != nil {
+			_ = tx.Exec("ROLLBACK TO SAVEPOINT sp_cloud_id_opt").Error
+			_ = tx.Exec("RELEASE SAVEPOINT sp_cloud_id_opt").Error
+			return false
+		}
+		_ = tx.Exec("RELEASE SAVEPOINT sp_cloud_id_opt").Error
+		return true
+	}
+
 	var defaultSelJSON string
 	var botTZ string
 	if e != nil && e.db != nil {
@@ -2909,19 +2922,19 @@ func (e *CloudExecutor) buildCloudRunIdentity(
 				}
 			}
 			var acctName, acctSlug, acctKind string
-			if err := tx.Raw(`SELECT COALESCE(name,''), COALESCE(slug,''), COALESCE(kind,'') FROM accounts WHERE id = ? LIMIT 1`, run.AccountID).
-				Row().Scan(&acctName, &acctSlug, &acctKind); err == nil {
+			if scanOpt(tx, `SELECT COALESCE(name,''), COALESCE(slug,''), COALESCE(kind,'') FROM accounts WHERE id = ? LIMIT 1`,
+				[]any{run.AccountID}, &acctName, &acctSlug, &acctKind) {
 				id.AccountName = strings.TrimSpace(acctName)
 				id.AccountSlug = strings.TrimSpace(acctSlug)
 				id.TenancyMode = interpolate.TenancyModeFromAccountKind(acctKind)
 			}
 
 			var handle, peerCard, ownerUserID, tz, defaultSel string
-			_ = tx.Raw(`SELECT COALESCE(handle,'') FROM bots WHERE account_id = ? AND id = ? LIMIT 1`, run.AccountID, bot.ID).Row().Scan(&handle)
-			_ = tx.Raw(`SELECT COALESCE(peer_card,'') FROM bots WHERE account_id = ? AND id = ? LIMIT 1`, run.AccountID, bot.ID).Row().Scan(&peerCard)
-			_ = tx.Raw(`SELECT COALESCE(owner_user_id,'') FROM bots WHERE account_id = ? AND id = ? LIMIT 1`, run.AccountID, bot.ID).Row().Scan(&ownerUserID)
-			_ = tx.Raw(`SELECT COALESCE(timezone,'') FROM bots WHERE account_id = ? AND id = ? LIMIT 1`, run.AccountID, bot.ID).Row().Scan(&tz)
-			_ = tx.Raw(`SELECT COALESCE(CAST(default_selection AS TEXT),'') FROM bots WHERE account_id = ? AND id = ? LIMIT 1`, run.AccountID, bot.ID).Row().Scan(&defaultSel)
+			scanOpt(tx, `SELECT COALESCE(handle,'') FROM bots WHERE account_id = ? AND id = ? LIMIT 1`, []any{run.AccountID, bot.ID}, &handle)
+			scanOpt(tx, `SELECT COALESCE(peer_card,'') FROM bots WHERE account_id = ? AND id = ? LIMIT 1`, []any{run.AccountID, bot.ID}, &peerCard)
+			scanOpt(tx, `SELECT COALESCE(owner_user_id,'') FROM bots WHERE account_id = ? AND id = ? LIMIT 1`, []any{run.AccountID, bot.ID}, &ownerUserID)
+			scanOpt(tx, `SELECT COALESCE(timezone,'') FROM bots WHERE account_id = ? AND id = ? LIMIT 1`, []any{run.AccountID, bot.ID}, &tz)
+			scanOpt(tx, `SELECT COALESCE(CAST(default_selection AS TEXT),'') FROM bots WHERE account_id = ? AND id = ? LIMIT 1`, []any{run.AccountID, bot.ID}, &defaultSel)
 
 			if h := interpolate.NormalizeHandle(handle); h != "" {
 				id.Handle = h
@@ -2935,8 +2948,8 @@ func (e *CloudExecutor) buildCloudRunIdentity(
 
 			if uid := strings.TrimSpace(ownerUserID); uid != "" {
 				var ownerName, ownerEmail string
-				if err := tx.Raw(`SELECT COALESCE(display_name,''), COALESCE(email,'') FROM users WHERE id = ? LIMIT 1`, uid).
-					Row().Scan(&ownerName, &ownerEmail); err == nil {
+				if scanOpt(tx, `SELECT COALESCE(display_name,''), COALESCE(email,'') FROM users WHERE id = ? LIMIT 1`,
+					[]any{uid}, &ownerName, &ownerEmail) {
 					id.OwnerName = strings.TrimSpace(ownerName)
 					id.OwnerEmail = strings.TrimSpace(ownerEmail)
 				}
@@ -2944,8 +2957,8 @@ func (e *CloudExecutor) buildCloudRunIdentity(
 
 			if bot.ComputerID != nil && strings.TrimSpace(*bot.ComputerID) != "" {
 				var cName, cProvider string
-				if err := tx.Raw(`SELECT COALESCE(name,''), COALESCE(provider,'') FROM computers WHERE account_id = ? AND id = ? LIMIT 1`, run.AccountID, strings.TrimSpace(*bot.ComputerID)).
-					Row().Scan(&cName, &cProvider); err == nil && strings.TrimSpace(cName) != "" {
+				if scanOpt(tx, `SELECT COALESCE(name,''), COALESCE(provider,'') FROM computers WHERE account_id = ? AND id = ? LIMIT 1`,
+					[]any{run.AccountID, strings.TrimSpace(*bot.ComputerID)}, &cName, &cProvider) && strings.TrimSpace(cName) != "" {
 					id.CompanionName = strings.TrimSpace(cName)
 					if strings.TrimSpace(cProvider) != "" {
 						id.CompanionKind = strings.TrimSpace(cProvider)
@@ -2956,17 +2969,36 @@ func (e *CloudExecutor) buildCloudRunIdentity(
 		})
 	}
 
+	type selShape struct {
+		SelectionMode   string `json:"selection_mode"`
+		Mode            string `json:"mode"`
+		ReasoningEffort string `json:"reasoning_effort"`
+	}
 	var selMode, mode, effort string
-	if defaultSelJSON != "" {
-		var sel struct {
-			SelectionMode   string `json:"selection_mode"`
-			Mode            string `json:"mode"`
-			ReasoningEffort string `json:"reasoning_effort"`
+	applySel := func(s selShape) {
+		if selMode == "" {
+			selMode = s.SelectionMode
 		}
+		if mode == "" {
+			mode = s.Mode
+		}
+		if effort == "" {
+			effort = s.ReasoningEffort
+		}
+	}
+	if defaultSelJSON != "" {
+		var sel selShape
 		if json.Unmarshal([]byte(defaultSelJSON), &sel) == nil {
-			selMode = sel.SelectionMode
-			mode = sel.Mode
-			effort = sel.ReasoningEffort
+			applySel(sel)
+		}
+	}
+	// CreateBot/UpdateBot also persist CR-010 default_selection under bots.models._default_selection.
+	if len(bot.Models) > 0 {
+		var mWrap struct {
+			DefaultSelection *selShape `json:"_default_selection"`
+		}
+		if json.Unmarshal(bot.Models, &mWrap) == nil && mWrap.DefaultSelection != nil {
+			applySel(*mWrap.DefaultSelection)
 		}
 	}
 	if effort == "" {

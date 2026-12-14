@@ -92,12 +92,18 @@ func TestAC2_RenderIdentityBlockPopulatesAllFieldsCleanly(t *testing.T) {
 		"Execution node: Live VM Companion (companion)",
 		"Routing mode: auto (model: auto)",
 		"Scenario: companion",
-		"America/New_York",
-		"2026-12-14T15:30:00Z (UTC)",
 	} {
 		if !strings.Contains(rendered, want) {
 			t.Errorf("RenderIdentityBlock missing %q\nfull block:\n%s", want, rendered)
 		}
+	}
+	// Per D-079, RenderIdentityBlock lives in the prompt-cached system prefix and must
+	// NOT embed per-second clock timestamps (which remain available via ToTemplateVars).
+	if strings.Contains(rendered, "Current time:") {
+		t.Errorf("RenderIdentityBlock must stay prompt-cache stable and omit per-second Current time:\n%s", rendered)
+	}
+	if clockMap, ok := id.ToTemplateVars()["Clock"].(map[string]any); !ok || clockMap["TZ"] != "America/New_York" || clockMap["UTC"] != "2026-12-14T15:30:00Z" {
+		t.Errorf("ToTemplateVars Clock missing expected timezone/UTC values: %#v", id.ToTemplateVars()["Clock"])
 	}
 	if strings.Contains(rendered, "01J0SEED0000000000000B0T99") {
 		t.Errorf("RenderIdentityBlock leaked raw BotID ULID:\n%s", rendered)

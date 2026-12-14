@@ -269,9 +269,11 @@ func (id Identity) WithClock(now time.Time, tz string) Identity {
 	return out
 }
 
-// RenderIdentityBlock renders a deterministic, human-readable "## Identity"
-// system block for live context assembly (CR-039). It never emits empty fields,
-// raw opaque IDs as the display name, "<no value>", or unresolved placeholders.
+// RenderIdentityBlock renders a deterministic, prompt-cache-stable "## Identity"
+// system block for live context assembly (CR-039, D-079). Per-turn clock values
+// are intentionally omitted from the stable system block (they live on
+// user_prefix / <runtime_context> per D-079) while remaining available through
+// ToTemplateVars() for explicit template placeholders.
 func (id Identity) RenderIdentityBlock() string {
 	n := id.Normalized()
 	var b strings.Builder
@@ -341,22 +343,6 @@ func (id Identity) RenderIdentityBlock() string {
 	if n.Scenario != "" {
 		b.WriteString("\nScenario: ")
 		b.WriteString(n.Scenario)
-	}
-	if n.CurrentTimeLocal != "" || n.CurrentTimeUTC != "" {
-		b.WriteString("\nCurrent time: ")
-		if n.Weekday != "" && n.Date != "" && n.Time != "" {
-			fmt.Fprintf(&b, "%s, %s %s (%s, UTC%s)", n.Weekday, n.Date, n.Time, n.Timezone, n.UTCOffset)
-			if n.CurrentTimeUTC != "" {
-				fmt.Fprintf(&b, " | %s (UTC)", n.CurrentTimeUTC)
-			}
-		} else if n.CurrentTimeLocal != "" {
-			b.WriteString(n.CurrentTimeLocal)
-			if n.CurrentTimeUTC != "" && n.CurrentTimeUTC != n.CurrentTimeLocal {
-				fmt.Fprintf(&b, " | %s (UTC)", n.CurrentTimeUTC)
-			}
-		} else {
-			b.WriteString(n.CurrentTimeUTC)
-		}
 	}
 	return b.String()
 }

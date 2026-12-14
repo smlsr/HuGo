@@ -404,6 +404,9 @@ func (m *Manager) Execute(ctx context.Context, run *loop.Run) (*Result, error) {
 		if idCopy.Model == "" && state.modelName != "" {
 			idCopy.Model = state.modelName
 		}
+		if idCopy.RoutingMode == "" {
+			idCopy.RoutingMode = interpolate.RoutingModeFromSelection("", "", pinned.mainRole.Ref.Effort, idCopy.Model)
+		}
 		if idCopy.AccountID == "" {
 			idCopy.AccountID = accountID
 		}

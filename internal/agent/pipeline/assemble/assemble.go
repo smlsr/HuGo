@@ -557,6 +557,21 @@ func normalizeAssemblyVars(vars map[string]any, sc Scenario) {
 	if vars == nil {
 		return
 	}
+	// Convert any Go struct or typed string-keyed map entries (Account, Owner,
+	// User, Companion, Computer, Routing, Model, Bot, Platform, etc.) into
+	// map[string]any so both normalization and interpolate.RenderText can read them.
+	for k, v := range vars {
+		if v == nil {
+			continue
+		}
+		if _, isMap := v.(map[string]any); isMap {
+			continue
+		}
+		if converted, ok := convertToStringAnyMap(v); ok {
+			vars[k] = converted
+		}
+	}
+
 	platformMap := ensureSubMap(vars, "Platform")
 	if strings.TrimSpace(stringField(platformMap, "Name")) == "" {
 		platformMap["Name"] = interpolate.DefaultPlatformName

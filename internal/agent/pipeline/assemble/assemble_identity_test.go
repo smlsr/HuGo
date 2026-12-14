@@ -16,6 +16,14 @@ func TestAC5_StructBotAndPlatformVarsPreservedDuringNormalization(t *testing.T) 
 	type customPlatform struct {
 		Name string
 	}
+	type customAccount struct {
+		Name        string
+		TenancyMode string
+	}
+	type customOwner struct {
+		Name  string
+		Email string
+	}
 	type customBot struct {
 		Name         string
 		DisplayName  string
@@ -30,11 +38,13 @@ func TestAC5_StructBotAndPlatformVarsPreservedDuringNormalization(t *testing.T) 
 		Clock:    assemble.ClockInput{Now: time.Date(2026, 12, 14, 16, 0, 0, 0, time.UTC)},
 		Vars: map[string]any{
 			"Platform": customPlatform{Name: "HuGo Enterprise"},
+			"Account":  customAccount{Name: "Solo Space", TenancyMode: "personal"},
+			"Owner":    customOwner{Name: "Shawn Lewis", Email: "shawn@example.test"},
 			"Bot": customBot{
 				Name:         "Struct Bot",
 				DisplayName:  "Struct Bot Display",
 				Handle:       "struct-bot",
-				Instructions: "Hello from {{bot_name}} on {{platform_name}}.",
+				Instructions: "Hello from {{bot_name}} for {{owner_name}} ({{tenancy_mode}}) on {{platform_name}}.",
 			},
 		},
 	})
@@ -51,10 +61,10 @@ func TestAC5_StructBotAndPlatformVarsPreservedDuringNormalization(t *testing.T) 
 			soulText = b.Text
 		}
 	}
-	if !strings.Contains(identityText, "You are Struct Bot Display (@struct-bot) on HuGo Enterprise.") {
-		t.Fatalf("struct Bot/Platform fields were lost in core.identity:\n%s", identityText)
+	if !strings.Contains(identityText, "You are Struct Bot Display (@struct-bot) for Solo Space (individual) on HuGo Enterprise.") {
+		t.Fatalf("struct Bot/Account/Platform fields were lost in core.identity:\n%s", identityText)
 	}
-	if !strings.Contains(soulText, "Hello from Struct Bot Display on HuGo Enterprise.") {
-		t.Fatalf("struct Bot.Instructions was lost or uninterpolated in core.soul:\n%s", soulText)
+	if !strings.Contains(soulText, "Hello from Struct Bot Display for Shawn Lewis (individual) on HuGo Enterprise.") {
+		t.Fatalf("struct Owner/Account/Bot interpolation failed in core.soul:\n%s", soulText)
 	}
 }

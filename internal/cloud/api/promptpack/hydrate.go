@@ -51,10 +51,11 @@ func (h *Handler) hydratePreviewContext(
 	_ = h.withTenantReadTx(ctx, accountID, func(tx *gorm.DB) error {
 		// 1. Account metadata (name, slug, kind -> tenancy_mode).
 		var acctName, acctSlug, acctKind sql.NullString
-		if err := tx.Raw(
+		if scanOptionalRow(tx,
 			`SELECT name, slug, kind FROM accounts WHERE id = ? LIMIT 1`,
-			accountID,
-		).Row().Scan(&acctName, &acctSlug, &acctKind); err == nil {
+			[]any{accountID},
+			&acctName, &acctSlug, &acctKind,
+		) {
 			tenancyMode := interpolate.TenancyModeFromAccountKind(acctKind.String)
 			out.vars["Account"] = map[string]any{
 				"ID":          accountID,
@@ -70,7 +71,7 @@ func (h *Handler) hydratePreviewContext(
 			}
 		}
 
-		// 2. Bot metadata (base columns always present; optional CR-018/CR-010 columns queried safely).
+		// 2. Bot metadata (base columns always present; optional CR-018/CR-010 columns queried via savepoint).
 		var (
 			foundBotID    string
 			botName       sql.NullString
@@ -80,20 +81,21 @@ func (h *Handler) hydratePreviewContext(
 			botPlacement  sql.NullString
 			botApproval   sql.NullString
 		)
-		if err := tx.Raw(
+		if scanOptionalRow(tx,
 			`SELECT id, name, instructions, models, computer_id, placement, approval_mode
 			 FROM bots
 			 WHERE account_id = ? AND (id = ? OR LOWER(name) = LOWER(?)) AND deleted_at IS NULL
 			 LIMIT 1`,
-			accountID, botID, botID,
-		).Row().Scan(&foundBotID, &botName, &botInst, &botModels, &botComputerID, &botPlacement, &botApproval); err == nil && foundBotID != "" {
-			// Optional columns added by migrations 0016, 0026, 0027.
+			[]any{accountID, botID, botID},
+			&foundBotID, &botName, &botInst, &botModels, &botComputerID, &botPlacement, &botApproval,
+		) && foundBotID != "" {
+			// Optional columns added by migrations 0016, 0026, 0027 (savepoint-guarded so Postgres never enters 25P02).
 			var handle, peerCard, ownerUserID, botTZ, defaultSel sql.NullString
-			_ = tx.Raw(`SELECT handle FROM bots WHERE account_id = ? AND id = ? LIMIT 1`, accountID, foundBotID).Row().Scan(&handle)
-			_ = tx.Raw(`SELECT peer_card FROM bots WHERE account_id = ? AND id = ? LIMIT 1`, accountID, foundBotID).Row().Scan(&peerCard)
-			_ = tx.Raw(`SELECT owner_user_id FROM bots WHERE account_id = ? AND id = ? LIMIT 1`, accountID, foundBotID).Row().Scan(&ownerUserID)
-			_ = tx.Raw(`SELECT timezone FROM bots WHERE account_id = ? AND id = ? LIMIT 1`, accountID, foundBotID).Row().Scan(&botTZ)
-			_ = tx.Raw(`SELECT default_selection FROM bots WHERE account_id = ? AND id = ? LIMIT 1`, accountID, foundBotID).Row().Scan(&defaultSel)
+			scanOptionalRow(tx, `SELECT handle FROM bots WHERE account_id = ? AND id = ? LIMIT 1`, []any{accountID, foundBotID}, &handle)
+			scanOptionalRow(tx, `SELECT peer_card FROM bots WHERE account_id = ? AND id = ? LIMIT 1`, []any{accountID, foundBotID}, &peerCard)
+			scanOptionalRow(tx, `SELECT owner_user_id FROM bots WHERE account_id = ? AND id = ? LIMIT 1`, []any{accountID, foundBotID}, &ownerUserID)
+			scanOptionalRow(tx, `SELECT timezone FROM bots WHERE account_id = ? AND id = ? LIMIT 1`, []any{accountID, foundBotID}, &botTZ)
+			scanOptionalRow(tx, `SELECT default_selection FROM bots WHERE account_id = ? AND id = ? LIMIT 1`, []any{accountID, foundBotID}, &defaultSel)
 
 			normHandle := interpolate.NormalizeHandle(handle.String)
 			displayName := interpolate.ResolveDisplayName("", botName.String, normHandle)
@@ -131,10 +133,11 @@ func (h *Handler) hydratePreviewContext(
 			}
 			if uid != "" {
 				var ownerDisplay, ownerEmail sql.NullString
-				if err := tx.Raw(
+				if scanOptionalRow(tx,
 					`SELECT display_name, email FROM users WHERE id = ? LIMIT 1`,
-					uid,
-				).Row().Scan(&ownerDisplay, &ownerEmail); err == nil {
+					[]any{uid},
+					&ownerDisplay, &ownerEmail,
+				) {
 					ownerName := strings.TrimSpace(ownerDisplay.String)
 					if ownerName == "" {
 						ownerName = strings.TrimSpace(ownerEmail.String)
@@ -164,7 +167,7 @@ func (h *Handler) hydratePreviewContext(
 			}
 		} else if uid := strings.TrimSpace(principal.UserID); uid != "" {
 			var ownerDisplay, ownerEmail sql.NullString
-			if err := tx.Raw(`SELECT display_name, email FROM users WHERE id = ? LIMIT 1`, uid).Row().Scan(&ownerDisplay, &ownerEmail); err == nil {
+			if scanOptionalRow(tx, `SELECT display_name, email FROM users WHERE id = ? LIMIT 1`, []any{uid}, &ownerDisplay, &ownerEmail) {
 				ownerName := strings.TrimSpace(ownerDisplay.String)
 				if ownerName == "" {
 					ownerName = strings.TrimSpace(ownerEmail.String)
@@ -179,10 +182,11 @@ func (h *Handler) hydratePreviewContext(
 		// 5. Optional channel / board context.
 		if cid := derefStr(req.ChannelId); cid != "" {
 			var chName, chInst sql.NullString
-			if err := tx.Raw(
+			if scanOptionalRow(tx,
 				`SELECT name, instructions FROM channels WHERE account_id = ? AND id = ? LIMIT 1`,
-				accountID, cid,
-			).Row().Scan(&chName, &chInst); err == nil && strings.TrimSpace(chName.String) != "" {
+				[]any{accountID, cid},
+				&chName, &chInst,
+			) && strings.TrimSpace(chName.String) != "" {
 				out.vars["Channel"] = map[string]any{"Name": strings.TrimSpace(chName.String)}
 				if strings.TrimSpace(chInst.String) != "" {
 					out.vars["Instructions"] = strings.TrimSpace(chInst.String)
@@ -191,10 +195,11 @@ func (h *Handler) hydratePreviewContext(
 		}
 		if bid := derefStr(req.BoardId); bid != "" {
 			var bName, bTier sql.NullString
-			if err := tx.Raw(
+			if scanOptionalRow(tx,
 				`SELECT name, tier FROM channels WHERE account_id = ? AND id = ? LIMIT 1`,
-				accountID, bid,
-			).Row().Scan(&bName, &bTier); err == nil && strings.TrimSpace(bName.String) != "" {
+				[]any{accountID, bid},
+				&bName, &bTier,
+			) && strings.TrimSpace(bName.String) != "" {
 				out.vars["Board"] = map[string]any{
 					"Name": strings.TrimSpace(bName.String),
 					"Tier": strings.TrimSpace(bTier.String),
@@ -205,10 +210,11 @@ func (h *Handler) hydratePreviewContext(
 		// 6. Optional routine context.
 		if rid := derefStr(req.RoutineId); rid != "" {
 			var rName sql.NullString
-			if err := tx.Raw(
+			if scanOptionalRow(tx,
 				`SELECT name FROM routines WHERE account_id = ? AND id = ? LIMIT 1`,
-				accountID, rid,
-			).Row().Scan(&rName); err == nil && strings.TrimSpace(rName.String) != "" {
+				[]any{accountID, rid},
+				&rName,
+			) && strings.TrimSpace(rName.String) != "" {
 				out.vars["Routine"] = map[string]any{"Name": strings.TrimSpace(rName.String)}
 			}
 		}
@@ -241,13 +247,34 @@ func (h *Handler) withTenantReadTx(ctx context.Context, accountID string, fn fun
 	})
 }
 
+// scanOptionalRow executes an optional SQL probe inside a SAVEPOINT so a missing
+// column or table on PostgreSQL never poisons the surrounding read transaction
+// with SQLSTATE 25P02.
+func scanOptionalRow(tx *gorm.DB, query string, args []any, dest ...any) bool {
+	if tx == nil {
+		return false
+	}
+	if err := tx.Exec("SAVEPOINT sp_promptpack_opt").Error; err != nil {
+		return false
+	}
+	err := tx.Raw(query, args...).Row().Scan(dest...)
+	if err != nil {
+		_ = tx.Exec("ROLLBACK TO SAVEPOINT sp_promptpack_opt").Error
+		_ = tx.Exec("RELEASE SAVEPOINT sp_promptpack_opt").Error
+		return false
+	}
+	_ = tx.Exec("RELEASE SAVEPOINT sp_promptpack_opt").Error
+	return true
+}
+
 func lookupExecutionNode(tx *gorm.DB, accountID, computerID, placement string) (string, string) {
 	if computerID != "" {
 		var cName, cProvider sql.NullString
-		if err := tx.Raw(
+		if scanOptionalRow(tx,
 			`SELECT name, provider FROM computers WHERE account_id = ? AND id = ? LIMIT 1`,
-			accountID, computerID,
-		).Row().Scan(&cName, &cProvider); err == nil && strings.TrimSpace(cName.String) != "" {
+			[]any{accountID, computerID},
+			&cName, &cProvider,
+		) && strings.TrimSpace(cName.String) != "" {
 			return strings.TrimSpace(cName.String), strings.TrimSpace(cProvider.String)
 		}
 	}
@@ -259,13 +286,14 @@ func lookupExecutionNode(tx *gorm.DB, accountID, computerID, placement string) (
 		return "Local Bot Server", "host"
 	}
 	var devName, devKind sql.NullString
-	if err := tx.Raw(
+	if scanOptionalRow(tx,
 		`SELECT name, kind FROM devices
 		 WHERE account_id = ? AND revoked_at IS NULL AND kind = 'companion'
 		 ORDER BY CASE WHEN last_seen_at IS NULL THEN 1 ELSE 0 END ASC, last_seen_at DESC
 		 LIMIT 1`,
-		accountID,
-	).Row().Scan(&devName, &devKind); err == nil && strings.TrimSpace(devName.String) != "" {
+		[]any{accountID},
+		&devName, &devKind,
+	) && strings.TrimSpace(devName.String) != "" {
 		return strings.TrimSpace(devName.String), strings.TrimSpace(devKind.String)
 	}
 	switch normPlacement {
@@ -277,34 +305,50 @@ func lookupExecutionNode(tx *gorm.DB, accountID, computerID, placement string) (
 }
 
 func parseRoutingAndModel(defaultSelectionJSON, modelsJSON string) (routingMode, modelID string) {
+	type selShape struct {
+		SelectionMode   string `json:"selection_mode"`
+		Mode            string `json:"mode"`
+		ReasoningEffort string `json:"reasoning_effort"`
+		ModelRef        string `json:"model_ref"`
+		Model           string `json:"model"`
+	}
 	var selMode, mode, effort, refModel string
-	if raw := strings.TrimSpace(defaultSelectionJSON); raw != "" {
-		var sel struct {
-			SelectionMode   string `json:"selection_mode"`
-			Mode            string `json:"mode"`
-			ReasoningEffort string `json:"reasoning_effort"`
-			ModelRef        string `json:"model_ref"`
-			Model           string `json:"model"`
-		}
-		if json.Unmarshal([]byte(raw), &sel) == nil {
+	applySel := func(sel selShape) {
+		if selMode == "" {
 			selMode = sel.SelectionMode
+		}
+		if mode == "" {
 			mode = sel.Mode
+		}
+		if effort == "" {
 			effort = sel.ReasoningEffort
+		}
+		if refModel == "" {
 			refModel = strings.TrimSpace(sel.ModelRef)
 			if refModel == "" {
 				refModel = strings.TrimSpace(sel.Model)
 			}
 		}
 	}
+	if raw := strings.TrimSpace(defaultSelectionJSON); raw != "" {
+		var sel selShape
+		if json.Unmarshal([]byte(raw), &sel) == nil {
+			applySel(sel)
+		}
+	}
 	if raw := strings.TrimSpace(modelsJSON); raw != "" {
 		var models struct {
-			Main struct {
+			DefaultSelection *selShape `json:"_default_selection"`
+			Main             struct {
 				Engine string `json:"engine"`
 				Model  string `json:"model"`
 				Effort string `json:"effort"`
 			} `json:"main"`
 		}
 		if json.Unmarshal([]byte(raw), &models) == nil {
+			if models.DefaultSelection != nil {
+				applySel(*models.DefaultSelection)
+			}
 			if refModel == "" && strings.TrimSpace(models.Main.Model) != "" {
 				if strings.TrimSpace(models.Main.Engine) != "" {
 					refModel = strings.TrimSpace(models.Main.Engine) + "/" + strings.TrimSpace(models.Main.Model)

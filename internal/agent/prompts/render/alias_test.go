@@ -152,4 +152,18 @@ func TestAC4_NormalizeTemplateAliasesPreservesScopedDotAndProseSingleBrace(t *te
 	if err := render.ValidateTemplate(slot, prose); err != nil {
 		t.Fatalf("prose with literal {Payload} should remain valid, got: %v", err)
 	}
+
+	// Single-brace tokens inside Go template actions/comments must NEVER be rewritten,
+	// and `else` / `else with` scope transitions must track dot context accurately.
+	actionWithBraces := `{{/* ignore {bot_name} in comment */}}{{printf "{bot_name}"}}{{with .Items}}{{.Name}} {bot_name}{{else}}{{bot_name}}{{end}}`
+	normAction := render.NormalizeTemplateAliases(slot, actionWithBraces)
+	if !strings.Contains(normAction, "{{/* ignore {bot_name} in comment */}}") {
+		t.Fatalf("template comment containing {bot_name} was corrupted: %q", normAction)
+	}
+	if !strings.Contains(normAction, `{{printf "{bot_name}"}}`) {
+		t.Fatalf("template action string literal containing {bot_name} was corrupted: %q", normAction)
+	}
+	if !strings.Contains(normAction, "{{with .Items}}{{.Name}} {{$.Bot.DisplayName}}{{else}}{{.Bot.DisplayName}}{{end}}") {
+		t.Fatalf("else scope transition or scoped single-brace alias corrupted: %q", normAction)
+	}
 }

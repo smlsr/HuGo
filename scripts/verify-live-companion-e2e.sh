@@ -820,6 +820,16 @@ PUB_B64_FILE="$TMP_WORK/companion.pub.b64"
 generate_ed25519_keypair "$PRIV_PEM" "$PUB_B64_FILE"
 PUB_B64="$(tr -d '\r\n' < "$PUB_B64_FILE")"
 
+LINK_STARTED_ISO="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+EXISTING_DEVICE_IDS="$(curl -sS -m 15 -H "Authorization: Bearer ${USER_TOKEN}" "${HUGO_BASE_URL}/api/v1/devices" 2>/dev/null \
+  | python3 -c 'import json,sys
+try:
+    raw = json.load(sys.stdin)
+except Exception:
+    raw = []
+items = raw if isinstance(raw, list) else raw.get("items") or raw.get("devices") or []
+print("\n".join(str(d.get("id", "")) for d in items if d.get("id")))' || true)"
+
 LINK_START_JSON="$(curl -sSf -m 20 -X POST \
   -H "Content-Type: application/json" \
   -d "{\"public_key\":\"${PUB_B64}\",\"name\":\"${HUGO_E2E_COMPANION_NAME}\",\"kind\":\"companion\",\"version\":\"${VERSION_STR}\"}" \
@@ -864,7 +874,7 @@ HUGO_ENV="$HUGO_ENV" \
   >"$COMPANION_LOG" 2>&1 &
 COMPANION_PID=$!
 
-log "Waiting up to ${HUGO_E2E_CONNECT_TIMEOUT_SEC}s for companion (${HUGO_E2E_COMPANION_NAME}) to connect to ${HUGO_BASE_URL}..."
+log "Waiting up to ${HUGO_E2E_CONNECT_TIMEOUT_SEC}s for newly enrolled companion (${HUGO_E2E_COMPANION_NAME}) to connect to ${HUGO_BASE_URL}..."
 CONNECTED=0
 for _ in $(seq 1 "$HUGO_E2E_CONNECT_TIMEOUT_SEC"); do
   if ! kill -0 "$COMPANION_PID" 2>/dev/null; then
@@ -872,19 +882,35 @@ for _ in $(seq 1 "$HUGO_E2E_CONNECT_TIMEOUT_SEC"); do
     break
   fi
   DEV_MATCH="$(curl -sS -m 10 -H "Authorization: Bearer ${USER_TOKEN}" "${HUGO_BASE_URL}/api/v1/devices" 2>/dev/null \
-    | python3 - "$HUGO_E2E_COMPANION_NAME" <<'PYEOF'
-import json, sys
-want_name = sys.argv[1]
+    | python3 - "$HUGO_E2E_COMPANION_NAME" "$LINK_STARTED_ISO" "$EXISTING_DEVICE_IDS" <<'PYEOF'
+import datetime, json, sys
+want_name, started_iso, existing_raw = sys.argv[1:4]
+existing_ids = {line.strip() for line in existing_raw.splitlines() if line.strip()}
+def parse_ts(s):
+    if not s:
+        return None
+    try:
+        return datetime.datetime.fromisoformat(s.replace("Z", "+00:00"))
+    except Exception:
+        return None
+started_dt = parse_ts(started_iso)
 try:
     raw = json.load(sys.stdin)
 except Exception:
     sys.exit(0)
 items = raw if isinstance(raw, list) else raw.get("items") or raw.get("devices") or []
 for d in items:
-    if str(d.get("kind", "")).lower() == "companion" and not d.get("revoked_at"):
-        if d.get("name") == want_name and d.get("last_seen_at"):
-            print(json.dumps(d))
-            sys.exit(0)
+    dev_id = str(d.get("id", "")).strip()
+    if not dev_id or dev_id in existing_ids:
+        continue
+    if str(d.get("kind", "")).lower() != "companion" or d.get("revoked_at"):
+        continue
+    if d.get("name") != want_name:
+        continue
+    seen_dt = parse_ts(str(d.get("last_seen_at") or ""))
+    if seen_dt is not None and (started_dt is None or seen_dt >= started_dt - datetime.timedelta(seconds=5)):
+        print(json.dumps(d))
+        sys.exit(0)
 PYEOF
   )"
   if [ -n "$DEV_MATCH" ]; then
