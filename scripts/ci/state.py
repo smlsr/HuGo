@@ -27,6 +27,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -238,6 +239,8 @@ class RepoSnapshot:
         self._go_graph: dict[str, set[str]] | None = None
         self._go_files_by_dir: dict[str, list[str]] | None = None
         self._files_by_dir: dict[str, list[str]] | None = None
+        self._go_embed_all_files: dict[str, set[str]] | None = None
+        self._go_embed_build_files: dict[str, set[str]] | None = None
 
         self._load_git_state()
 
@@ -364,6 +367,8 @@ class RepoSnapshot:
         self._go_graph = collections.defaultdict(set)
         self._go_files_by_dir = collections.defaultdict(list)
         self._files_by_dir = collections.defaultdict(list)
+        self._go_embed_all_files = collections.defaultdict(set)
+        self._go_embed_build_files = collections.defaultdict(set)
 
         go_mod_path = os.path.join(self.repo_root, "go.mod")
         mod_path = ""
@@ -393,25 +398,86 @@ class RepoSnapshot:
                 continue
             self._go_files_by_dir[parent].append(rel)
 
-        if not prefix:
-            return
-
         for pkg_dir, go_files in self._go_files_by_dir.items():
             imports = self._go_graph[pkg_dir]
+            embed_all_pats: list[str] = []
+            embed_build_pats: list[str] = []
             for rel in go_files:
                 full = os.path.join(self.repo_root, rel)
                 if not os.path.isfile(full):
                     continue
                 try:
                     with open(full, "r", encoding="utf-8", errors="replace") as fh:
-                        header = self._read_go_import_header(fh)
+                        content = fh.read()
                 except OSError:
                     continue
-                for imp in self._extract_go_imports(header):
-                    if imp.startswith(prefix):
-                        dep_dir = imp[len(prefix) :].strip("/")
-                        if dep_dir:
-                            imports.add(dep_dir)
+                if prefix:
+                    header = self._read_go_import_header(content.splitlines(keepends=True))
+                    for imp in self._extract_go_imports(header):
+                        if imp.startswith(prefix):
+                            dep_dir = imp[len(prefix) :].strip("/")
+                            if dep_dir:
+                                imports.add(dep_dir)
+                if "//go:embed" in content:
+                    pats = self._extract_go_embed_patterns(content)
+                    if pats:
+                        embed_all_pats.extend(pats)
+                        if not rel.endswith("_test.go"):
+                            embed_build_pats.extend(pats)
+            if embed_all_pats:
+                self._go_embed_all_files[pkg_dir] = self._resolve_go_embed_files(pkg_dir, embed_all_pats)
+            if embed_build_pats:
+                self._go_embed_build_files[pkg_dir] = self._resolve_go_embed_files(pkg_dir, embed_build_pats)
+
+    @staticmethod
+    def _extract_go_embed_patterns(src: str) -> list[str]:
+        patterns: list[str] = []
+        for raw_line in src.splitlines():
+            stripped = raw_line.strip()
+            if not stripped.startswith("//go:embed"):
+                continue
+            rest = stripped[len("//go:embed") :]
+            if not rest or not rest[0].isspace():
+                continue
+            try:
+                tokens = shlex.split(rest)
+            except ValueError:
+                tokens = rest.split()
+            for tok in tokens:
+                if tok.startswith("all:"):
+                    tok = tok[4:]
+                tok = tok.strip()
+                while tok.startswith("./"):
+                    tok = tok[2:]
+                tok = tok.rstrip("/")
+                if tok:
+                    patterns.append(tok)
+        return patterns
+
+    def _resolve_go_embed_files(self, pkg_dir: str, patterns: list[str]) -> set[str]:
+        matched: set[str] = set()
+        pkg_prefix = "" if pkg_dir == "." else f"{pkg_dir}/"
+        regexes: list[tuple[str, re.Pattern[str]]] = []
+        for pat in patterns:
+            repo_pat = pat if not pkg_prefix else f"{pkg_prefix}{pat}"
+            regexes.append((repo_pat, glob_to_regex(repo_pat)))
+        for rel in self.all_paths:
+            if pkg_prefix and not rel.startswith(pkg_prefix):
+                continue
+            for repo_pat, rx in regexes:
+                if rx.match(rel) or rel.startswith(f"{repo_pat}/"):
+                    matched.add(rel)
+                    break
+                # Go `//go:embed` embeds matched directories recursively; check parent dirs.
+                parent = os.path.dirname(rel)
+                while parent and parent != "." and (not pkg_prefix or parent.startswith(pkg_dir)):
+                    if rx.match(parent):
+                        matched.add(rel)
+                        break
+                    parent = os.path.dirname(parent)
+                if rel in matched:
+                    break
+        return matched
 
     @staticmethod
     def _read_go_import_header(fh: Any) -> str:
@@ -526,6 +592,9 @@ class RepoSnapshot:
 
         dep_dirs = visited - seed_dirs
         extra_files: set[str] = set()
+        assert self._go_embed_all_files is not None
+        for d in visited:
+            extra_files.update(self._go_embed_all_files.get(d, ()))
         if not dep_dirs:
             return extra_files
 
@@ -543,6 +612,7 @@ class RepoSnapshot:
         self._ensure_go_graph()
         assert self._go_files_by_dir is not None
         assert self._files_by_dir is not None
+        assert self._go_embed_build_files is not None
 
         build_files: set[str] = set()
         for go_meta_file in ("go.mod", "go.sum"):
@@ -554,6 +624,7 @@ class RepoSnapshot:
                 if f.endswith("_test.go"):
                     continue
                 build_files.add(f)
+            build_files.update(self._go_embed_build_files.get(pkg_dir, ()))
         return sorted(build_files)
 
 
@@ -652,7 +723,11 @@ def compute_segment_fingerprints(
             )
             extra_kv.append("spec_trailers=" + json.dumps(spec_trailers))
             for rel in snap.all_paths:
-                if rel == "api/openapi/hugo.v1.yaml" or rel.startswith("api/openapi/paths/"):
+                if (
+                    rel == "api/openapi/hugo.v1.yaml"
+                    or rel.startswith("api/openapi/paths/")
+                    or rel.startswith("scripts/docs/")
+                ):
                     matched_files.add(rel)
         elif seg == "openapi" or kind == "contract":
             # openapi checks generated Go/TS/Dart clients (`make gen-check`), Casbin policy,
@@ -687,7 +762,6 @@ def compute_segment_fingerprints(
                 "openapi-typescript",
                 "openapi-generator-cli",
                 "dart",
-                "oasdiff",
             ):
                 extra_kv.append(f"tool:{bin_name}={int(shutil.which(bin_name) is not None)}")
         elif seg == "flutter" or kind == "flutter":

@@ -394,16 +394,51 @@ test_CR040_AC2_invalidation_per_segment_dirty_untracked_and_go_reverse_deps() {
   assert_contains "$out" "go-core:contract [re-run]" "AC2d --build-all invalidates go-core:contract on unrelated Go file change"
   assert_contains "$out" "go-box:lint [re-run]" "AC2d go-box re-runs"
 
-  # 2e: When origin/main ref is absent (local-only clone without remotes), default base fallback
+  # 2e: Embedded Go asset subdirectories (`//go:embed manifests/*.yaml`) invalidate importing Go
+  # segments and `--build-all` steps even when the subdirectory contains zero `.go` files.
+  mkdir -p "${repo}/pkg/ports/manifests"
+  printf 'schema_version: 1\n' >"${repo}/pkg/ports/manifests/demo.yaml"
+  cat >"${repo}/pkg/ports/embed.go" <<'EOF'
+package ports
+
+import "embed"
+
+//go:embed manifests/*.yaml
+var Manifests embed.FS
+EOF
+  mkdir -p "${repo}/scripts/docs"
+  printf '#!/usr/bin/env bash\necho v1\n' >"${repo}/scripts/docs/check.sh"
+  git -C "$repo" add pkg/ports/embed.go pkg/ports/manifests/demo.yaml scripts/docs/check.sh
+  git -C "$repo" commit -q -m "add go:embed manifest subdir and scripts/docs/check.sh"
+  (cd "$repo" && make --no-print-directory ci-local >/dev/null 2>&1)
+
+  : >"${repo}/.ci_calls.log"
+  printf 'schema_version: 2\n' >"${repo}/pkg/ports/manifests/demo.yaml"
+  git -C "$repo" add pkg/ports/manifests/demo.yaml
+  git -C "$repo" commit -q -m "modify embedded manifest without touching .go files"
+  out="$(cd "$repo" && make --no-print-directory ci-local 2>&1)"
+  assert_contains "$out" "go-core:contract [re-run]" "AC2e embedded manifest edit invalidates go-core (--build-all)"
+  assert_contains "$out" "go-bot:lint [re-run]" "AC2e embedded manifest edit invalidates importing go-bot"
+  assert_contains "$out" "go-box:lint [cached-pass]" "AC2e non-importing go-box stays cached"
+
+  # 2f: Editing scripts/docs/check.sh content on an already-touched file invalidates spec segment.
+  : >"${repo}/.ci_calls.log"
+  printf '#!/usr/bin/env bash\necho v2\n' >"${repo}/scripts/docs/check.sh"
+  git -C "$repo" add scripts/docs/check.sh
+  git -C "$repo" commit -q -m "modify scripts/docs/check.sh"
+  out="$(cd "$repo" && make --no-print-directory ci-local 2>&1)"
+  assert_contains "$out" "spec:contract [re-run]" "AC2f scripts/docs/check.sh edit invalidates spec segment"
+
+  # 2g: When origin/main ref is absent (local-only clone without remotes), default base fallback
   # resolves cleanly against main without crashing state.py or run.sh (re-running once for the
   # changed base_ref fingerprint, then hitting [cached-pass] on the subsequent run).
   git -C "$repo" update-ref -d refs/remotes/origin/main
   : >"${repo}/.ci_calls.log"
   out="$(cd "$repo" && env -u CI_BASE -u BASE_REF make --no-print-directory ci-local 2>&1)"
-  assert_contains "$out" "All 5 segment(s) passed." "AC2e missing origin/main falls back cleanly to main"
+  assert_contains "$out" "All 5 segment(s) passed." "AC2g missing origin/main falls back cleanly to main"
   : >"${repo}/.ci_calls.log"
   out="$(cd "$repo" && env -u CI_BASE -u BASE_REF make --no-print-directory ci-local 2>&1)"
-  assert_contains "$out" "go-core:contract [cached-pass]" "AC2e second run under main fallback hits [cached-pass]"
+  assert_contains "$out" "go-core:contract [cached-pass]" "AC2g second run under main fallback hits [cached-pass]"
 }
 
 test_CR040_AC3_force_flag_bypasses_cache_and_reruns_all_affected() {

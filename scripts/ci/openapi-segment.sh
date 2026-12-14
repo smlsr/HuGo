@@ -251,7 +251,7 @@ PYEOF
     ;;
   contract)
     if [ -f make/gen/openapi.mk ] && grep -q 'openapi-lint' make/gen/openapi.mk && ! openapi_strict_tools; then
-      missing_contract_tools="$(openapi_missing_tools redocly oapi-codegen openapi-typescript openapi-generator-cli dart oasdiff)"
+      missing_contract_tools="$(openapi_missing_tools redocly oapi-codegen openapi-typescript openapi-generator-cli dart)"
       if [ -n "$missing_contract_tools" ]; then
         if [ -f scripts/ci/precloud-openapi-check.sh ]; then
           bash scripts/ci/precloud-openapi-check.sh

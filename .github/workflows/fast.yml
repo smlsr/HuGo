@@ -297,15 +297,26 @@ jobs:
       - name: Emit local CI skip notice
         if: steps.plan.outputs.local_ci_skipped == 'true'
         env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_HUGO_SKIP_CI: ${{ inputs.hugo_skip_ci }}
           SKIP_REASON: ${{ steps.plan.outputs.skip_ci_reason }}
         run: |
           set -euo pipefail
-          echo "::notice title=Local CI skipped (HUGO_SKIP_CI=1)::Local CI (make ci-local) was skipped on push (${SKIP_REASON:-HUGO_SKIP_CI=1}). Cloud CI fast path is running all affected segments."
-          {
-            echo "### Local CI Skipped (\`HUGO_SKIP_CI=1\`)"
-            echo ""
-            echo "Local pre-push CI (\`make ci-local\`) was bypassed (${SKIP_REASON:-HUGO_SKIP_CI=1}). The cloud CI fast path is verifying all affected segments."
-          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "${EVENT_NAME:-}" = "workflow_dispatch" ] && [ "${INPUT_HUGO_SKIP_CI:-false}" = "true" ]; then
+            echo "::notice title=Local CI skipped (HUGO_SKIP_CI=1)::Local CI (make ci-local) was skipped (${SKIP_REASON:-HUGO_SKIP_CI=1}); authorized via manual workflow_dispatch (hugo_skip_ci=true). Cloud CI fast path is running all affected segments."
+            {
+              echo "### Local CI Skipped (\`HUGO_SKIP_CI=1\`)"
+              echo ""
+              echo "Local pre-push CI (\`make ci-local\`) was bypassed (${SKIP_REASON:-HUGO_SKIP_CI=1}) via manual \`workflow_dispatch\` (\`hugo_skip_ci=true\`). Cloud CI fast path is verifying all affected segments."
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::notice title=Local CI skipped (HUGO_SKIP_CI=1)::Local CI (make ci-local) was skipped on push (${SKIP_REASON:-HUGO_SKIP_CI=1}). Pre-cloud gate is blocking Cloud Build until local CI passes."
+            {
+              echo "### Local CI Skipped (\`HUGO_SKIP_CI=1\`)"
+              echo ""
+              echo "Local pre-push CI (\`make ci-local\`) was bypassed (${SKIP_REASON:-HUGO_SKIP_CI=1}). The pre-cloud gate will block \`cloud-build\` / \`segment\` until local CI passes."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Post or update PR notice comment
         if: steps.plan.outputs.local_ci_skipped == 'true' && github.event_name == 'pull_request' && env.IS_FORK != 'true' && env.PR_NUMBER != ''
@@ -320,7 +331,7 @@ jobs:
               marker,
               '### Notice: Local CI was skipped (`HUGO_SKIP_CI=1`)',
               '',
-              `This PR was pushed with local CI skipped (${reason}). Cloud CI fast path is running all affected segments.`,
+              `This PR was pushed with local CI skipped (${reason}). The pre-cloud gate blocked Cloud Build (\`E2_HIGHCPU_32\`) before launching — run \`make ci-local\` (or \`make ci-resume\`) locally and push without \`HUGO_SKIP_CI=1\`, or trigger manual \`workflow_dispatch\` with \`hugo_skip_ci=true\` for an audited emergency override.`,
             ].join('\n');
             const { owner, repo } = context.repo;
             const issue_number = Number(process.env.PR_NUMBER);
