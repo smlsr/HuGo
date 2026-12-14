@@ -646,7 +646,7 @@ export function OrgMembersRoute() {
                   Members
                 </div>
                 <div className="mt-1 text-lg font-semibold" data-testid="org-stat-members">
-                  {summary.member_count}
+                  {summary.member_count ?? 0}
                 </div>
               </div>
               <div
@@ -657,7 +657,7 @@ export function OrgMembersRoute() {
                   Shared Bots
                 </div>
                 <div className="mt-1 text-lg font-semibold" data-testid="org-stat-bots">
-                  {summary.bot_count}
+                  {summary.bot_count ?? 0}
                 </div>
               </div>
               <div
@@ -668,7 +668,7 @@ export function OrgMembersRoute() {
                   Channels
                 </div>
                 <div className="mt-1 text-lg font-semibold" data-testid="org-stat-channels">
-                  {summary.channel_count}
+                  {summary.channel_count ?? 0}
                 </div>
               </div>
               <div
@@ -679,7 +679,7 @@ export function OrgMembersRoute() {
                   Connectors
                 </div>
                 <div className="mt-1 text-lg font-semibold" data-testid="org-stat-connectors">
-                  {summary.connector_count}
+                  {summary.connector_count ?? 0}
                 </div>
               </div>
               <div
@@ -690,7 +690,7 @@ export function OrgMembersRoute() {
                   Active Rules
                 </div>
                 <div className="mt-1 text-lg font-semibold" data-testid="org-stat-rules">
-                  {summary.rule_count}
+                  {summary.rule_count ?? 0}
                 </div>
               </div>
             </div>
@@ -704,13 +704,13 @@ export function OrgMembersRoute() {
                 <div className="text-xs font-semibold uppercase tracking-wide" style={{ color: 'var(--hugo-ink-secondary)' }}>
                   Shared Organization Bots
                 </div>
-                {summary.shared_bots.length === 0 ? (
+                {(summary.shared_bots ?? []).length === 0 ? (
                   <p className="m-0 text-xs" style={{ color: 'var(--hugo-ink-secondary)' }}>
                     No shared bots configured yet.
                   </p>
                 ) : (
                   <ul className="m-0 list-none space-y-2 p-0">
-                    {summary.shared_bots.map((bot) => (
+                    {(summary.shared_bots ?? []).map((bot) => (
                       <li
                         key={bot.id}
                         className="flex items-center justify-between gap-2 text-sm"
@@ -763,13 +763,13 @@ export function OrgMembersRoute() {
                     Manage rules
                   </a>
                 </div>
-                {summary.policy_rules.length === 0 ? (
+                {(summary.policy_rules ?? []).length === 0 ? (
                   <p className="m-0 text-xs" style={{ color: 'var(--hugo-ink-secondary)' }}>
                     Default organization approval policy applies to all members.
                   </p>
                 ) : (
                   <ul className="m-0 list-none space-y-2 p-0">
-                    {summary.policy_rules.map((rule) => (
+                    {(summary.policy_rules ?? []).map((rule) => (
                       <li
                         key={rule.id}
                         className="flex items-start justify-between gap-2 text-xs"
