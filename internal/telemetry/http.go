@@ -3,7 +3,6 @@ package telemetry
 import (
 	"bufio"
 	"context"
-	"fmt"
 	"net"
 	"net/http"
 	"reflect"
@@ -339,17 +338,11 @@ func (w *statusResponseWriter) Unwrap() http.ResponseWriter {
 }
 
 func (w *statusResponseWriter) Flush() {
-	if f, ok := w.ResponseWriter.(http.Flusher); ok {
-		f.Flush()
-	}
+	_ = http.NewResponseController(w.ResponseWriter).Flush()
 }
 
 func (w *statusResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
-	h, ok := w.ResponseWriter.(http.Hijacker)
-	if !ok {
-		return nil, nil, fmt.Errorf("telemetry: underlying ResponseWriter does not support hijacking")
-	}
-	conn, rw, err := h.Hijack()
+	conn, rw, err := http.NewResponseController(w.ResponseWriter).Hijack()
 	if err == nil {
 		w.hijacked = true
 		if !w.wroteHeader {

@@ -247,8 +247,7 @@ func (d *Dispatcher) Dispatch(ctx context.Context, req Request) (DispatchResult,
 		}
 		if d.orgPolicy != nil && strings.TrimSpace(req.AccountID) != "" {
 			if err := d.orgPolicy.EvaluateOrgInferenceAccess(ctx, req.AccountID, route.ModelID, req.Aliases); err != nil {
-				d.recordRouting(ctx, tierLabel, route.Provider, route.ModelID, "policy_denied", routeStart)
-				d.recordFallback(ctx, tierLabel, route.Provider, route.ModelID, "policy_block")
+				d.recordDispatchPreError(ctx, tierLabel, route.Provider, route.ModelID, err, routeStart)
 				return DispatchResult{}, err
 			}
 		}
@@ -277,8 +276,7 @@ func (d *Dispatcher) Dispatch(ctx context.Context, req Request) (DispatchResult,
 		}
 		cred, err := d.keys.ResolveTeamByokCredential(ctx, req.AccountID, route.Provider, route.OriginalRef)
 		if err != nil {
-			d.recordRouting(ctx, tierLabel, route.Provider, route.ModelID, "policy_denied", routeStart)
-			d.recordFallback(ctx, tierLabel, route.Provider, route.ModelID, "policy_block")
+			d.recordDispatchPreError(ctx, tierLabel, route.Provider, route.ModelID, err, routeStart)
 			return DispatchResult{}, err
 		}
 		drv, err := d.direct(ctx, cred)
@@ -313,8 +311,7 @@ func (d *Dispatcher) Dispatch(ctx context.Context, req Request) (DispatchResult,
 		}
 		cred, err := d.keys.ResolvePersonalByokCredential(ctx, req.AccountID, req.UserID, route.Provider, route.OriginalRef)
 		if err != nil {
-			d.recordRouting(ctx, tierLabel, route.Provider, route.ModelID, "policy_denied", routeStart)
-			d.recordFallback(ctx, tierLabel, route.Provider, route.ModelID, "policy_block")
+			d.recordDispatchPreError(ctx, tierLabel, route.Provider, route.ModelID, err, routeStart)
 			return DispatchResult{}, err
 		}
 		drv, err := d.direct(ctx, cred)
@@ -357,6 +354,25 @@ func tierMetricLabel(t Tier) string {
 	default:
 		return "cloud_bifrost"
 	}
+}
+
+func isPolicyError(err error) bool {
+	return errors.Is(err, inferencetiers.ErrOrgRequired) ||
+		errors.Is(err, inferencetiers.ErrTeamTokenDisabled) ||
+		errors.Is(err, inferencetiers.ErrTeamByokDisabled) ||
+		errors.Is(err, inferencetiers.ErrModelNotEnabledByOrgAdmin) ||
+		errors.Is(err, inferencetiers.ErrKeyRevoked) ||
+		errors.Is(err, ErrBifrostBoundaryViolation)
+}
+
+func (d *Dispatcher) recordDispatchPreError(ctx context.Context, tierLabel, provider, model string, err error, start time.Time) {
+	if isPolicyError(err) {
+		d.recordRouting(ctx, tierLabel, provider, model, "policy_denied", start)
+		d.recordFallback(ctx, tierLabel, provider, model, "policy_block")
+		return
+	}
+	d.recordRouting(ctx, tierLabel, provider, model, "error", start)
+	d.recordFallback(ctx, tierLabel, provider, model, "unavailable")
 }
 
 func (d *Dispatcher) recordRouting(ctx context.Context, tierLabel, provider, model, outcome string, start time.Time) {

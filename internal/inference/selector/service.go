@@ -313,7 +313,7 @@ func (s *Service) executeSelectAndStage(
 	// NEVER stage prompts in cloud Redis when target is local:*.
 	if req.StagePrompt && decision.ProviderScope == modelselect.ProviderScopeCloud {
 		if s.stage == nil {
-			s.observe(ctx, decision.ModeRequested, decision.ProviderScope, decision.DecisionSource, "error", decision.RouterLatencyMS, time.Since(start))
+			s.observeDecision(ctx, decision.ModeRequested, decision.ProviderScope, decision.DecisionSource, decision.Target, "error", decision.RouterLatencyMS, time.Since(start))
 			return modelselect.SelectDecision{}, fmt.Errorf("%w: staged prompt store is not configured", ports.ErrUpstreamUnavailable)
 		}
 		exp, stageErr := s.stage.Put(ctx, modelselect.StagedPrompt{
@@ -330,7 +330,7 @@ func (s *Service) executeSelectAndStage(
 			ContentType:     req.ContentType,
 		}, req.StageTTL)
 		if stageErr != nil {
-			s.observe(ctx, decision.ModeRequested, decision.ProviderScope, decision.DecisionSource, "error", decision.RouterLatencyMS, time.Since(start))
+			s.observeDecision(ctx, decision.ModeRequested, decision.ProviderScope, decision.DecisionSource, decision.Target, "error", decision.RouterLatencyMS, time.Since(start))
 			return modelselect.SelectDecision{}, stageErr
 		}
 		expUTC := exp.UTC()
