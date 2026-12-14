@@ -1296,11 +1296,48 @@ func WireApp(a *app.App) {
 
 	// RoleHub.UsesPostgres() is false in app.Config so corestore.WireApp,
 	// prodcapstore.WireCloud, and authdevices.WireApp return early. When a
-	// plain DSN is supplied to RoleHub (via a.Config.DatabaseURL or a.Secrets
-	// HUGO_HUB_DATABASE_URL / DATABASE_URL — never calling GSM from hub),
-	// open a lazy store (zero eager DB I/O at startup) and register
-	// devices.verifier + client_version_policies on a.Repos.
-	wireHubLazyStores(wireCtx, a)
+	// plain DSN or Secret Manager reference (via a.Config.DatabaseURL,
+	// a.Secrets HUGO_HUB_DATABASE_URL / DATABASE_URL, or HUGO_SECRET_IDS_JSON)
+	// is configured for RoleHub, open a lazy store (zero eager DB I/O at
+	// startup) and register devices.verifier + client_version_policies on
+	// a.Repos. Transient GSM resolution failures (such as IAM propagation
+	// delay after terraform apply) retry on subsequent lookups bounded by
+	// hubSecretRetryInterval so the pod self-heals without restart.
+	var (
+		lazyWireMu          sync.Mutex
+		lastLazyWireAttempt time.Time
+	)
+	clockNow := func() time.Time {
+		if a.Clock != nil {
+			return a.Clock.Now()
+		}
+		return time.Now()
+	}
+	ensureHubLazyStores := func() {
+		if a.Repos == nil {
+			return
+		}
+		if _, ok := a.Repos.Lookup("devices.verifier"); ok {
+			return
+		}
+		if _, ok := a.Repos.Lookup("core.store"); ok {
+			return
+		}
+		lazyWireMu.Lock()
+		defer lazyWireMu.Unlock()
+		if _, ok := a.Repos.Lookup("devices.verifier"); ok {
+			return
+		}
+		if _, ok := a.Repos.Lookup("core.store"); ok {
+			return
+		}
+		if !lastLazyWireAttempt.IsZero() && clockNow().Sub(lastLazyWireAttempt) < hubSecretRetryInterval {
+			return
+		}
+		wireHubLazyStores(wireCtx, a)
+		lastLazyWireAttempt = clockNow()
+	}
+	ensureHubLazyStores()
 
 	var (
 		derivedMu       sync.Mutex
@@ -1353,6 +1390,12 @@ func WireApp(a *app.App) {
 					return v
 				}
 			}
+			ensureHubLazyStores()
+			if raw, ok := a.Repos.Lookup("devices.verifier"); ok {
+				if v, ok := raw.(ChallengeVerifier); ok && v != nil {
+					return v
+				}
+			}
 			v, _ := deriveFromCoreStore()
 			return v
 		},
@@ -1364,6 +1407,7 @@ func WireApp(a *app.App) {
 					}
 				}
 				if parseBoolConfig(hubConfigValue(context.Background(), a.Secrets, "HUGO_ENFORCE_CLIENT_VERSION")) {
+					ensureHubLazyStores()
 					for _, key := range []string{prodcapstore.RepoNameClientVersionPolicies, "prodcap.client_version_policies"} {
 						if raw, ok := a.Repos.Lookup(key); ok {
 							if store, ok := raw.(prodcap.VersionPolicyStore); ok && store != nil {
@@ -1443,6 +1487,11 @@ func resolveHubServerName(ctx context.Context, secrets ports.Secrets) string {
 	return ""
 }
 
+const (
+	hubSecretResolveTimeout = 5 * time.Second
+	hubSecretRetryInterval  = 10 * time.Second
+)
+
 func wireHubLazyStores(ctx context.Context, a *app.App) {
 	if a == nil || a.Repos == nil {
 		return
@@ -1461,6 +1510,23 @@ func wireHubLazyStores(ctx context.Context, a *app.App) {
 	if dsn == "" {
 		dsn = hubConfigValue(ctx, a.Secrets, "DATABASE_URL")
 	}
+	if strings.HasPrefix(strings.ToLower(dsn), "gsm:") {
+		resolved, err := resolveHubGSMDatabaseURL(ctx, a.Secrets, dsn)
+		if err != nil {
+			logHubWireSkipped(a.Logger, "gsm_resolve_failed")
+			return
+		}
+		dsn = resolved
+	} else if dsn == "" && a.Secrets != nil {
+		if refs := hubGSMDatabaseRefs(a.Config); len(refs) > 0 {
+			resolved, err := resolveHubGSMDatabaseURL(ctx, a.Secrets, refs...)
+			if err != nil {
+				logHubWireSkipped(a.Logger, "gsm_resolve_failed")
+				return
+			}
+			dsn = resolved
+		}
+	}
 	if dsn == "" || strings.HasPrefix(strings.ToLower(dsn), "gsm:") {
 		return
 	}
@@ -1473,15 +1539,7 @@ func wireHubLazyStores(ctx context.Context, a *app.App) {
 		Clock:   a.Clock,
 	})
 	if err != nil {
-		if a.Logger != nil {
-			a.Logger.LogAttrs(context.Background(), slog.LevelWarn, "tun.tun_hub",
-				slog.String("account_id", ""),
-				slog.String("bot_id", ""),
-				slog.String("run_id", ""),
-				slog.String("outcome", "wire_db_skipped"),
-				slog.String("reason", "open_lazy_failed"),
-			)
-		}
+		logHubWireSkipped(a.Logger, "open_lazy_failed")
 		return
 	}
 	a.AddCloser(func(context.Context) error { return cs.Close() })
@@ -1494,6 +1552,94 @@ func wireHubLazyStores(ctx context.Context, a *app.App) {
 	if pcs, err := prodcapstore.NewFromGORM(cs.DB(), pcDialect, prodcapstore.WithLogger(a.Logger), prodcapstore.WithClock(a.Clock)); err == nil {
 		a.Repos.Register(prodcapstore.RepoNameClientVersionPolicies, pcs.ClientVersionPolicies())
 	}
+}
+
+func logHubWireSkipped(logger *slog.Logger, reason string) {
+	if logger == nil {
+		return
+	}
+	logger.LogAttrs(context.Background(), slog.LevelWarn, "tun.tun_hub",
+		slog.String("account_id", ""),
+		slog.String("bot_id", ""),
+		slog.String("run_id", ""),
+		slog.String("outcome", "wire_db_skipped"),
+		slog.String("reason", reason),
+	)
+}
+
+func hubGSMDatabaseRefs(cfg app.Config) []string {
+	envLower := strings.ToLower(strings.TrimSpace(cfg.Env))
+	if envLower == "local" {
+		return nil
+	}
+	var refs []string
+	seen := make(map[string]struct{}, 4)
+	addRef := func(ref string) {
+		ref = strings.TrimSpace(ref)
+		if ref == "" {
+			return
+		}
+		if _, dup := seen[ref]; dup {
+			return
+		}
+		seen[ref] = struct{}{}
+		refs = append(refs, ref)
+	}
+	if sid := strings.TrimSpace(cfg.SecretIDs["HUGO_HUB_DATABASE_URL"]); sid != "" {
+		addRef("gsm:HUGO_HUB_DATABASE_URL")
+		addRef("gsm:" + sid)
+	}
+	if sid := strings.TrimSpace(cfg.SecretIDs["DATABASE_URL"]); sid != "" {
+		addRef("gsm:DATABASE_URL")
+		addRef("gsm:" + sid)
+	}
+	if len(refs) == 0 && strings.TrimSpace(cfg.GCPProject) != "" && envLower != "" && envLower != "test" {
+		addRef("gsm:hugo-database-url")
+	}
+	return refs
+}
+
+func resolveHubGSMDatabaseURL(ctx context.Context, secrets ports.Secrets, refs ...string) (string, error) {
+	if secrets == nil {
+		return "", ports.ErrNotFound
+	}
+	baseCtx := ctx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	resolveCtx, cancel := context.WithTimeout(baseCtx, hubSecretResolveTimeout)
+	defer cancel()
+
+	var lastErr error
+	for _, rawRef := range refs {
+		ref := strings.TrimSpace(rawRef)
+		if ref == "" {
+			continue
+		}
+		if strings.HasPrefix(strings.ToLower(ref), "gsm:") {
+			ref = "gsm:" + strings.TrimSpace(ref[4:])
+		}
+		parsed, err := ports.ParseSecretRef(ref)
+		if err != nil || parsed.Scheme != ports.SecretSchemeGSM {
+			lastErr = err
+			continue
+		}
+		val, err := secrets.Get(resolveCtx, parsed.String())
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		val = strings.TrimSpace(val)
+		if val == "" || strings.HasPrefix(val, "__GENERATE") || strings.HasPrefix(strings.ToLower(val), "gsm:") {
+			lastErr = ports.ErrNotFound
+			continue
+		}
+		return val, nil
+	}
+	if lastErr == nil {
+		lastErr = ports.ErrNotFound
+	}
+	return "", lastErr
 }
 
 func detectHubStoreDialects(dsn string) (corestore.Dialect, prodcapstore.Dialect) {

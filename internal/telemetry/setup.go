@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -56,6 +57,7 @@ type setupConfig struct {
 	logLevel        slog.Leveler
 	setGlobal       bool
 	disableRetry    bool
+	noExport        bool
 	clock           func() time.Time
 
 	spanExporter   sdktrace.SpanExporter
@@ -164,6 +166,24 @@ func WithDisableRetry() Option {
 	return func(c *setupConfig) {
 		c.disableRetry = true
 	}
+}
+
+// WithNoExport disables OTLP gRPC exporter setup while keeping structured JSON
+// logging, resource attributes, trace context propagation, and in-process
+// instruments active. Equivalent to setting OTEL_SDK_DISABLED=true.
+func WithNoExport() Option {
+	return func(c *setupConfig) {
+		c.noExport = true
+	}
+}
+
+func isOTELSDKDisabled() bool {
+	v := strings.TrimSpace(os.Getenv("OTEL_SDK_DISABLED"))
+	if v == "" {
+		return false
+	}
+	b, err := strconv.ParseBool(v)
+	return err == nil && b
 }
 
 // WithSpanExporter injects a custom trace exporter (e.g. tracetest.InMemoryExporter)
@@ -418,6 +438,7 @@ func Setup(ctx context.Context, service string, opts ...Option) (*Providers, err
 	res := buildResource(service, instanceID, env)
 
 	warner := newRateLimitedWarner(cfg.warningWriter, service, cfg.warningInterval, cfg.clock)
+	noExport := cfg.noExport || isOTELSDKDisabled()
 
 	var traceOpts []sdktrace.TracerProviderOption
 	traceOpts = append(traceOpts, sdktrace.WithResource(res))
@@ -426,6 +447,7 @@ func Setup(ctx context.Context, service string, opts ...Option) (*Providers, err
 		traceOpts = append(traceOpts, sdktrace.WithSpanProcessor(cfg.spanProcessor))
 	case cfg.spanExporter != nil:
 		traceOpts = append(traceOpts, sdktrace.WithSyncer(cfg.spanExporter))
+	case noExport:
 	default:
 		exp, err := newOTLPTraceExporter(ctx, &cfg)
 		if err != nil {
@@ -457,6 +479,7 @@ func Setup(ctx context.Context, service string, opts ...Option) (*Providers, err
 				sdkmetric.WithTimeout(cfg.exportTimeout),
 			),
 		))
+	case noExport:
 	default:
 		exp, err := newOTLPMetricExporter(ctx, &cfg)
 		if err != nil {
@@ -485,6 +508,7 @@ func Setup(ctx context.Context, service string, opts ...Option) (*Providers, err
 		logOpts = append(logOpts, sdklog.WithProcessor(cfg.logProcessor))
 	case cfg.logExporter != nil:
 		logOpts = append(logOpts, sdklog.WithProcessor(sdklog.NewSimpleProcessor(cfg.logExporter)))
+	case noExport:
 	default:
 		exp, err := newOTLPLogExporter(ctx, &cfg)
 		if err != nil {
@@ -513,12 +537,16 @@ func Setup(ctx context.Context, service string, opts ...Option) (*Providers, err
 		return nil, err
 	}
 
-	logger := NewLogger(
-		service,
+	loggerOpts := []LogHandlerOption{
 		WithLogOutput(cfg.logWriter),
 		WithLogMinLevel(cfg.logLevel),
-		WithOTelLoggerProvider(lp),
-	)
+	}
+	if noExport && cfg.logProcessor == nil && cfg.logExporter == nil {
+		loggerOpts = append(loggerOpts, WithDisableOTelLogBridge())
+	} else {
+		loggerOpts = append(loggerOpts, WithOTelLoggerProvider(lp))
+	}
+	logger := NewLogger(service, loggerOpts...)
 
 	if cfg.setGlobal {
 		installGlobalErrorHandler(warner)

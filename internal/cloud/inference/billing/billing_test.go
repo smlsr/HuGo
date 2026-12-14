@@ -2377,3 +2377,158 @@ func TestBugbotR1_PutBudgetAPIKeyPrincipalFitsChar26(t *testing.T) {
 		t.Fatalf("saved.UpdatedBy=%q, want %q", saved.UpdatedBy, keyULID)
 	}
 }
+
+func TestCR042_WebhookSecretFallbackFromGSMAndSecretIDs(t *testing.T) {
+	t.Setenv("BILLING_WEBHOOK_SECRET", "")
+
+	const (
+		gsmSecret = "super-secret-gsm-webhook-signing-key-cr042"
+		eventBody = `{"event_id":"evt_cr042_gsm_001","type":"checkout.session.completed","account_id":"01J0000000000000000000000A","amount_micros":25000000,"currency":"usd"}`
+	)
+
+	t.Run("FallbackGSMRefVerifiesWhenEnvUnset", func(t *testing.T) {
+		secrets := corefakes.NewMemorySecrets()
+		_ = secrets.Put(context.Background(), inferbilling.DefaultWebhookSecretGSMRef, gsmSecret)
+		p := inferbilling.NewHMACBillingProvider(inferbilling.ProviderConfig{
+			Secrets:          secrets,
+			WebhookSecretRef: inferbilling.DefaultWebhookSecretRef,
+			FallbackSecretRefs: []string{
+				inferbilling.DefaultWebhookSecretGSMRef,
+				"gsm:" + inferbilling.DefaultWebhookSecretGSMID,
+			},
+		})
+
+		sig := inferbilling.SignHugoWebhook(gsmSecret, []byte(eventBody))
+		ev, err := p.VerifyWebhook(context.Background(), ports.BillingWebhookRequest{
+			Body:      []byte(eventBody),
+			Signature: sig,
+		})
+		if err != nil {
+			t.Fatalf("VerifyWebhook via GSM fallback failed: %v", err)
+		}
+		if ev.EventID != "evt_cr042_gsm_001" || ev.AmountMicros != 25_000_000 {
+			t.Fatalf("unexpected verified event: %+v", ev)
+		}
+
+		// Bad signature must still return ErrBadSignature (never ErrWebhookSecretUnavailable).
+		_, badErr := p.VerifyWebhook(context.Background(), ports.BillingWebhookRequest{
+			Body:      []byte(eventBody),
+			Signature: inferbilling.SignHugoWebhook("wrong-secret", []byte(eventBody)),
+		})
+		if !errors.Is(badErr, ports.ErrBadSignature) {
+			t.Fatalf("bad signature err = %v, want ErrBadSignature", badErr)
+		}
+	})
+
+	t.Run("EnvIndirectionToGSMRefVerifies", func(t *testing.T) {
+		secrets := corefakes.NewMemorySecrets()
+		_ = secrets.Put(context.Background(), inferbilling.DefaultWebhookSecretRef, "gsm:"+inferbilling.DefaultWebhookSecretGSMID)
+		_ = secrets.Put(context.Background(), "gsm:"+inferbilling.DefaultWebhookSecretGSMID, gsmSecret)
+		p := inferbilling.NewHMACBillingProvider(inferbilling.ProviderConfig{
+			Secrets:          secrets,
+			WebhookSecretRef: inferbilling.DefaultWebhookSecretRef,
+		})
+
+		sig := inferbilling.SignHugoWebhook(gsmSecret, []byte(eventBody))
+		ev, err := p.VerifyWebhook(context.Background(), ports.BillingWebhookRequest{
+			Body:      []byte(eventBody),
+			Signature: sig,
+		})
+		if err != nil {
+			t.Fatalf("VerifyWebhook via env->gsm indirection failed: %v", err)
+		}
+		if ev.EventID != "evt_cr042_gsm_001" {
+			t.Fatalf("unexpected event ID %q", ev.EventID)
+		}
+	})
+
+	t.Run("FailedExplicitEnvGSMIndirectionFailsClosed", func(t *testing.T) {
+		secrets := corefakes.NewMemorySecrets()
+		_ = secrets.Put(context.Background(), inferbilling.DefaultWebhookSecretRef, "gsm:revoked-custom-webhook-secret")
+		_ = secrets.Put(context.Background(), inferbilling.DefaultWebhookSecretGSMRef, gsmSecret)
+		p := inferbilling.NewHMACBillingProvider(inferbilling.ProviderConfig{
+			Secrets:             secrets,
+			WebhookSecretRef:    inferbilling.DefaultWebhookSecretRef,
+			FallbackSecretRefs:  []string{inferbilling.DefaultWebhookSecretGSMRef},
+			StaticWebhookSecret: "static-should-not-bypass-explicit-gsm-ref",
+		})
+
+		_, err := p.VerifyWebhook(context.Background(), ports.BillingWebhookRequest{
+			Body:      []byte(eventBody),
+			Signature: inferbilling.SignHugoWebhook(gsmSecret, []byte(eventBody)),
+		})
+		if !errors.Is(err, inferbilling.ErrWebhookSecretUnavailable) {
+			t.Fatalf("failed explicit env->gsm indirection err = %v, want ErrWebhookSecretUnavailable", err)
+		}
+	})
+
+	t.Run("PlaceholderInGSMFallbackFailsClosed", func(t *testing.T) {
+		secrets := corefakes.NewMemorySecrets()
+		_ = secrets.Put(context.Background(), inferbilling.DefaultWebhookSecretGSMRef, "__GENERATE_HEX32__")
+		p := inferbilling.NewHMACBillingProvider(inferbilling.ProviderConfig{
+			Secrets:            secrets,
+			WebhookSecretRef:   inferbilling.DefaultWebhookSecretRef,
+			FallbackSecretRefs: []string{inferbilling.DefaultWebhookSecretGSMRef},
+		})
+
+		_, err := p.VerifyWebhook(context.Background(), ports.BillingWebhookRequest{
+			Body:      []byte(eventBody),
+			Signature: inferbilling.SignHugoWebhook("__GENERATE_HEX32__", []byte(eventBody)),
+		})
+		if !errors.Is(err, inferbilling.ErrWebhookSecretUnavailable) {
+			t.Fatalf("placeholder GSM fallback err = %v, want ErrWebhookSecretUnavailable", err)
+		}
+	})
+
+	t.Run("WireAppUsesSecretIDsFallbackForWebhookRoute", func(t *testing.T) {
+		f := newTestFixture(t, fixtureOpts{initialAcmeBal: 1_000_000})
+		secrets := corefakes.NewMemorySecrets()
+		_ = secrets.Put(context.Background(), "gsm:hugo-billing-webhook-secret", gsmSecret)
+		cloudApp, err := app.New(context.Background(), app.Config{
+			Role:       app.RoleAPI,
+			Env:        "dev",
+			BaseURL:    "https://hugoai.smldev.net",
+			GCPProject: "hugo-517401",
+			SecretIDs: map[string]string{
+				"BILLING_WEBHOOK_SECRET": "hugo-billing-webhook-secret",
+			},
+		},
+			app.WithTelemetryOptions(
+				telemetry.WithNoExport(),
+				telemetry.WithLogWriter(io.Discard),
+				telemetry.WithWarningWriter(io.Discard),
+				telemetry.WithSetGlobal(false),
+			),
+			app.WithSecrets(secrets),
+			app.WithRegistrations(func(a *app.App) {
+				a.Repos.Register("billing.store", f.billStore)
+				a.Repos.Register("billing.meter", f.meter)
+			}),
+			app.WithRegistrations(inferbilling.WireApp),
+		)
+		if err != nil {
+			t.Fatalf("app.New(RoleAPI): %v", err)
+		}
+		defer func() { _ = cloudApp.Close(context.Background()) }()
+
+		payload := []byte(fmt.Sprintf(
+			`{"event_id":"evt_cr042_wire_001","type":"checkout.session.completed","account_id":%q,"amount_micros":25000000,"currency":"usd"}`,
+			acctAcme,
+		))
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/billing/webhook", bytes.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set(inferbilling.HeaderHugoSignature, inferbilling.SignHugoWebhook(gsmSecret, payload))
+		rec := httptest.NewRecorder()
+		cloudApp.Router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("POST /api/v1/billing/webhook status=%d want 200; body=%s", rec.Code, rec.Body.String())
+		}
+		bal, err := f.billStore.BalanceLedger().GetBalance(ports.WithAccount(context.Background(), acctAcme))
+		if err != nil {
+			t.Fatalf("GetBalance: %v", err)
+		}
+		if bal.BalanceMicros != 26_000_000 {
+			t.Fatalf("BalanceMicros=%d, want 26000000", bal.BalanceMicros)
+		}
+	})
+}

@@ -409,7 +409,7 @@ except Exception:
 PYEOF
 )"
 
-  if command -v gcloud >/dev/null 2>&1; then
+  if [ -z "${GCP_SA:-}" ] && command -v gcloud >/dev/null 2>&1; then
     local active_acct=""
     active_acct="$(gcloud auth list --filter=status:ACTIVE --format='value(account)' 2>/dev/null | head -n1 || true)"
     if [ -n "$active_acct" ]; then
@@ -430,6 +430,7 @@ spec = importlib.util.spec_from_file_location(
     os.path.join(root_dir, "scripts", "stack", "clean_logs_check.py"),
 )
 mod = importlib.util.module_from_spec(spec)
+sys.modules["clean_logs_check"] = mod
 spec.loader.exec_module(mod)
 
 sa_raw = (os.environ.get("GCP_SA") or "").strip()
@@ -550,7 +551,7 @@ for entry in entries:
         "timestamp": entry.get("timestamp"),
         "severity": severity,
         "source": src,
-        "message": mod.sanitize_message(msg) if hasattr(mod, "sanitize_message") else msg,
+        "message": mod.sanitize_report_error(msg) if hasattr(mod, "sanitize_report_error") else msg,
     })
 
 print(f"GCP Cloud Logging clean-log sweep: project={project} since={since_iso} raw_entries={len(entries)} scanned={scanned} problems={len(problems)}")
@@ -584,15 +585,23 @@ resolve_hugo_cli_bin() {
 provision_individual_account() {
   local base_url="$1"
   local hugo_cli="${2:-}"
-  python3 - "$base_url" "$ADMIN_TOKEN" "$HUGO_E2E_USER_EMAIL" "$HUGO_E2E_USER_PASSWORD" \
-    "$HUGO_SIGNUP_SECRET" "$USER_TOKEN" "$HUGO_SESSION_SIGNING_KEY" "$hugo_cli" \
-    "$HUGO_ENV" "$HUGO_BILLING_WEBHOOK_SECRET" "$ARTIFACTS_DIR/account.json" <<'PYEOF'
+  HUGO_E2E_ADMIN_TOKEN="$ADMIN_TOKEN" \
+  HUGO_E2E_USER_PASSWORD_ENV="$HUGO_E2E_USER_PASSWORD" \
+  HUGO_E2E_SIGNUP_SECRET_ENV="$HUGO_SIGNUP_SECRET" \
+  HUGO_E2E_USER_TOKEN_ENV="$USER_TOKEN" \
+  HUGO_E2E_SESSION_SIGNING_KEY_ENV="$HUGO_SESSION_SIGNING_KEY" \
+  HUGO_E2E_BILLING_WEBHOOK_SECRET_ENV="$HUGO_BILLING_WEBHOOK_SECRET" \
+  python3 - "$base_url" "$HUGO_E2E_USER_EMAIL" "$hugo_cli" \
+    "$HUGO_ENV" "$ARTIFACTS_DIR/account.json" <<'PYEOF'
 import hashlib, hmac, json, os, secrets, subprocess, sys, time, urllib.parse, urllib.request, urllib.error
 
-(
-    base_url, admin_token, user_email, user_pw, signup_secret, existing_user_token,
-    session_signing_key, hugo_cli, hugo_env, billing_webhook_secret, out_path,
-) = sys.argv[1:12]
+base_url, user_email, hugo_cli, hugo_env, out_path = sys.argv[1:6]
+admin_token = os.environ.get("HUGO_E2E_ADMIN_TOKEN", "")
+user_pw = os.environ.get("HUGO_E2E_USER_PASSWORD_ENV", "")
+signup_secret = os.environ.get("HUGO_E2E_SIGNUP_SECRET_ENV", "")
+existing_user_token = os.environ.get("HUGO_E2E_USER_TOKEN_ENV", "")
+session_signing_key = os.environ.get("HUGO_E2E_SESSION_SIGNING_KEY_ENV", "")
+billing_webhook_secret = os.environ.get("HUGO_E2E_BILLING_WEBHOOK_SECRET_ENV", "")
 
 def req_json(method, path, token="", payload=None, extra_headers=None):
     headers = {"Content-Type": "application/json"}
@@ -640,8 +649,12 @@ if not user_token and user_pw:
                 auth_method = "password_login"
 
 # 2. If user does not exist yet and signup secret is available, sign up cleanly.
+#    Only generate an ephemeral signup password when dev-token fallback is available
+#    for subsequent runs; otherwise require an explicit HUGO_E2E_USER_PASSWORD so
+#    repeat runs against non-dev environments never lock out HUGO_E2E_USER_EMAIL.
 #    Note: gen.SignupRequest uses camelCase fields (displayName, signupSecret) with DisallowUnknownFields.
-if not user_token and signup_secret:
+can_dev_token = bool(admin_token and session_signing_key and hugo_cli and hugo_env in ("local", "ci", "dev"))
+if not user_token and signup_secret and (user_pw or can_dev_token):
     pw_for_signup = user_pw or ("HugoE2E!" + secrets.token_urlsafe(18))
     st, body = req_json("POST", "/api/v1/auth/signup", payload={
         "email": user_email,
@@ -653,12 +666,21 @@ if not user_token and signup_secret:
         user_token = body["access_token"]
         auth_method = "signup"
 
-# 3. Fallback for non-prod cloud envs (local/ci/dev) when hugo-signup-secret has no version:
+# 3. Fallback for non-prod cloud envs (local/ci/dev) when hugo-signup-secret has no version
+#    or user already exists (409 Conflict):
 #    provision or reuse standalone individual user via Platform Admin POST /api/v1/platform/users
 #    (CR-034) and mint a short-lived 15m EdDSA test_session JWT via `hugo dev token`.
+diag = {
+    "has_admin_token": bool(admin_token),
+    "has_signup_secret": bool(signup_secret),
+    "has_session_signing_key": bool(session_signing_key),
+    "has_hugo_cli": bool(hugo_cli),
+    "hugo_env": hugo_env,
+}
 if not user_token and admin_token and session_signing_key and hugo_cli and hugo_env in ("local", "ci", "dev"):
     q_email = urllib.parse.quote(user_email, safe="")
     st_list, list_body = req_json("GET", f"/api/v1/platform/users?membership_type=individual&q={q_email}", token=admin_token)
+    diag["list_status"] = st_list
     items = list_body if isinstance(list_body, list) else (list_body.get("items") or [])
     matched = next((u for u in items if str(u.get("email", "")).lower() == user_email.lower()), None)
     if matched is None:
@@ -673,11 +695,13 @@ if not user_token and admin_token and session_signing_key and hugo_cli and hugo_
             },
             extra_headers={"Idempotency-Key": f"live-e2e-user-{int(time.time())}"},
         )
+        diag["create_status"] = st_create
         if st_create in (200, 201):
             matched = created
         elif st_create == 409:
             # User exists already; re-query across all users.
-            _, list_all = req_json("GET", f"/api/v1/platform/users?q={q_email}", token=admin_token)
+            st_all, list_all = req_json("GET", f"/api/v1/platform/users?q={q_email}", token=admin_token)
+            diag["list_all_status"] = st_all
             all_items = list_all if isinstance(list_all, list) else (list_all.get("items") or [])
             matched = next((u for u in all_items if str(u.get("email", "")).lower() == user_email.lower()), None)
     if matched is not None:
@@ -687,6 +711,7 @@ if not user_token and admin_token and session_signing_key and hugo_cli and hugo_
                 if str(m.get("account_kind", "")).lower() == "personal":
                     acct_ref = str(m.get("account_slug") or m.get("account_id") or "").strip()
                     break
+        diag["acct_ref"] = acct_ref
         if acct_ref:
             mint_env = os.environ.copy()
             mint_env["SESSION_SIGNING_KEY"] = session_signing_key
@@ -699,15 +724,18 @@ if not user_token and admin_token and session_signing_key and hugo_cli and hugo_
                 text=True,
                 timeout=20,
             )
+            diag["mint_rc"] = proc.returncode
             if proc.returncode == 0 and proc.stdout.strip():
                 user_token = proc.stdout.strip()
                 auth_method = "dev_token"
+            else:
+                diag["mint_stderr"] = proc.stderr.strip()[:200]
 
 if not user_token:
     sys.stderr.write(
         "ERROR: Could not authenticate or provision individual E2E user. "
         "Provide HUGO_E2E_USER_PASSWORD (plus HUGO_SIGNUP_SECRET for first-time signup), "
-        "HUGO_E2E_USER_TOKEN, or GCP_SA (on dev/local/ci).\n"
+        f"HUGO_E2E_USER_TOKEN, or GCP_SA (on dev/local/ci). diag={json.dumps(diag)}\n"
     )
     sys.exit(1)
 
@@ -759,11 +787,12 @@ if admin_token and account_id:
             if st_patch in (200, 204):
                 plan_assigned = plan_id
 
-# 6. Ensure individual account has sufficient HuGo Cloud Inference credit balance (>= $5.00).
+# 6. Automatic prepaid credit top-up via signed POST /api/v1/billing/webhook when
+#    balance < $5.00 and billing_webhook_secret is available (set HUGO_E2E_WEBHOOK_TOPUP=0 to opt out).
 topup_applied = False
 st_bal, bal_body = req_json("GET", "/api/v1/billing/balance", token=user_token)
 avail_micros = int(bal_body.get("available_micros", bal_body.get("balance_micros", 0)) or 0) if st_bal == 200 else 0
-if account_id and avail_micros < 5_000_000 and billing_webhook_secret:
+if account_id and avail_micros < 5_000_000 and billing_webhook_secret and os.environ.get("HUGO_E2E_WEBHOOK_TOPUP", "1") != "0":
     ev_payload = json.dumps({
         "event_id": f"evt_live_e2e_topup_{account_id}_{int(time.time())}",
         "type": "checkout.session.completed",
@@ -785,8 +814,10 @@ if account_id and avail_micros < 5_000_000 and billing_webhook_secret:
         with urllib.request.urlopen(wh_req, timeout=20) as wh_resp:
             if wh_resp.status in (200, 201):
                 topup_applied = True
-    except Exception:
-        pass
+    except urllib.error.HTTPError as wh_err:
+        print(f"verify-live-companion-e2e: billing webhook top-up returned HTTP {wh_err.code}", file=sys.stderr)
+    except Exception as wh_exc:
+        print(f"verify-live-companion-e2e: billing webhook top-up error: {wh_exc}", file=sys.stderr)
 
 summary = {
     "account_id": account_id,
@@ -977,8 +1008,8 @@ pw_checks = pw.get("checks") or {}
 
 checks = {
     "account_provisioned": bool(acct.get("account_id")),
-    "companion_connected": bool(dev.get("id")) and bool(pw_checks.get("ui_companion_connected", True)),
-    "ui_devices_verified": bool(pw_checks.get("ui_devices_verified", True)),
+    "companion_connected": bool(dev.get("id")) and bool(pw_checks.get("ui_companion_connected")),
+    "ui_devices_verified": bool(pw_checks.get("ui_devices_verified")),
     "prompt_identity_interpolated": bool(pw_checks.get("prompt_identity_interpolated")),
     "task1_validated": bool(pw_checks.get("task1_validated")),
     "task2_validated": bool(pw_checks.get("task2_validated")),
@@ -1338,6 +1369,12 @@ COMPANION_DATA_DIR="$TMP_WORK/hugod-data"
 mkdir -p "$COMPANION_DATA_DIR"
 COMPANION_LOG="$ARTIFACTS_DIR/companion.log"
 
+COMPANION_OTEL_DISABLED="${OTEL_SDK_DISABLED:-}"
+if [ -z "$COMPANION_OTEL_DISABLED" ] && [ -z "${OTEL_EXPORTER_OTLP_ENDPOINT:-}" ]; then
+  COMPANION_OTEL_DISABLED="true"
+fi
+COMPANION_KMS_KEY_TOKENS="${KMS_KEY_TOKENS:-$(python3 -c 'import secrets; print(secrets.token_hex(32))')}"
+
 HUGO_COMPANION_LINK="$COMPANION_LINK_BUNDLE" \
 HUGO_COMPANION_NAME="$HUGO_E2E_COMPANION_NAME" \
 HUGO_DEVICE_KIND="companion" \
@@ -1345,9 +1382,12 @@ HUGO_CLOUD_URL="$HUGO_BASE_URL" \
 HUGO_DATA_DIR="$COMPANION_DATA_DIR" \
 HUGO_WORKSPACE_DIR="$WORKSPACE_DIR" \
 HUGO_ENV="$HUGO_ENV" \
+OTEL_SDK_DISABLED="$COMPANION_OTEL_DISABLED" \
+KMS_KEY_TOKENS="$COMPANION_KMS_KEY_TOKENS" \
   "$HUGOD_BIN" serve --listen "127.0.0.1:${COMPANION_PORT}" --socket none --data-dir "$COMPANION_DATA_DIR" \
   >"$COMPANION_LOG" 2>&1 &
 COMPANION_PID=$!
+unset COMPANION_KMS_KEY_TOKENS
 
 log "Waiting up to ${HUGO_E2E_CONNECT_TIMEOUT_SEC}s for newly enrolled companion (${HUGO_E2E_COMPANION_NAME}) to connect to ${HUGO_BASE_URL}..."
 CONNECTED=0
@@ -1356,10 +1396,10 @@ for _ in $(seq 1 "$HUGO_E2E_CONNECT_TIMEOUT_SEC"); do
     echo "verify-live-companion-e2e: hugod companion process exited prematurely; see $COMPANION_LOG" >&2
     break
   fi
-  DEV_MATCH="$(curl -sS -m 10 -H "Authorization: Bearer ${USER_TOKEN}" "${HUGO_BASE_URL}/api/v1/devices" 2>/dev/null \
-    | python3 - "$HUGO_E2E_COMPANION_NAME" "$LINK_STARTED_ISO" "$EXISTING_DEVICE_IDS" <<'PYEOF'
+  DEV_LIST_RAW="$(curl -sS -m 10 -H "Authorization: Bearer ${USER_TOKEN}" "${HUGO_BASE_URL}/api/v1/devices" 2>/dev/null || true)"
+  DEV_MATCH="$(python3 - "$HUGO_E2E_COMPANION_NAME" "$LINK_STARTED_ISO" "$EXISTING_DEVICE_IDS" "$DEV_LIST_RAW" <<'PYEOF'
 import datetime, json, sys
-want_name, started_iso, existing_raw = sys.argv[1:4]
+want_name, started_iso, existing_raw, raw_json = sys.argv[1:5]
 existing_ids = {line.strip() for line in existing_raw.splitlines() if line.strip()}
 def parse_ts(s):
     if not s:
@@ -1370,7 +1410,7 @@ def parse_ts(s):
         return None
 started_dt = parse_ts(started_iso)
 try:
-    raw = json.load(sys.stdin)
+    raw = json.loads(raw_json) if raw_json.strip() else []
 except Exception:
     sys.exit(0)
 items = raw if isinstance(raw, list) else raw.get("items") or raw.get("devices") or []
