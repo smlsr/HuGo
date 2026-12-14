@@ -44,10 +44,10 @@ import (
 	devicesstore "github.com/hugo-ai/hugo/internal/store/devices"
 	dmsstore "github.com/hugo-ai/hugo/internal/store/dms"
 	tiersstore "github.com/hugo-ai/hugo/internal/store/inferencetiers"
-	permstore "github.com/hugo-ai/hugo/internal/store/teampermissions"
 	mcpskillsstore "github.com/hugo-ai/hugo/internal/store/mcp-skills"
 	"github.com/hugo-ai/hugo/internal/store/migrate"
 	peerstore "github.com/hugo-ai/hugo/internal/store/peer"
+	permstore "github.com/hugo-ai/hugo/internal/store/teampermissions"
 	"github.com/hugo-ai/hugo/pkg/ports"
 	"github.com/hugo-ai/hugo/pkg/ports/core/fakes"
 )

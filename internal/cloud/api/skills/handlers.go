@@ -766,8 +766,8 @@ func WireCloud(a *app.App) {
 			}
 			return nil
 		},
-		Clock:           a.Clock,
-		Logger:          a.Logger,
+		Clock:  a.Clock,
+		Logger: a.Logger,
 	})
 	if err != nil {
 		if a.Logger != nil {

@@ -19804,7 +19804,7 @@
                   "description": "Shared Linear integration; members authenticate with their own OAuth account.",
                   "display_name": "Linear Issue Tracking",
                   "enabled": true,
-                  "id": "01J0000000000000000TINT001",
+                  "id": "01J0000000000000000TNG0001",
                   "integration_key": "linear",
                   "updated_at": "2026-12-14T10:00:00Z",
                   "updated_by": "owner@acme.test"
@@ -19889,7 +19889,7 @@
           },
           {
             "description": "ULID of the Team-Enabled Integration.",
-            "example": "01J0000000000000000TINT001",
+            "example": "01J0000000000000000TNG0001",
             "in": "path",
             "name": "integrationId",
             "required": true,
@@ -19905,7 +19905,7 @@
               "application/json": {
                 "example": {
                   "deleted": true,
-                  "id": "01J0000000000000000TINT001"
+                  "id": "01J0000000000000000TNG0001"
                 },
                 "schema": {
                   "$ref": "#/components/schemas/TeamPermissionDeleteResult"
@@ -20474,7 +20474,7 @@
                   "description": "Signed Acme CRM plugin approved for all team members.",
                   "display_name": "Acme CRM Connector",
                   "enabled": true,
-                  "id": "01J0000000000000000TPLG001",
+                  "id": "01J0000000000000000TPG0001",
                   "pinned_version": "1.4.0",
                   "plugin_name": "acme/acme-crm",
                   "updated_at": "2026-12-14T10:00:00Z",
@@ -20560,7 +20560,7 @@
           },
           {
             "description": "ULID of the Team Plugin.",
-            "example": "01J0000000000000000TPLG001",
+            "example": "01J0000000000000000TPG0001",
             "in": "path",
             "name": "pluginId",
             "required": true,
@@ -20576,7 +20576,7 @@
               "application/json": {
                 "example": {
                   "deleted": true,
-                  "id": "01J0000000000000000TPLG001"
+                  "id": "01J0000000000000000TPG0001"
                 },
                 "schema": {
                   "$ref": "#/components/schemas/TeamPermissionDeleteResult"
@@ -20686,7 +20686,7 @@
                   "description": "Curated Acme weekly reporting skill shared with all org members.",
                   "display_name": "Weekly Executive Report",
                   "enabled": true,
-                  "id": "01J0000000000000000TSKL001",
+                  "id": "01J0000000000000000TSK0001",
                   "skill_key": "weekly-report",
                   "updated_at": "2026-12-14T10:00:00Z",
                   "updated_by": "owner@acme.test"
@@ -20771,7 +20771,7 @@
           },
           {
             "description": "ULID of the Team Skill.",
-            "example": "01J0000000000000000TSKL001",
+            "example": "01J0000000000000000TSK0001",
             "in": "path",
             "name": "skillId",
             "required": true,
@@ -20787,7 +20787,7 @@
               "application/json": {
                 "example": {
                   "deleted": true,
-                  "id": "01J0000000000000000TSKL001"
+                  "id": "01J0000000000000000TSK0001"
                 },
                 "schema": {
                   "$ref": "#/components/schemas/TeamPermissionDeleteResult"

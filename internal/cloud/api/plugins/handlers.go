@@ -132,13 +132,13 @@ type Config struct {
 // `installPlugin`, `getInstalledPlugin`, `updatePlugin`, `uninstallPlugin`)
 // using generated OpenAPI types (`api/gen`) and `pkg/ports` interfaces.
 type Handler struct {
-	repo        ports.PluginInstallRepo[mcpskills.PluginInstalled]
-	tx          ports.Tx
-	commands    ports.Commands
-	forwarder   ports.Forwarder
-	idempotency *httpx.IdempotencyMiddleware
-	bus         ports.Bus
-	revocations RevocationChecker
+	repo            ports.PluginInstallRepo[mcpskills.PluginInstalled]
+	tx              ports.Tx
+	commands        ports.Commands
+	forwarder       ports.Forwarder
+	idempotency     *httpx.IdempotencyMiddleware
+	bus             ports.Bus
+	revocations     RevocationChecker
 	policy          ports.Policy
 	clock           ports.Clock
 	logger          *slog.Logger
@@ -166,12 +166,12 @@ func NewHandler(cfg Config) (*Handler, error) {
 		})
 	}
 	return &Handler{
-		repo:        cfg.Repo,
-		tx:          cfg.Tx,
-		commands:    cfg.Commands,
-		forwarder:   cfg.Forwarder,
-		idempotency: idem,
-		bus:         cfg.Bus,
+		repo:            cfg.Repo,
+		tx:              cfg.Tx,
+		commands:        cfg.Commands,
+		forwarder:       cfg.Forwarder,
+		idempotency:     idem,
+		bus:             cfg.Bus,
 		revocations:     cfg.Revocations,
 		policy:          cfg.Policy,
 		clock:           clk,

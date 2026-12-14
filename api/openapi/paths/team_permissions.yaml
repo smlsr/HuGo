@@ -656,7 +656,7 @@
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/TeamSharedIntegration'
             example:
-              id: 01J0000000000000000TINT001
+              id: 01J0000000000000000TNG0001
               account_id: 01J0000000000000000000ACME
               integration_key: linear
               display_name: Linear Issue Tracking
@@ -721,7 +721,7 @@
       schema:
         type: string
         pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
-      example: 01J0000000000000000TINT001
+      example: 01J0000000000000000TNG0001
     responses:
       '200':
         description: Deleted
@@ -738,7 +738,7 @@
               $ref: '../hugo.v1.yaml#/components/schemas/TeamPermissionDeleteResult'
             example:
               deleted: true
-              id: 01J0000000000000000TINT001
+              id: 01J0000000000000000TNG0001
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -814,7 +814,7 @@
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/TeamSharedSkill'
             example:
-              id: 01J0000000000000000TSKL001
+              id: 01J0000000000000000TSK0001
               account_id: 01J0000000000000000000ACME
               skill_key: weekly-report
               display_name: Weekly Executive Report
@@ -877,7 +877,7 @@
       schema:
         type: string
         pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
-      example: 01J0000000000000000TSKL001
+      example: 01J0000000000000000TSK0001
     responses:
       '200':
         description: Deleted
@@ -894,7 +894,7 @@
               $ref: '../hugo.v1.yaml#/components/schemas/TeamPermissionDeleteResult'
             example:
               deleted: true
-              id: 01J0000000000000000TSKL001
+              id: 01J0000000000000000TSK0001
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -971,7 +971,7 @@
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/TeamSharedPlugin'
             example:
-              id: 01J0000000000000000TPLG001
+              id: 01J0000000000000000TPG0001
               account_id: 01J0000000000000000000ACME
               plugin_name: acme/acme-crm
               display_name: Acme CRM Connector
@@ -1035,7 +1035,7 @@
       schema:
         type: string
         pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
-      example: 01J0000000000000000TPLG001
+      example: 01J0000000000000000TPG0001
     responses:
       '200':
         description: Deleted
@@ -1052,7 +1052,7 @@
               $ref: '../hugo.v1.yaml#/components/schemas/TeamPermissionDeleteResult'
             example:
               deleted: true
-              id: 01J0000000000000000TPLG001
+              id: 01J0000000000000000TPG0001
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':

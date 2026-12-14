@@ -40436,7 +40436,7 @@ export interface operations {
                 content: {
                     /**
                      * @example {
-                     *       "id": "01J0000000000000000TINT001",
+                     *       "id": "01J0000000000000000TNG0001",
                      *       "account_id": "01J0000000000000000000ACME",
                      *       "integration_key": "linear",
                      *       "display_name": "Linear Issue Tracking",
@@ -40475,7 +40475,7 @@ export interface operations {
                 accountId: string;
                 /**
                  * @description ULID of the Team-Enabled Integration.
-                 * @example 01J0000000000000000TINT001
+                 * @example 01J0000000000000000TNG0001
                  */
                 integrationId: string;
             };
@@ -40495,7 +40495,7 @@ export interface operations {
                     /**
                      * @example {
                      *       "deleted": true,
-                     *       "id": "01J0000000000000000TINT001"
+                     *       "id": "01J0000000000000000TNG0001"
                      *     }
                      */
                     "application/json": components["schemas"]["TeamPermissionDeleteResult"];
@@ -40552,7 +40552,7 @@ export interface operations {
                 content: {
                     /**
                      * @example {
-                     *       "id": "01J0000000000000000TSKL001",
+                     *       "id": "01J0000000000000000TSK0001",
                      *       "account_id": "01J0000000000000000000ACME",
                      *       "skill_key": "weekly-report",
                      *       "display_name": "Weekly Executive Report",
@@ -40589,7 +40589,7 @@ export interface operations {
                 accountId: string;
                 /**
                  * @description ULID of the Team Skill.
-                 * @example 01J0000000000000000TSKL001
+                 * @example 01J0000000000000000TSK0001
                  */
                 skillId: string;
             };
@@ -40609,7 +40609,7 @@ export interface operations {
                     /**
                      * @example {
                      *       "deleted": true,
-                     *       "id": "01J0000000000000000TSKL001"
+                     *       "id": "01J0000000000000000TSK0001"
                      *     }
                      */
                     "application/json": components["schemas"]["TeamPermissionDeleteResult"];
@@ -40667,7 +40667,7 @@ export interface operations {
                 content: {
                     /**
                      * @example {
-                     *       "id": "01J0000000000000000TPLG001",
+                     *       "id": "01J0000000000000000TPG0001",
                      *       "account_id": "01J0000000000000000000ACME",
                      *       "plugin_name": "acme/acme-crm",
                      *       "display_name": "Acme CRM Connector",
@@ -40705,7 +40705,7 @@ export interface operations {
                 accountId: string;
                 /**
                  * @description ULID of the Team Plugin.
-                 * @example 01J0000000000000000TPLG001
+                 * @example 01J0000000000000000TPG0001
                  */
                 pluginId: string;
             };
@@ -40725,7 +40725,7 @@ export interface operations {
                     /**
                      * @example {
                      *       "deleted": true,
-                     *       "id": "01J0000000000000000TPLG001"
+                     *       "id": "01J0000000000000000TPG0001"
                      *     }
                      */
                     "application/json": components["schemas"]["TeamPermissionDeleteResult"];

@@ -19,10 +19,10 @@ import (
 )
 
 var (
-	mcpNameRe     = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,79}$`)
-	intKeyRe      = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,79}$`)
-	skillKeyRe    = regexp.MustCompile(`^[a-z0-9][a-z0-9._/-]{0,79}$`)
-	pluginNameRe  = regexp.MustCompile(`^[a-z0-9][a-z0-9._/@-]{0,119}$`)
+	mcpNameRe    = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,79}$`)
+	intKeyRe     = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,79}$`)
+	skillKeyRe   = regexp.MustCompile(`^[a-z0-9][a-z0-9._/-]{0,79}$`)
+	pluginNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._/@-]{0,119}$`)
 )
 
 // Store persists CR-036 Team / Org Permissions governance tables across
