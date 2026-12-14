@@ -20,6 +20,34 @@ run_go_dirs_if_present() {
   fi
 }
 
+infra_strict_tools() {
+  [ "${CI:-}" = "true" ] || [ "${HUGO_CLOUDBUILD:-0}" = "1" ] || [ "${HUGO_REQUIRE_ALL_TOOLS:-0}" = "1" ]
+}
+
+# Maps tests/infra/*_test.sh scripts that invoke real unstubbed external IaC CLIs to the
+# binaries they require. In strict CI (CI=true / HUGO_CLOUDBUILD=1 / HUGO_REQUIRE_ALL_TOOLS=1)
+# every test always runs and fails hard if any tool is missing; locally on developer/Cursor
+# Cloud VMs where those CLIs are not preinstalled, only tests requiring missing tools skip.
+infra_test_required_tools() {
+  case "$(basename "$1")" in
+    bifrost_vertex_test.sh|helm_chart_test.sh|otel_supervisor_test.sh|resolve_test.sh)
+      printf 'helm kubeconform'
+      ;;
+    cloudbuild_ci_test.sh|tf_data_test.sh|tf_foundation_test.sh|tf_gke_test.sh|vertex_models_test.sh)
+      printf 'terraform tflint'
+      ;;
+    tf_edge_test.sh)
+      printf 'terraform helm tflint'
+      ;;
+    tf_otel_test.sh)
+      printf 'terraform helm tflint kubeconform'
+      ;;
+    *)
+      printf ''
+      ;;
+  esac
+}
+
 case "$phase" in
   lint)
     python3 - scripts/ci/segments.yaml .githooks/pre-push <<'PYEOF'
@@ -139,6 +167,22 @@ for t in all_t:
     shard_tests=()
     while IFS= read -r t; do
       if [ -n "$t" ]; then
+        if ! infra_strict_tools; then
+          req_tools="$(infra_test_required_tools "$t")"
+          if [ -n "$req_tools" ]; then
+            missing_tools=()
+            for tool in $req_tools; do
+              if ! command -v "$tool" >/dev/null 2>&1; then
+                missing_tools+=("$tool")
+              fi
+            done
+            if [ "${#missing_tools[@]}" -gt 0 ]; then
+              printf '[infra-segment:unit] SKIP (local): %s requires missing tool(s): %s (enforced when CI=true)\n' \
+                "$t" "${missing_tools[*]}"
+              continue
+            fi
+          fi
+        fi
         shard_tests+=("$t")
       fi
     done <<< "$shard_tests_raw"
