@@ -783,4 +783,33 @@ func TestAC7_KeysetCursorResilienceAndStrictCreateEnumValidation(t *testing.T) {
 	if len(page2.Items) != 1 || page2.Items[0].Id == page1.Items[0].Id {
 		t.Fatalf("expected next active plan on page 2, got %+v", page2.Items)
 	}
+
+	// Legacy plan missing max_routines_per_bot must report default 50 and preserve it on partial PATCH,
+	// and int64 values above 2^53 must round-trip without float64 precision loss.
+	const highPrecisionTokens int64 = 9007199254740995 // 2^53 + 3
+	if err := env.plans.Put(context.Background(), computers.Plan{
+		ID:           "legacy-plan",
+		Name:         "Legacy Plan",
+		Entitlements: computers.JSON(`{"max_bots":5,"monthly_token_limit":9007199254740995}`),
+	}); err != nil {
+		t.Fatalf("seed legacy-plan: %v", err)
+	}
+	newDisplay := "Legacy Plan Renamed"
+	reqLeg, recLeg := env.do(http.MethodPatch, "/api/v1/platform/plans/legacy-plan", "operator@hugo.test", nil, gen.UpdatePlatformPlanRequest{
+		DisplayName: &newDisplay,
+	})
+	if recLeg.Code != http.StatusOK {
+		t.Fatalf("PATCH legacy-plan = %d, want 200 (body=%s)", recLeg.Code, recLeg.Body.String())
+	}
+	env.assertOpenAPIResponse(reqLeg, recLeg)
+	var patchedLegacy gen.PlatformPlan
+	if err := json.Unmarshal(recLeg.Body.Bytes(), &patchedLegacy); err != nil {
+		t.Fatalf("decode legacy-plan: %v", err)
+	}
+	if patchedLegacy.Quotas.MaxRoutinesPerBot != 50 {
+		t.Fatalf("legacy-plan max_routines_per_bot = %d, want 50", patchedLegacy.Quotas.MaxRoutinesPerBot)
+	}
+	if patchedLegacy.Quotas.MonthlyTokenLimit != highPrecisionTokens {
+		t.Fatalf("legacy-plan monthly_token_limit = %d, want %d", patchedLegacy.Quotas.MonthlyTokenLimit, highPrecisionTokens)
+	}
 }

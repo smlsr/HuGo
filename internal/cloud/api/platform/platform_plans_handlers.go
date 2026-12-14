@@ -1,6 +1,7 @@
 package platform
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,6 +17,7 @@ import (
 	"github.com/hugo-ai/hugo/api/gen"
 	authzenforcer "github.com/hugo-ai/hugo/internal/authz/enforcer"
 	"github.com/hugo-ai/hugo/internal/buildinfo"
+	"github.com/hugo-ai/hugo/internal/cloud/entitlements"
 	"github.com/hugo-ai/hugo/internal/httpx"
 	"github.com/hugo-ai/hugo/internal/store/approvals"
 	"github.com/hugo-ai/hugo/internal/store/computers"
@@ -1270,7 +1272,7 @@ func computerPlanToPlatformPlan(row computers.Plan, accountCount int, auditID st
 			MaxCompanions:        maxInt(0, entInt(ent, "max_companions", 0)),
 			MaxAlwaysOn:          maxInt(0, entInt(ent, "max_always_on", 0)),
 			ComputerHoursPerMo:   maxInt(0, entInt(ent, "computer_hours_per_mo", 0)),
-			MaxRoutinesPerBot:    maxInt(0, entInt(ent, "max_routines_per_bot", 0)),
+			MaxRoutinesPerBot:    maxInt(0, entInt(ent, "max_routines_per_bot", entitlements.DefaultMaxRoutinesPerBot)),
 			MonthlyTokenLimit:    maxInt64(0, entInt64(ent, "monthly_token_limit", 0)),
 			MonthlySpendLimitUsd: math.Max(0, monthlySpend),
 			InferenceCreditUsd:   math.Max(0, inferenceCredit),
@@ -1375,7 +1377,9 @@ func decodeEntitlementsMap(raw computers.JSON) map[string]any {
 	if len(raw) == 0 {
 		return out
 	}
-	_ = json.Unmarshal(raw, &out)
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	_ = dec.Decode(&out)
 	return out
 }
 
