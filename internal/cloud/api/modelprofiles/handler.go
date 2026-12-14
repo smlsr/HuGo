@@ -140,56 +140,56 @@ type Config struct {
 	Selector         modelselect.ModelSelector
 	Catalog          selector.CatalogProvider
 	CloudModelFilter CloudModelFilterBuilder
-	Bots           ports.BotRepo[bots.Bot]
-	Conversations  ports.ConversationRepo[bots.Conversation]
-	Messages       ports.MessageRepo[bots.Message]
-	Runs           ports.RunRepo[bots.Run]
-	BotLeases      ports.BotLeaseRepo[devices.BotLease]
-	DeviceResolver BotDeviceResolver
-	Commands       ports.Commands
-	Forwarder      ports.Forwarder
-	Bus            ports.Bus
-	Idempotency    ports.Repo[httpx.IdempotencyRecord]
-	Enforcer       *authzenforcer.Enforcer
-	Auditor        authzenforcer.AuditRecorder
-	PolicyAudit    *audit.Recorder
-	Taint          TaintChecker
-	OwnerResolver  AccountOwnerResolver
-	Clock          ports.Clock
-	Logger         *slog.Logger
-	ServiceName    string
-	DeviceID       string
+	Bots             ports.BotRepo[bots.Bot]
+	Conversations    ports.ConversationRepo[bots.Conversation]
+	Messages         ports.MessageRepo[bots.Message]
+	Runs             ports.RunRepo[bots.Run]
+	BotLeases        ports.BotLeaseRepo[devices.BotLease]
+	DeviceResolver   BotDeviceResolver
+	Commands         ports.Commands
+	Forwarder        ports.Forwarder
+	Bus              ports.Bus
+	Idempotency      ports.Repo[httpx.IdempotencyRecord]
+	Enforcer         *authzenforcer.Enforcer
+	Auditor          authzenforcer.AuditRecorder
+	PolicyAudit      *audit.Recorder
+	Taint            TaintChecker
+	OwnerResolver    AccountOwnerResolver
+	Clock            ports.Clock
+	Logger           *slog.Logger
+	ServiceName      string
+	DeviceID         string
 }
 
 // Handler serves the 15 CR-010 model profiles, governance policy, catalog,
 // pre-flight select, and conversation run endpoints.
 type Handler struct {
-	profiles       modelselect.ModelProfileRepo
-	policies       modelselect.AccountModelPolicyRepo
-	receipts       modelselect.SelectionReceiptRepo
-	staged         modelselect.StagedPromptStore
+	profiles         modelselect.ModelProfileRepo
+	policies         modelselect.AccountModelPolicyRepo
+	receipts         modelselect.SelectionReceiptRepo
+	staged           modelselect.StagedPromptStore
 	selector         modelselect.ModelSelector
 	catalog          selector.CatalogProvider
 	cloudModelFilter CloudModelFilterBuilder
-	bots           ports.BotRepo[bots.Bot]
-	conversations  ports.ConversationRepo[bots.Conversation]
-	messages       ports.MessageRepo[bots.Message]
-	runs           ports.RunRepo[bots.Run]
-	botLeases      ports.BotLeaseRepo[devices.BotLease]
-	deviceResolver BotDeviceResolver
-	commands       ports.Commands
-	forwarder      ports.Forwarder
-	bus            ports.Bus
-	idempotencyMW  *httpx.IdempotencyMiddleware
-	enforcer       *authzenforcer.Enforcer
-	auditor        authzenforcer.AuditRecorder
-	policyAudit    *audit.Recorder
-	taint          TaintChecker
-	ownerResolver  AccountOwnerResolver
-	clock          ports.Clock
-	logger         *slog.Logger
-	serviceName    string
-	deviceID       string
+	bots             ports.BotRepo[bots.Bot]
+	conversations    ports.ConversationRepo[bots.Conversation]
+	messages         ports.MessageRepo[bots.Message]
+	runs             ports.RunRepo[bots.Run]
+	botLeases        ports.BotLeaseRepo[devices.BotLease]
+	deviceResolver   BotDeviceResolver
+	commands         ports.Commands
+	forwarder        ports.Forwarder
+	bus              ports.Bus
+	idempotencyMW    *httpx.IdempotencyMiddleware
+	enforcer         *authzenforcer.Enforcer
+	auditor          authzenforcer.AuditRecorder
+	policyAudit      *audit.Recorder
+	taint            TaintChecker
+	ownerResolver    AccountOwnerResolver
+	clock            ports.Clock
+	logger           *slog.Logger
+	serviceName      string
+	deviceID         string
 }
 
 // New constructs a CAP-MDL-API Handler from cfg.
@@ -210,31 +210,31 @@ func New(cfg Config) (*Handler, error) {
 		cfg.Catalog = selector.NewStaticCatalogProvider(selector.DefaultCloudCatalog())
 	}
 	h := &Handler{
-		profiles:       cfg.Profiles,
-		policies:       cfg.Policies,
-		receipts:       cfg.Receipts,
-		staged:         cfg.StagedPrompts,
+		profiles:         cfg.Profiles,
+		policies:         cfg.Policies,
+		receipts:         cfg.Receipts,
+		staged:           cfg.StagedPrompts,
 		selector:         cfg.Selector,
 		catalog:          cfg.Catalog,
 		cloudModelFilter: cfg.CloudModelFilter,
-		bots:           cfg.Bots,
-		conversations:  cfg.Conversations,
-		messages:       cfg.Messages,
-		runs:           cfg.Runs,
-		botLeases:      cfg.BotLeases,
-		deviceResolver: cfg.DeviceResolver,
-		commands:       cfg.Commands,
-		forwarder:      cfg.Forwarder,
-		bus:            cfg.Bus,
-		enforcer:       cfg.Enforcer,
-		auditor:        cfg.Auditor,
-		policyAudit:    cfg.PolicyAudit,
-		taint:          cfg.Taint,
-		ownerResolver:  cfg.OwnerResolver,
-		clock:          cfg.Clock,
-		logger:         cfg.Logger,
-		serviceName:    cfg.ServiceName,
-		deviceID:       cfg.DeviceID,
+		bots:             cfg.Bots,
+		conversations:    cfg.Conversations,
+		messages:         cfg.Messages,
+		runs:             cfg.Runs,
+		botLeases:        cfg.BotLeases,
+		deviceResolver:   cfg.DeviceResolver,
+		commands:         cfg.Commands,
+		forwarder:        cfg.Forwarder,
+		bus:              cfg.Bus,
+		enforcer:         cfg.Enforcer,
+		auditor:          cfg.Auditor,
+		policyAudit:      cfg.PolicyAudit,
+		taint:            cfg.Taint,
+		ownerResolver:    cfg.OwnerResolver,
+		clock:            cfg.Clock,
+		logger:           cfg.Logger,
+		serviceName:      cfg.ServiceName,
+		deviceID:         cfg.DeviceID,
 	}
 	if cfg.Idempotency != nil {
 		h.idempotencyMW = httpx.NewIdempotencyMiddleware(httpx.IdempotencyConfig{

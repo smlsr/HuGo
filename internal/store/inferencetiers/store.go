@@ -932,7 +932,7 @@ func (s *Store) BuildOrgCloudModelFilter(ctx context.Context, accountID string) 
 //     3. If Bifrost Router has `enabled_models` configured, model must be enabled (`ErrModelNotEnabledInBifrost`).
 //     4. If Plan has `cloud_inference_models` configured, model must be enabled (`ErrModelNotEnabledInPlan`).
 //     5. If Org has `team_inference_policies`, requires `team_token_enabled == true`,
-//        remaining monthly budget (when > 0), AND membership in `enabled_models`.
+//     remaining monthly budget (when > 0), AND membership in `enabled_models`.
 func (s *Store) EvaluateOrgInferenceAccess(ctx context.Context, accountID, modelRef string, aliases []string) error {
 	gov, err := s.ResolveCloudInferenceGovernance(ctx, accountID)
 	if err != nil {

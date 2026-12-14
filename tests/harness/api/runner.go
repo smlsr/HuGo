@@ -250,6 +250,7 @@ var (
 		"fireId":         "fire-seed-1",
 		"handoffId":      "01J00000000000000000000401",
 		"id":             "seed-1",
+		"integrationId":  "01JTEAMPERM00000000INT0001",
 		"keyId":          "key-seed-1",
 		"modelId":        "01J0000000000000000PBM0001",
 		"name":           "notes.md",
