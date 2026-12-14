@@ -114,3 +114,93 @@ func TestCR037_ParseModelRefString_StripsCanonicalBYOKPrefixes(t *testing.T) {
 		}
 	}
 }
+
+func TestCR045_CloudExecutor_ResolveCloudModels_VertexNormalizationAndRemap(t *testing.T) {
+	t.Run("VertexOnlyDev_NormalizesGemini3AndRemapsUnconfiguredProviders", func(t *testing.T) {
+		t.Setenv("XAI_API_KEY", "")
+		exec := &CloudExecutor{
+			env:             "dev",
+			vertexProjectID: "hugo-517401",
+			vertexRegion:    "us-central1",
+		}
+		cases := []struct {
+			name       string
+			pin        string
+			wantEngine string
+			wantModel  string
+		}{
+			{
+				name:       "bare gemini-3-flash maps to preview",
+				pin:        "cloud:google/gemini-3-flash",
+				wantEngine: "google",
+				wantModel:  "gemini-3-flash-preview",
+			},
+			{
+				name:       "bare gemini-3.0-flash maps to preview",
+				pin:        "cloud:google/gemini-3.0-flash",
+				wantEngine: "google",
+				wantModel:  "gemini-3-flash-preview",
+			},
+			{
+				name:       "bare gemini-3.1-pro maps to preview",
+				pin:        "cloud:google/gemini-3.1-pro",
+				wantEngine: "google",
+				wantModel:  "gemini-3.1-pro-preview",
+			},
+			{
+				name:       "gemini-2.5-flash preserved verbatim",
+				pin:        "cloud:google/gemini-2.5-flash",
+				wantEngine: "google",
+				wantModel:  "gemini-2.5-flash",
+			},
+			{
+				name:       "unconfigured anthropic flagship remaps to gemini-2.5-pro",
+				pin:        "cloud:anthropic/claude-4.6-sonnet",
+				wantEngine: "google",
+				wantModel:  "gemini-2.5-pro",
+			},
+			{
+				name:       "unconfigured openai mini remaps to gemini-2.5-flash",
+				pin:        "cloud:openai/gpt-4.1-mini",
+				wantEngine: "google",
+				wantModel:  "gemini-2.5-flash",
+			},
+			{
+				name:       "unconfigured xai fast remaps to gemini-2.5-flash",
+				pin:        "cloud:xai/grok-4.1-fast",
+				wantEngine: "google",
+				wantModel:  "gemini-2.5-flash",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				got := exec.resolveCloudModels(bots.Bot{}, tc.pin)
+				if got.Main.Engine != tc.wantEngine || got.Main.Model != tc.wantModel {
+					t.Fatalf("resolveCloudModels(%q).Main = {%s %s}, want {%s %s}", tc.pin, got.Main.Engine, got.Main.Model, tc.wantEngine, tc.wantModel)
+				}
+			})
+		}
+	})
+
+	t.Run("ConfiguredXAI_AndExplicitDriver_PreserveSelectedProvider", func(t *testing.T) {
+		t.Setenv("XAI_API_KEY", "xai-test-key")
+		execWithXAI := &CloudExecutor{
+			env:             "dev",
+			vertexProjectID: "hugo-517401",
+		}
+		got := execWithXAI.resolveCloudModels(bots.Bot{}, "cloud:xai/grok-4.1-fast")
+		if got.Main.Engine != "xai" || got.Main.Model != "grok-4.1-fast" {
+			t.Fatalf("configured xai should stay xai, got %+v", got.Main)
+		}
+
+		execExplicit := &CloudExecutor{
+			env:               "dev",
+			vertexProjectID:   "hugo-517401",
+			hasExplicitDriver: true,
+		}
+		got = execExplicit.resolveCloudModels(bots.Bot{}, "cloud:anthropic/claude-4.6-sonnet")
+		if got.Main.Engine != "anthropic" || got.Main.Model != "claude-4.6-sonnet" {
+			t.Fatalf("explicit driver should preserve anthropic, got %+v", got.Main)
+		}
+	})
+}

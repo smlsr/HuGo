@@ -1252,6 +1252,8 @@ func (e *CloudExecutor) resolveCloudModels(bot bots.Bot, resolvedModel string) e
 		defaultRef := engregistry.ModelRef{Engine: "google", Model: DefaultCloudGeminiModel}
 		if roles.Main.Engine == "" || strings.EqualFold(roles.Main.Engine, "fake") {
 			roles.Main = defaultRef
+		} else if !e.hasExplicitDriver && !isCloudDriverConfigured(roles.Main.Engine) {
+			roles.Main = remapUnconfiguredCloudModel(roles.Main)
 		}
 		if roles.Upkeep != nil && strings.EqualFold(roles.Upkeep.Engine, "fake") {
 			cp := defaultRef
@@ -1273,7 +1275,57 @@ func (e *CloudExecutor) resolveCloudModels(bot bots.Bot, resolvedModel string) e
 		}
 	}
 
+	if e.vertexProjectID != "" {
+		roles.Main = normalizeVertexGeminiRef(roles.Main)
+		if roles.Upkeep != nil {
+			cp := normalizeVertexGeminiRef(*roles.Upkeep)
+			roles.Upkeep = &cp
+		}
+		if roles.Computer != nil {
+			cp := normalizeVertexGeminiRef(*roles.Computer)
+			roles.Computer = &cp
+		}
+		if roles.Approval != nil {
+			cp := normalizeVertexGeminiRef(*roles.Approval)
+			roles.Approval = &cp
+		}
+	}
+
 	return roles
+}
+
+func isCloudDriverConfigured(engine string) bool {
+	switch strings.ToLower(strings.TrimSpace(engine)) {
+	case "google":
+		return true
+	case "xai":
+		return strings.TrimSpace(os.Getenv("XAI_API_KEY")) != ""
+	default:
+		return false
+	}
+}
+
+func remapUnconfiguredCloudModel(ref engregistry.ModelRef) engregistry.ModelRef {
+	modelLower := strings.ToLower(strings.TrimSpace(ref.Model))
+	for _, fastCue := range []string{"mini", "haiku", "flash", "nano", "lite", "fast"} {
+		if strings.Contains(modelLower, fastCue) {
+			return engregistry.ModelRef{Engine: "google", Model: "gemini-2.5-flash"}
+		}
+	}
+	return engregistry.ModelRef{Engine: "google", Model: "gemini-2.5-pro"}
+}
+
+func normalizeVertexGeminiRef(ref engregistry.ModelRef) engregistry.ModelRef {
+	if !strings.EqualFold(strings.TrimSpace(ref.Engine), "google") {
+		return ref
+	}
+	switch strings.ToLower(strings.TrimSpace(ref.Model)) {
+	case "gemini-3-flash", "gemini-3.0-flash":
+		ref.Model = "gemini-3-flash-preview"
+	case "gemini-3.1-pro":
+		ref.Model = "gemini-3.1-pro-preview"
+	}
+	return ref
 }
 
 func (e *CloudExecutor) hasGoogleConfig() bool {

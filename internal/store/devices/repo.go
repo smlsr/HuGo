@@ -640,15 +640,42 @@ func (r *DeviceRepo) TouchLastSeen(ctx context.Context, id string, at time.Time,
 	if version != nil {
 		updates["version"] = *version
 	}
-	res := r.store.dbFor(ctx).
-		Model(&Device{}).
-		Where("id = ? AND account_id = ?", id, acct).
-		Updates(updates)
-	if err := mapDBErr(res.Error); err != nil {
-		r.store.logOp(ctx, acct, "", "", "devices", "touch_last_seen", err)
-		return err
+	var rowsAffected int64
+	runUpdate := func(db *gorm.DB) error {
+		res := db.Model(&Device{}).
+			Where("id = ? AND account_id = ?", id, acct).
+			Updates(updates)
+		if err := mapDBErr(res.Error); err != nil {
+			return err
+		}
+		rowsAffected = res.RowsAffected
+		return nil
 	}
-	if res.RowsAffected == 0 {
+	var updateErr error
+	if r.store.dialect == DialectPostgres {
+		if existingTx, ok := ctx.Value(r.store.txKey()).(*gorm.DB); ok && existingTx != nil {
+			tx := existingTx.WithContext(ctx)
+			if err := mapDBErr(tx.Exec("SELECT set_config('app.account_id', ?, true)", acct).Error); err != nil {
+				updateErr = err
+			} else {
+				updateErr = runUpdate(tx)
+			}
+		} else {
+			updateErr = r.store.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+				if err := mapDBErr(tx.Exec("SELECT set_config('app.account_id', ?, true)", acct).Error); err != nil {
+					return err
+				}
+				return runUpdate(tx)
+			})
+		}
+	} else {
+		updateErr = runUpdate(r.store.dbFor(ctx))
+	}
+	if updateErr != nil {
+		r.store.logOp(ctx, acct, "", "", "devices", "touch_last_seen", updateErr)
+		return updateErr
+	}
+	if rowsAffected == 0 {
 		r.store.logOp(ctx, acct, "", "", "devices", "touch_last_seen", ports.ErrNotFound)
 		return ports.ErrNotFound
 	}

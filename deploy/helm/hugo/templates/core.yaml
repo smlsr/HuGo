@@ -145,6 +145,10 @@ spec:
               value: {{ $role.key | quote }}
             - name: PORT
               value: {{ printf "%v" $port | quote }}
+            - name: POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
             - name: OTEL_SERVICE_NAME
               value: {{ $role.name | quote }}
             - name: OTEL_RESOURCE_ATTRIBUTES

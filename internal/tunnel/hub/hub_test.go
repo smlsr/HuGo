@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -2389,4 +2391,249 @@ func TestCR042_RoleHubLazyStoresResolveGSMDatabaseURL(t *testing.T) {
 			t.Fatalf("expected self-healed authenticated device session after GSM recovery: %v", err)
 		}
 	})
+}
+
+type touchCall struct {
+	accountID string
+	deviceID  string
+	at        time.Time
+	version   string
+	hasVer    bool
+}
+
+type spyDeviceToucher struct {
+	mu      sync.Mutex
+	calls   []touchCall
+	failNth int
+	failErr error
+}
+
+func (s *spyDeviceToucher) TouchLastSeen(ctx context.Context, id string, at time.Time, version *string) error {
+	acct, _ := ports.AccountFromContext(ctx)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c := touchCall{
+		accountID: acct,
+		deviceID:  id,
+		at:        at,
+	}
+	if version != nil {
+		c.version = *version
+		c.hasVer = true
+	}
+	s.calls = append(s.calls, c)
+	if s.failNth > 0 && len(s.calls) == s.failNth && s.failErr != nil {
+		return s.failErr
+	}
+	return nil
+}
+
+func (s *spyDeviceToucher) snapshot() []touchCall {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]touchCall, len(s.calls))
+	copy(out, s.calls)
+	return out
+}
+
+type warnCaptureHandler struct {
+	mu      sync.Mutex
+	records []slog.Record
+}
+
+func (h *warnCaptureHandler) Enabled(_ context.Context, level slog.Level) bool {
+	return level >= slog.LevelWarn
+}
+
+func (h *warnCaptureHandler) Handle(_ context.Context, r slog.Record) error {
+	h.mu.Lock()
+	h.records = append(h.records, r.Clone())
+	h.mu.Unlock()
+	return nil
+}
+
+func (h *warnCaptureHandler) WithAttrs(_ []slog.Attr) slog.Handler { return h }
+func (h *warnCaptureHandler) WithGroup(_ string) slog.Handler      { return h }
+
+func (h *warnCaptureHandler) count() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.records)
+}
+
+func TestCR045_TouchLastSeen_ConnectHeartbeatAndCleanLogs(t *testing.T) {
+	t.Run("WireApp_RoleHub_StampsLastSeenAndVersionInDB", func(t *testing.T) {
+		const (
+			accountID = "01J00000000000000000000045"
+			deviceID  = "01J00000000000000000000D45"
+			wantVer   = "0.3.2.0.test"
+		)
+		dbPath := filepath.Join(t.TempDir(), "hub-touch.db")
+		cs, err := corestore.Open(context.Background(), corestore.Config{
+			Dialect: corestore.DialectSQLite,
+			DSN:     dbPath,
+		})
+		if err != nil {
+			t.Fatalf("corestore.Open: %v", err)
+		}
+		if err := cs.DB().Exec(`CREATE TABLE devices (
+			id text PRIMARY KEY,
+			account_id text NOT NULL,
+			name text NOT NULL,
+			kind text NOT NULL,
+			public_key blob NOT NULL,
+			version text,
+			last_seen_at datetime,
+			revoked_at datetime,
+			created_at datetime NOT NULL
+		)`).Error; err != nil {
+			t.Fatalf("create devices table: %v", err)
+		}
+		pub, priv, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatalf("GenerateKey: %v", err)
+		}
+		now := time.Date(2026, 12, 14, 19, 30, 0, 0, time.UTC)
+		if err := cs.DB().Exec(
+			`INSERT INTO devices (id, account_id, name, kind, public_key, version, last_seen_at, revoked_at, created_at) VALUES (?, ?, ?, ?, ?, NULL, NULL, NULL, ?)`,
+			deviceID, accountID, "CR-045 Companion", "companion", []byte(pub), now.Add(-time.Minute),
+		).Error; err != nil {
+			t.Fatalf("seed device: %v", err)
+		}
+		_ = cs.Close()
+
+		clk := fakes.NewFakeClock(now)
+		warnCap := &warnCaptureHandler{}
+		noExportOpts := app.WithTelemetryOptions(
+			telemetry.WithNoExport(),
+			telemetry.WithLogWriter(io.Discard),
+			telemetry.WithWarningWriter(io.Discard),
+			telemetry.WithSetGlobal(false),
+		)
+		hubApp, err := app.New(context.Background(), app.Config{
+			Role:        app.RoleHub,
+			Env:         "dev",
+			BaseURL:     "https://hugoai.smldev.net",
+			DatabaseURL: dbPath,
+		}, noExportOpts, app.WithClock(clk), app.WithRegistrations(func(a *app.App) {
+			a.Logger = slog.New(warnCap)
+			a.Bus = fakes.NewMemoryBus(clk)
+		}), app.WithRegistrations(tunnelhub.WireApp))
+		if err != nil {
+			t.Fatalf("app.New(RoleHub): %v", err)
+		}
+		srv := httptest.NewServer(hubApp.Router)
+		defer srv.Close()
+
+		client := dialTunnelDevice(t, srv.URL, testDevice{
+			id:        deviceID,
+			accountID: accountID,
+			pub:       pub,
+			priv:      priv,
+			version:   wantVer,
+		}, nil)
+
+		// Verify devices.last_seen_at and version were stamped synchronously before ready/online.
+		verifyCS, err := corestore.Open(context.Background(), corestore.Config{
+			Dialect: corestore.DialectSQLite,
+			DSN:     dbPath,
+		})
+		if err != nil {
+			t.Fatalf("reopen sqlite: %v", err)
+		}
+		defer func() { _ = verifyCS.Close() }()
+		ds, err := storedevices.NewStore(verifyCS.DB(), storedevices.DialectSQLite)
+		if err != nil {
+			t.Fatalf("devices.NewStore: %v", err)
+		}
+		gotDev, err := ds.Devices.Get(ports.WithAccount(context.Background(), accountID), deviceID)
+		if err != nil {
+			t.Fatalf("Devices.Get: %v", err)
+		}
+		if gotDev.LastSeenAt == nil || !gotDev.LastSeenAt.UTC().Equal(now) {
+			t.Fatalf("devices.last_seen_at = %v, want %v", gotDev.LastSeenAt, now)
+		}
+		if gotDev.Version == nil || *gotDev.Version != wantVer {
+			t.Fatalf("devices.version = %v, want %q", gotDev.Version, wantVer)
+		}
+
+		// Clean disconnect + shutdown must emit zero WARN/ERROR logs.
+		client.close()
+		if err := hubApp.Close(context.Background()); err != nil {
+			t.Fatalf("hubApp.Close: %v", err)
+		}
+		if n := warnCap.count(); n != 0 {
+			t.Fatalf("expected 0 WARN/ERROR logs on connect + clean shutdown, got %d", n)
+		}
+	})
+
+	t.Run("PeriodicHeartbeat_ThrottledAndNonFatalOnError", func(t *testing.T) {
+		lookup := newMemoryDeviceLookup()
+		const (
+			accountID = "01J00000000000000000000046"
+			deviceID  = "01J00000000000000000000D46"
+		)
+		dev := newTestDevice(t, lookup, accountID, deviceID, nil)
+		dev.version = "0.3.2.0.hb"
+
+		toucher := &spyDeviceToucher{
+			failNth: 2,
+			failErr: errors.New("transient pg glitch"),
+		}
+		warnCap := &warnCaptureHandler{}
+		h := tunnelhub.New(tunnelhub.Config{
+			Verifier:              authdevices.NewVerifier(lookup, nil),
+			DeviceToucher:         toucher,
+			TouchLastSeenInterval: 35 * time.Millisecond,
+			ServerName:            "hugo.localtest.me",
+			Logger:                slog.New(warnCap),
+			CloseGrace:            100 * time.Millisecond,
+		})
+		mux := http.NewServeMux()
+		mux.Handle("/api/v1/tunnel", h)
+		srv := httptest.NewServer(mux)
+		defer srv.Close()
+
+		client := dialTunnelDevice(t, srv.URL, dev, nil)
+
+		// Wait for initial connect touch + failed tick #2 + recovered tick #3.
+		deadline := time.Now().Add(2 * time.Second)
+		for len(toucher.snapshot()) < 3 && time.Now().Before(deadline) {
+			time.Sleep(15 * time.Millisecond)
+		}
+		calls := toucher.snapshot()
+		if len(calls) < 3 {
+			t.Fatalf("expected >= 3 TouchLastSeen calls (connect + heartbeats), got %d", len(calls))
+		}
+		if calls[0].accountID != accountID || calls[0].deviceID != deviceID || !calls[0].hasVer || calls[0].version != "0.3.2.0.hb" {
+			t.Fatalf("unexpected initial touch call: %+v", calls[0])
+		}
+		if _, err := h.Sessions().GetForAccount(accountID, deviceID); err != nil {
+			t.Fatalf("session must stay alive after transient TouchLastSeen error: %v", err)
+		}
+		if n := warnCap.count(); n != 1 {
+			t.Fatalf("expected exactly 1 WARN for the injected transient DB error, got %d", n)
+		}
+
+		// Disconnect and close hub; normal teardown must not add any WARN/ERROR logs.
+		var canceledCalls atomic.Int32
+		h.SetDeviceToucher(deviceToucherFunc(func(ctx context.Context, _ string, _ time.Time, _ *string) error {
+			canceledCalls.Add(1)
+			return context.Canceled
+		}))
+		client.close()
+		if err := h.Close(); err != nil {
+			t.Fatalf("h.Close: %v", err)
+		}
+		if n := warnCap.count(); n != 1 {
+			t.Fatalf("normal disconnect/shutdown added unexpected WARN/ERROR logs: got %d, want 1", n)
+		}
+		_ = canceledCalls.Load()
+	})
+}
+
+type deviceToucherFunc func(ctx context.Context, id string, at time.Time, version *string) error
+
+func (f deviceToucherFunc) TouchLastSeen(ctx context.Context, id string, at time.Time, version *string) error {
+	return f(ctx, id, at, version)
 }
