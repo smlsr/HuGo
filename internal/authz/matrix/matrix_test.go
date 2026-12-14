@@ -159,8 +159,8 @@ func TestAC3_CleanCheckoutGenerateAndContracts(t *testing.T) {
 		if !bytes.Equal(gotSrc, wantSrc) {
 			t.Fatal("matrix_gen_test.go is out of sync with docs/spec/AUTH-TENANCY.md; run `go generate ./internal/authz/matrix/...`")
 		}
-		if len(m.Roles) != 6 || len(m.Pairs) != 138 || len(m.Cells) != 828 {
-			t.Fatalf("unexpected matrix dimensions: roles=%d pairs=%d cells=%d, want 6/138/828",
+		if len(m.Roles) != 6 || len(m.Pairs) != 146 || len(m.Cells) != 876 {
+			t.Fatalf("unexpected matrix dimensions: roles=%d pairs=%d cells=%d, want 6/146/876",
 				len(m.Roles), len(m.Pairs), len(m.Cells))
 		}
 	})
@@ -192,8 +192,8 @@ func TestAC3_CleanCheckoutGenerateAndContracts(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewEvaluatorFromFiles: %v", err)
 		}
-		if got := len(ev.PolicyRows()); got != 409 {
-			t.Fatalf("PolicyRows len = %d, want 409", got)
+		if got := len(ev.PolicyRows()); got != 427 {
+			t.Fatalf("PolicyRows len = %d, want 427", got)
 		}
 	})
 

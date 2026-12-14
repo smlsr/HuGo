@@ -4,7 +4,7 @@ Every screen of the Flutter app (F) and the React web app and portal (W). Design
 
 UX rules: five states on every screen (loading, empty, error, ready, offline); every clickable below has the `data-testid` (web) or widget `Key` (Flutter) shown and a user-event test asserting the stated result; actions the caller lacks in `getMyPermissions` are hidden or disabled; status is never shown by colour alone; the version footer `ui-version` is on every screen.
 
-Shell navigation (`CR-028` three-mode shell, refined `CR-034`, `CR-035`, `CR-036` Settings Mode & Team Permissions): users choose between their Casbin-eligible workspace modes via the bottom-left identity bar and upward mode switcher (`mode-switcher-trigger` / `mode-switcher-menu`, shown when eligible for 2+ modes), which displays the user's name, `Individual` vs `<Org Name> · Member` account status, active mode badge, and (in User Mode only) the lower-left User Settings gear button (`user-settings-gear`). Each mode changes the sidebar exclusively to that mode's items and applies distinct visual framing (`data-workspace-mode`): **Platform Admin Mode** (`platform-admin`: System Health, **Operator Console** at `/operator`, **Manage Organizations** at `/admin/platform/orgs`, **Manage Users** at `/admin/platform/users` (`S57`), Platform Plans at `/admin/platform/plans` (`S56`), Platform Admins, Secrets Vault, **Models & Keys** at `/admin/platform/models` (`S58`), **Bifrost Manager** at `/admin/platform/bifrost` (`S43`), **Pipeline & Prompts** at `/admin/platform/pipeline-prompts` (`S60`), OTel Collector, Maintenance, Platform Audit Logs at `/admin/platform/audit`); **Team / Org Admin Mode** (`org-admin`, member org admins only — never `individual` accounts: Team / Org Manager, **Permissions** at `/portal/permissions` (`S61`), Audit Logs, Policies & Rules, Fleet & Bot Servers, Org Billing & Budgets, Plan & Limits, **Storage** at `/portal/storage`, SSO, Token Policies, **Team Inference & BYOK** at `/portal/team-inference`, **Team BYOK & Enabled Models** at `/model-profiles`, Model/Knowledge/Browser/Connectors Governance); and **User Mode** (`user`), which splits cleanly into two sidebar views (`CR-036`):
+Shell navigation (`CR-028` three-mode shell, refined `CR-034`, `CR-035`, `CR-036` Settings Mode & Team Permissions): users choose between their Casbin-eligible workspace modes via the bottom-left identity bar and upward mode switcher (`mode-switcher-trigger` / `mode-switcher-menu`, shown when eligible for 2+ modes), which displays the user's name, `Individual` vs `<Org Name> · Member` account status, active mode badge, and (in User Mode only) the lower-left User Settings gear button (`user-settings-gear`). Each mode changes the sidebar exclusively to that mode's items and applies distinct visual framing (`data-workspace-mode`): **Platform Admin Mode** (`platform-admin`: System Health, **Operator Console** at `/operator`, **Manage Organizations** at `/admin/platform/orgs`, **Manage Users** at `/admin/platform/users` (`S57`), Platform Plans at `/admin/platform/plans` (`S56`), Platform Admins, Secrets Vault, **Models & Keys** at `/admin/platform/models` (`S58`), **Bifrost Manager** at `/admin/platform/bifrost` (`S43`), **Pipeline & Prompts** at `/admin/platform/pipeline-prompts` (`S60`), **Auto & Routing (JEV)** at `/admin/platform/model-routing` (`S62`), OTel Collector, Maintenance, Platform Audit Logs at `/admin/platform/audit`); **Team / Org Admin Mode** (`org-admin`, member org admins only — never `individual` accounts: Team / Org Manager, **Permissions** at `/portal/permissions` (`S61`), Audit Logs, Policies & Rules, Fleet & Bot Servers, Org Billing & Budgets, Plan & Limits, **Storage** at `/portal/storage`, SSO, Token Policies, **Team Inference & BYOK** at `/portal/team-inference`, **Team Routing (JEV)** at `/portal/model-routing` (`S63`), **Team BYOK & Enabled Models** at `/model-profiles`, Model/Knowledge/Browser/Connectors Governance); and **User Mode** (`user`), which splits cleanly into two sidebar views (`CR-036`):
 - **Normal User Workspace Mode** (default when NOT in Settings Mode): shows ONLY primary workspace items above `Skills` (`Bots & Roster`, `Approvals Inbox`, `Message Boards`, `Routines`, `Calendar & KV`, `Assignments`, `Knowledge`, `Research`, `Companions`, `Devices`) plus the `Settings` menu entry (`nav-settings`) and the lower-left Gear button (`user-settings-gear`). Everything from `Skills` downward is hidden from the sidebar menu list.
 - **User Settings Mode** (entered via `user-settings-gear`, `nav-settings`, or navigating directly to any Settings route from `Skills` downward): shows ONLY a **`← Back`** button (`user-settings-back`) at the top of the menu list (returning to Normal User Workspace Mode) followed by items from `Skills` downward (`Skills`, `Plugins`, `MCP Servers`, `Integrations`, `Browser Backends`, `Credentials`, `Models & BYOK`, **Personal BYOK & Models** at `/settings/models`, `Model Profiles`, `Prompts` — visible ONLY for `individual` users or Platform/Org admins, hidden for regular Org members, `Storage` — visible ONLY for `individual` users, hidden for Org members because Org Storage is managed on `/portal/storage`, and `Settings` at `/settings` plus quick preferences access `user-settings-quick-open`). Each capability item dynamically reflects the Team's enabled/disabled permissions from `GET /api/v1/me/workspace-capabilities`.
 The upper-right header renders the live **Bot Server & Companion Status** control (`runtime-status-trigger` / `runtime-status-popover`, showing explicit counts such as `No Bot Server · 0 Companions` or `1 Local Bot Server · 2 Companions`, connected vs offline `hugod` Bot Servers with named bots, connected Companions, pairing shortcuts, and secondary `Platform Event Stream: Live / Polling` status).
@@ -1085,6 +1085,44 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | `team-perm-save` | persists Team Permissions policy toggles, MCP Allow List, and Allowed Models via `putTeamPermissions` (`team_permissions:admin`) |
 | `team-perm-open-portal-storage` | navigates directly to Team / Org Portal Storage (`/portal/storage`) |
 
+## S62 Auto & Routing Profiles (JEV) (`CR-037`)
+
+- Route: `/admin/platform/model-routing` (aliases `/admin/jev-routing`, `/platform/model-routing`) · Clients: W · Tickets: CR-037
+- Job: Configure the Platform JEV Prompt Decisioning Engine (enabled toggle, classifier model, mandatory per-dip fee synced to `price_list` SKU `jev-decision-dip`, classifier token metering), monitor live JEV dip metrics (total dips, BYOK dips billed, Cloud dips billed, total dip revenue), and maintain Platform Default Routing Profiles (`Auto`, `Cost Savings`, `Balanced`, `Deep Reasoning`, `Fast Triage`, and custom Platform profiles) with human-readable `<EntityLabel />` names and symmetric control/pill padding.
+- Binds to: `getPlatformJevConfig`, `putPlatformJevSettings`, `listPlatformJevProfiles`, `createPlatformJevProfile`, `updatePlatformJevProfile`, `deletePlatformJevProfile`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `platform-jev-enabled-toggle` | toggles Platform JEV decisioning enabled status in the engine settings draft (disabled without `platform_jev:write`) |
+| `platform-jev-classifier-select` | selects the Platform JEV decisioning classifier model (e.g. `gemini-2.5-flash`, `gemini-3-flash`) |
+| `platform-jev-dip-fee-input` | edits the mandatory JEV dip fee in micro-dollars per dip (showing equivalent USD per 1,000 dips synced to `price_list`) |
+| `platform-jev-settings-save` | saves Platform JEV settings via `putPlatformJevSettings`, syncs `price_list` `jev-decision-dip`, and displays a confirmation banner (hidden without `platform_jev:write`) |
+| `platform-jev-profile-create` | opens the Create Platform Routing Profile form with display name, slug, weights, thresholds, max cost tier, and candidate models (hidden without `platform_jev:write`) |
+| `platform-jev-profile-edit-<id>` | opens the Edit Platform Routing Profile form pre-filled with the selected profile's routing weights, thresholds, and candidate models (hidden without `platform_jev:write`) |
+| `platform-jev-profile-toggle-<id>` | enables or disables the Platform routing profile via `updatePlatformJevProfile` (hidden without `platform_jev:write`) |
+| `platform-jev-profile-delete-<id>` | deletes a non-system Platform routing profile via `deletePlatformJevProfile` (hidden for system `Auto` or without `platform_jev:write`) |
+| `platform-jev-profile-submit` | validates and saves the Platform routing profile via `createPlatformJevProfile` or `updatePlatformJevProfile` |
+| `platform-jev-profile-cancel` | closes the Platform routing profile form without saving |
+
+## S63 Team Routing Profiles (JEV) (`CR-037`)
+
+- Route: `/portal/model-routing` · Clients: W · Tickets: CR-037
+- Job: Available to Organization accounts (`accounts.kind = "org"`). Toggle which Platform JEV profiles (`Auto`, `Cost Savings`, `Balanced`, `Deep Reasoning`, `Fast Triage`) are available to Org members, toggle `allow_personal_routing_profiles` governing whether Org members may create personal custom JEV routing profiles, create/edit/delete Team-Specific Custom Routing Profiles targeting the Team's enabled Cloud Inference and Team BYOK models, and test live JEV decisioning + dip billing preview.
+- Binds to: `getTeamJevConfig`, `putTeamJevPolicy`, `createTeamJevProfile`, `updateTeamJevProfile`, `deleteTeamJevProfile`, `decideJevModel`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `team-jev-allow-personal-toggle` | toggles `allow_personal_routing_profiles` controlling whether Org members can create and maintain personal custom JEV routing profiles (disabled without `team_jev:admin`) |
+| `team-jev-platform-toggle-<id>` | toggles whether a Platform default profile (such as `Auto` or `Cost Savings`) is enabled for Org members (disabled without `team_jev:admin`) |
+| `team-jev-policy-save` | saves Team JEV policy and Platform profile availability via `putTeamJevPolicy` (hidden without `team_jev:admin`) |
+| `team-jev-profile-create` | opens the Create Team Routing Profile form for Org-specific custom profiles (hidden without `team_jev:admin`) |
+| `team-jev-profile-edit-<id>` | opens the Edit Team Routing Profile form pre-filled with the selected Team profile (hidden without `team_jev:admin`) |
+| `team-jev-profile-delete-<id>` | deletes the selected Team routing profile via `deleteTeamJevProfile` (hidden without `team_jev:admin`) |
+| `team-jev-profile-submit` | validates and saves the Team routing profile via `createTeamJevProfile` or `updateTeamJevProfile` |
+| `team-jev-profile-cancel` | closes the Team routing profile form without saving |
+
 ## Additive Clickables on Existing Screens (`CR-035`)
 
 | Screen | Clickable (test id) | Result |
@@ -1099,7 +1137,7 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | `S56` Platform Plans | `platform-plan-per-member-enabled` | enables or disables configurable Per-Member Limits on the plan in the Create/Edit Plan modal |
 | `S56` Platform Plans | `platform-plan-team-limits-enabled` | enables or disables configurable Aggregate Team Limits on the plan in the Create/Edit Plan modal |
 
-## Additive Clickables on Existing Screens (`CR-018`)
+## Additive Clickables on Existing Screens (`CR-018`, `CR-037`)
 
 | Screen | Clickable (test id) | Result |
 | --- | --- | --- |
@@ -1107,6 +1145,12 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | `S05` Bot panel | `bot-owner-select` | changes the bot owner via `setBotOwner` (hidden without `bot:admin`) |
 | `S05` Bot panel | `bot-peer-mode` | shows the inbound peer mode as text and opens `S49` peer settings |
 | `S05` Bot panel | `bot-tasks-open` | lists named tasks via `listBotTasks` |
+| `S05` Bot panel | `bot-selection-direct-model-pick` | picks a concrete direct model (`cloud:*`, `team_byok:*`, or `personal_byok:*`) labeled `Direct · No JEV dip` so JEV decisioning is bypassed with zero dip charge |
+| `S55` Personal BYOK & Bot Models | `my-jev-profile-create` | opens the Create Personal JEV Routing Profile form when `can_manage_personal_profiles` is true (disabled with Team policy notice when disabled by Team/Org Admin) |
+| `S55` Personal BYOK & Bot Models | `my-jev-profile-edit-<id>` | opens the Edit Personal JEV Routing Profile form for a caller-owned personal profile |
+| `S55` Personal BYOK & Bot Models | `my-jev-profile-delete-<id>` | deletes a caller-owned personal JEV routing profile via `deleteMyJevProfile` |
+| `S55` Personal BYOK & Bot Models | `my-jev-profile-submit` | saves a personal JEV routing profile via `createMyJevProfile` or `updateMyJevProfile` |
+| `S55` Personal BYOK & Bot Models | `my-jev-profile-cancel` | closes the personal JEV routing profile form without saving |
 | `S10` Approvals inbox | `approval-peer-request` | peer request cards (`@a wants to message @b`) open the decision buttons of `S49` |
 | `S11` Routines | `routine-run-output` | opens `S51` routine output for a fire |
 | Run view | `run-task-name` | names the run's task via `setRunTaskName` |

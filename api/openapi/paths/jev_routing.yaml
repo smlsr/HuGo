@@ -1,0 +1,1374 @@
+/api/v1/platform/jev:
+  get:
+    operationId: getPlatformJevConfig
+    tags:
+    - platform
+    summary: Get Platform JEV decisioning engine settings, dip metrics, and Platform Default profiles
+    description: |
+      Returns the Platform Admin JEV Prompt Decisioning configuration, live JEV
+      dip billing metrics (total dips, BYOK dips billed, Cloud dips billed, total
+      dip revenue), eligible classifier models, and all Platform Default routing
+      profiles (`Auto`, `Cost Savings`, `Balanced`, `Deep Reasoning`, `Fast Triage`,
+      and custom Platform profiles).
+
+      - Enforced by Casbin (`x-authz: {obj: platform_jev, act: read}`).
+    x-audience: internal
+    x-status: implemented
+    x-ticket: CR-037
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: platform_jev
+      act: read
+    responses:
+      '200':
+        description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/PlatformJevOverview'
+            example:
+              settings:
+                enabled: true
+                classifier_model: gemini-2.5-flash
+                dip_fee_micros: 500
+                dip_price_per_1k_usd: '0.50'
+                dip_sku: jev-decision-dip
+                include_classifier_tokens: true
+                version: 1
+                updated_by: 01J00000000000000000000001
+                updated_at: '2026-12-14T08:00:00Z'
+              metrics:
+                total_dips: 3
+                cloud_dips_billed: 1
+                byok_dips_billed: 2
+                team_byok_dips_billed: 1
+                personal_byok_dips_billed: 1
+                total_dip_revenue_micros: 1620
+              classifier_candidates:
+              - gemini-2.5-flash
+              - gemini-3-flash-preview
+              - hugo/router-fast
+              profiles: []
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+
+/api/v1/platform/jev/settings:
+  put:
+    operationId: putPlatformJevSettings
+    tags:
+    - platform
+    summary: Update Platform JEV decisioning settings and mandatory dip fee pricing
+    description: |
+      Updates Platform JEV enabled state, decisioning classifier model, and
+      mandatory `dip_fee_micros` (atomically synchronized to `price_list` SKU
+      `jev-decision-dip`) with optimistic concurrency and immutable
+      `platform_admin_audit` logging.
+
+      - Enforced by Casbin (`x-authz: {obj: platform_jev, act: write}`).
+    x-audience: internal
+    x-status: implemented
+    x-ticket: CR-037
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: platform_jev
+      act: write
+    parameters:
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/PutPlatformJevSettingsRequest'
+          example:
+            enabled: true
+            classifier_model: gemini-2.5-flash
+            dip_fee_micros: 750
+            include_classifier_tokens: true
+            reason: Adjust JEV dip fee to $0.75 per 1k dips
+    responses:
+      '200':
+        description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/PlatformJevSettings'
+            example:
+              enabled: true
+              classifier_model: gemini-2.5-flash
+              dip_fee_micros: 750
+              dip_price_per_1k_usd: '0.75'
+              dip_sku: jev-decision-dip
+              include_classifier_tokens: true
+              version: 2
+              updated_by: 01J00000000000000000000001
+              updated_at: '2026-12-14T08:05:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+
+/api/v1/platform/jev/profiles:
+  get:
+    operationId: listPlatformJevProfiles
+    tags:
+    - platform
+    summary: List Platform Default JEV routing profiles
+    description: |
+      Returns all Platform-scoped JEV routing profiles.
+
+      - Enforced by Casbin (`x-authz: {obj: platform_jev, act: read}`).
+    x-audience: internal
+    x-status: implemented
+    x-ticket: CR-037
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: platform_jev
+      act: read
+    responses:
+      '200':
+        description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/JevRoutingProfileListResponse'
+            example:
+              items:
+              - id: 01J0000000000000000JEV0001
+                scope: platform
+                slug: auto
+                display_name: Auto
+                description: Balanced Platform JEV automatic model selector across eligible models.
+                is_system: true
+                enabled: true
+                cost_weight: 34
+                quality_weight: 33
+                latency_weight: 33
+                simple_max_chars: 320
+                complex_min_chars: 1800
+                max_cost_tier: flagship
+                candidate_models:
+                - cloud:google/gemini-2.5-flash
+                - cloud:anthropic/claude-sonnet-4-6
+                routing_rules:
+                  prefer_tools_model: true
+                  prefer_reasoning_model: true
+                version: 1
+                created_at: '2026-12-14T08:00:00Z'
+                updated_at: '2026-12-14T08:00:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+
+  post:
+    operationId: createPlatformJevProfile
+    tags:
+    - platform
+    summary: Create a Platform Default JEV routing profile
+    description: |
+      Creates a Platform-scoped JEV routing profile available to Teams and Users.
+
+      - Enforced by Casbin (`x-authz: {obj: platform_jev, act: write}`).
+    x-audience: internal
+    x-status: implemented
+    x-ticket: CR-037
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: platform_jev
+      act: write
+    parameters:
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/CreateJevRoutingProfileRequest'
+          example:
+            slug: code-velocity
+            display_name: Code Velocity
+            description: Prioritizes fast coding models for short edits and flagship models for multi-file refactors.
+            enabled: true
+            cost_weight: 25
+            quality_weight: 45
+            latency_weight: 30
+            simple_max_chars: 280
+            complex_min_chars: 1400
+            max_cost_tier: flagship
+            candidate_models:
+            - cloud:google/gemini-2.5-flash
+            - cloud:anthropic/claude-sonnet-4-6
+    responses:
+      '201':
+        description: Created
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/JevRoutingProfile'
+            example:
+              id: 01J0000000000000000JEV0099
+              scope: platform
+              slug: code-velocity
+              display_name: Code Velocity
+              description: Prioritizes fast coding models for short edits and flagship models for multi-file refactors.
+              is_system: false
+              enabled: true
+              cost_weight: 25
+              quality_weight: 45
+              latency_weight: 30
+              simple_max_chars: 280
+              complex_min_chars: 1400
+              max_cost_tier: flagship
+              candidate_models:
+              - cloud:google/gemini-2.5-flash
+              - cloud:anthropic/claude-sonnet-4-6
+              routing_rules: {}
+              version: 1
+              created_at: '2026-12-14T08:10:00Z'
+              updated_at: '2026-12-14T08:10:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+
+/api/v1/platform/jev/profiles/{profileId}:
+  patch:
+    operationId: updatePlatformJevProfile
+    tags:
+    - platform
+    summary: Update a Platform Default JEV routing profile
+    description: |
+      Updates routing weights, complexity thresholds, enabled status, candidate
+      models, or metadata on a Platform-scoped JEV routing profile.
+
+      - Enforced by Casbin (`x-authz: {obj: platform_jev, act: write}`).
+    x-audience: internal
+    x-status: implemented
+    x-ticket: CR-037
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: platform_jev
+      act: write
+    parameters:
+    - name: profileId
+      in: path
+      required: true
+      description: ULID of the JEV routing profile.
+      schema:
+        type: string
+        pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/UpdateJevRoutingProfileRequest'
+          example:
+            display_name: Cost Savings
+            cost_weight: 80
+            quality_weight: 10
+            latency_weight: 10
+            max_cost_tier: economy
+            enabled: true
+    responses:
+      '200':
+        description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/JevRoutingProfile'
+            example:
+              id: 01J0000000000000000JEV0002
+              scope: platform
+              slug: cost-savings
+              display_name: Cost Savings
+              description: Minimizes inference spend by favoring economy models and BYOK keys where eligible.
+              is_system: false
+              enabled: true
+              cost_weight: 80
+              quality_weight: 10
+              latency_weight: 10
+              simple_max_chars: 600
+              complex_min_chars: 2800
+              max_cost_tier: economy
+              candidate_models:
+              - cloud:google/gemini-2.5-flash
+              routing_rules: {}
+              version: 2
+              created_at: '2026-12-14T08:00:00Z'
+              updated_at: '2026-12-14T08:15:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+
+  delete:
+    operationId: deletePlatformJevProfile
+    tags:
+    - platform
+    summary: Delete a non-system Platform JEV routing profile
+    description: |
+      Deletes a custom Platform JEV routing profile. Deleting the built-in system
+      `auto` profile is rejected with `409 Conflict`.
+
+      - Enforced by Casbin (`x-authz: {obj: platform_jev, act: write}`).
+    x-audience: internal
+    x-status: implemented
+    x-ticket: CR-037
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: platform_jev
+      act: write
+    parameters:
+    - name: profileId
+      in: path
+      required: true
+      description: ULID of the Platform JEV routing profile.
+      schema:
+        type: string
+        pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+    responses:
+      '204':
+        description: No Content
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+
+/api/v1/team/jev:
+  get:
+    operationId: getTeamJevConfig
+    tags:
+    - inference
+    summary: Get Team/Org JEV routing policy, Platform profile availability, and Team profiles
+    description: |
+      Returns the Team/Org JEV routing configuration for an Organization account
+      (`accounts.kind == 'org'`): Platform default profiles with Team availability
+      toggles, Team-specific custom routing profiles, and the
+      `allow_personal_routing_profiles` toggle governing Org members.
+
+      - Enforced by Casbin (`x-authz: {obj: team_jev, act: read}`).
+      - Standalone `personal` accounts fail closed with `403 team_jev_org_required`.
+    x-audience: external
+    x-status: implemented
+    x-ticket: CR-037
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: team_jev
+      act: read
+    responses:
+      '200':
+        description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/TeamJevConfig'
+            example:
+              account_id: 01J0000000000000000000ACME
+              account_name: Acme Robotics
+              account_kind: org
+              allow_personal_routing_profiles: true
+              platform_profiles_configured: true
+              enabled_platform_profile_ids:
+              - 01J0000000000000000JEV0001
+              - 01J0000000000000000JEV0002
+              dip_fee_micros: 500
+              jev_enabled: true
+              platform_profiles: []
+              team_profiles: []
+              version: 1
+              updated_by: 01J00000000000000000ACME01
+              updated_at: '2026-12-14T08:00:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+
+/api/v1/team/jev/policy:
+  put:
+    operationId: putTeamJevPolicy
+    tags:
+    - inference
+    summary: Update Team/Org JEV policy (Platform profile toggles & allow_personal_routing_profiles)
+    description: |
+      Updates an Organization's JEV routing governance: which Platform default
+      profiles are enabled for Org members, optional Team default profile, and
+      whether Org members are permitted to create and maintain personal custom
+      JEV routing profiles (`allow_personal_routing_profiles`).
+
+      - Enforced by Casbin (`x-authz: {obj: team_jev, act: admin}`).
+      - Standalone `personal` accounts fail closed with `403 team_jev_org_required`.
+    x-audience: external
+    x-status: implemented
+    x-ticket: CR-037
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: team_jev
+      act: admin
+    parameters:
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/PutTeamJevPolicyRequest'
+          example:
+            allow_personal_routing_profiles: false
+            enabled_platform_profile_ids:
+            - 01J0000000000000000JEV0001
+            - 01J0000000000000000JEV0002
+    responses:
+      '200':
+        description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/TeamJevConfig'
+            example:
+              account_id: 01J0000000000000000000ACME
+              account_name: Acme Robotics
+              account_kind: org
+              allow_personal_routing_profiles: false
+              platform_profiles_configured: true
+              enabled_platform_profile_ids:
+              - 01J0000000000000000JEV0001
+              - 01J0000000000000000JEV0002
+              dip_fee_micros: 500
+              jev_enabled: true
+              platform_profiles: []
+              team_profiles: []
+              version: 2
+              updated_by: 01J00000000000000000ACME01
+              updated_at: '2026-12-14T08:15:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+
+/api/v1/team/jev/profiles:
+  post:
+    operationId: createTeamJevProfile
+    tags:
+    - inference
+    summary: Create a Team-specific custom JEV routing profile
+    description: |
+      Creates a custom JEV routing profile scoped to the caller's Organization
+      targeting the Team's enabled HuGo Inference and Team BYOK models.
+
+      - Enforced by Casbin (`x-authz: {obj: team_jev, act: admin}`).
+      - Standalone `personal` accounts fail closed with `403 team_jev_org_required`.
+    x-audience: external
+    x-status: implemented
+    x-ticket: CR-037
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: team_jev
+      act: admin
+    parameters:
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/CreateJevRoutingProfileRequest'
+          example:
+            slug: acme-support-fast
+            display_name: Acme Support Fast
+            description: Routes support triage to low-cost Team BYOK or fast Cloud models.
+            enabled: true
+            cost_weight: 75
+            quality_weight: 10
+            latency_weight: 15
+            simple_max_chars: 500
+            complex_min_chars: 2400
+            max_cost_tier: economy
+            candidate_models:
+            - team_byok:openai/gpt-4.1-mini
+            - cloud:google/gemini-2.5-flash
+    responses:
+      '201':
+        description: Created
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/JevRoutingProfile'
+            example:
+              id: 01J0000000000000000JEV0199
+              scope: team
+              account_id: 01J0000000000000000000ACME
+              slug: acme-support-fast
+              display_name: Acme Support Fast
+              description: Routes support triage to low-cost Team BYOK or fast Cloud models.
+              is_system: false
+              enabled: true
+              cost_weight: 75
+              quality_weight: 10
+              latency_weight: 15
+              simple_max_chars: 500
+              complex_min_chars: 2400
+              max_cost_tier: economy
+              candidate_models:
+              - team_byok:openai/gpt-4.1-mini
+              - cloud:google/gemini-2.5-flash
+              routing_rules: {}
+              version: 1
+              created_at: '2026-12-14T08:15:00Z'
+              updated_at: '2026-12-14T08:15:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+
+/api/v1/team/jev/profiles/{profileId}:
+  patch:
+    operationId: updateTeamJevProfile
+    tags:
+    - inference
+    summary: Update a Team-specific JEV routing profile
+    description: |
+      Updates a custom JEV routing profile belonging to the caller's Organization.
+      Cross-tenant profile IDs return `404 Not Found`.
+
+      - Enforced by Casbin (`x-authz: {obj: team_jev, act: admin}`).
+    x-audience: external
+    x-status: implemented
+    x-ticket: CR-037
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: team_jev
+      act: admin
+    parameters:
+    - name: profileId
+      in: path
+      required: true
+      description: ULID of the Team JEV routing profile.
+      schema:
+        type: string
+        pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/UpdateJevRoutingProfileRequest'
+          example:
+            display_name: Acme Cost Savings
+            cost_weight: 85
+            quality_weight: 10
+            latency_weight: 5
+            enabled: true
+    responses:
+      '200':
+        description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/JevRoutingProfile'
+            example:
+              id: 01J0000000000000000JEV0101
+              scope: team
+              account_id: 01J0000000000000000000ACME
+              slug: acme-cost-savings
+              display_name: Acme Cost Savings
+              description: Prefers Acme Team BYOK OpenAI mini and economical Cloud Inference models.
+              is_system: false
+              enabled: true
+              cost_weight: 85
+              quality_weight: 10
+              latency_weight: 5
+              simple_max_chars: 550
+              complex_min_chars: 2600
+              max_cost_tier: economy
+              candidate_models:
+              - team_byok:openai/gpt-4.1-mini
+              - cloud:google/gemini-2.5-flash
+              routing_rules: {}
+              version: 2
+              created_at: '2026-12-14T08:00:00Z'
+              updated_at: '2026-12-14T08:20:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+
+  delete:
+    operationId: deleteTeamJevProfile
+    tags:
+    - inference
+    summary: Delete a Team-specific JEV routing profile
+    description: |
+      Deletes a custom JEV routing profile owned by the caller's Organization.
+      Cross-tenant profile IDs return `404 Not Found`.
+
+      - Enforced by Casbin (`x-authz: {obj: team_jev, act: admin}`).
+    x-audience: external
+    x-status: implemented
+    x-ticket: CR-037
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: team_jev
+      act: admin
+    parameters:
+    - name: profileId
+      in: path
+      required: true
+      description: ULID of the Team JEV routing profile.
+      schema:
+        type: string
+        pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+    responses:
+      '204':
+        description: No Content
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+
+/api/v1/me/jev:
+  get:
+    operationId: getMyJevRoutingConfig
+    tags:
+    - inference
+    summary: Get caller's eligible JEV routing profiles (Platform, Team, Personal) and policy status
+    description: |
+      Returns all JEV routing profiles eligible for the signed-in user across
+      Platform defaults (filtered by Team policy when in an Org), Team custom
+      profiles, and the caller's own Personal custom profiles, plus
+      `can_manage_personal_profiles` and any Team policy notice.
+
+      - Enforced by Casbin (`x-authz: {obj: user_jev, act: read}`).
+    x-audience: external
+    x-status: implemented
+    x-ticket: CR-037
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: user_jev
+      act: read
+    responses:
+      '200':
+        description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/MyJevRoutingConfig'
+            example:
+              account_id: 01J0000000000000000000ACME
+              account_name: Acme Robotics
+              account_kind: org
+              user_id: 01J00000000000000000ACME01
+              user_display_name: Acme Owner
+              can_manage_personal_profiles: true
+              personal_profiles_policy_notice: Personal custom JEV routing profiles are enabled by your Team/Org Admin.
+              jev_enabled: true
+              dip_fee_micros: 500
+              platform_profiles: []
+              team_profiles: []
+              personal_profiles: []
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+
+/api/v1/me/jev/profiles:
+  post:
+    operationId: createMyJevProfile
+    tags:
+    - inference
+    summary: Create an Individual / Personal custom JEV routing profile
+    description: |
+      Creates a custom JEV routing profile owned by the signed-in user. Always
+      permitted for standalone `individual` (`accounts.kind == 'personal'`) users.
+      For Organization members (`accounts.kind == 'org'`), permitted only when
+      the Team's `allow_personal_routing_profiles` policy is enabled; otherwise
+      fails closed with `403 personal_jev_profiles_disabled_by_team`.
+
+      - Enforced by Casbin (`x-authz: {obj: user_jev, act: write}`).
+    x-audience: external
+    x-status: implemented
+    x-ticket: CR-037
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: user_jev
+      act: write
+    parameters:
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/CreateJevRoutingProfileRequest'
+          example:
+            slug: my-byok-saver
+            display_name: My BYOK Cost Saver
+            description: Uses my personal Anthropic BYOK model for deep prompts and fast models for triage.
+            enabled: true
+            cost_weight: 70
+            quality_weight: 20
+            latency_weight: 10
+            simple_max_chars: 400
+            complex_min_chars: 1800
+            max_cost_tier: standard
+            candidate_models:
+            - personal_byok:anthropic/claude-sonnet-4-6
+            - cloud:google/gemini-2.5-flash
+    responses:
+      '201':
+        description: Created
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/JevRoutingProfile'
+            example:
+              id: 01J0000000000000000JEV0299
+              scope: individual
+              account_id: 01J0000000000000000000ACME
+              owner_user_id: 01J00000000000000000ACME01
+              slug: my-byok-saver
+              display_name: My BYOK Cost Saver
+              description: Uses my personal Anthropic BYOK model for deep prompts and fast models for triage.
+              is_system: false
+              enabled: true
+              cost_weight: 70
+              quality_weight: 20
+              latency_weight: 10
+              simple_max_chars: 400
+              complex_min_chars: 1800
+              max_cost_tier: standard
+              candidate_models:
+              - personal_byok:anthropic/claude-sonnet-4-6
+              - cloud:google/gemini-2.5-flash
+              routing_rules: {}
+              version: 1
+              created_at: '2026-12-14T08:25:00Z'
+              updated_at: '2026-12-14T08:25:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+
+/api/v1/me/jev/profiles/{profileId}:
+  patch:
+    operationId: updateMyJevProfile
+    tags:
+    - inference
+    summary: Update caller's Individual / Personal JEV routing profile
+    description: |
+      Updates a caller-owned personal JEV routing profile. Cross-user or
+      cross-tenant IDs return `404 Not Found`. Org members receive `403` when
+      `allow_personal_routing_profiles` is disabled by their Team/Org Admin.
+
+      - Enforced by Casbin (`x-authz: {obj: user_jev, act: write}`).
+    x-audience: external
+    x-status: implemented
+    x-ticket: CR-037
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: user_jev
+      act: write
+    parameters:
+    - name: profileId
+      in: path
+      required: true
+      description: ULID of the caller's personal JEV routing profile.
+      schema:
+        type: string
+        pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/UpdateJevRoutingProfileRequest'
+          example:
+            display_name: Owner Personal Balanced
+            cost_weight: 50
+            quality_weight: 30
+            latency_weight: 20
+            enabled: true
+    responses:
+      '200':
+        description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/JevRoutingProfile'
+            example:
+              id: 01J0000000000000000JEV0201
+              scope: individual
+              account_id: 01J0000000000000000000ACME
+              owner_user_id: 01J00000000000000000ACME01
+              slug: owner-personal-balanced
+              display_name: Owner Personal Balanced
+              description: Balances personal Anthropic BYOK with Acme Cloud models.
+              is_system: false
+              enabled: true
+              cost_weight: 50
+              quality_weight: 30
+              latency_weight: 20
+              simple_max_chars: 350
+              complex_min_chars: 1800
+              max_cost_tier: flagship
+              candidate_models:
+              - personal_byok:anthropic/claude-sonnet-4-6
+              - cloud:google/gemini-2.5-flash
+              routing_rules: {}
+              version: 2
+              created_at: '2026-12-14T08:00:00Z'
+              updated_at: '2026-12-14T08:30:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+
+  delete:
+    operationId: deleteMyJevProfile
+    tags:
+    - inference
+    summary: Delete caller's Individual / Personal JEV routing profile
+    description: |
+      Deletes a caller-owned personal JEV routing profile. Cross-user or
+      cross-tenant IDs return `404 Not Found`. Org members receive `403` when
+      `allow_personal_routing_profiles` is disabled by their Team/Org Admin.
+
+      - Enforced by Casbin (`x-authz: {obj: user_jev, act: write}`).
+    x-audience: external
+    x-status: implemented
+    x-ticket: CR-037
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: user_jev
+      act: write
+    parameters:
+    - name: profileId
+      in: path
+      required: true
+      description: ULID of the caller's personal JEV routing profile.
+      schema:
+        type: string
+        pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+    responses:
+      '204':
+        description: No Content
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+
+/api/v1/inference/jev/decide:
+  post:
+    operationId: decideJevModel
+    tags:
+    - inference
+    summary: Resolve a model via Direct selection (no dip) or JEV Auto / Custom Profile (mandatory dip billing)
+    description: |
+      Evaluates model selection for an incoming prompt across the caller's
+      eligible models (`cloud_bifrost`, `team_byok`, and `personal_byok`):
+
+      - `selection_mode = "direct"`: bypasses JEV prompt inspection completely
+        (`jev_invoked: false`, `dip_billed: false`, `dip_cost_micros: 0`).
+      - `selection_mode = "auto"` or `"profile"`: invokes JEV prompt inspection
+        and **ALWAYS bills the mandatory JEV dip** (`price_list` SKU
+        `jev-decision-dip`, `usage_ledger` `hosted_by = "hugo_cloud"`,
+        `tags.usage_kind = "jev_dip"`) even when the chosen model uses customer
+        Team BYOK (`tenant_byok`) or Personal BYOK (`personal_byok`).
+
+      - Enforced by Casbin (`x-authz: {obj: inference, act: use}`).
+    x-audience: external
+    x-status: implemented
+    x-ticket: CR-037
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: inference
+      act: use
+    parameters:
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/JevDecideRequest'
+          example:
+            selection_mode: profile
+            profile_slug: cost-savings
+            prompt: Summarize these three short support tickets into bullet points.
+    responses:
+      '200':
+        description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/JevDecideResponse'
+            example:
+              decision_id: 01J0000000000000000DEC0001
+              selection_mode: profile
+              jev_invoked: true
+              classifier_model: gemini-2.5-flash
+              profile_id: 01J0000000000000000JEV0002
+              profile_name: Cost Savings
+              profile_scope: platform
+              resolved_model: team_byok:openai/gpt-4.1-mini
+              resolved_model_display_name: GPT-4.1 Mini (Team BYOK)
+              resolved_provider: openai
+              reasoning_tier: low
+              key_source: team_byok
+              completion_billing_source: tenant_byok
+              dip_billed: true
+              dip_cost_micros: 540
+              dip_fee_micros: 500
+              classifier_token_cost_micros: 40
+              usage_ledger_id: 01J0000000000000000D1P0002
+              prompt_signals:
+                char_count: 66
+                estimated_tokens: 17
+                complexity_tier: simple
+                cues:
+                - short_prompt
+              rationale: JEV inspected the prompt under Cost Savings (cost=80, quality=10, latency=10) and selected team_byok:openai/gpt-4.1-mini. Mandatory JEV dip billed even though completion uses tenant_byok.
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '402':
+        $ref: '../hugo.v1.yaml#/components/responses/PaymentRequired'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'

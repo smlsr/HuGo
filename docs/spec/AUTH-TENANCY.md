@@ -514,4 +514,31 @@ Added to `config/casbin/policy.csv` and verified by `internal/authz/matrix` (`go
 | `team_permissions` | `read` | allow | allow | allow | allow | deny | deny | getTeamPermissions, listTeamMcpServers |
 | `team_permissions` | `admin` | allow | allow | deny | deny | deny | deny | putTeamPermissions, createTeamMcpServer, updateTeamMcpServer, deleteTeamMcpServer, upsertTeamSharedIntegration, deleteTeamSharedIntegration, upsertTeamSharedSkill, deleteTeamSharedSkill, upsertTeamSharedPlugin, deleteTeamSharedPlugin |
 
+## 17. JEV Auto & Custom Model Routing Profiles and Mandatory Dip Billing (`CR-037`)
+
+### 17.1 Direct model bypass vs. JEV prompt decisioning ("the dip")
+
+- **Direct model selection (`selection_mode = "direct"`):** when a bot, user, or caller explicitly specifies a concrete target model (`direct_model_ref`), JEV prompt decisioning is **not** invoked (`jev_invoked: false`) and **zero** JEV dip charge is recorded (`dip_billed: false`, `dip_cost_micros: 0`).
+- **Auto (`selection_mode = "auto"`) and Custom Routing Profiles (`selection_mode = "profile"`):** JEV inspects the prompt and task signals (prompt length, code/architecture/tool/multi-step reasoning cues, profile weights, complexity thresholds, max cost tier, and configured Platform classifier model) to choose the optimal model across the caller's eligible models (`cloud_bifrost`, `team_byok`, and `personal_byok` governed by CR-031 permissions).
+- **Mandatory JEV Dip Billing (`jev-decision-dip`):** every live `auto` or `profile` decision ALWAYS records a HuGo Cloud `usage_ledger` debit (`hosted_by = "hugo_cloud"`, `kind = "router"`, `call_kind = "router"`, `sku = "jev-decision-dip"`, `unit_kind = "execution"`, `tags.usage_kind = "jev_dip"`, `tags.selection_mode`, `tags.resolved_model`, `tags.resolved_key_tier`, `tags.completion_billing_source`) billed at the Platform-configured `dip_fee_micros` (plus classifier token cost when enabled) **even when JEV selects a customer's Team BYOK (`tenant_byok`) or Personal BYOK (`personal_byok`) model for the completion**.
+
+### 17.2 Three-level profile maintenance & governance
+
+- **Level 1 — Platform Cloud (`platform_jev:read|write`, `role:operator` in `*` only):** manages Platform JEV classifier settings, `dip_fee_micros` (atomically synced to `price_list` row `jev-decision-dip`), summary dip metrics (total dips, BYOK dips billed, Cloud dips billed, total dip revenue), and Platform Default Profiles (`Auto`, `Cost Savings`, `Balanced`, `Deep Reasoning`, `Fast Triage`, plus custom Platform profiles). All writes append to the immutable hash-chained `platform_admin_audit` log.
+- **Level 2 — Team / Org (`team_jev:read|admin`, `accounts.kind == 'org'` only):** standalone `personal` accounts receive `403 team_jev_org_required`. Team/Org Admins (`owner`, `admin`) choose which Platform profiles are enabled for the Team, create/edit/delete Team-Specific Custom Routing Profiles, and toggle `allow_personal_routing_profiles` (`boolean`).
+- **Level 3 — Individual / User (`user_jev:read|write`):** standalone `individual` (`accounts.kind == 'personal'`) users may always create, edit, and delete their own Personal Custom Routing Profiles. Org members (`accounts.kind == 'org'`) may create/edit/delete Personal Custom Routing Profiles **only when `team_jev_policies.allow_personal_routing_profiles` is `true`**; when disabled by their Team/Org Admin, mutations fail closed with `403 personal_jev_profiles_disabled_by_team` and the UI surfaces a clear Team policy notice. Cross-user and cross-tenant profile IDs return `404`.
+- **Runtime Decisioning (`decideJevModel`):** reuses existing Casbin `inference:use` (`owner`, `admin`, `member` allowed; `viewer`, `approver`, `operator` denied).
+
+### 17.3 CR-037 Casbin matrix extensions
+
+Added to `config/casbin/policy.csv` and verified by `internal/authz/matrix` (`go generate ./internal/authz/matrix/...`) and `internal/authz/load`:
+
+| obj | act | owner | admin | member | viewer | approver | operator | operations |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `platform_jev` | `read` | deny | deny | deny | deny | deny | allow | getPlatformJevConfig, listPlatformJevProfiles |
+| `platform_jev` | `write` | deny | deny | deny | deny | deny | allow | putPlatformJevSettings, createPlatformJevProfile, updatePlatformJevProfile, deletePlatformJevProfile |
+| `team_jev` | `read` | allow | allow | allow | allow | deny | deny | getTeamJevConfig |
+| `team_jev` | `admin` | allow | allow | deny | deny | deny | deny | putTeamJevPolicy, createTeamJevProfile, updateTeamJevProfile, deleteTeamJevProfile |
+| `user_jev` | `read` | allow | allow | allow | allow | allow | deny | getMyJevRoutingConfig |
+| `user_jev` | `write` | allow | allow | allow | allow | allow | deny | createMyJevProfile, updateMyJevProfile, deleteMyJevProfile |
 

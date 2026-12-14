@@ -139,7 +139,7 @@ func TransformRecordForEnv(ctx context.Context, sec Section, rec Record, opts Ru
 	if googlejitstore.IsLocalOrTestEnv(opts.Env) {
 		return transformLocalPasswordRecord(sec, rec, opts)
 	}
-	if sec.Entity == "bots" || sec.Entity == "peer_grants" || sec.Entity == "peer_requests" || sec.Entity == "devices" || sec.Entity == "org_per_user_budgets" {
+	if sec.Entity == "bots" || sec.Entity == "jev_routing_profiles" || sec.Entity == "peer_grants" || sec.Entity == "peer_requests" || sec.Entity == "devices" || sec.Entity == "org_per_user_budgets" {
 		acctID, _ := rec["account_id"].(string)
 		ownerID := canonicalCloudOwnerIDFromContext(ctx)
 		if strings.TrimSpace(acctID) != seedAcmeAccountID || ownerID == "" {
@@ -147,7 +147,7 @@ func TransformRecordForEnv(ctx context.Context, sec Section, rec Record, opts Ru
 		}
 		var fields []string
 		switch sec.Entity {
-		case "bots":
+		case "bots", "jev_routing_profiles":
 			fields = []string{"owner_user_id"}
 		case "devices":
 			fields = []string{"created_by_user_id", "run_by_user_id"}
@@ -861,25 +861,29 @@ func ApplyCloudSeedHygieneTx(ctx context.Context, tx *sql.Tx, isPostgres bool, o
 		return false, err
 	}
 	if canonicalOwnerID != "" {
-		hasBotOwner, err := sqlColumnExistsTx(ctx, tx, isPostgres, "bots", "owner_user_id")
-		if err != nil {
-			return false, err
-		}
-		if hasBotOwner {
-			res, err := tx.ExecContext(ctx,
-				rebindSQL(`UPDATE bots
+		for _, tbl := range []string{"bots", "jev_routing_profiles"} {
+			hasCol, err := sqlColumnExistsTx(ctx, tx, isPostgres, tbl, "owner_user_id")
+			if err != nil {
+				return false, err
+			}
+			if !hasCol {
+				continue
+			}
+			q := fmt.Sprintf(`UPDATE %s
 					SET owner_user_id = ?
 					WHERE account_id = ?
 					  AND owner_user_id IS NOT NULL
 					  AND owner_user_id <> ?
 					  AND (
-						owner_user_id IN (SELECT id FROM users WHERE LOWER(email) LIKE '%.test')
+						owner_user_id IN (SELECT id FROM users WHERE LOWER(email) LIKE '%%.test')
 						OR (owner_user_id = ? AND NOT EXISTS (SELECT 1 FROM users WHERE id = ?))
-					  )`, isPostgres),
+					  )`, tbl)
+			res, err := tx.ExecContext(ctx,
+				rebindSQL(q, isPostgres),
 				canonicalOwnerID, seedAcmeAccountID, canonicalOwnerID, BootstrapAdminUserID, BootstrapAdminUserID,
 			)
 			if err != nil {
-				return false, fmt.Errorf("rebind acme bot owner_user_id: %w", err)
+				return false, fmt.Errorf("rebind acme %s owner_user_id: %w", tbl, err)
 			}
 			if n, _ := res.RowsAffected(); n > 0 {
 				changed = true

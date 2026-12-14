@@ -65,6 +65,7 @@ export const PLATFORM_ADMIN_ELIGIBILITY_PERMS: readonly PermissionCheck[] = [
   { obj: 'platform_secret', act: 'read' },
   { obj: 'platform_otel', act: 'read' },
   { obj: 'platform_bifrost', act: 'read' },
+  { obj: 'platform_jev', act: 'read' },
 ] as const;
 
 export const ORG_ADMIN_ELIGIBILITY_PERMS: readonly PermissionCheck[] = [
@@ -78,6 +79,7 @@ export const ORG_ADMIN_ELIGIBILITY_PERMS: readonly PermissionCheck[] = [
   { obj: 'token_policy', act: 'admin' },
   { obj: 'team_inference', act: 'admin' },
   { obj: 'team_permissions', act: 'admin' },
+  { obj: 'team_jev', act: 'admin' },
   { obj: 'model_policy', act: 'admin' },
   { obj: 'knowledge', act: 'admin' },
   { obj: 'browser_backend', act: 'admin' },
@@ -109,6 +111,7 @@ export const USER_MODE_ELIGIBILITY_PERMS: readonly PermissionCheck[] = [
   { obj: 'integration_policy', act: 'read' },
   { obj: 'model_profile', act: 'read' },
   { obj: 'user_byok', act: 'read' },
+  { obj: 'user_jev', act: 'read' },
   { obj: 'prompt', act: 'read' },
   { obj: 'plugin', act: 'read' },
   { obj: 'mcp_server', act: 'read' },
@@ -232,6 +235,15 @@ export const MODE_NAV_ITEMS: Readonly<Record<WorkspaceMode, readonly ModeNavItem
       testId: 'nav-platform-pipeline-prompts',
       mode: 'platform-admin',
       requiredPermissions: [{ obj: 'platform_pipeline', act: 'read' }],
+    },
+    {
+      id: 'platform-jev-routing',
+      screenId: 'S62',
+      label: 'Auto & Routing (JEV)',
+      to: '/admin/platform/model-routing',
+      testId: 'nav-platform-jev-routing',
+      mode: 'platform-admin',
+      requiredPermissions: [{ obj: 'platform_jev', act: 'read' }],
     },
     {
       id: 'platform-health',
@@ -396,6 +408,15 @@ export const MODE_NAV_ITEMS: Readonly<Record<WorkspaceMode, readonly ModeNavItem
       testId: 'nav-portal-team-inference',
       mode: 'org-admin',
       requiredPermissions: [{ obj: 'team_inference', act: 'read' }],
+    },
+    {
+      id: 'portal-jev-routing',
+      screenId: 'S63',
+      label: 'Team Routing (JEV)',
+      to: '/portal/model-routing',
+      testId: 'nav-portal-jev-routing',
+      mode: 'org-admin',
+      requiredPermissions: [{ obj: 'team_jev', act: 'read' }],
     },
     {
       id: 'S38-gov',
@@ -919,6 +940,7 @@ export function inferModeForPath(
     clean === '/admin/operator' ||
     clean.startsWith('/admin/platform/') ||
     clean.startsWith('/platform/') ||
+    clean === '/admin/jev-routing' ||
     clean === '/admin/system/health' ||
     clean === '/admin/health'
   ) {

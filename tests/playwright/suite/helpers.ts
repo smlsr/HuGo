@@ -127,9 +127,28 @@ export const SCREEN_ROOT_TESTIDS: Readonly<Record<string, string>> = {
   S56: 'screen-platform-plans',
   S57: 'screen-platform-users',
   S58: 'screen-platform-models',
+  S59: 'screen-device-details',
+  S60: 'screen-platform-pipeline-prompts',
+  S61: 'screen-team-permissions',
+  S62: 'screen-platform-jev-routing',
+  S63: 'screen-team-jev-routing',
 };
 
-const OPERATOR_SCREENS = new Set(['S29', 'S39', 'S40', 'S41', 'S42', 'S43', 'S52', 'S53', 'S56', 'S57', 'S58']);
+const OPERATOR_SCREENS = new Set([
+  'S29',
+  'S39',
+  'S40',
+  'S41',
+  'S42',
+  'S43',
+  'S52',
+  'S53',
+  'S56',
+  'S57',
+  'S58',
+  'S60',
+  'S62',
+]);
 
 export function loadScreensCatalog(
   filePath: string = SCREENS_CATALOG_PATH,
@@ -162,7 +181,9 @@ export function resolveRoute(routeTemplate: string): string {
     .replaceAll(':dmId', SEED_IDS.dmId)
     .replaceAll(':runId', SEED_IDS.runId)
     .replaceAll(':routineId', SEED_IDS.routineId)
-    .replaceAll(':fireId', SEED_IDS.fireId);
+    .replaceAll(':fireId', SEED_IDS.fireId)
+    .replaceAll(':deviceId', SEED_IDS.deviceId)
+    .replaceAll('$deviceId', SEED_IDS.deviceId);
 }
 
 export function resolveTargetBaseURL(baseURL?: string): string {

@@ -360,6 +360,8 @@ screen_tables:
   S59: [devices, usage_ledger, runs]
   S60: [platform_pipeline_prompt_releases]
   S61: [team_permissions_policies, team_mcp_servers, team_shared_integrations, team_shared_skills, team_shared_plugins]
+  S62: [platform_jev_settings, jev_routing_profiles, price_list, usage_ledger]
+  S63: [team_jev_policies, jev_routing_profiles, platform_jev_settings]
 
 # Explicit screen exclusions for stateless/live-probe/action-driven core screens
 # and planned CR screens whose backing manifests are listed in docs/spec/SEED.md.

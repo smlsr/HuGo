@@ -846,14 +846,22 @@ func defaultCallKind(kind ports.UsageKind) ports.CallKind {
 }
 
 func hasBillable(rec ports.UsageRecord, tokens ports.TokenCounts) bool {
-	return tokens.TotalTokens > 0 ||
+	if tokens.TotalTokens > 0 ||
 		tokens.EmbeddingTokens > 0 ||
 		rec.AudioInputSeconds > 0 ||
 		rec.AudioOutputSeconds > 0 ||
 		rec.ImageCount > 0 ||
 		rec.Seconds > 0 ||
 		rec.Bytes > 0 ||
-		rec.Quantity > 0
+		rec.Quantity > 0 {
+		return true
+	}
+	if (rec.Kind == ports.UsageKindRoutine || rec.Kind == ports.UsageKindMCP ||
+		(rec.Kind == ports.UsageKindRouter && rec.UnitKind == ports.UsageUnitExecution)) &&
+		(rec.Outcome == "" || rec.Outcome == ports.UsageOutcomeOK) {
+		return true
+	}
+	return false
 }
 
 func monthWindow(at time.Time) (string, time.Time, time.Time) {

@@ -85,6 +85,7 @@ import { DevicesRoute } from '../routes/devices/route';
 import { DeviceDetailsRoute } from '../routes/devices/details';
 import { HealthRoute } from '../routes/health';
 import { IntegrationsScreen } from '../routes/integrations/route';
+import { PlatformJevRoutingRoute, TeamJevRoutingRoute } from '../routes/jev-routing';
 import { KnowledgePage } from '../routes/knowledge';
 import { LiveComputerRoute } from '../routes/live-computer/route';
 import {
@@ -195,6 +196,7 @@ const DEDICATED_CAPABILITY_SCREEN_IDS = new Set<ScreenId>([
   'S57',
   'S58',
   'S60',
+  'S62',
 ]);
 
 const THEME_ORDER: readonly ShellTheme[] = ['dark', 'light', 'high-contrast'] as const;
@@ -589,6 +591,8 @@ function DefaultProtectedScreen({
       return <ByokModelsRoute />;
     case 'S61':
       return <TeamPermissionsRoute />;
+    case 'S63':
+      return <TeamJevRoutingRoute />;
     default:
       return <ShellScreenView definition={definition} />;
   }
@@ -2135,6 +2139,45 @@ export function createAppRouter({
     },
   });
 
+  const platformJevRoutingRoute = createRoute({
+    getParentRoute: () => protectedLayoutRoute,
+    path: '/admin/platform/model-routing',
+    component: () => {
+      const Custom = screens?.S62;
+      return (
+        <ScreenGate def={screenDef('S62')}>
+          {Custom ? <Custom /> : <PlatformJevRoutingRoute />}
+        </ScreenGate>
+      );
+    },
+  });
+
+  const platformJevRoutingAdminAliasRoute = createRoute({
+    getParentRoute: () => protectedLayoutRoute,
+    path: '/admin/jev-routing',
+    component: () => {
+      const Custom = screens?.S62;
+      return (
+        <ScreenGate def={screenDef('S62')}>
+          {Custom ? <Custom /> : <PlatformJevRoutingRoute />}
+        </ScreenGate>
+      );
+    },
+  });
+
+  const platformJevRoutingAliasRoute = createRoute({
+    getParentRoute: () => protectedLayoutRoute,
+    path: '/platform/model-routing',
+    component: () => {
+      const Custom = screens?.S62;
+      return (
+        <ScreenGate def={screenDef('S62')}>
+          {Custom ? <Custom /> : <PlatformJevRoutingRoute />}
+        </ScreenGate>
+      );
+    },
+  });
+
   const routeTree = rootRoute.addChildren([
     loginRoute,
     healthRoute,
@@ -2172,6 +2215,9 @@ export function createAppRouter({
       platformPlansAliasRoute,
       platformPipelinePromptsRoute,
       platformPipelinePromptsAliasRoute,
+      platformJevRoutingRoute,
+      platformJevRoutingAdminAliasRoute,
+      platformJevRoutingAliasRoute,
     ]),
   ]);
 

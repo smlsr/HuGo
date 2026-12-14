@@ -421,3 +421,22 @@ p, role:member, *, team_permissions, read, allow
 p, role:viewer, *, team_permissions, read, allow
 p, role:owner, *, team_permissions, admin, allow
 p, role:admin, *, team_permissions, admin, allow
+# CR-037 JEV auto & custom model routing profiles across platform, team, and individual levels
+p, role:operator, *, platform_jev, read, allow
+p, role:operator, *, platform_jev, write, allow
+p, role:owner, *, team_jev, read, allow
+p, role:admin, *, team_jev, read, allow
+p, role:member, *, team_jev, read, allow
+p, role:viewer, *, team_jev, read, allow
+p, role:owner, *, team_jev, admin, allow
+p, role:admin, *, team_jev, admin, allow
+p, role:owner, *, user_jev, read, allow
+p, role:admin, *, user_jev, read, allow
+p, role:member, *, user_jev, read, allow
+p, role:viewer, *, user_jev, read, allow
+p, role:approver, *, user_jev, read, allow
+p, role:owner, *, user_jev, write, allow
+p, role:admin, *, user_jev, write, allow
+p, role:member, *, user_jev, write, allow
+p, role:viewer, *, user_jev, write, allow
+p, role:approver, *, user_jev, write, allow

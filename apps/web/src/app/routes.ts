@@ -61,7 +61,9 @@ export type ScreenId =
   | 'S58'
   | 'S59'
   | 'S60'
-  | 'S61';
+  | 'S61'
+  | 'S62'
+  | 'S63';
 
 export type ShellTheme = 'dark' | 'light' | 'high-contrast';
 
@@ -293,6 +295,15 @@ export const SHELL_NAV_ITEMS: readonly ShellNavItem[] = [
     testId: 'nav-portal-team-inference',
     section: 'portal',
     requiredPermissions: [{ obj: 'team_inference', act: 'read' }],
+  },
+  {
+    id: 'portal-jev-routing',
+    screenId: 'S63',
+    label: 'Team Routing (JEV)',
+    to: '/portal/model-routing',
+    testId: 'nav-portal-jev-routing',
+    section: 'portal',
+    requiredPermissions: [{ obj: 'team_jev', act: 'read' }],
   },
   {
     id: 'portal-token-policies',
@@ -827,5 +838,21 @@ export const WEB_SCREEN_ROUTES: readonly ScreenRouteDefinition[] = [
     description: 'Manage Personal MCP & Allow List, Team-Enabled MCP Servers (per-member auth), Team Integrations, Skills, Plugins, Models/BYOK/Cloud Inference, and Prompts & Storage policies.',
     testId: 'screen-team-permissions',
     requiredPermissions: [{ obj: 'team_permissions', act: 'read' }],
+  },
+  {
+    id: 'S62',
+    path: '/admin/platform/model-routing',
+    title: 'Auto & Routing Profiles (JEV)',
+    description: 'Configure the Platform JEV decisioning engine, per-dip pricing, dip billing metrics, and Platform default profiles.',
+    testId: 'screen-platform-jev-routing',
+    requiredPermissions: [{ obj: 'platform_jev', act: 'read' }],
+  },
+  {
+    id: 'S63',
+    path: '/portal/model-routing',
+    title: 'Team Routing Profiles (JEV)',
+    description: 'Configure Team-specific JEV routing profiles, Platform profile availability, and individual member routing policy.',
+    testId: 'screen-team-jev-routing',
+    requiredPermissions: [{ obj: 'team_jev', act: 'read' }],
   },
 ] as const;
