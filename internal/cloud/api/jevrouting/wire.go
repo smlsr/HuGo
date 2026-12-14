@@ -2,6 +2,7 @@ package jevrouting
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -270,10 +271,12 @@ func wireBifrostClassifier(a *app.App, coreDB *gorm.DB, billDialect storebilling
 	// virtual-key manager so unconfigured, offline, or transient upstream errors
 	// fall back cleanly to deterministic AnalyzePrompt with zero WARN/ERROR logs.
 	silentLogger := slog.New(slog.DiscardHandler)
+	adminSecrets := wrapClassifierSecrets(a.Secrets, a.Config)
 	bfClient, err := upstream.NewBifrostClient(upstream.Config{
 		BaseURL:     bifrostURL,
 		VKHeader:    a.Config.BifrostVKHeader,
-		Secrets:     a.Secrets,
+		AdminKeyRef: upstream.DefaultAdminKeySecretRef,
+		Secrets:     adminSecrets,
 		Clock:       a.Clock,
 		Logger:      silentLogger,
 		ServiceName: a.Config.ServiceName,
@@ -282,7 +285,7 @@ func wireBifrostClassifier(a *app.App, coreDB *gorm.DB, billDialect storebilling
 		return nil
 	}
 
-	vkResolver, staticVK := resolveClassifierVirtualKeys(a, bfClient, coreDB, billDialect, silentLogger)
+	vkResolver, staticVK := resolveClassifierVirtualKeys(a, adminSecrets, bfClient, coreDB, billDialect, silentLogger)
 	envRouterModel, _ := lookupWireConfig(a, selector.EnvRouterModel)
 
 	return NewBifrostClassifier(BifrostClassifierConfig{
@@ -294,8 +297,114 @@ func wireBifrostClassifier(a *app.App, coreDB *gorm.DB, billDialect storebilling
 	})
 }
 
+const defaultBifrostAdminKeyGSMID = "hugo-bifrost-admin-key"
+
+// classifierAdminSecrets wraps ports.Secrets so env:BIFROST_ADMIN_KEY falls
+// back to Google Cloud Secret Manager refs (via HUGO_SECRET_IDS_JSON /
+// app.Config.SecretIDs) in non-local cloud environments such as GKE, where
+// hugo-cloud-api holds IAM secretAccessor on hugo-bifrost-admin-key rather than
+// receiving a plaintext BIFROST_ADMIN_KEY env var.
+type classifierAdminSecrets struct {
+	base         ports.Secrets
+	fallbackRefs []string
+}
+
+func wrapClassifierSecrets(base ports.Secrets, cfg app.Config) ports.Secrets {
+	if base == nil {
+		return nil
+	}
+	fallbacks := bifrostAdminKeyFallbackRefs(cfg)
+	if len(fallbacks) == 0 {
+		return base
+	}
+	return &classifierAdminSecrets{base: base, fallbackRefs: fallbacks}
+}
+
+func (s *classifierAdminSecrets) Get(ctx context.Context, name string) (string, error) {
+	val, err := s.base.Get(ctx, name)
+	if err == nil && strings.TrimSpace(val) != "" && !strings.HasPrefix(strings.TrimSpace(val), "__GENERATE") {
+		return val, nil
+	}
+	if strings.TrimSpace(name) != upstream.DefaultAdminKeySecretRef {
+		return val, err
+	}
+	for _, ref := range s.fallbackRefs {
+		if fbVal, fbErr := s.base.Get(ctx, ref); fbErr == nil {
+			trimmed := strings.TrimSpace(fbVal)
+			if trimmed != "" && !strings.HasPrefix(trimmed, "__GENERATE") {
+				return trimmed, nil
+			}
+		}
+	}
+	return val, err
+}
+
+func (s *classifierAdminSecrets) Put(ctx context.Context, name, value string) error {
+	return s.base.Put(ctx, name, value)
+}
+
+func bifrostAdminKeyFallbackRefs(cfg app.Config) []string {
+	envLower := strings.ToLower(strings.TrimSpace(cfg.Env))
+	if envLower == "local" {
+		return nil
+	}
+	var refs []string
+	seen := make(map[string]struct{}, 4)
+	addRef := func(ref string) {
+		ref = strings.TrimSpace(ref)
+		if ref == "" {
+			return
+		}
+		if _, dup := seen[ref]; dup {
+			return
+		}
+		seen[ref] = struct{}{}
+		refs = append(refs, ref)
+	}
+
+	sid := strings.TrimSpace(cfg.SecretIDs["BIFROST_ADMIN_KEY"])
+	if sid == "" {
+		sid = secretIDFromEnvJSON("BIFROST_ADMIN_KEY")
+	}
+	proj := strings.TrimSpace(cfg.GCPProject)
+	if sid != "" {
+		addRef("gsm:BIFROST_ADMIN_KEY")
+		addRef("gsm:" + sid)
+		if proj != "" {
+			addRef("gsm:projects/" + proj + "/secrets/" + sid + "/versions/latest")
+		}
+		return refs
+	}
+	if proj != "" && envLower != "" && envLower != "test" {
+		addRef("gsm:" + defaultBifrostAdminKeyGSMID)
+		addRef("gsm:projects/" + proj + "/secrets/" + defaultBifrostAdminKeyGSMID + "/versions/latest")
+	}
+	return refs
+}
+
+func secretIDFromEnvJSON(key string) string {
+	raw := strings.TrimSpace(os.Getenv("HUGO_SECRET_IDS_JSON"))
+	if raw == "" {
+		return ""
+	}
+	var m map[string]string
+	if err := json.Unmarshal([]byte(raw), &m); err != nil {
+		return ""
+	}
+	if v := strings.TrimSpace(m[key]); v != "" {
+		return v
+	}
+	for k, v := range m {
+		if strings.EqualFold(strings.TrimSpace(k), key) && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
 func resolveClassifierVirtualKeys(
 	a *app.App,
+	adminSecrets ports.Secrets,
 	bfClient *upstream.BifrostClient,
 	coreDB *gorm.DB,
 	billDialect storebilling.Dialect,
@@ -324,7 +433,7 @@ func resolveClassifierVirtualKeys(
 		}
 	}
 
-	if a == nil || bfClient == nil || a.Secrets == nil {
+	if a == nil || bfClient == nil || adminSecrets == nil {
 		return nil, staticVK
 	}
 
@@ -351,7 +460,7 @@ func resolveClassifierVirtualKeys(
 		return nil, staticVK
 	}
 
-	wrapper, err := upstream.NewSecretKMSWrapper(a.Secrets, upstream.DefaultKMSKeySecretRef)
+	wrapper, err := upstream.NewSecretKMSWrapper(adminSecrets, upstream.DefaultKMSKeySecretRef)
 	if err != nil {
 		return nil, staticVK
 	}

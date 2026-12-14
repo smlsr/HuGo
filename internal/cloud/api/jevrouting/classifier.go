@@ -32,7 +32,7 @@ const (
 	maxClassifierCandidates  = 16
 	untrustedPromptOpen      = "<<<UNTRUSTED_PROMPT>>>"
 	untrustedPromptClose     = "<<<END_UNTRUSTED_PROMPT>>>"
-	classifierMaxOutputToken = 120
+	classifierMaxOutputToken = 512
 )
 
 // VirtualKeyResolver resolves a tenant's Cloud Bifrost virtual key. Returned
@@ -195,12 +195,13 @@ func resolveBifrostClassifierModel(classifierModel, envRouterModel string) strin
 }
 
 type bifrostChatRequest struct {
-	Model          string               `json:"model"`
-	Messages       []bifrostChatMessage `json:"messages"`
-	Temperature    float64              `json:"temperature"`
-	MaxTokens      int                  `json:"max_tokens"`
-	Stream         bool                 `json:"stream"`
-	ResponseFormat *bifrostRespFormat   `json:"response_format,omitempty"`
+	Model           string               `json:"model"`
+	Messages        []bifrostChatMessage `json:"messages"`
+	Temperature     float64              `json:"temperature"`
+	MaxTokens       int                  `json:"max_tokens"`
+	Stream          bool                 `json:"stream"`
+	ReasoningEffort string               `json:"reasoning_effort,omitempty"`
+	ResponseFormat  *bifrostRespFormat   `json:"response_format,omitempty"`
 }
 
 type bifrostChatMessage struct {
@@ -265,15 +266,24 @@ func buildBifrostClassifierPayload(
 	excerpt := stripPromptDelimiters(selector.SanitizeTaskExcerpt(prompt))
 	userContent := untrustedPromptOpen + "\n" + excerpt + "\n" + untrustedPromptClose
 
+	// Disable Gemini 2.5 Flash internal thinking tokens on Vertex AI so the
+	// synchronous classifier stays ultra-fast and never burns output budget on
+	// thought tokens before emitting the compact JSON object.
+	reasoningEffort := ""
+	if strings.Contains(strings.ToLower(model), "gemini") {
+		reasoningEffort = "none"
+	}
+
 	req := bifrostChatRequest{
 		Model: model,
 		Messages: []bifrostChatMessage{
 			{Role: "system", Content: sys.String()},
 			{Role: "user", Content: userContent},
 		},
-		Temperature: 0,
-		MaxTokens:   classifierMaxOutputToken,
-		Stream:      false,
+		Temperature:     0,
+		MaxTokens:       classifierMaxOutputToken,
+		Stream:          false,
+		ReasoningEffort: reasoningEffort,
 		ResponseFormat: &bifrostRespFormat{
 			Type: "json_object",
 		},
