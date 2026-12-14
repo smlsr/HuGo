@@ -2,17 +2,42 @@ clickables:
 - screen: S01
   route: /login
   testid: login-identifier-input
-  expect: accepts username or email for first-party password sign-in (`CR-022`)
+  expect: accepts username or email for first-party password sign-in (`CR-022`), or requires a valid email when `s01-sso-checkbox` is checked (`CR-026`)
   persona: owner@acme.test
 - screen: S01
   route: /login
   testid: login-password-input
-  expect: accepts password for first-party password sign-in (`CR-022`)
+  expect: accepts password for first-party password sign-in (`CR-022`); removed from DOM when `s01-sso-checkbox` is checked (`CR-026`)
   persona: owner@acme.test
 - screen: S01
   route: /login
   testid: login-password-submit
-  expect: submits `POST /api/v1/auth/password/login`, issuing a session (`200`) or multi-account chooser (`202`) without refreshing on `401` (`CR-022`)
+  expect: submits `POST /api/v1/auth/password/login` when unchecked (`CR-022`), or validates email and redirects to the active OIDC SSO provider with `login_hint` when `s01-sso-checkbox` is checked (`CR-026`)
+  persona: owner@acme.test
+- screen: S01
+  route: /login
+  testid: s01-sso-checkbox
+  expect: 'toggles SSO Login mode: checking hides `login-password-input` and requires a valid email in `login-identifier-input`; unchecking restores password sign-in (`CR-026`)'
+  persona: owner@acme.test
+- screen: S01
+  route: /login
+  testid: s01-forgot-password-link
+  expect: opens the accessible password reset confirmation modal (`s01-reset-modal`, `role="dialog"`, `aria-modal="true"`) pre-filled with the typed email when present (`CR-026`)
+  persona: owner@acme.test
+- screen: S01
+  route: /login
+  testid: s01-reset-email-input
+  expect: accepts or edits the email address inside the password reset confirmation modal (`CR-026`)
+  persona: owner@acme.test
+- screen: S01
+  route: /login
+  testid: s01-reset-submit-btn
+  expect: validates the modal email and shows an in-modal confirmation message without backend mutation (`CR-026`)
+  persona: owner@acme.test
+- screen: S01
+  route: /login
+  testid: s01-reset-cancel-btn
+  expect: closes the password reset confirmation modal cleanly with no side effects (`CR-026`)
   persona: owner@acme.test
 - screen: S01
   route: /login

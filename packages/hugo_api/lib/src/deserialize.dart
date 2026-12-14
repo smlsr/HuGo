@@ -482,6 +482,7 @@ import 'package:hugo_api/src/model/sign_in_mfa_code_input.dart';
 import 'package:hugo_api/src/model/sign_in_mfa_code_result.dart';
 import 'package:hugo_api/src/model/sign_in_request.dart';
 import 'package:hugo_api/src/model/sign_in_take_over_input.dart';
+import 'package:hugo_api/src/model/signup_request.dart';
 import 'package:hugo_api/src/model/skill.dart';
 import 'package:hugo_api/src/model/skill_create_request.dart';
 import 'package:hugo_api/src/model/skill_file.dart';
@@ -2169,6 +2170,8 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return SignInRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'SignInTakeOverInput':
           return SignInTakeOverInput.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'SignupRequest':
+          return SignupRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Skill':
           return Skill.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'SkillCreateRequest':

@@ -3308,6 +3308,118 @@ paths:
       x-audience: external
       x-public-reason: authenticated by the refresh token in the body
       x-status: implemented
+  /api/v1/auth/signup:
+    post:
+      description: |
+        Registers a new first-party password-authenticated user and personal
+        workspace (`CR-026`) when an active non-empty sign-up secret is
+        configured in GCP Secret Manager (`hugo-signup-secret` /
+        `HUGO_SIGNUP_SECRET`).
+
+        - **Fail-closed when unconfigured:** if no GCP Secret is set (missing
+          secret, zero enabled versions, or empty/whitespace-only value), every
+          request is rejected with `403 Forbidden` (`code: "signup_disabled"`).
+        - **Constant-time verification:** compares `signupSecret` (or fallback
+          `X-Hugo-Signup-Secret` header) using `crypto/subtle.ConstantTimeCompare`
+          without ever logging secrets, passwords, usernames, or email addresses.
+        - **Atomic provisioning:** hashes the password with Argon2id
+          (`m=65536,t=3,p=4`), creates the `users`, personal `accounts`,
+          `memberships`, `grants` (`owner`, synced to Casbin),
+          `user_password_credentials`, and hash-chained `audit_events` rows in
+          one transaction, issues a 15-minute EdDSA access JWT + rotating
+          `HttpOnly` `hugo_refresh` cookie (`Cache-Control: no-store`), and
+          returns `201 Created`.
+      operationId: signUp
+      parameters:
+        - description: Optional fallback header carrying the sign-up secret when `signupSecret`
+            is omitted from the JSON body.
+          in: header
+          name: X-Hugo-Signup-Secret
+          required: false
+          schema:
+            example: example-signup-secret-value
+            format: password
+            maxLength: 512
+            minLength: 1
+            type: string
+      requestBody:
+        content:
+          application/json:
+            examples:
+              bodySecretSignup:
+                summary: Sign up with signupSecret in JSON body
+                value:
+                  displayName: New User
+                  email: newuser@acme.test
+                  password: ExampleStrongPassword!2026
+                  signupSecret: example-signup-secret-value
+                  username: newuser
+            schema:
+              $ref: '#/components/schemas/SignupRequest'
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              examples:
+                createdUserSession:
+                  summary: Issued session for newly registered user
+                  value:
+                    access_token: eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1c2VyOjAxSjAwMDAwMDAwMDAwMDAwMDAwMDAwMTAxIn0.sig
+                    account_id: 01J00000000000000000000110
+                    account_slug: newuser
+                    display_name: New User
+                    email: newuser@acme.test
+                    expires_at: "2026-12-13T20:15:00Z"
+                    expires_in: 900
+                    refresh_token: rt_example_signup_refresh_token
+                    session_id: 01J00000000000000000000101
+                    token_type: Bearer
+                    user_id: 01J00000000000000000000101
+              schema:
+                $ref: '#/components/schemas/Session'
+          description: Account created and authenticated; returns the issued 15-minute
+            EdDSA access JWT and rotating refresh token.
+          headers:
+            Cache-Control:
+              description: Always `no-store`.
+              schema:
+                type: string
+            Set-Cookie:
+              description: HttpOnly rotating refresh cookie (`hugo_refresh`).
+              schema:
+                type: string
+            X-Hugo-Commit:
+              description: 9-character lowercase commit short hash (or dev) of the
+                responding API instance.
+              schema:
+                type: string
+            X-Hugo-Version:
+              $ref: '#/components/headers/Version'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/RateRemaining'
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "409":
+          $ref: '#/components/responses/Conflict'
+        "422":
+          $ref: '#/components/responses/Validation'
+        "429":
+          $ref: '#/components/responses/RateLimited'
+        "500":
+          $ref: '#/components/responses/Internal'
+        "503":
+          $ref: '#/components/responses/Unavailable'
+      security: []
+      summary: Secret-gated account sign-up
+      tags:
+        - auth
+      x-audience: external
+      x-public-reason: GCP-secret-gated public account registration before any session
+        exists
+      x-status: implemented
   /api/v1/auth/sso/callback:
     get:
       description: |
@@ -41978,6 +42090,48 @@ components:
         refresh_live_view:
           description: Request a refreshed provider Live View handoff when near expiry.
           type: boolean
+      type: object
+    SignupRequest:
+      description: Request payload for `POST /api/v1/auth/signup` (CR-026). Registers
+        a new password-authenticated user and personal workspace when gated by an
+        active GCP Secret Manager `hugo-signup-secret` value.
+      properties:
+        displayName:
+          description: Optional human-readable display name for the new user; defaults
+            to the username or email local-part when omitted.
+          maxLength: 128
+          type: string
+        email:
+          description: Canonical email address for the new user (lowercased and deduplicated
+            case-insensitively).
+          format: email
+          maxLength: 320
+          minLength: 3
+          type: string
+        password:
+          description: Account password (12 to 128 characters; hashed with Argon2id
+            and never logged).
+          format: password
+          maxLength: 128
+          minLength: 12
+          type: string
+        signupSecret:
+          description: Shared sign-up secret verified in constant time against GCP
+            Secret Manager `hugo-signup-secret` (may alternatively be passed via the
+            `X-Hugo-Signup-Secret` HTTP header).
+          format: password
+          maxLength: 512
+          minLength: 1
+          type: string
+        username:
+          description: Optional case-insensitive unique login username (`[a-z0-9._-]`);
+            derived uniquely from the email local-part when omitted.
+          maxLength: 64
+          minLength: 2
+          type: string
+      required:
+        - email
+        - password
       type: object
     Skill:
       description: Projection of table `skills` (secret and tenant columns never returned).

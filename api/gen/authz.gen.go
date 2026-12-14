@@ -2680,6 +2680,12 @@ var PublicOperationAuthzTable = map[string]PublicOperationAuthz{
 		Path:        "/api/v1/auth/refresh",
 		Reason:      "authenticated by the refresh token in the body",
 	},
+	"signUp": {
+		OperationID: "signUp",
+		Method:      "POST",
+		Path:        "/api/v1/auth/signup",
+		Reason:      "GCP-secret-gated public account registration before any session exists",
+	},
 	"ssoCallback": {
 		OperationID: "ssoCallback",
 		Method:      "GET",
@@ -3086,6 +3092,7 @@ var publicOperationAuthzByRoute = map[routeAuthzKey]PublicOperationAuthz{
 	{method: "POST", path: "/api/v1/auth/reauth/requests"}:                  PublicOperationAuthzTable["createReauthRequest"],
 	{method: "POST", path: "/api/v1/auth/reauth/requests/{requestId}/poll"}: PublicOperationAuthzTable["pollReauthRequest"],
 	{method: "POST", path: "/api/v1/auth/refresh"}:                          PublicOperationAuthzTable["refreshSession"],
+	{method: "POST", path: "/api/v1/auth/signup"}:                           PublicOperationAuthzTable["signUp"],
 	{method: "GET", path: "/api/v1/auth/sso/callback"}:                      PublicOperationAuthzTable["ssoCallback"],
 	{method: "GET", path: "/api/v1/auth/sso/start"}:                         PublicOperationAuthzTable["ssoStart"],
 	{method: "POST", path: "/api/v1/billing/webhook"}:                       PublicOperationAuthzTable["receiveBillingWebhook"],

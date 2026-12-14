@@ -23,16 +23,21 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 
 ## S01 Sign in
 
-- Route: `/login` · Clients: FW · Tickets: FL-LOGIN, WEB-LOGIN, CAP-AUTH-GMAIL-JIT, CAP-AUTH-WEB-LOOPBACK, CR-022
-- Job: Sign in with username/email + password (`passwordLogin`), pick an optional identity provider (enterprise SSO or Google/Gmail via `ssokit` OIDC) when configured, or complete web-login handoff for desktop/CLI/mobile apps on `/auth/app-complete`; test-token login in non-prod. Password sign-in keeps `S01` ready even when `0` OIDC providers are active (`CR-022`).
-- Binds to: `passwordLogin`, `listPublicAuthProviders`, `ssoStart`, `ssoCallback`, `login`, `chooseAccount`, `getMe`, `completeAppAuthHandoff`
+- Route: `/login` · Clients: FW · Tickets: FL-LOGIN, WEB-LOGIN, CAP-AUTH-GMAIL-JIT, CAP-AUTH-WEB-LOOPBACK, CR-022, CR-026
+- Job: Sign in with username/email + password (`passwordLogin`), toggle **SSO Login** mode (`s01-sso-checkbox`) that hides the password field and requires an email to launch OIDC SSO with `login_hint`, open the password reset confirmation modal (`s01-forgot-password-link` → `s01-reset-modal`), pick an optional identity provider (enterprise SSO or Google/Gmail via `ssokit` OIDC) when configured, or complete web-login handoff for desktop/CLI/mobile apps on `/auth/app-complete`; test-token login in non-prod. Password sign-in keeps `S01` ready even when `0` OIDC providers are active (`CR-022`).
+- Binds to: `passwordLogin`, `signUp`, `listPublicAuthProviders`, `ssoStart`, `ssoCallback`, `login`, `chooseAccount`, `getMe`, `completeAppAuthHandoff`
 - States: loading, empty, error, ready, offline
 
 | Clickable (test id) | Result |
 | --- | --- |
-| `login-identifier-input` | accepts username or email for first-party password sign-in (`CR-022`) |
-| `login-password-input` | accepts password for first-party password sign-in (`CR-022`) |
-| `login-password-submit` | submits `POST /api/v1/auth/password/login`, issuing a session (`200`) or multi-account chooser (`202`) without refreshing on `401` (`CR-022`) |
+| `login-identifier-input` | accepts username or email for first-party password sign-in (`CR-022`), or requires a valid email when `s01-sso-checkbox` is checked (`CR-026`) |
+| `login-password-input` | accepts password for first-party password sign-in (`CR-022`); removed from DOM when `s01-sso-checkbox` is checked (`CR-026`) |
+| `login-password-submit` | submits `POST /api/v1/auth/password/login` when unchecked (`CR-022`), or validates email and redirects to the active OIDC SSO provider with `login_hint` when `s01-sso-checkbox` is checked (`CR-026`) |
+| `s01-sso-checkbox` | toggles SSO Login mode: checking hides `login-password-input` and requires a valid email in `login-identifier-input`; unchecking restores password sign-in (`CR-026`) |
+| `s01-forgot-password-link` | opens the accessible password reset confirmation modal (`s01-reset-modal`, `role="dialog"`, `aria-modal="true"`) pre-filled with the typed email when present (`CR-026`) |
+| `s01-reset-email-input` | accepts or edits the email address inside the password reset confirmation modal (`CR-026`) |
+| `s01-reset-submit-btn` | validates the modal email and shows an in-modal confirmation message without backend mutation (`CR-026`) |
+| `s01-reset-cancel-btn` | closes the password reset confirmation modal cleanly with no side effects (`CR-026`) |
 | `login-sso` | redirects to the configured enterprise OIDC IdP |
 | `login-google` | redirects through `ssokit` Google/Gmail OIDC (`start_url` from `GET /api/v1/auth/providers` with `return_to`), signing into an existing verified-email account or JIT-creating a personal account (`apps/web/src/components/google-login-button/`, `CR-017`) |
 | `login-google-retry` | retries `GET /api/v1/auth/providers` when the Google login button is in the `error` state (`CAP-AUTH-GMAIL-JIT`) |

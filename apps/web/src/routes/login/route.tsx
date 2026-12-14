@@ -29,6 +29,7 @@ import {
   exchangeSsoCallback,
   formatProviderButtonLabel,
   isSafeNavigationUrl,
+  isValidEmailAddress,
   persistHandoffAndStripHash,
   sanitizeHandoffId,
   stashLoginReturnPath,
@@ -169,7 +170,12 @@ export function LoginRoute({
   const [manualAccountId, setManualAccountId] = useState('');
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
+  const [ssoMode, setSsoMode] = useState(false);
   const [passwordError, setPasswordError] = useState<string | null>(null);
+  const [resetModalOpen, setResetModalOpen] = useState(false);
+  const [resetEmail, setResetEmail] = useState('');
+  const [resetError, setResetError] = useState<string | null>(null);
+  const [resetConfirmedEmail, setResetConfirmedEmail] = useState<string | null>(null);
   const [callbackPending, setCallbackPending] = useState<boolean>(
     Boolean(callbackCode && callbackState),
   );
@@ -323,11 +329,82 @@ export function LoginRoute({
 
   const hasAnySsoProvider = enterpriseProviders.length > 0 || Boolean(googleProvider);
 
+  useEffect(() => {
+    if (!resetModalOpen) {
+      return;
+    }
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setResetModalOpen(false);
+        setResetError(null);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [resetModalOpen]);
+
+  const openResetModal = useCallback(() => {
+    const trimmed = identifier.trim();
+    setResetEmail(trimmed.includes('@') ? trimmed : '');
+    setResetError(null);
+    setResetConfirmedEmail(null);
+    setResetModalOpen(true);
+  }, [identifier]);
+
+  const closeResetModal = useCallback(() => {
+    setResetModalOpen(false);
+    setResetError(null);
+    setResetConfirmedEmail(null);
+  }, []);
+
+  const handleResetSubmit = useCallback(
+    (e: React.FormEvent<HTMLFormElement>) => {
+      e.preventDefault();
+      const trimmed = resetEmail.trim();
+      if (!isValidEmailAddress(trimmed)) {
+        setResetError('Please enter a valid email address.');
+        setResetConfirmedEmail(null);
+        return;
+      }
+      setResetError(null);
+      setResetConfirmedEmail(trimmed);
+    },
+    [resetEmail],
+  );
+
   const handlePasswordSubmit = useCallback(
     async (e: React.FormEvent<HTMLFormElement>) => {
       e.preventDefault();
       const trimmedIdent = identifier.trim();
-      if (!online || passwordLoginMutation.isPending || trimmedIdent === '' || password === '') {
+      if (!online || passwordLoginMutation.isPending) {
+        return;
+      }
+      if (ssoMode) {
+        if (!isValidEmailAddress(trimmedIdent)) {
+          setPasswordError('Please enter a valid email address for SSO sign-in.');
+          return;
+        }
+        const targetProvider = activeEnterpriseProvider ?? googleProvider;
+        if (!targetProvider?.start_url) {
+          setPasswordError(
+            providersQuery.isPending
+              ? 'Loading identity providers. Please try again in a moment.'
+              : 'No SSO identity provider is configured for this workspace. Uncheck SSO Login to sign in with password or contact your administrator.',
+          );
+          return;
+        }
+        setPasswordError(null);
+        setAuthError(null);
+        const href = buildProviderStartHref(targetProvider.start_url, undefined, trimmedIdent);
+        if (!href || !isSafeNavigationUrl(href)) {
+          setPasswordError('Single sign-on is misconfigured. Please contact your administrator.');
+          return;
+        }
+        stashLoginReturnPath(returnTo);
+        onExternalRedirect(href);
+        return;
+      }
+      if (trimmedIdent === '' || password === '') {
         return;
       }
       setPasswordError(null);
@@ -364,12 +441,18 @@ export function LoginRoute({
       }
     },
     [
+      activeEnterpriseProvider,
       auth,
       completePostLoginNavigation,
+      googleProvider,
       identifier,
+      onExternalRedirect,
       online,
       password,
       passwordLoginMutation,
+      providersQuery.isPending,
+      returnTo,
+      ssoMode,
       tokenStore,
     ],
   );
@@ -526,7 +609,9 @@ export function LoginRoute({
           <CardDescription>
             {safeHandoff
               ? 'Sign in to finish connecting your HuGo desktop or mobile app.'
-              : 'Enter your username or email and password to continue.'}
+              : ssoMode
+                ? 'Enter your email address to continue with SSO.'
+                : 'Enter your username or email and password to continue.'}
           </CardDescription>
         </CardHeader>
 
@@ -626,19 +711,23 @@ export function LoginRoute({
               <div className="space-y-4">
                 <form
                   data-testid="login-password-form"
+                  noValidate
                   className="space-y-3"
                   onSubmit={(e) => void handlePasswordSubmit(e)}
                 >
                   <label className="block space-y-1 text-xs">
                     <span style={{ color: 'var(--hugo-ink-secondary)' }}>
-                      Username or email
+                      {ssoMode ? 'Email' : 'Username or email'}
                     </span>
                     <Input
                       data-testid="login-identifier-input"
-                      name="identifier"
-                      type="text"
-                      autoComplete="username"
-                      placeholder="owner or owner@acme.test"
+                      name={ssoMode ? 'email' : 'identifier'}
+                      type={ssoMode ? 'email' : 'text'}
+                      required={ssoMode}
+                      autoComplete={ssoMode ? 'email' : 'username'}
+                      placeholder={
+                        ssoMode ? 'name@company.com' : 'owner or owner@acme.test'
+                      }
                       value={identifier}
                       onChange={(e) => {
                         setIdentifier(e.target.value);
@@ -648,24 +737,58 @@ export function LoginRoute({
                     />
                   </label>
 
-                  <label className="block space-y-1 text-xs">
-                    <span style={{ color: 'var(--hugo-ink-secondary)' }}>
-                      Password
-                    </span>
-                    <Input
-                      data-testid="login-password-input"
-                      name="password"
-                      type="password"
-                      autoComplete="current-password"
-                      placeholder="Enter your password"
-                      value={password}
-                      onChange={(e) => {
-                        setPassword(e.target.value);
-                        if (passwordError) setPasswordError(null);
-                      }}
-                      disabled={!online || passwordLoginMutation.isPending}
-                    />
-                  </label>
+                  {!ssoMode && (
+                    <label className="block space-y-1 text-xs">
+                      <span style={{ color: 'var(--hugo-ink-secondary)' }}>
+                        Password
+                      </span>
+                      <Input
+                        data-testid="login-password-input"
+                        name="password"
+                        type="password"
+                        autoComplete="current-password"
+                        placeholder="Enter your password"
+                        value={password}
+                        onChange={(e) => {
+                          setPassword(e.target.value);
+                          if (passwordError) setPasswordError(null);
+                        }}
+                        disabled={!online || passwordLoginMutation.isPending}
+                      />
+                    </label>
+                  )}
+
+                  <div className="flex items-center justify-between gap-2 pt-0.5 text-xs">
+                    <label className="flex cursor-pointer items-center gap-2 select-none">
+                      <input
+                        type="checkbox"
+                        data-testid="s01-sso-checkbox"
+                        checked={ssoMode}
+                        onChange={(e) => {
+                          const next = e.target.checked;
+                          setSsoMode(next);
+                          setPasswordError(null);
+                          if (next) {
+                            setPassword('');
+                          }
+                        }}
+                        disabled={!online || passwordLoginMutation.isPending}
+                      />
+                      <span style={{ color: 'var(--hugo-ink-secondary)' }}>
+                        SSO Login
+                      </span>
+                    </label>
+
+                    <button
+                      type="button"
+                      data-testid="s01-forgot-password-link"
+                      onClick={openResetModal}
+                      className="hugo-focus-ring cursor-pointer border-0 bg-transparent p-0 text-xs underline underline-offset-2"
+                      style={{ color: 'var(--hugo-ink-secondary)' }}
+                    >
+                      Forgot password?
+                    </button>
+                  </div>
 
                   {passwordError && (
                     <div
@@ -692,10 +815,14 @@ export function LoginRoute({
                       !online ||
                       passwordLoginMutation.isPending ||
                       identifier.trim() === '' ||
-                      password === ''
+                      (!ssoMode && password === '')
                     }
                   >
-                    {passwordLoginMutation.isPending ? 'Signing in…' : 'Sign in'}
+                    {passwordLoginMutation.isPending
+                      ? 'Signing in…'
+                      : ssoMode
+                        ? 'Continue with SSO'
+                        : 'Sign in'}
                   </Button>
                 </form>
 
@@ -801,6 +928,124 @@ export function LoginRoute({
           )}
         </CardFooter>
       </Card>
+
+      {resetModalOpen && (
+        <div
+          className="fixed inset-0 z-40 flex items-center justify-center p-4"
+          style={{ backgroundColor: 'var(--hugo-surface-overlay)' }}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              closeResetModal();
+            }
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="s01-reset-modal-title"
+            data-testid="s01-reset-modal"
+            className="w-full max-w-md border p-6 shadow-xl"
+            style={{
+              backgroundColor: 'var(--hugo-surface-elevated)',
+              borderColor: 'var(--hugo-fill-border-strong)',
+              borderRadius: 'var(--hugo-radius-xl)',
+              color: 'var(--hugo-ink-primary)',
+            }}
+          >
+            <h2
+              id="s01-reset-modal-title"
+              className="m-0 mb-2"
+              style={{
+                fontSize: 'var(--hugo-type-heading-size)',
+                lineHeight: 'var(--hugo-type-heading-line-height)',
+                fontWeight: 'var(--hugo-type-heading-weight)',
+              }}
+            >
+              Reset password
+            </h2>
+            <p
+              className="m-0 mb-4 text-sm"
+              style={{ color: 'var(--hugo-ink-secondary)' }}
+            >
+              Enter your email address to confirm a password reset request.
+            </p>
+
+            <form
+              noValidate
+              className="space-y-4"
+              onSubmit={handleResetSubmit}
+            >
+              <label className="block space-y-1 text-xs">
+                <span style={{ color: 'var(--hugo-ink-secondary)' }}>Email</span>
+                <Input
+                  data-testid="s01-reset-email-input"
+                  name="resetEmail"
+                  type="email"
+                  required
+                  autoComplete="email"
+                  placeholder="name@company.com"
+                  value={resetEmail}
+                  onChange={(e) => {
+                    setResetEmail(e.target.value);
+                    if (resetError) setResetError(null);
+                    if (resetConfirmedEmail) setResetConfirmedEmail(null);
+                  }}
+                />
+              </label>
+
+              {resetError && (
+                <div
+                  data-testid="s01-reset-error"
+                  role="alert"
+                  className="border px-3 py-2 text-xs"
+                  style={{
+                    backgroundColor: 'var(--hugo-status-error-surface)',
+                    borderColor: 'var(--hugo-status-error)',
+                    color: 'var(--hugo-ink-primary)',
+                    borderRadius: 'var(--hugo-radius-sm)',
+                  }}
+                >
+                  {resetError}
+                </div>
+              )}
+
+              {resetConfirmedEmail && (
+                <div
+                  data-testid="s01-reset-confirmation"
+                  role="status"
+                  className="border px-3 py-2 text-xs"
+                  style={{
+                    backgroundColor: 'var(--hugo-status-info-surface)',
+                    borderColor: 'var(--hugo-status-info)',
+                    color: 'var(--hugo-ink-primary)',
+                    borderRadius: 'var(--hugo-radius-sm)',
+                  }}
+                >
+                  Password reset confirmation noted for {resetConfirmedEmail}. Self-service password reset delivery is not enabled yet — contact your workspace administrator if you need immediate access.
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <Button
+                  type="button"
+                  variant="outline"
+                  data-testid="s01-reset-cancel-btn"
+                  onClick={closeResetModal}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="submit"
+                  variant="primary"
+                  data-testid="s01-reset-submit-btn"
+                >
+                  Reset
+                </Button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </main>
   );
 }

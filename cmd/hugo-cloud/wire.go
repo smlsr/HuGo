@@ -193,6 +193,7 @@ func init() {
 	register(notificationsapi.WireApp)
 	register(authtoken.WireApp)
 	register(passwordauth.WireApp)
+	register(wireBootstrapAdmin)
 	register(browserbackendsapi.WireApp)
 	register(ingress.WireApp)
 	register(modelprofilesapi.WireApp)

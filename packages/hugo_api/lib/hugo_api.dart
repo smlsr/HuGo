@@ -548,6 +548,7 @@ export 'package:hugo_api/src/model/sign_in_mfa_code_input.dart';
 export 'package:hugo_api/src/model/sign_in_mfa_code_result.dart';
 export 'package:hugo_api/src/model/sign_in_request.dart';
 export 'package:hugo_api/src/model/sign_in_take_over_input.dart';
+export 'package:hugo_api/src/model/signup_request.dart';
 export 'package:hugo_api/src/model/skill.dart';
 export 'package:hugo_api/src/model/skill_create_request.dart';
 export 'package:hugo_api/src/model/skill_file.dart';

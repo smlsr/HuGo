@@ -599,6 +599,35 @@ if need_redis:
   [ -n "${REDIS_URL:-}" ] || echo "data-secrets: REDIS_URL not set and not derivable from Terraform outputs (needs redis_host, redis_port, redis_auth_string and redis_server_ca_certs)" >&2
 fi
 
+# Auto-mint a strong bootstrap admin password in memory when the caller did not
+# supply HUGO_BOOTSTRAP_ADMIN_PASSWORD. bootstrap.sh only stores a provided value
+# when hugo-bootstrap-admin-password has zero ENABLED versions in GSM, so a fresh
+# cloud deployment always gets working login credentials without ever overwriting
+# an existing live secret or printing any secret bytes (CR-026).
+if [ -z "${HUGO_BOOTSTRAP_ADMIN_PASSWORD:-}" ]; then
+  gen_admin_pw="$(python3 -c '
+import secrets, string
+upper = string.ascii_uppercase
+lower = string.ascii_lowercase
+digits = string.digits
+symbols = "!@#%^&*-_"
+alphabet = upper + lower + digits
+chars = [
+    secrets.choice(upper),
+    secrets.choice(lower),
+    secrets.choice(digits),
+    secrets.choice(symbols),
+] + [secrets.choice(alphabet) for _ in range(20)]
+secrets.SystemRandom().shuffle(chars)
+print("".join(chars), end="")
+' 2>/dev/null || true)"
+  if [ -n "$gen_admin_pw" ]; then
+    export HUGO_BOOTSTRAP_ADMIN_PASSWORD="$gen_admin_pw"
+    unset gen_admin_pw
+    echo "data-secrets: generated HUGO_BOOTSTRAP_ADMIN_PASSWORD in memory (stored in GSM only if hugo-bootstrap-admin-password has no enabled version)"
+  fi
+fi
+
 bootstrap_args=(${boot_args[@]+"${boot_args[@]}"})
 [ "$boot_project_arg" = "1" ] || [ -z "$boot_project" ] || bootstrap_args+=("PROJECT=${boot_project}")
 # bootstrap.sh is always told its identity, so it never falls back to an SA from a backend file.
