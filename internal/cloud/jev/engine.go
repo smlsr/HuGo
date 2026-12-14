@@ -116,8 +116,37 @@ type ClassifierOutput struct {
 	Note          string
 }
 
-// ClassifierFunc optionally invokes the configured Platform JEV decisioning classifier model.
+// ClassifierFunc optionally invokes the configured Platform Gemini Flash
+// decisioning classifier model (CR-044, D-107).
 type ClassifierFunc func(ctx context.Context, classifierModel, prompt string, signals PromptSignals, profile jevstore.Profile, candidates []CandidateModel) (ClassifierOutput, error)
+
+type accountIDContextKey struct{}
+
+func withAccountID(ctx context.Context, accountID string) context.Context {
+	acct := strings.TrimSpace(accountID)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if acct == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, accountIDContextKey{}, acct)
+}
+
+// AccountIDFromContext returns the tenant account ID attached to a classifier
+// context by Engine.Decide, falling back to ports.AccountFromContext.
+func AccountIDFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	if v, ok := ctx.Value(accountIDContextKey{}).(string); ok && strings.TrimSpace(v) != "" {
+		return strings.TrimSpace(v)
+	}
+	if v, ok := ports.AccountFromContext(ctx); ok && strings.TrimSpace(v) != "" {
+		return strings.TrimSpace(v)
+	}
+	return ""
+}
 
 // EligibleModelsResolver resolves all models the caller is permitted to use across
 // HuGo Cloud Inference, Team BYOK, and Personal BYOK.
@@ -278,7 +307,7 @@ func (e *Engine) decideDirect(decisionID string, settings jevstore.PlatformSetti
 		CompletionBillingSource:   chosen.CompletionBillingSource,
 		ReasoningTier:             ReasoningTierMedium,
 		PromptSignals:             signals,
-		Rationale:                 fmt.Sprintf("Direct model %q selected explicitly; JEV prompt inspection bypassed with zero dip charge.", chosen.DisplayName),
+		Rationale:                 fmt.Sprintf("Direct model %q selected explicitly; Auto routing prompt inspection bypassed with zero dip charge.", chosen.DisplayName),
 	}, nil
 }
 
@@ -302,7 +331,7 @@ func (e *Engine) decideWithJev(
 	signals := AnalyzePrompt(in.Prompt, profile.SimpleMaxChars, profile.ComplexMinChars)
 	reasoningTier := inferReasoningTier(signals, profile)
 
-	// Estimate classifier prompt-inspection tokens (or invoke optional Platform classifier hook).
+	// Estimate classifier prompt-inspection tokens (or invoke optional Platform Gemini Flash classifier hook).
 	classifierInTokens := int64(signals.EstimatedTokens)
 	if classifierInTokens < 64 {
 		classifierInTokens = 64
@@ -314,8 +343,10 @@ func (e *Engine) decideWithJev(
 	classifierNote := ""
 
 	if e.classifier != nil {
-		if out, cErr := e.classifier(ctx, settings.ClassifierModel, in.Prompt, signals, profile, candidates); cErr == nil {
-			if out.ReasoningTier != "" {
+		clsCtx := withAccountID(ctx, in.AccountID)
+		if out, cErr := e.classifier(clsCtx, settings.ClassifierModel, in.Prompt, signals, profile, candidates); cErr == nil {
+			switch out.ReasoningTier {
+			case ReasoningTierLow, ReasoningTierMedium, ReasoningTierHigh:
 				reasoningTier = out.ReasoningTier
 			}
 			if out.InputTokens > 0 {
@@ -329,9 +360,13 @@ func (e *Engine) decideWithJev(
 	}
 
 	chosen, reasonDetail := scoreAndSelectCandidate(candidates, profile, signals, reasoningTier)
+	classifierLabel := strings.TrimSpace(settings.ClassifierModel)
+	if classifierLabel == "" {
+		classifierLabel = jevstore.DefaultClassifierModel
+	}
 	rationale := fmt.Sprintf(
-		"JEV inspected prompt (%s complexity, %d chars) under %s profile %q -> selected %s (%s; completion billed to %s). %s",
-		signals.ComplexityTier, signals.CharCount, profile.Scope, profile.DisplayName,
+		"Auto routing (%s) inspected prompt (%s complexity, %d chars) under %s profile %q -> selected %s (%s; completion billed to %s). %s",
+		classifierLabel, signals.ComplexityTier, signals.CharCount, profile.Scope, profile.DisplayName,
 		chosen.DisplayName, chosen.KeySource, chosen.CompletionBillingSource, reasonDetail,
 	)
 	if classifierNote != "" {

@@ -3,12 +3,19 @@ package jevrouting
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
+	"os"
+	"strings"
+
+	"gorm.io/gorm"
 
 	"github.com/hugo-ai/hugo/api/gen"
 	"github.com/hugo-ai/hugo/internal/billing/meter"
 	"github.com/hugo-ai/hugo/internal/cloud/app"
+	"github.com/hugo-ai/hugo/internal/cloud/inference/upstream"
 	"github.com/hugo-ai/hugo/internal/cloud/jev"
+	"github.com/hugo-ai/hugo/internal/inference/selector"
 	"github.com/hugo-ai/hugo/internal/store/approvals"
 	storebilling "github.com/hugo-ai/hugo/internal/store/billing"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
@@ -213,6 +220,7 @@ func WireApp(a *app.App) {
 		TiersStore: tiersSt,
 		Prices:     prices,
 		Meter:      usageMeter,
+		Classifier: wireBifrostClassifier(a, cs.DB(), billDialect),
 		Clock:      a.Clock,
 	})
 	if err != nil {
@@ -243,4 +251,138 @@ func WireApp(a *app.App) {
 		}
 	}
 	a.Server = WrapServer(a.Server, h)
+}
+
+type virtualKeyEnsurer interface {
+	EnsureKey(ctx context.Context, accountID string) (string, error)
+}
+
+func wireBifrostClassifier(a *app.App, coreDB *gorm.DB, billDialect storebilling.Dialect) jev.ClassifierFunc {
+	if a == nil {
+		return nil
+	}
+	bifrostURL := strings.TrimSpace(a.Config.BifrostURL)
+	if bifrostURL == "" {
+		return nil
+	}
+
+	// Use a discard logger for the classifier's internal Bifrost client and
+	// virtual-key manager so unconfigured, offline, or transient upstream errors
+	// fall back cleanly to deterministic AnalyzePrompt with zero WARN/ERROR logs.
+	silentLogger := slog.New(slog.DiscardHandler)
+	bfClient, err := upstream.NewBifrostClient(upstream.Config{
+		BaseURL:     bifrostURL,
+		VKHeader:    a.Config.BifrostVKHeader,
+		Secrets:     a.Secrets,
+		Clock:       a.Clock,
+		Logger:      silentLogger,
+		ServiceName: a.Config.ServiceName,
+	})
+	if err != nil {
+		return nil
+	}
+
+	vkResolver, staticVK := resolveClassifierVirtualKeys(a, bfClient, coreDB, billDialect, silentLogger)
+	envRouterModel, _ := lookupWireConfig(a, selector.EnvRouterModel)
+
+	return NewBifrostClassifier(BifrostClassifierConfig{
+		Upstream:           bfClient,
+		VirtualKey:         staticVK,
+		VirtualKeyResolver: vkResolver,
+		EnvRouterModel:     envRouterModel,
+		Timeout:            DefaultClassifierTimeout,
+	})
+}
+
+func resolveClassifierVirtualKeys(
+	a *app.App,
+	bfClient *upstream.BifrostClient,
+	coreDB *gorm.DB,
+	billDialect storebilling.Dialect,
+	silentLogger *slog.Logger,
+) (VirtualKeyResolver, string) {
+	staticVK := ""
+	for _, key := range []string{"INFERENCE_ROUTER_VK", "BIFROST_LOCAL_DEV_VK"} {
+		if val, ok := lookupWireConfig(a, key); ok && strings.TrimSpace(val) != "" {
+			staticVK = strings.TrimSpace(val)
+			break
+		}
+	}
+
+	if a != nil && a.Repos != nil {
+		if raw, ok := a.Repos.Lookup("inference.router_vk_resolver"); ok && raw != nil {
+			switch v := raw.(type) {
+			case VirtualKeyResolver:
+				return v, staticVK
+			case selector.VirtualKeyResolver:
+				return VirtualKeyResolver(v), staticVK
+			case func(context.Context, string) (string, error):
+				return VirtualKeyResolver(v), staticVK
+			case virtualKeyEnsurer:
+				return v.EnsureKey, staticVK
+			}
+		}
+	}
+
+	if a == nil || bfClient == nil || a.Secrets == nil {
+		return nil, staticVK
+	}
+
+	var vkRepo ports.VirtualKeyRepo[storebilling.VirtualKey]
+	if a.Repos != nil {
+		if raw, ok := a.Repos.Lookup("billing.virtual_keys"); ok && raw != nil {
+			if r, ok := raw.(ports.VirtualKeyRepo[storebilling.VirtualKey]); ok {
+				vkRepo = r
+			}
+		}
+	}
+	if vkRepo == nil && coreDB != nil {
+		if bStore, bErr := storebilling.New(
+			billDialect,
+			coreDB,
+			storebilling.WithClock(a.Clock),
+			storebilling.WithLogger(silentLogger),
+			storebilling.WithServiceName(a.Config.ServiceName),
+		); bErr == nil {
+			vkRepo = bStore.VirtualKeys()
+		}
+	}
+	if vkRepo == nil {
+		return nil, staticVK
+	}
+
+	wrapper, err := upstream.NewSecretKMSWrapper(a.Secrets, upstream.DefaultKMSKeySecretRef)
+	if err != nil {
+		return nil, staticVK
+	}
+	envCipher, err := upstream.NewEnvelopeCipher(wrapper)
+	if err != nil {
+		return nil, staticVK
+	}
+	vkMgr, err := upstream.NewVirtualKeyManager(upstream.VirtualKeyManagerConfig{
+		Upstream:    bfClient,
+		Repo:        vkRepo,
+		Cipher:      envCipher,
+		Clock:       a.Clock,
+		Logger:      silentLogger,
+		ServiceName: a.Config.ServiceName,
+	})
+	if err != nil {
+		return nil, staticVK
+	}
+	return vkMgr.EnsureKey, staticVK
+}
+
+func lookupWireConfig(a *app.App, key string) (string, bool) {
+	if a != nil && a.Secrets != nil {
+		if val, err := a.Secrets.Get(context.Background(), "env:"+key); err == nil && strings.TrimSpace(val) != "" {
+			return strings.TrimSpace(val), true
+		}
+		return "", false
+	}
+	val, ok := os.LookupEnv(key)
+	if !ok {
+		return "", false
+	}
+	return strings.TrimSpace(val), strings.TrimSpace(val) != ""
 }

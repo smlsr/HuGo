@@ -429,9 +429,9 @@ Expand-only cloud Postgres 17 migration (`db/migrations/0033_team_permissions_go
 | `team_shared_skills` | tenant | `id` char(26) pk, `account_id` char(26) nn/fk=accounts(id) on delete cascade, `skill_key` text nn, `display_name` text nn, `description` text nn default `''`, `source_skill_id` char(26) nullable, `enabled` bool nn default `true`, `updated_by` text nn default `''`, `created_at` ts nn, `updated_at` ts nn; `UNIQUE (account_id, skill_key)` |
 | `team_shared_plugins` | tenant | `id` char(26) pk, `account_id` char(26) nn/fk=accounts(id) on delete cascade, `plugin_name` text nn, `display_name` text nn, `description` text nn default `''`, `pinned_version` text nn default `''`, `enabled` bool nn default `true`, `updated_by` text nn default `''`, `created_at` ts nn, `updated_at` ts nn; `UNIQUE (account_id, plugin_name)` |
 
-### 0034_jev_routing_profiles_dip_billing (`CR-037`, implemented)
+### 0034_jev_routing_profiles_dip_billing (`CR-037`, updated `CR-044`, implemented)
 
-Expand-only cloud Postgres 17 migration (`db/migrations/0034_jev_routing_profiles_dip_billing.sql`) with tenant RLS on `jev_routing_profiles` and `team_jev_policies`, plus matching dual-dialect GORM store (`internal/store/jevrouting/`, supporting PostgreSQL 17 and pure-Go SQLite). Stores Platform JEV classifier & mandatory dip fee settings (synced to `price_list` SKU `jev-decision-dip`), three-level JEV routing profiles (`platform`, `team`, `individual`), and Team/Org policies governing Platform profile availability and `allow_personal_routing_profiles`.
+Expand-only cloud Postgres 17 migration (`db/migrations/0034_jev_routing_profiles_dip_billing.sql`) with tenant RLS on `jev_routing_profiles` and `team_jev_policies`, plus matching dual-dialect GORM store (`internal/store/jevrouting/`, supporting PostgreSQL 17 and pure-Go SQLite). Stores Platform Gemini Flash classifier & mandatory routing dip fee settings (default `classifier_model = 'gemini-2.5-flash'`, synced to legacy `price_list` SKU `jev-decision-dip`), three-level Auto & Custom Routing Profiles (`platform`, `team`, `individual`), and Team/Org policies governing Platform profile availability and `allow_personal_routing_profiles`. Table and column names retain the `jev` prefix as stable legacy schema identifiers (`D-107`).
 
 | Table | Scope | Columns (type, flags) |
 | --- | --- | --- |
