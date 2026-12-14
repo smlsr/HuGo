@@ -17,6 +17,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"go.opentelemetry.io/otel/attribute"
 	"gorm.io/gorm"
 
 	"github.com/hugo-ai/hugo/api/gen"
@@ -919,8 +920,24 @@ func (e *CloudExecutor) executeRun(
 		runID: run.ID,
 	}
 
+	runStartedAt := e.clock.Now().UTC()
+	workerOutcome := "ok"
 	defer func() {
 		live.finish(e.clock.Now().UTC())
+		if e.telemetry != nil {
+			durMs := float64(e.clock.Now().UTC().Sub(runStartedAt).Microseconds()) / 1000.0
+			if durMs < 0 {
+				durMs = 0
+			}
+			e.telemetry.Instruments.WorkerJobs.Add(context.WithoutCancel(ctx), 1,
+				attribute.String("worker_kind", "cloud_run"),
+				attribute.String("outcome", workerOutcome),
+			)
+			e.telemetry.Instruments.WorkerJobDuration.Record(context.WithoutCancel(ctx), durMs,
+				attribute.String("worker_kind", "cloud_run"),
+				attribute.String("outcome", workerOutcome),
+			)
+		}
 	}()
 
 	// Watch for cross-replica cancel signals via ports.Bus and DB polling.
@@ -929,6 +946,13 @@ func (e *CloudExecutor) executeRun(
 
 	history, err := e.loadConversationHistory(ctx, run.AccountID, conv.ID)
 	if err != nil {
+		workerOutcome = "error"
+		if e.telemetry != nil {
+			e.telemetry.Instruments.RuntimeErrors.Add(context.WithoutCancel(ctx), 1,
+				attribute.String("component", "db"),
+				attribute.String("error_kind", "internal"),
+			)
+		}
 		e.finishEarlyError(ctx, live, sink, run, fmt.Errorf("load conversation history: %w", err))
 		return
 	}
@@ -979,8 +1003,10 @@ func (e *CloudExecutor) executeRun(
 		MaxSteps:       e.maxSteps,
 		Clock:          e.clock,
 		Telemetry:      e.telemetry,
+		RuntimeTarget:  "cloud",
 	})
 	if err != nil {
+		workerOutcome = "error"
 		e.finishEarlyError(ctx, live, sink, run, fmt.Errorf("init cloud runner: %w", err))
 		return
 	}
@@ -988,6 +1014,9 @@ func (e *CloudExecutor) executeRun(
 	res, execErr := runner.Execute(ctx, runReq)
 
 	status, errCode := deriveCloudRunStatus(ctx, live, res, execErr)
+	if status == loop.StatusFailed || status == loop.StatusInterrupted {
+		workerOutcome = "error"
+	}
 
 	// Persist final assistant message ONLY for non-cancelled runs before marking
 	// the run terminal so clients refetching GET /messages on run.finished
@@ -1878,12 +1907,17 @@ func (e *CloudExecutor) wrapMeteredDriverResolver(
 			return nil, resolved, err
 		}
 		hostedBy, credSource := e.classifyCloudHostedBy(resolved.Ref.Engine)
+		var inst *telemetry.Instruments
+		if e.telemetry != nil {
+			inst = e.telemetry.Instruments
+		}
 		return &cloudMeteredDriver{
 			inner:       drv,
 			meter:       e.usageMeter,
 			ledger:      e.balanceLedger,
 			clock:       e.clock,
 			logger:      e.logger,
+			instruments: inst,
 			accountID:   run.AccountID,
 			botID:       bot.ID,
 			convID:      conv.ID,
@@ -1935,6 +1969,7 @@ type cloudMeteredDriver struct {
 	ledger      ports.BalanceLedger
 	clock       ports.Clock
 	logger      *slog.Logger
+	instruments *telemetry.Instruments
 	accountID   string
 	botID       string
 	convID      string
@@ -2008,6 +2043,12 @@ func (d *cloudMeteredDriver) Stream(ctx context.Context, req ports.TurnRequest, 
 		reserveMicros = d.estimateStepReserveMicros(acctCtx, req)
 		budgetRes, bErr := d.meter.CheckBudget(acctCtx, d.botID, reserveMicros, ports.HostedByHugoCloud)
 		if errors.Is(bErr, ports.ErrBudgetExceeded) || (bErr == nil && budgetRes.HasBudget && budgetRes.HardStop && (!budgetRes.Allowed || budgetRes.Exceeded)) {
+			if d.instruments != nil {
+				d.instruments.QuotaChecks.Add(acctCtx, 1,
+					attribute.String("limit_kind", "org_budget"),
+					attribute.String("action", "hard_stop"),
+				)
+			}
 			if out != nil {
 				close(out)
 			}
@@ -2015,10 +2056,26 @@ func (d *cloudMeteredDriver) Stream(ctx context.Context, req ports.TurnRequest, 
 			return nil, ports.ErrBudgetExceeded
 		}
 		if bErr != nil {
+			if d.instruments != nil {
+				d.instruments.RuntimeErrors.Add(acctCtx, 1,
+					attribute.String("component", "db"),
+					attribute.String("error_kind", "internal"),
+				)
+			}
 			if out != nil {
 				close(out)
 			}
 			return nil, fmt.Errorf("cloud executor: budget check failed: %w", bErr)
+		}
+		if d.instruments != nil && budgetRes.HasBudget {
+			action := "allow"
+			if budgetRes.ThresholdCrossed || budgetRes.Exceeded {
+				action = "soft_alert"
+			}
+			d.instruments.QuotaChecks.Add(acctCtx, 1,
+				attribute.String("limit_kind", "org_budget"),
+				attribute.String("action", action),
+			)
 		}
 		if d.ledger == nil {
 			if out != nil {
@@ -2027,6 +2084,12 @@ func (d *cloudMeteredDriver) Stream(ctx context.Context, req ports.TurnRequest, 
 			return nil, fmt.Errorf("%w: credit balance ledger is not configured for cloud-billed inference", ports.ErrInsufficientBalance)
 		}
 		if rErr := d.ledger.Reserve(acctCtx, reserveMicros); rErr != nil {
+			if d.instruments != nil {
+				d.instruments.QuotaChecks.Add(acctCtx, 1,
+					attribute.String("limit_kind", "org_budget"),
+					attribute.String("action", "hard_stop"),
+				)
+			}
 			if out != nil {
 				close(out)
 			}
@@ -2035,18 +2098,114 @@ func (d *cloudMeteredDriver) Stream(ctx context.Context, req ports.TurnRequest, 
 	}
 
 	started := d.clock.Now().UTC()
-	msg, err := d.inner.Stream(ctx, req, out)
-	latencyMS := int(d.clock.Now().UTC().Sub(started).Milliseconds())
+	tier := "cloud_bifrost"
+	if d.hostedBy == ports.HostedByBYOK {
+		tier = "team_byok"
+	}
+	var (
+		firstTokenAt time.Time
+		msg          *ports.Message
+		err          error
+	)
+	if out != nil && d.instruments != nil {
+		relay := make(chan ports.Delta, 16)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			defer close(out)
+			for delta := range relay {
+				if firstTokenAt.IsZero() && (delta.Text != "" || delta.ToolCallID != "" || delta.ToolName != "") {
+					firstTokenAt = d.clock.Now().UTC()
+				}
+				out <- delta
+			}
+		}()
+		msg, err = d.inner.Stream(ctx, req, relay)
+		<-done
+	} else {
+		msg, err = d.inner.Stream(ctx, req, out)
+	}
+	elapsed := d.clock.Now().UTC().Sub(started)
+	latencyMS := int(elapsed.Milliseconds())
 	if latencyMS < 0 {
 		latencyMS = 0
 	}
+	durMs := float64(elapsed.Microseconds()) / 1000.0
+	if durMs < 0 {
+		durMs = 0
+	}
 
 	outcome := ports.UsageOutcomeOK
+	metricOutcome := "ok"
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, loop.ErrRunCancelled) {
 			outcome = ports.UsageOutcomeCancelled
+			metricOutcome = "cancelled"
+		} else if errors.Is(err, context.DeadlineExceeded) {
+			outcome = ports.UsageOutcomeError
+			metricOutcome = "timeout"
 		} else {
 			outcome = ports.UsageOutcomeError
+			metricOutcome = "error"
+		}
+	}
+	if d.instruments != nil {
+		streamingStr := "false"
+		if out != nil {
+			streamingStr = "true"
+		}
+		provLabel := d.provider
+		if provLabel == "" {
+			provLabel = "unknown"
+		}
+		modelLabel := d.model
+		if modelLabel == "" {
+			modelLabel = "unknown"
+		}
+		d.instruments.LLMInferenceDuration.Record(acctCtx, durMs,
+			attribute.String("provider", provLabel),
+			attribute.String("model", modelLabel),
+			attribute.String("inference_tier", tier),
+			attribute.String("streaming", streamingStr),
+			attribute.String("outcome", metricOutcome),
+		)
+		if !firstTokenAt.IsZero() {
+			ttftMs := float64(firstTokenAt.Sub(started).Microseconds()) / 1000.0
+			if ttftMs < 0 {
+				ttftMs = 0
+			}
+			d.instruments.LLMTTFT.Record(acctCtx, ttftMs,
+				attribute.String("provider", provLabel),
+				attribute.String("model", modelLabel),
+				attribute.String("inference_tier", tier),
+				attribute.String("streaming", streamingStr),
+			)
+		}
+		if msg != nil {
+			if msg.Usage.InputTokens > 0 {
+				d.instruments.LLMTokens.Add(acctCtx, int64(msg.Usage.InputTokens),
+					attribute.String("token_kind", "input"),
+					attribute.String("provider", provLabel),
+					attribute.String("model", modelLabel),
+					attribute.String("inference_tier", tier),
+				)
+			}
+			if msg.Usage.OutputTokens > 0 {
+				d.instruments.LLMTokens.Add(acctCtx, int64(msg.Usage.OutputTokens),
+					attribute.String("token_kind", "output"),
+					attribute.String("provider", provLabel),
+					attribute.String("model", modelLabel),
+					attribute.String("inference_tier", tier),
+				)
+			}
+			if msg.Usage.CacheReadTokens > 0 {
+				d.instruments.LLMTokens.Add(acctCtx, int64(msg.Usage.CacheReadTokens),
+					attribute.String("token_kind", "cached"),
+					attribute.String("provider", provLabel),
+					attribute.String("model", modelLabel),
+					attribute.String("inference_tier", tier),
+				)
+			}
 		}
 	}
 	d.recordStep(acctCtx, stepIdx, idemKey, reserveMicros, msg, latencyMS, outcome)

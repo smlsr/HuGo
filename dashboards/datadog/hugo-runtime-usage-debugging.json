@@ -1,0 +1,507 @@
+{
+  "title": "HUGO — Runtime Usage Time, Execution Pipeline & Debugging",
+  "description": "Compute usage time & bot run duration by runtime_target and trigger_kind, active connected sessions & duration by endpoint_kind, multi-stage agent pipeline latency, MCP/tool calls & errors, auth & Casbin decisions, scheduler/worker health, and runtime error triage (CR-038, docs/spec/OBSERVABILITY.md).",
+  "layout_type": "ordered",
+  "is_read_only": false,
+  "notify_list": [],
+  "reflow_type": "fixed",
+  "tags": [
+    "hugo",
+    "runtime",
+    "usage",
+    "debugging",
+    "otel"
+  ],
+  "template_variables": [
+    {
+      "name": "env",
+      "prefix": "env",
+      "available_values": [],
+      "default": "*"
+    },
+    {
+      "name": "service",
+      "prefix": "service",
+      "available_values": [],
+      "default": "*"
+    },
+    {
+      "name": "api_category",
+      "prefix": "api_category",
+      "available_values": [],
+      "default": "*"
+    },
+    {
+      "name": "provider",
+      "prefix": "provider",
+      "available_values": [],
+      "default": "*"
+    },
+    {
+      "name": "model",
+      "prefix": "model",
+      "available_values": [],
+      "default": "*"
+    },
+    {
+      "name": "inference_tier",
+      "prefix": "inference_tier",
+      "available_values": [],
+      "default": "*"
+    }
+  ],
+  "widgets": [
+    {
+      "id": 3001,
+      "layout": { "x": 0, "y": 0, "width": 12, "height": 1 },
+      "definition": {
+        "type": "note",
+        "content": "## Runtime Usage Time, Bot Execution Pipeline & Incident Debugging\nCovers active compute seconds (`hugo.runtime.compute.seconds`), bot run durations (`hugo.runtime.run.duration`), connected WebSocket/tunnel sessions (`hugo.sessions.active`, `hugo.sessions.duration`), agent pipeline stages (`hugo.pipeline.stage.duration`), tool/MCP calls (`hugo.tool.duration`), auth/Casbin decisions (`hugo.auth.decisions`, `hugo.authz.decisions`), workers/schedulers (`hugo.worker.jobs`), and errors (`hugo.runtime.errors`).",
+        "background_color": "green",
+        "font_size": "14",
+        "text_align": "left",
+        "show_tick": false,
+        "has_padding": true
+      }
+    },
+    {
+      "id": 3002,
+      "layout": { "x": 0, "y": 1, "width": 3, "height": 2 },
+      "definition": {
+        "title": "Total Active Compute Usage (sec)",
+        "type": "query_value",
+        "autoscale": true,
+        "precision": 1,
+        "custom_unit": "s",
+        "requests": [
+          {
+            "response_format": "scalar",
+            "formulas": [{ "formula": "compute_s" }],
+            "queries": [
+              {
+                "name": "compute_s",
+                "data_source": "metrics",
+                "query": "sum:hugo.runtime.compute.seconds{$env,$service}.as_count()",
+                "aggregator": "sum"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 3003,
+      "layout": { "x": 3, "y": 1, "width": 3, "height": 2 },
+      "definition": {
+        "title": "Active Connected Sessions",
+        "type": "query_value",
+        "autoscale": false,
+        "precision": 0,
+        "requests": [
+          {
+            "response_format": "scalar",
+            "formulas": [{ "formula": "active_sess" }],
+            "queries": [
+              {
+                "name": "active_sess",
+                "data_source": "metrics",
+                "query": "sum:hugo.sessions.active{$env,$service}",
+                "aggregator": "last"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 3004,
+      "layout": { "x": 6, "y": 1, "width": 2, "height": 2 },
+      "definition": {
+        "title": "Bot Run Duration p95 (s)",
+        "type": "query_value",
+        "autoscale": false,
+        "precision": 2,
+        "custom_unit": "s",
+        "requests": [
+          {
+            "response_format": "scalar",
+            "formulas": [{ "formula": "run_p95" }],
+            "queries": [
+              {
+                "name": "run_p95",
+                "data_source": "metrics",
+                "query": "p95:hugo.runtime.run.duration{$env,$service}",
+                "aggregator": "percentile"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 3005,
+      "layout": { "x": 8, "y": 1, "width": 2, "height": 2 },
+      "definition": {
+        "title": "Auth & Casbin Denials",
+        "type": "query_value",
+        "autoscale": false,
+        "precision": 0,
+        "requests": [
+          {
+            "response_format": "scalar",
+            "formulas": [{ "formula": "denies" }],
+            "queries": [
+              {
+                "name": "denies",
+                "data_source": "metrics",
+                "query": "sum:hugo.auth.decisions{$env,$service,outcome:deny}.as_count()",
+                "aggregator": "sum"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 3006,
+      "layout": { "x": 10, "y": 1, "width": 2, "height": 2 },
+      "definition": {
+        "title": "Runtime Errors (All Components)",
+        "type": "query_value",
+        "autoscale": false,
+        "precision": 0,
+        "requests": [
+          {
+            "response_format": "scalar",
+            "formulas": [
+              {
+                "formula": "rerr",
+                "conditional_formats": [
+                  { "comparator": "==", "value": 0, "palette": "white_on_green" },
+                  { "comparator": ">", "value": 0, "palette": "white_on_red" }
+                ]
+              }
+            ],
+            "queries": [
+              {
+                "name": "rerr",
+                "data_source": "metrics",
+                "query": "sum:hugo.runtime.errors{$env,$service}.as_count()",
+                "aggregator": "sum"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 3007,
+      "layout": { "x": 0, "y": 3, "width": 6, "height": 3 },
+      "definition": {
+        "title": "Active Compute Usage Time by Runtime Target & Trigger Kind (sec)",
+        "type": "timeseries",
+        "show_legend": true,
+        "yaxis": { "label": "seconds", "include_zero": true },
+        "requests": [
+          {
+            "response_format": "timeseries",
+            "display_type": "bars",
+            "formulas": [{ "formula": "comp" }],
+            "queries": [
+              {
+                "name": "comp",
+                "data_source": "metrics",
+                "query": "sum:hugo.runtime.compute.seconds{$env,$service} by {runtime_target,trigger_kind}.as_count()"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 3008,
+      "layout": { "x": 6, "y": 3, "width": 6, "height": 3 },
+      "definition": {
+        "title": "Bot Run Execution Duration (p50 / p95 / p99 s) by Runtime Target",
+        "type": "timeseries",
+        "show_legend": true,
+        "yaxis": { "label": "seconds", "include_zero": true },
+        "requests": [
+          {
+            "response_format": "timeseries",
+            "display_type": "line",
+            "formulas": [{ "formula": "p50", "alias": "p50" }],
+            "queries": [
+              {
+                "name": "p50",
+                "data_source": "metrics",
+                "query": "p50:hugo.runtime.run.duration{$env,$service} by {runtime_target}"
+              }
+            ]
+          },
+          {
+            "response_format": "timeseries",
+            "display_type": "line",
+            "formulas": [{ "formula": "p95", "alias": "p95" }],
+            "queries": [
+              {
+                "name": "p95",
+                "data_source": "metrics",
+                "query": "p95:hugo.runtime.run.duration{$env,$service} by {runtime_target}"
+              }
+            ]
+          },
+          {
+            "response_format": "timeseries",
+            "display_type": "line",
+            "formulas": [{ "formula": "p99", "alias": "p99" }],
+            "queries": [
+              {
+                "name": "p99",
+                "data_source": "metrics",
+                "query": "p99:hugo.runtime.run.duration{$env,$service} by {runtime_target}"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 3009,
+      "layout": { "x": 0, "y": 6, "width": 6, "height": 3 },
+      "definition": {
+        "title": "Connected Sessions by Endpoint Kind (web / desktop / mobile / hugod / companion)",
+        "type": "timeseries",
+        "show_legend": true,
+        "requests": [
+          {
+            "response_format": "timeseries",
+            "display_type": "area",
+            "formulas": [{ "formula": "sess" }],
+            "queries": [
+              {
+                "name": "sess",
+                "data_source": "metrics",
+                "query": "sum:hugo.sessions.active{$env,$service} by {endpoint_kind}"
+              }
+            ]
+          },
+          {
+            "response_format": "timeseries",
+            "display_type": "line",
+            "formulas": [{ "formula": "tun", "alias": "tunnel_sessions" }],
+            "queries": [
+              {
+                "name": "tun",
+                "data_source": "metrics",
+                "query": "sum:hugo.tunnel.sessions{$env,$service}"
+              }
+            ]
+          },
+          {
+            "response_format": "timeseries",
+            "display_type": "line",
+            "formulas": [{ "formula": "evt", "alias": "events_ws_conns" }],
+            "queries": [
+              {
+                "name": "evt",
+                "data_source": "metrics",
+                "query": "sum:hugo.events.connections{$env,$service}"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 3010,
+      "layout": { "x": 6, "y": 6, "width": 6, "height": 3 },
+      "definition": {
+        "title": "Session Duration p95 by Endpoint Kind & Outcome (s)",
+        "type": "timeseries",
+        "show_legend": true,
+        "yaxis": { "label": "seconds", "include_zero": true },
+        "requests": [
+          {
+            "response_format": "timeseries",
+            "display_type": "line",
+            "formulas": [{ "formula": "sdur" }],
+            "queries": [
+              {
+                "name": "sdur",
+                "data_source": "metrics",
+                "query": "p95:hugo.sessions.duration{$env,$service} by {endpoint_kind,outcome}"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 3011,
+      "layout": { "x": 0, "y": 9, "width": 6, "height": 3 },
+      "definition": {
+        "title": "Agent Execution Pipeline Latency Breakdown by Stage (p95 ms)",
+        "type": "timeseries",
+        "show_legend": true,
+        "yaxis": { "label": "ms", "include_zero": true },
+        "requests": [
+          {
+            "response_format": "timeseries",
+            "display_type": "line",
+            "formulas": [{ "formula": "stage" }],
+            "queries": [
+              {
+                "name": "stage",
+                "data_source": "metrics",
+                "query": "p95:hugo.pipeline.stage.duration{$env,$service} by {stage}"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 3012,
+      "layout": { "x": 6, "y": 9, "width": 6, "height": 3 },
+      "definition": {
+        "title": "Tool & MCP Calls Latency (p95 ms) & Outcomes by Tool Kind",
+        "type": "timeseries",
+        "show_legend": true,
+        "yaxis": { "label": "ms", "include_zero": true },
+        "requests": [
+          {
+            "response_format": "timeseries",
+            "display_type": "line",
+            "formulas": [{ "formula": "tdur", "alias": "p95_ms" }],
+            "queries": [
+              {
+                "name": "tdur",
+                "data_source": "metrics",
+                "query": "p95:hugo.tool.duration{$env,$service} by {tool_kind}"
+              }
+            ]
+          },
+          {
+            "response_format": "timeseries",
+            "display_type": "bars",
+            "formulas": [{ "formula": "tcalls", "alias": "calls" }],
+            "queries": [
+              {
+                "name": "tcalls",
+                "data_source": "metrics",
+                "query": "sum:hugo.tool.calls{$env,$service} by {tool_class,outcome}.as_count()"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 3013,
+      "layout": { "x": 0, "y": 12, "width": 4, "height": 3 },
+      "definition": {
+        "title": "Auth & Casbin Decisions by Flow & Outcome",
+        "type": "timeseries",
+        "show_legend": true,
+        "requests": [
+          {
+            "response_format": "timeseries",
+            "display_type": "bars",
+            "formulas": [{ "formula": "auth" }],
+            "queries": [
+              {
+                "name": "auth",
+                "data_source": "metrics",
+                "query": "sum:hugo.auth.decisions{$env,$service} by {flow,outcome}.as_count()"
+              }
+            ]
+          },
+          {
+            "response_format": "timeseries",
+            "display_type": "line",
+            "formulas": [{ "formula": "authz_deny", "alias": "casbin_obj_denies" }],
+            "queries": [
+              {
+                "name": "authz_deny",
+                "data_source": "metrics",
+                "query": "sum:hugo.authz.decisions{$env,$service,outcome:deny} by {obj,act}.as_count()"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 3014,
+      "layout": { "x": 4, "y": 12, "width": 4, "height": 3 },
+      "definition": {
+        "title": "Worker & Scheduler Jobs (Count, Duration & Routine Lateness)",
+        "type": "timeseries",
+        "show_legend": true,
+        "requests": [
+          {
+            "response_format": "timeseries",
+            "display_type": "bars",
+            "formulas": [{ "formula": "wj" }],
+            "queries": [
+              {
+                "name": "wj",
+                "data_source": "metrics",
+                "query": "sum:hugo.worker.jobs{$env,$service} by {worker_kind,outcome}.as_count()"
+              }
+            ]
+          },
+          {
+            "response_format": "timeseries",
+            "display_type": "line",
+            "formulas": [{ "formula": "wjd", "alias": "job_p95_ms" }],
+            "queries": [
+              {
+                "name": "wjd",
+                "data_source": "metrics",
+                "query": "p95:hugo.worker.job.duration{$env,$service} by {worker_kind}"
+              }
+            ]
+          },
+          {
+            "response_format": "timeseries",
+            "display_type": "line",
+            "formulas": [{ "formula": "rlate", "alias": "routine_lateness_p95_s" }],
+            "queries": [
+              {
+                "name": "rlate",
+                "data_source": "metrics",
+                "query": "p95:hugo.routine.fire.lateness{$env,$service} by {trigger_kind}"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 3015,
+      "layout": { "x": 8, "y": 12, "width": 4, "height": 3 },
+      "definition": {
+        "title": "Incident Debugging — Runtime Errors by Component & Error Kind",
+        "type": "timeseries",
+        "show_legend": true,
+        "requests": [
+          {
+            "response_format": "timeseries",
+            "display_type": "bars",
+            "style": { "palette": "warm" },
+            "formulas": [{ "formula": "err" }],
+            "queries": [
+              {
+                "name": "err",
+                "data_source": "metrics",
+                "query": "sum:hugo.runtime.errors{$env,$service} by {component,error_kind}.as_count()"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

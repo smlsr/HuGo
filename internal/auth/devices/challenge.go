@@ -14,9 +14,12 @@ import (
 	"strings"
 	"sync"
 
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
 	"gorm.io/gorm"
 
 	storedevices "github.com/hugo-ai/hugo/internal/store/devices"
+	"github.com/hugo-ai/hugo/internal/telemetry"
 	"github.com/hugo-ai/hugo/pkg/ports"
 )
 
@@ -232,8 +235,9 @@ type VerifiedDevice struct {
 // Verifier validates Ed25519 tunnel handshake challenges against stored device
 // records and rejects revoked devices with ErrDeviceRevoked (`device_revoked`).
 type Verifier struct {
-	lookup DeviceLookup
-	logger *slog.Logger
+	lookup        DeviceLookup
+	logger        *slog.Logger
+	authDecisions telemetry.Int64Counter
 }
 
 // NewVerifier creates a tunnel challenge Verifier backed by lookup.
@@ -241,9 +245,16 @@ func NewVerifier(lookup DeviceLookup, logger *slog.Logger) *Verifier {
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
+	var authDecisions telemetry.Int64Counter
+	if mp := otel.GetMeterProvider(); mp != nil {
+		if c, err := telemetry.NewAuthDecisions(mp.Meter(telemetry.InstrumentationName)); err == nil {
+			authDecisions = c
+		}
+	}
 	return &Verifier{
-		lookup: lookup,
-		logger: logger,
+		lookup:        lookup,
+		logger:        logger,
+		authDecisions: authDecisions,
 	}
 }
 
@@ -300,7 +311,27 @@ func VerifyChallenge(ctx context.Context, lookup DeviceLookup, nonce []byte, dev
 }
 
 func (v *Verifier) logChallenge(ctx context.Context, accountID, outcome string) {
-	if v == nil || v.logger == nil {
+	if v == nil {
+		return
+	}
+	switch outcome {
+	case "challenge_verified":
+		v.authDecisions.Add(ctx, 1,
+			attribute.String("flow", "device_token"),
+			attribute.String("outcome", "allow"),
+		)
+	case "challenge_failed", "challenge_revoked":
+		v.authDecisions.Add(ctx, 1,
+			attribute.String("flow", "device_token"),
+			attribute.String("outcome", "deny"),
+		)
+	case "challenge_error":
+		v.authDecisions.Add(ctx, 1,
+			attribute.String("flow", "device_token"),
+			attribute.String("outcome", "error"),
+		)
+	}
+	if v.logger == nil {
 		return
 	}
 	v.logger.InfoContext(ctx, "auth.auth_device_cred",

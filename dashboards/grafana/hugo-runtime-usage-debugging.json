@@ -1,0 +1,363 @@
+{
+  "uid": "hugo-runtime-usage-debugging",
+  "title": "HUGO — Runtime Usage Time, Execution Pipeline & Debugging",
+  "description": "Compute usage time & bot run duration by runtime_target and trigger_kind, active connected sessions & duration by endpoint_kind, multi-stage agent pipeline latency, MCP/tool calls & errors, auth & Casbin decisions, scheduler/worker health, and runtime error triage (CR-038, docs/spec/OBSERVABILITY.md).",
+  "tags": ["hugo", "runtime", "usage", "debugging", "otel"],
+  "timezone": "utc",
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": true,
+  "graphTooltip": 1,
+  "refresh": "30s",
+  "time": { "from": "now-1h", "to": "now" },
+  "templating": {
+    "list": [
+      {
+        "name": "datasource",
+        "type": "datasource",
+        "query": "prometheus",
+        "label": "Datasource",
+        "refresh": 1,
+        "hide": 0
+      },
+      {
+        "name": "env",
+        "type": "query",
+        "datasource": { "type": "prometheus", "uid": "${datasource}" },
+        "query": { "query": "label_values(hugo_runtime_compute_seconds_total, env)", "refId": "StandardVariableQuery" },
+        "label": "Environment",
+        "includeAll": true,
+        "multi": true,
+        "allValue": ".*",
+        "current": { "selected": true, "text": "All", "value": "$__all" },
+        "refresh": 2
+      },
+      {
+        "name": "service",
+        "type": "query",
+        "datasource": { "type": "prometheus", "uid": "${datasource}" },
+        "query": { "query": "label_values(hugo_runtime_compute_seconds_total{env=~\"$env\"}, service)", "refId": "StandardVariableQuery" },
+        "label": "Service",
+        "includeAll": true,
+        "multi": true,
+        "allValue": ".*",
+        "current": { "selected": true, "text": "All", "value": "$__all" },
+        "refresh": 2
+      },
+      {
+        "name": "api_category",
+        "type": "query",
+        "datasource": { "type": "prometheus", "uid": "${datasource}" },
+        "query": { "query": "label_values(hugo_http_server_requests_total{env=~\"$env\"}, api_category)", "refId": "StandardVariableQuery" },
+        "label": "API Category",
+        "includeAll": true,
+        "multi": true,
+        "allValue": ".*",
+        "current": { "selected": true, "text": "All", "value": "$__all" },
+        "refresh": 2
+      },
+      {
+        "name": "provider",
+        "type": "query",
+        "datasource": { "type": "prometheus", "uid": "${datasource}" },
+        "query": { "query": "label_values(hugo_model_selections_total{env=~\"$env\"}, provider)", "refId": "StandardVariableQuery" },
+        "label": "Provider",
+        "includeAll": true,
+        "multi": true,
+        "allValue": ".*",
+        "current": { "selected": true, "text": "All", "value": "$__all" },
+        "refresh": 2
+      },
+      {
+        "name": "model",
+        "type": "query",
+        "datasource": { "type": "prometheus", "uid": "${datasource}" },
+        "query": { "query": "label_values(hugo_model_selections_total{env=~\"$env\",provider=~\"$provider\"}, model)", "refId": "StandardVariableQuery" },
+        "label": "Model",
+        "includeAll": true,
+        "multi": true,
+        "allValue": ".*",
+        "current": { "selected": true, "text": "All", "value": "$__all" },
+        "refresh": 2
+      },
+      {
+        "name": "inference_tier",
+        "type": "query",
+        "datasource": { "type": "prometheus", "uid": "${datasource}" },
+        "query": { "query": "label_values(hugo_model_selections_total{env=~\"$env\"}, inference_tier)", "refId": "StandardVariableQuery" },
+        "label": "Inference Tier",
+        "includeAll": true,
+        "multi": true,
+        "allValue": ".*",
+        "current": { "selected": true, "text": "All", "value": "$__all" },
+        "refresh": 2
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Total Active Compute Usage (sec)",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "x": 0, "y": 0, "w": 5, "h": 5 },
+      "fieldConfig": { "defaults": { "unit": "s", "decimals": 1 } },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(increase(hugo_runtime_compute_seconds_total{env=~\"$env\",service=~\"$service\"}[$__range])) or vector(0)",
+          "legendFormat": "Compute Seconds"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Active Connected Sessions",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "x": 5, "y": 0, "w": 5, "h": 5 },
+      "fieldConfig": { "defaults": { "unit": "short", "decimals": 0 } },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(hugo_sessions_active{env=~\"$env\",service=~\"$service\"}) or vector(0)",
+          "legendFormat": "Active Sessions"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Bot Run Duration p95 (s)",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "x": 10, "y": 0, "w": 5, "h": 5 },
+      "fieldConfig": { "defaults": { "unit": "s", "decimals": 2 } },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(hugo_runtime_run_duration_seconds_bucket{env=~\"$env\",service=~\"$service\"}[$__rate_interval])))",
+          "legendFormat": "Run p95"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Auth & Casbin Denials",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "x": 15, "y": 0, "w": 4, "h": 5 },
+      "fieldConfig": { "defaults": { "unit": "short", "decimals": 0 } },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(increase(hugo_auth_decisions_total{env=~\"$env\",service=~\"$service\",outcome=\"deny\"}[$__range])) or vector(0)",
+          "legendFormat": "Denials"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "Runtime Errors (All Components)",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "x": 19, "y": 0, "w": 5, "h": 5 },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "red", "value": 1 }
+            ]
+          }
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(increase(hugo_runtime_errors_total{env=~\"$env\",service=~\"$service\"}[$__range])) or vector(0)",
+          "legendFormat": "Runtime Errors"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Active Compute Usage Time by Runtime Target & Trigger Kind (sec)",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "x": 0, "y": 5, "w": 12, "h": 8 },
+      "fieldConfig": { "defaults": { "unit": "s", "custom": { "drawStyle": "bars", "stacking": { "mode": "normal" } } } },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (runtime_target, trigger_kind) (increase(hugo_runtime_compute_seconds_total{env=~\"$env\",service=~\"$service\"}[$__rate_interval]))",
+          "legendFormat": "{{runtime_target}} / {{trigger_kind}}"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Bot Run Execution Duration (p50 / p95 / p99 s) by Runtime Target",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "x": 12, "y": 5, "w": 12, "h": 8 },
+      "fieldConfig": { "defaults": { "unit": "s" } },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.50, sum by (le, runtime_target) (rate(hugo_runtime_run_duration_seconds_bucket{env=~\"$env\",service=~\"$service\"}[$__rate_interval])))",
+          "legendFormat": "{{runtime_target}} p50"
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum by (le, runtime_target) (rate(hugo_runtime_run_duration_seconds_bucket{env=~\"$env\",service=~\"$service\"}[$__rate_interval])))",
+          "legendFormat": "{{runtime_target}} p95"
+        },
+        {
+          "refId": "C",
+          "expr": "histogram_quantile(0.99, sum by (le, runtime_target) (rate(hugo_runtime_run_duration_seconds_bucket{env=~\"$env\",service=~\"$service\"}[$__rate_interval])))",
+          "legendFormat": "{{runtime_target}} p99"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Connected Sessions by Endpoint Kind (web / desktop / mobile / hugod / companion)",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "x": 0, "y": 13, "w": 12, "h": 8 },
+      "fieldConfig": { "defaults": { "unit": "short", "custom": { "fillOpacity": 20, "stacking": { "mode": "normal" } } } },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (endpoint_kind) (hugo_sessions_active{env=~\"$env\",service=~\"$service\"})",
+          "legendFormat": "{{endpoint_kind}}"
+        },
+        {
+          "refId": "B",
+          "expr": "sum(hugo_tunnel_sessions{env=~\"$env\",service=~\"$service\"})",
+          "legendFormat": "tunnel_sessions_gauge"
+        },
+        {
+          "refId": "C",
+          "expr": "sum(hugo_events_connections{env=~\"$env\",service=~\"$service\"})",
+          "legendFormat": "events_ws_connections"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Session Duration p95 by Endpoint Kind & Outcome (s)",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "x": 12, "y": 13, "w": 12, "h": 8 },
+      "fieldConfig": { "defaults": { "unit": "s" } },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le, endpoint_kind, outcome) (rate(hugo_sessions_duration_seconds_bucket{env=~\"$env\",service=~\"$service\"}[$__rate_interval])))",
+          "legendFormat": "{{endpoint_kind}} ({{outcome}})"
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "bargauge",
+      "title": "Agent Execution Pipeline Latency Breakdown by Stage (p95 ms)",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "x": 0, "y": 21, "w": 12, "h": 8 },
+      "fieldConfig": { "defaults": { "unit": "ms", "decimals": 1 } },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le, stage) (rate(hugo_pipeline_stage_duration_milliseconds_bucket{env=~\"$env\",service=~\"$service\"}[$__rate_interval])))",
+          "legendFormat": "{{stage}}",
+          "instant": true
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "Tool & MCP Execution Latency (p95 ms) & Call Volume",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "x": 12, "y": 21, "w": 12, "h": 8 },
+      "fieldConfig": { "defaults": { "unit": "ms" } },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le, tool_kind) (rate(hugo_tool_duration_milliseconds_bucket{env=~\"$env\",service=~\"$service\"}[$__rate_interval])))",
+          "legendFormat": "{{tool_kind}} p95 ms"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (tool_class, outcome) (rate(hugo_tool_calls_total{env=~\"$env\",service=~\"$service\"}[$__rate_interval]))",
+          "legendFormat": "calls {{tool_class}} ({{outcome}})"
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "type": "timeseries",
+      "title": "Auth & Casbin Decisions by Flow & Outcome",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "x": 0, "y": 29, "w": 8, "h": 7 },
+      "fieldConfig": { "defaults": { "unit": "short", "custom": { "drawStyle": "bars", "stacking": { "mode": "normal" } } } },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (flow, outcome) (increase(hugo_auth_decisions_total{env=~\"$env\",service=~\"$service\"}[$__rate_interval]))",
+          "legendFormat": "{{flow}} / {{outcome}}"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (obj, act) (increase(hugo_authz_decisions_total{env=~\"$env\",service=~\"$service\",outcome=\"deny\"}[$__rate_interval]))",
+          "legendFormat": "casbin_deny:{{obj}}:{{act}}"
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "Worker & Scheduler Jobs, Duration & Routine Lateness",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "x": 8, "y": 29, "w": 8, "h": 7 },
+      "fieldConfig": { "defaults": { "unit": "short" } },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (worker_kind, outcome) (increase(hugo_worker_jobs_total{env=~\"$env\",service=~\"$service\"}[$__rate_interval]))",
+          "legendFormat": "{{worker_kind}} ({{outcome}})"
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum by (le, worker_kind) (rate(hugo_worker_job_duration_milliseconds_bucket{env=~\"$env\",service=~\"$service\"}[$__rate_interval])))",
+          "legendFormat": "{{worker_kind}} p95 ms"
+        },
+        {
+          "refId": "C",
+          "expr": "histogram_quantile(0.95, sum by (le, trigger_kind) (rate(hugo_routine_fire_lateness_seconds_bucket{env=~\"$env\",service=~\"$service\"}[$__rate_interval])))",
+          "legendFormat": "lateness {{trigger_kind}} p95 s"
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "type": "table",
+      "title": "Incident Debugging — Runtime Errors by Component & Error Kind",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "x": 16, "y": 29, "w": 8, "h": 7 },
+      "fieldConfig": { "defaults": { "unit": "short", "decimals": 0 } },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "topk(20, sum by (component, error_kind) (increase(hugo_runtime_errors_total{env=~\"$env\",service=~\"$service\"}[$__range])))",
+          "format": "table",
+          "instant": true
+        }
+      ]
+    }
+  ]
+}

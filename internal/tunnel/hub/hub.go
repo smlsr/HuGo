@@ -186,6 +186,15 @@ type Config struct {
 	// SessionsGauge optionally records hugo.tunnel.sessions (attribute: replica).
 	SessionsGauge telemetry.Int64Gauge
 
+	// SessionsActive optionally records hugo.sessions.active (attribute: endpoint_kind).
+	SessionsActive telemetry.Int64UpDownCounter
+
+	// SessionsDuration optionally records hugo.sessions.duration (attributes: endpoint_kind, outcome).
+	SessionsDuration telemetry.Float64Histogram
+
+	// RuntimeErrors optionally records hugo.runtime.errors (attributes: component, error_kind).
+	RuntimeErrors telemetry.Int64Counter
+
 	// ServerName is the canonical hub hostname bound into the Ed25519 challenge
 	// transcript (nonce || device_id || server_name). When empty, derived from
 	// the HTTP request Host header (port stripped).
@@ -241,6 +250,9 @@ type Hub struct {
 	logger            *slog.Logger
 	tracer            trace.Tracer
 	sessionsGauge     telemetry.Int64Gauge
+	sessionsActive    telemetry.Int64UpDownCounter
+	sessionsDuration  telemetry.Float64Histogram
+	runtimeErrors     telemetry.Int64Counter
 	serverName        string
 	replica           string
 	handshakeTimeout  time.Duration
@@ -324,6 +336,9 @@ func New(cfg Config) *Hub {
 		logger:            logger,
 		tracer:            tracer,
 		sessionsGauge:     cfg.SessionsGauge,
+		sessionsActive:    cfg.SessionsActive,
+		sessionsDuration:  cfg.SessionsDuration,
+		runtimeErrors:     cfg.RuntimeErrors,
 		serverName:        normalizeServerName(cfg.ServerName),
 		replica:           replica,
 		handshakeTimeout:  handshakeTimeout,
@@ -907,6 +922,7 @@ func (h *Hub) announceOnline(ctx context.Context, sess *Session) bool {
 		return false
 	}
 	sess.announcedOnline = true
+	h.sessionsActive.Add(ctx, 1, attribute.String("endpoint_kind", tunnelEndpointKind(sess)))
 	sess.clearPredecessorChain()
 	h.publishPresence(ctx, sess, true)
 	h.logEvent(ctx, slog.LevelInfo, sess.AccountID(), sess.DeviceID(), "connected", "session_registered")
@@ -925,10 +941,51 @@ func (h *Hub) announceOfflineIfOnline(ctx context.Context, sess *Session, outcom
 		return false
 	}
 	sess.announcedOffline = true
+	epKind := tunnelEndpointKind(sess)
+	h.sessionsActive.Add(ctx, -1, attribute.String("endpoint_kind", epKind))
+	durSec := h.clock.Now().UTC().Sub(sess.ConnectedAt()).Seconds()
+	if durSec < 0 {
+		durSec = 0
+	}
+	sessOutcome := "normal"
+	switch outcome {
+	case "evicted":
+		sessOutcome = "evicted"
+	default:
+		if strings.Contains(reason, "timeout") {
+			sessOutcome = "timeout"
+		} else if strings.Contains(reason, "fail") || strings.Contains(reason, "error") {
+			sessOutcome = "error"
+			h.runtimeErrors.Add(ctx, 1,
+				attribute.String("component", "hub"),
+				attribute.String("error_kind", "connection"),
+			)
+		}
+	}
+	h.sessionsDuration.Record(ctx, durSec,
+		attribute.String("endpoint_kind", epKind),
+		attribute.String("outcome", sessOutcome),
+	)
 	h.publishPresence(ctx, sess, false)
 	h.logEvent(ctx, slog.LevelInfo, sess.AccountID(), sess.DeviceID(), outcome, reason)
 	h.invokeRemovedHook(ctx, sess.Snapshot())
 	return true
+}
+
+func tunnelEndpointKind(sess *Session) string {
+	if sess == nil {
+		return "hugod"
+	}
+	switch strings.ToLower(strings.TrimSpace(string(sess.Platform()))) {
+	case "ios", "android":
+		return "mobile"
+	case "macos", "windows", "desktop":
+		return "desktop"
+	case "companion":
+		return "companion"
+	default:
+		return "hugod"
+	}
 }
 
 // releasePredecessorChainOffline walks sess's atomically-linked predecessor
@@ -1183,11 +1240,19 @@ func WireApp(a *app.App) {
 		return
 	}
 
-	var sessionsGauge telemetry.Int64Gauge
-	var tracerProvider trace.TracerProvider
+	var (
+		sessionsGauge    telemetry.Int64Gauge
+		sessionsActive   telemetry.Int64UpDownCounter
+		sessionsDuration telemetry.Float64Histogram
+		runtimeErrors    telemetry.Int64Counter
+		tracerProvider   trace.TracerProvider
+	)
 	if a.Telemetry != nil {
 		if a.Telemetry.Instruments != nil {
 			sessionsGauge = a.Telemetry.Instruments.TunnelSessions
+			sessionsActive = a.Telemetry.Instruments.SessionsActive
+			sessionsDuration = a.Telemetry.Instruments.SessionsDuration
+			runtimeErrors = a.Telemetry.Instruments.RuntimeErrors
 		}
 		tracerProvider = a.Telemetry.TracerProvider
 	}
@@ -1298,12 +1363,15 @@ func WireApp(a *app.App) {
 			}
 			return nil
 		},
-		Clock:          a.Clock,
-		Logger:         a.Logger,
-		TracerProvider: tracerProvider,
-		SessionsGauge:  sessionsGauge,
-		ServerName:     serverName,
-		ReplicaID:      replica,
+		Clock:            a.Clock,
+		Logger:           a.Logger,
+		TracerProvider:   tracerProvider,
+		SessionsGauge:    sessionsGauge,
+		SessionsActive:   sessionsActive,
+		SessionsDuration: sessionsDuration,
+		RuntimeErrors:    runtimeErrors,
+		ServerName:       serverName,
+		ReplicaID:        replica,
 	})
 
 	a.HubHandler = h

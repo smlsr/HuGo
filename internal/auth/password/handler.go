@@ -19,6 +19,7 @@ import (
 	sso "github.com/ttec-digital-humanify/ssokit"
 	"github.com/ttec-digital-humanify/ssokit/link"
 	ssooidc "github.com/ttec-digital-humanify/ssokit/oidc"
+	"go.opentelemetry.io/otel/attribute"
 	"gorm.io/gorm"
 
 	"github.com/hugo-ai/hugo/api/gen"
@@ -31,6 +32,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/cloud/app"
 	"github.com/hugo-ai/hugo/internal/httpx"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
+	"github.com/hugo-ai/hugo/internal/telemetry"
 	"github.com/hugo-ai/hugo/pkg/ports"
 )
 
@@ -79,6 +81,7 @@ type HandlerConfig struct {
 	IPRateLimiter     *RateLimiter
 	IdentRateLimiter  *RateLimiter
 	TrustedProxyCIDRs []*net.IPNet
+	Instruments       *telemetry.Instruments
 }
 
 // Handler serves `POST /api/v1/auth/password/login` (`passwordLogin`),
@@ -99,6 +102,7 @@ type Handler struct {
 	ipLimiter         *RateLimiter
 	idLimiter         *RateLimiter
 	trustedProxyCIDRs []*net.IPNet
+	instruments       *telemetry.Instruments
 }
 
 // NewHandler constructs a Handler from cfg.
@@ -160,6 +164,7 @@ func NewHandler(cfg HandlerConfig) (*Handler, error) {
 		ipLimiter:         ipLim,
 		idLimiter:         idLim,
 		trustedProxyCIDRs: trusted,
+		instruments:       cfg.Instruments,
 	}, nil
 }
 
@@ -477,7 +482,38 @@ func (h *Handler) resolveAuthorizer() Authorizer {
 }
 
 func (h *Handler) logOutcome(ctx context.Context, level slog.Level, accountID, operation, outcome string) {
-	if h == nil || h.logger == nil {
+	if h == nil {
+		return
+	}
+	if h.instruments != nil && operation == "password_login" {
+		switch outcome {
+		case "ok", "choose_account":
+			h.instruments.AuthDecisions.Add(ctx, 1,
+				attribute.String("flow", "password"),
+				attribute.String("outcome", "allow"),
+			)
+		case "rate_limited":
+			h.instruments.AuthDecisions.Add(ctx, 1,
+				attribute.String("flow", "password"),
+				attribute.String("outcome", "deny"),
+			)
+			h.instruments.QuotaChecks.Add(ctx, 1,
+				attribute.String("limit_kind", "rate_limit"),
+				attribute.String("action", "hard_stop"),
+			)
+		case "invalid_credentials", "no_active_account", "invalid_request", "validation_failed":
+			h.instruments.AuthDecisions.Add(ctx, 1,
+				attribute.String("flow", "password"),
+				attribute.String("outcome", "deny"),
+			)
+		default:
+			h.instruments.AuthDecisions.Add(ctx, 1,
+				attribute.String("flow", "password"),
+				attribute.String("outcome", "error"),
+			)
+		}
+	}
+	if h.logger == nil {
 		return
 	}
 	// Never log passwords, password hashes, identifiers, usernames, emails, or tokens.
@@ -705,6 +741,10 @@ func WireApp(a *app.App) {
 		grantSyncer = gs
 	}
 
+	var inst *telemetry.Instruments
+	if a.Telemetry != nil {
+		inst = a.Telemetry.Instruments
+	}
 	h, err := NewHandler(HandlerConfig{
 		DB:                cs.DB(),
 		Sessions:          sessions,
@@ -717,6 +757,7 @@ func WireApp(a *app.App) {
 		Clock:             a.Clock,
 		Logger:            a.Logger,
 		TrustedProxyCIDRs: ResolveTrustedProxyCIDRs(a.Config.Env, os.LookupEnv),
+		Instruments:       inst,
 	})
 	if err != nil {
 		if a.Logger != nil {

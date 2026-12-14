@@ -46,19 +46,22 @@ var _ modelselect.ModelSelector = (*Service)(nil)
 
 // Config configures a production ModelSelector Service.
 type Config struct {
-	Profiles          modelselect.ModelProfileRepo
-	Policies          modelselect.AccountModelPolicyRepo
-	Stage             modelselect.StagedPromptStore
-	Receipts          modelselect.SelectionReceiptRepo
-	Catalog           CatalogProvider
-	Classifier        *Classifier
-	Audit             AuditRecorder
-	Clock             ports.Clock
-	IDGenerator       func() string
-	SelectionsCounter telemetry.Int64Counter
-	SelectorDuration  telemetry.Float64Histogram
-	Logger            *slog.Logger
-	ServiceName       string
+	Profiles             modelselect.ModelProfileRepo
+	Policies             modelselect.AccountModelPolicyRepo
+	Stage                modelselect.StagedPromptStore
+	Receipts             modelselect.SelectionReceiptRepo
+	Catalog              CatalogProvider
+	Classifier           *Classifier
+	Audit                AuditRecorder
+	Clock                ports.Clock
+	IDGenerator          func() string
+	SelectionsCounter    telemetry.Int64Counter
+	SelectorDuration     telemetry.Float64Histogram
+	ModelSelections      telemetry.Int64Counter
+	ModelRoutingDuration telemetry.Float64Histogram
+	ModelFallbacks       telemetry.Int64Counter
+	Logger               *slog.Logger
+	ServiceName          string
 }
 
 type idempotencyKey struct {
@@ -83,19 +86,22 @@ type idempotencyEntry struct {
 //     non-content model_selection_receipts persistence;
 //   - TestProfile for dry-run profile evaluation without staging or receipts.
 type Service struct {
-	profiles          modelselect.ModelProfileRepo
-	policies          modelselect.AccountModelPolicyRepo
-	stage             modelselect.StagedPromptStore
-	receipts          modelselect.SelectionReceiptRepo
-	catalog           CatalogProvider
-	classifier        *Classifier
-	policyEval        *PolicyEvaluator
-	clock             ports.Clock
-	idGen             func() string
-	selectionsCounter telemetry.Int64Counter
-	selectorDuration  telemetry.Float64Histogram
-	logger            *slog.Logger
-	serviceName       string
+	profiles             modelselect.ModelProfileRepo
+	policies             modelselect.AccountModelPolicyRepo
+	stage                modelselect.StagedPromptStore
+	receipts             modelselect.SelectionReceiptRepo
+	catalog              CatalogProvider
+	classifier           *Classifier
+	policyEval           *PolicyEvaluator
+	clock                ports.Clock
+	idGen                func() string
+	selectionsCounter    telemetry.Int64Counter
+	selectorDuration     telemetry.Float64Histogram
+	modelSelections      telemetry.Int64Counter
+	modelRoutingDuration telemetry.Float64Histogram
+	modelFallbacks       telemetry.Int64Counter
+	logger               *slog.Logger
+	serviceName          string
 
 	idemMu    sync.Mutex
 	idemMap   map[idempotencyKey]*idempotencyEntry
@@ -134,20 +140,23 @@ func New(cfg Config) (*Service, error) {
 		svcName = defaultServiceName
 	}
 	return &Service{
-		profiles:          cfg.Profiles,
-		policies:          cfg.Policies,
-		stage:             cfg.Stage,
-		receipts:          cfg.Receipts,
-		catalog:           catalog,
-		classifier:        cfg.Classifier,
-		policyEval:        NewPolicyEvaluator(cfg.Audit),
-		clock:             clk,
-		idGen:             idGen,
-		selectionsCounter: cfg.SelectionsCounter,
-		selectorDuration:  cfg.SelectorDuration,
-		logger:            logger,
-		serviceName:       svcName,
-		idemMap:           make(map[idempotencyKey]*idempotencyEntry),
+		profiles:             cfg.Profiles,
+		policies:             cfg.Policies,
+		stage:                cfg.Stage,
+		receipts:             cfg.Receipts,
+		catalog:              catalog,
+		classifier:           cfg.Classifier,
+		policyEval:           NewPolicyEvaluator(cfg.Audit),
+		clock:                clk,
+		idGen:                idGen,
+		selectionsCounter:    cfg.SelectionsCounter,
+		selectorDuration:     cfg.SelectorDuration,
+		modelSelections:      cfg.ModelSelections,
+		modelRoutingDuration: cfg.ModelRoutingDuration,
+		modelFallbacks:       cfg.ModelFallbacks,
+		logger:               logger,
+		serviceName:          svcName,
+		idemMap:              make(map[idempotencyKey]*idempotencyEntry),
 	}, nil
 }
 
@@ -350,11 +359,11 @@ func (s *Service) executeSelectAndStage(
 		if decision.Staged && s.stage != nil {
 			_ = s.stage.Evict(ctx, decision.SelectionID)
 		}
-		s.observe(ctx, decision.ModeRequested, decision.ProviderScope, decision.DecisionSource, "error", decision.RouterLatencyMS, time.Since(start))
+		s.observeDecision(ctx, decision.ModeRequested, decision.ProviderScope, decision.DecisionSource, decision.Target, "error", decision.RouterLatencyMS, time.Since(start))
 		return modelselect.SelectDecision{}, recErr
 	}
 
-	s.observe(ctx, decision.ModeRequested, decision.ProviderScope, decision.DecisionSource, "ok", decision.RouterLatencyMS, time.Since(start))
+	s.observeDecision(ctx, decision.ModeRequested, decision.ProviderScope, decision.DecisionSource, decision.Target, "ok", decision.RouterLatencyMS, time.Since(start))
 	return decision, nil
 }
 
@@ -417,7 +426,7 @@ func (s *Service) TestProfile(ctx context.Context, req modelselect.TestProfileRe
 	decision.Staged = false
 	decision.ExpiresAt = nil
 
-	s.observe(ctx, decision.ModeRequested, decision.ProviderScope, decision.DecisionSource, "ok", decision.RouterLatencyMS, time.Since(start))
+	s.observeDecision(ctx, decision.ModeRequested, decision.ProviderScope, decision.DecisionSource, decision.Target, "ok", decision.RouterLatencyMS, time.Since(start))
 	return decision, nil
 }
 
@@ -696,6 +705,19 @@ func (s *Service) observe(
 	routerLatencyMS int,
 	elapsed time.Duration,
 ) {
+	s.observeDecision(ctx, mode, scope, source, "", outcome, routerLatencyMS, elapsed)
+}
+
+func (s *Service) observeDecision(
+	ctx context.Context,
+	mode modelselect.SelectionMode,
+	scope modelselect.ProviderScope,
+	source modelselect.DecisionSource,
+	target string,
+	outcome string,
+	routerLatencyMS int,
+	elapsed time.Duration,
+) {
 	modeStr := string(mode)
 	if modeStr == "" {
 		modeStr = string(modelselect.SelectionModeCloud)
@@ -724,6 +746,57 @@ func (s *Service) observe(
 		attribute.String("mode", modeStr),
 		attribute.String("decision_source", sourceStr),
 	)
+
+	// CR-038 unified model selection, routing latency, and fallback telemetry.
+	selMode := "auto"
+	switch mode {
+	case modelselect.SelectionModeManual:
+		selMode = "direct"
+	case modelselect.SelectionModeProfile:
+		selMode = "profile"
+	default:
+		selMode = "auto"
+	}
+	tier := "cloud_bifrost"
+	lowerTarget := strings.ToLower(strings.TrimSpace(target))
+	switch {
+	case strings.HasPrefix(lowerTarget, "team_byok:") || strings.HasPrefix(lowerTarget, "org_byok:"):
+		tier = "team_byok"
+	case scope == modelselect.ProviderScopeLocal || strings.HasPrefix(lowerTarget, "personal_byok:") || strings.HasPrefix(lowerTarget, "local:"):
+		tier = "personal_byok"
+	}
+	providerLabel, modelLabel := parseTargetProviderModel(target)
+	modelOutcome := outcome
+	if source == modelselect.DecisionSourceFallbackHeuristic && outcome == "ok" {
+		modelOutcome = "fallback"
+	}
+	s.modelSelections.Add(ctx, 1,
+		attribute.String("selection_mode", selMode),
+		attribute.String("inference_tier", tier),
+		attribute.String("provider", providerLabel),
+		attribute.String("model", modelLabel),
+		attribute.String("outcome", modelOutcome),
+	)
+	s.modelRoutingDuration.Record(ctx, ms,
+		attribute.String("selection_mode", selMode),
+		attribute.String("inference_tier", tier),
+		attribute.String("outcome", modelOutcome),
+	)
+	if source == modelselect.DecisionSourceFallbackHeuristic {
+		s.modelFallbacks.Add(ctx, 1,
+			attribute.String("provider", providerLabel),
+			attribute.String("model", modelLabel),
+			attribute.String("inference_tier", tier),
+			attribute.String("reason", "heuristic_fallback"),
+		)
+	} else if outcome == "policy_denied" {
+		s.modelFallbacks.Add(ctx, 1,
+			attribute.String("provider", providerLabel),
+			attribute.String("model", modelLabel),
+			attribute.String("inference_tier", tier),
+			attribute.String("reason", "policy_block"),
+		)
+	}
 
 	if s.logger != nil {
 		level := slog.LevelInfo
@@ -920,6 +993,20 @@ func writeHashInt64(h hash.Hash, v int64) {
 	var buf [8]byte
 	binary.BigEndian.PutUint64(buf[:], uint64(v))
 	_, _ = h.Write(buf[:])
+}
+
+func parseTargetProviderModel(target string) (provider, model string) {
+	raw := strings.TrimSpace(target)
+	if raw == "" {
+		return "unknown", "unknown"
+	}
+	if _, after, hasColon := strings.Cut(raw, ":"); hasColon {
+		raw = strings.TrimSpace(after)
+	}
+	if p, m, hasSlash := strings.Cut(raw, "/"); hasSlash && strings.TrimSpace(p) != "" && strings.TrimSpace(m) != "" {
+		return strings.ToLower(strings.TrimSpace(p)), strings.TrimSpace(m)
+	}
+	return "hugo", raw
 }
 
 func (s *Service) evictIdempotencyLocked() {

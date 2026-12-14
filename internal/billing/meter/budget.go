@@ -420,6 +420,12 @@ func (r *BudgetRepo) Check(
 		}
 		res := evaluateBudget(b, period, spend, additionalCloudMicros)
 		if !res.Allowed {
+			if r.instruments != nil {
+				r.instruments.QuotaChecks.Add(ctx, 1,
+					attribute.String("limit_kind", "org_budget"),
+					attribute.String("action", "hard_stop"),
+				)
+			}
 			r.emitBudgetEvent(ctx, ports.BudgetEvent{
 				Kind:               ports.BudgetEventExceeded,
 				AccountID:          acct,
@@ -437,6 +443,16 @@ func (r *BudgetRepo) Check(
 		if !worst.HasBudget || res.Exceeded || (res.ThresholdCrossed && !worst.ThresholdCrossed) {
 			worst = res
 		}
+	}
+	if r.instruments != nil && worst.HasBudget {
+		action := "allow"
+		if worst.ThresholdCrossed || worst.Exceeded {
+			action = "soft_alert"
+		}
+		r.instruments.QuotaChecks.Add(ctx, 1,
+			attribute.String("limit_kind", "org_budget"),
+			attribute.String("action", action),
+		)
 	}
 	return worst, nil
 }

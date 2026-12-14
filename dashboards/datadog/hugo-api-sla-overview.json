@@ -1,0 +1,497 @@
+{
+  "title": "HUGO — API & SLA Overview",
+  "description": "Production API availability SLO (99.9%), p50/p95/p99 latency vs SLA targets, error budget burn, in-flight saturation, and traffic/error drilldowns by api_category, route_pattern, and HTTP status code (CR-038, docs/spec/OBSERVABILITY.md).",
+  "layout_type": "ordered",
+  "is_read_only": false,
+  "notify_list": [],
+  "reflow_type": "fixed",
+  "tags": [
+    "hugo",
+    "sla",
+    "api",
+    "otel"
+  ],
+  "template_variables": [
+    {
+      "name": "env",
+      "prefix": "env",
+      "available_values": [],
+      "default": "*"
+    },
+    {
+      "name": "service",
+      "prefix": "service",
+      "available_values": [],
+      "default": "hugo-cloud-api"
+    },
+    {
+      "name": "api_category",
+      "prefix": "api_category",
+      "available_values": [
+        "auth",
+        "bots",
+        "runs",
+        "inference",
+        "routing_profiles",
+        "billing",
+        "entitlements",
+        "fleet_devices",
+        "mcp_integrations",
+        "platform_admin",
+        "org_portal",
+        "health_public",
+        "other"
+      ],
+      "default": "*"
+    },
+    {
+      "name": "provider",
+      "prefix": "provider",
+      "available_values": [],
+      "default": "*"
+    },
+    {
+      "name": "model",
+      "prefix": "model",
+      "available_values": [],
+      "default": "*"
+    },
+    {
+      "name": "inference_tier",
+      "prefix": "inference_tier",
+      "available_values": [
+        "cloud_bifrost",
+        "team_byok",
+        "personal_byok"
+      ],
+      "default": "*"
+    }
+  ],
+  "widgets": [
+    {
+      "id": 1001,
+      "layout": { "x": 0, "y": 0, "width": 12, "height": 1 },
+      "definition": {
+        "type": "note",
+        "content": "## API & SLA Overview (99.9% Availability Target)\nSLAs enforced in `internal/telemetry/http.go`: **health_public <= 250ms**, **standard APIs <= 500ms**, **inference / runs / mcp_integrations <= 2500ms**. All dimensions are strictly low-cardinality (`api_category`, `http_method`, `route_pattern`, `status_class`, `status_code`).",
+        "background_color": "blue",
+        "font_size": "14",
+        "text_align": "left",
+        "show_tick": false,
+        "has_padding": true
+      }
+    },
+    {
+      "id": 1002,
+      "layout": { "x": 0, "y": 1, "width": 3, "height": 2 },
+      "definition": {
+        "title": "API Availability (% non-5xx)",
+        "title_size": "14",
+        "title_align": "left",
+        "type": "query_value",
+        "autoscale": false,
+        "precision": 3,
+        "custom_unit": "%",
+        "requests": [
+          {
+            "response_format": "scalar",
+            "formulas": [
+              {
+                "formula": "100 * (1 - (errors / clamp_min(total, 1)))",
+                "conditional_formats": [
+                  { "comparator": ">=", "value": 99.9, "palette": "white_on_green" },
+                  { "comparator": ">=", "value": 99.5, "palette": "white_on_yellow" },
+                  { "comparator": "<", "value": 99.5, "palette": "white_on_red" }
+                ]
+              }
+            ],
+            "queries": [
+              {
+                "name": "errors",
+                "data_source": "metrics",
+                "query": "sum:hugo.http.server.requests{$env,$service,$api_category,status_class:5xx}.as_count()",
+                "aggregator": "sum"
+              },
+              {
+                "name": "total",
+                "data_source": "metrics",
+                "query": "sum:hugo.http.server.requests{$env,$service,$api_category}.as_count()",
+                "aggregator": "sum"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 1003,
+      "layout": { "x": 3, "y": 1, "width": 3, "height": 2 },
+      "definition": {
+        "title": "99.9% Error Budget Burn (%)",
+        "title_size": "14",
+        "title_align": "left",
+        "type": "query_value",
+        "autoscale": false,
+        "precision": 2,
+        "custom_unit": "%",
+        "requests": [
+          {
+            "response_format": "scalar",
+            "formulas": [
+              {
+                "formula": "100 * (errors / clamp_min(total * 0.001, 1))",
+                "conditional_formats": [
+                  { "comparator": "<", "value": 50, "palette": "white_on_green" },
+                  { "comparator": "<", "value": 100, "palette": "white_on_yellow" },
+                  { "comparator": ">=", "value": 100, "palette": "white_on_red" }
+                ]
+              }
+            ],
+            "queries": [
+              {
+                "name": "errors",
+                "data_source": "metrics",
+                "query": "sum:hugo.http.server.sla.breaches{$env,$service,$api_category,sla_bucket:availability_5xx}.as_count()",
+                "aggregator": "sum"
+              },
+              {
+                "name": "total",
+                "data_source": "metrics",
+                "query": "sum:hugo.http.server.requests{$env,$service,$api_category}.as_count()",
+                "aggregator": "sum"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 1004,
+      "layout": { "x": 6, "y": 1, "width": 2, "height": 2 },
+      "definition": {
+        "title": "p95 Latency (ms)",
+        "title_size": "14",
+        "title_align": "left",
+        "type": "query_value",
+        "autoscale": false,
+        "precision": 1,
+        "custom_unit": "ms",
+        "requests": [
+          {
+            "response_format": "scalar",
+            "formulas": [
+              {
+                "formula": "p95",
+                "conditional_formats": [
+                  { "comparator": "<=", "value": 500, "palette": "white_on_green" },
+                  { "comparator": "<=", "value": 1000, "palette": "white_on_yellow" },
+                  { "comparator": ">", "value": 1000, "palette": "white_on_red" }
+                ]
+              }
+            ],
+            "queries": [
+              {
+                "name": "p95",
+                "data_source": "metrics",
+                "query": "p95:hugo.http.server.duration{$env,$service,$api_category}",
+                "aggregator": "percentile"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 1005,
+      "layout": { "x": 8, "y": 1, "width": 2, "height": 2 },
+      "definition": {
+        "title": "Total RPS",
+        "title_size": "14",
+        "title_align": "left",
+        "type": "query_value",
+        "autoscale": true,
+        "precision": 1,
+        "custom_unit": "req/s",
+        "requests": [
+          {
+            "response_format": "scalar",
+            "formulas": [{ "formula": "rps" }],
+            "queries": [
+              {
+                "name": "rps",
+                "data_source": "metrics",
+                "query": "sum:hugo.http.server.requests{$env,$service,$api_category}.as_rate()",
+                "aggregator": "avg"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 1006,
+      "layout": { "x": 10, "y": 1, "width": 2, "height": 2 },
+      "definition": {
+        "title": "In-Flight Requests",
+        "title_size": "14",
+        "title_align": "left",
+        "type": "query_value",
+        "autoscale": false,
+        "precision": 0,
+        "requests": [
+          {
+            "response_format": "scalar",
+            "formulas": [{ "formula": "inflight" }],
+            "queries": [
+              {
+                "name": "inflight",
+                "data_source": "metrics",
+                "query": "sum:hugo.http.server.in_flight{$env,$service,$api_category}",
+                "aggregator": "last"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 1007,
+      "layout": { "x": 0, "y": 3, "width": 6, "height": 3 },
+      "definition": {
+        "title": "API Latency Percentiles (p50 / p95 / p99 vs 500ms SLA)",
+        "type": "timeseries",
+        "show_legend": true,
+        "legend_layout": "auto",
+        "yaxis": { "label": "ms", "include_zero": true },
+        "markers": [
+          { "value": "y = 500", "display_type": "warning dashed", "label": "Standard SLA (500ms)" },
+          { "value": "y = 2500", "display_type": "error dashed", "label": "Inference/Runs SLA (2500ms)" }
+        ],
+        "requests": [
+          {
+            "response_format": "timeseries",
+            "display_type": "line",
+            "formulas": [{ "formula": "p50", "alias": "p50" }],
+            "queries": [
+              {
+                "name": "p50",
+                "data_source": "metrics",
+                "query": "p50:hugo.http.server.duration{$env,$service,$api_category}"
+              }
+            ]
+          },
+          {
+            "response_format": "timeseries",
+            "display_type": "line",
+            "formulas": [{ "formula": "p95", "alias": "p95" }],
+            "queries": [
+              {
+                "name": "p95",
+                "data_source": "metrics",
+                "query": "p95:hugo.http.server.duration{$env,$service,$api_category}"
+              }
+            ]
+          },
+          {
+            "response_format": "timeseries",
+            "display_type": "line",
+            "formulas": [{ "formula": "p99", "alias": "p99" }],
+            "queries": [
+              {
+                "name": "p99",
+                "data_source": "metrics",
+                "query": "p99:hugo.http.server.duration{$env,$service,$api_category}"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 1008,
+      "layout": { "x": 6, "y": 3, "width": 6, "height": 3 },
+      "definition": {
+        "title": "SLA Breaches by Bucket & Category (Availability 5xx vs Latency SLO)",
+        "type": "timeseries",
+        "show_legend": true,
+        "requests": [
+          {
+            "response_format": "timeseries",
+            "display_type": "bars",
+            "style": { "palette": "warm" },
+            "formulas": [{ "formula": "breaches" }],
+            "queries": [
+              {
+                "name": "breaches",
+                "data_source": "metrics",
+                "query": "sum:hugo.http.server.sla.breaches{$env,$service,$api_category} by {sla_bucket,api_category}.as_count()"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 1009,
+      "layout": { "x": 0, "y": 6, "width": 6, "height": 3 },
+      "definition": {
+        "title": "API Traffic (RPS) by API Category",
+        "type": "timeseries",
+        "show_legend": true,
+        "requests": [
+          {
+            "response_format": "timeseries",
+            "display_type": "area",
+            "formulas": [{ "formula": "q1" }],
+            "queries": [
+              {
+                "name": "q1",
+                "data_source": "metrics",
+                "query": "sum:hugo.http.server.requests{$env,$service,$api_category} by {api_category}.as_rate()"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 1010,
+      "layout": { "x": 6, "y": 6, "width": 6, "height": 3 },
+      "definition": {
+        "title": "HTTP Error Drilldown (4xx / 5xx / 429 / 402 / 403)",
+        "type": "timeseries",
+        "show_legend": true,
+        "requests": [
+          {
+            "response_format": "timeseries",
+            "display_type": "bars",
+            "style": { "palette": "semantic" },
+            "formulas": [{ "formula": "errs" }],
+            "queries": [
+              {
+                "name": "errs",
+                "data_source": "metrics",
+                "query": "sum:hugo.http.server.requests{$env,$service,$api_category,status_code IN (400,401,402,403,404,409,422,429,500,502,503,504)} by {status_code,api_category}.as_rate()"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 1011,
+      "layout": { "x": 0, "y": 9, "width": 4, "height": 3 },
+      "definition": {
+        "title": "Top Routes by Request Volume",
+        "type": "toplist",
+        "requests": [
+          {
+            "response_format": "scalar",
+            "formulas": [
+              {
+                "formula": "top_routes",
+                "limit": { "count": 15, "order": "desc" }
+              }
+            ],
+            "queries": [
+              {
+                "name": "top_routes",
+                "data_source": "metrics",
+                "query": "sum:hugo.http.server.requests{$env,$service,$api_category} by {http_method,route_pattern}.as_count()",
+                "aggregator": "sum"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 1012,
+      "layout": { "x": 4, "y": 9, "width": 4, "height": 3 },
+      "definition": {
+        "title": "Slowest Routes (p95 ms)",
+        "type": "toplist",
+        "requests": [
+          {
+            "response_format": "scalar",
+            "formulas": [
+              {
+                "formula": "slow_routes",
+                "limit": { "count": 15, "order": "desc" }
+              }
+            ],
+            "queries": [
+              {
+                "name": "slow_routes",
+                "data_source": "metrics",
+                "query": "p95:hugo.http.server.duration{$env,$service,$api_category} by {api_category,route_pattern}",
+                "aggregator": "percentile"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 1013,
+      "layout": { "x": 8, "y": 9, "width": 4, "height": 3 },
+      "definition": {
+        "title": "Latency Heatmap (hugo.http.server.duration)",
+        "type": "heatmap",
+        "yaxis": { "label": "ms", "include_zero": true },
+        "requests": [
+          {
+            "q": "avg:hugo.http.server.duration{$env,$service,$api_category} by {api_category}",
+            "style": { "palette": "dog_classic" }
+          }
+        ]
+      }
+    },
+    {
+      "id": 1014,
+      "layout": { "x": 0, "y": 12, "width": 6, "height": 3 },
+      "definition": {
+        "title": "In-Flight Requests by Category & Method",
+        "type": "timeseries",
+        "show_legend": true,
+        "requests": [
+          {
+            "response_format": "timeseries",
+            "display_type": "line",
+            "formulas": [{ "formula": "inflight" }],
+            "queries": [
+              {
+                "name": "inflight",
+                "data_source": "metrics",
+                "query": "sum:hugo.http.server.in_flight{$env,$service,$api_category} by {api_category,http_method}"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 1015,
+      "layout": { "x": 6, "y": 12, "width": 6, "height": 3 },
+      "definition": {
+        "title": "Status Class Split (2xx / 3xx / 4xx / 5xx)",
+        "type": "timeseries",
+        "show_legend": true,
+        "requests": [
+          {
+            "response_format": "timeseries",
+            "display_type": "area",
+            "formulas": [{ "formula": "sc" }],
+            "queries": [
+              {
+                "name": "sc",
+                "data_source": "metrics",
+                "query": "sum:hugo.http.server.requests{$env,$service,$api_category} by {status_class}.as_rate()"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -587,10 +587,15 @@ func WireApp(a *app.App) {
 		}
 	}
 
-	var loginsPtr *telemetry.Int64Counter
+	var (
+		loginsPtr    *telemetry.Int64Counter
+		decisionsPtr *telemetry.Int64Counter
+	)
 	if a.Telemetry != nil && a.Telemetry.Instruments != nil {
 		c := a.Telemetry.Instruments.AuthLogins
 		loginsPtr = &c
+		d := a.Telemetry.Instruments.AuthDecisions
+		decisionsPtr = &d
 	}
 
 	var nowFn func() time.Time
@@ -608,6 +613,7 @@ func WireApp(a *app.App) {
 		Now:               nowFn,
 		NewID:             directory.NewID,
 		AuthLogins:        loginsPtr,
+		AuthDecisions:     decisionsPtr,
 		Logger:            a.Logger,
 	})
 	if err != nil {

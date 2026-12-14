@@ -94,7 +94,7 @@ func parseObservabilityCatalog(mdContent string) ([]specRow, error) {
 			return nil, fmt.Errorf("empty instrument name in row %q", line)
 		}
 		switch kind {
-		case telemetry.KindCounter, telemetry.KindHistogram, telemetry.KindGauge:
+		case telemetry.KindCounter, telemetry.KindUpDownCounter, telemetry.KindHistogram, telemetry.KindGauge:
 		default:
 			return nil, fmt.Errorf("invalid instrument kind %q for %q", kind, name)
 		}
@@ -224,7 +224,12 @@ func expectedGMPPromQLName(r specRow) string {
 	base := strings.ReplaceAll(r.Name, ".", "_")
 	switch r.Kind {
 	case telemetry.KindCounter:
+		if r.Unit == "s" {
+			return base + "_seconds_total"
+		}
 		return base + "_total"
+	case telemetry.KindUpDownCounter:
+		return base
 	case telemetry.KindGauge:
 		if r.Unit == "s" {
 			return base + "_seconds"

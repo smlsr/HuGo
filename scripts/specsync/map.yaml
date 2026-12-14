@@ -519,3 +519,11 @@ rules:
       - "docs/spec/PORTS.md"
       - "seed/manifests/**"
       - "docs/technical/**"
+
+  - id: dashboards
+    api: false
+    paths:
+      - "dashboards/**"
+    targets:
+      - "docs/spec/OBSERVABILITY.md"
+      - "docs/technical/**"
