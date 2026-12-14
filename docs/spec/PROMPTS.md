@@ -42,7 +42,7 @@ Columns: placement; whether the slot is **locked** (lower scopes may only `appen
 | Slot id | Placement | Locked | Lowest scope | Variables | Ref |
 | --- | --- | --- | --- | --- | --- |
 | `core.safety` | system_stable | yes (append at account) | account | — | S2 |
-| `core.identity` | system_stable | no | bot | `bot.name`, `bot.handle`, `bot.title`, `bot.description`, `platform.name`, `account.name`, `scenario` | S1 |
+| `core.identity` | system_stable | no | bot | `bot.display_name`, `bot.name`, `bot.id`, `bot.handle`, `bot.title`, `bot.description`, `platform.name`, `account.name`, `account.tenancy_mode`, `owner.name`, `owner.email`, `companion.name`, `companion.kind`, `routing.mode`, `model.id`, `scenario` | S1 |
 | `core.soul` | system_stable | no | bot | `bot.instructions` (the existing `bots.instructions` / SOUL.md, wrapped in standing-instruction markers) | S1 |
 | `core.runtime_rules` | system_stable | no | bot | `tools.present`, `computer.kind`, `run_mode` | S2 |
 | `core.org_rules` | system_stable | no | account | `account.rules` | S2 |
@@ -121,6 +121,7 @@ Who may edit (AUTH-TENANCY §10): bot, channel, board, routine and task scope ne
 ## 5. Templates
 
 - Go `text/template` with `Option("missingkey=error")` and the FuncMap allowlist `fence`, `truncate`, `join`, `date`, `bytes`, `default`, `upper`, `lower`, `list`. Transform helpers (`truncate`, `upper`, `lower`, `date`, `join`) preserve `Untrusted` wrappers without premature fencing so nested calls such as `{{fence (truncate .PreviousOutput 4000) "previous_output"}}` fence exactly once.
+- **Mustache & flat-token alias normalization (`CR-039`):** Before AST validation and rendering, known mustache-style (`{{bot_name}}`, `{{ bot_name }}`, `{{display_name}}`, `{{user_name}}`, `{{owner_name}}`, `{{owner_email}}`, `{{org_name}}`, `{{account_name}}`, `{{tenancy_mode}}`, `{{companion_name}}`, `{{routing_mode}}`, `{{current_time}}`, `{{timezone}}`, etc.) and flat Go-style (`{{.BotName}}`, `{{.DisplayName}}`, `{{.UserName}}`, `{{.OrgName}}`, `{{.CompanionName}}`, `{{.CurrentTime}}`) aliases normalize to the slot's declared canonical dotted variable path when declared on that slot; unknown variables and unfenced untrusted variables still fail save-time AST validation (`422`). Nil map/field values coerce to typed zero values rather than emitting `<no value>`, and standing instructions (`SOUL.md` / `core.soul`) interpolate identity and clock variables across `hugod`, companion, `hugo-cloud`, routines, channels, and delegation with zero `<no value>` or unresolved `{{...}}` placeholders remaining.
 - Save-time validation parses the template, walks the parse tree, rejects unknown variables, rejects any untrusted variable (including root `.`, bare `$`, local `$x`, `range`/`with` sub-dots, and chains) not wrapped as `{{ fence .x "source" }}`, rejects piped `fence` invocations (`... | fence`) and calls whose argument count is not 2 (value + source, where `source` may be a dynamic field sanitized to `[A-Za-z0-9_.:/-]{1,64}`), and renders the catalog example variables against `MaxBytes`. Validation errors return `422` problem+json naming the slot variable and the template line and column.
 - At render time untrusted values are deeply wrapped as `render.Untrusted` (recursing through normalized structs, maps, and lists) and print fenced even if a validator bug lets one through. `MaxBytes` truncation preserves the closing `</untrusted_content>` tag and avoids splitting HTML entities.
 - `fence` escapes `& < >`, strips control and bidi characters, and defuses forged closers and lines starting with `[From` (G9), so a peer cannot forge an envelope.
@@ -154,7 +155,7 @@ Routine, check-back, webhook, board and DM wakes render `run_mode.unattended` pl
 
 - `runs.prompt_pack_sha` is the sha256 over the ordered `(slot id, override versions, rendered sha256)` list (G15). A transfer resumes at the pinned pack.
 - `prompt_renders` keeps per-slot metadata (placement, layers, sha256, bytes, estimated tokens, truncation, redaction count) and never the rendered text.
-- `POST /api/v1/prompt-preview` renders a scenario with sample variables and draft overrides, redacted. `GET /api/v1/runs/{runId}/prompt-pack` re-renders a past run's pack at the pinned versions, redacted. Both feed the Prompt Studio and pack inspector screens (`SCREENS.md` S46).
+- `POST /api/v1/prompt-preview` hydrates real tenant-scoped entity metadata from the store (`bots`, `accounts`, `users`, `computers`/`devices`, `channels`, `boards`, `routines`, `tasks` — populating human-readable bot `display_name` with fallback to slug/name and never raw ULID alone, owner display name/email, tenancy mode `individual` vs `member`, active companion/execution node, routing mode, and timezone) and deep-merges explicit caller `sample_vars` on top before rendering a scenario with draft overrides, redacted (`CR-039`). `GET /api/v1/runs/{runId}/prompt-pack` re-renders a past run's pack at the pinned versions, redacted. Both feed the Prompt Studio and pack inspector screens (`SCREENS.md` S46).
 
 ## 9. Reference slots and gaps
 

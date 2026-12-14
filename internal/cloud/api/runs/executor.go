@@ -24,6 +24,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/agent/loop"
 	"github.com/hugo-ai/hugo/internal/agent/pipeline/assemble"
 	"github.com/hugo-ai/hugo/internal/agent/pipeline/hydrate"
+	"github.com/hugo-ai/hugo/internal/agent/prompts/interpolate"
 	"github.com/hugo-ai/hugo/internal/attachments"
 	"github.com/hugo-ai/hugo/internal/billing/meter"
 	"github.com/hugo-ai/hugo/internal/boards"
@@ -959,6 +960,8 @@ func (e *CloudExecutor) executeRun(
 
 	models := e.resolveCloudModels(bot, resolvedModel)
 	fenceCopy := run.Fence
+	selMeta := extractSelectionMetaFromUsage(run.Usage)
+	runIdentity := e.buildCloudRunIdentity(ctx, bot, run, resolvedModel, models)
 	runReq := &loop.Run{
 		ID:             run.ID,
 		AccountID:      run.AccountID,
@@ -967,11 +970,21 @@ func (e *CloudExecutor) executeRun(
 		Origin:         run.Origin,
 		PolicyMode:     resolveCloudPolicyMode(bot.ApprovalMode),
 		Models:         models,
+		Identity:       runIdentity,
 		Soul:           bot.Instructions,
 		MemoryOn:       bot.MemoryOn,
 		History:        history,
 		MaxSteps:       e.maxSteps,
 		Fence:          &fenceCopy,
+	}
+	if selMeta.SelectionID != "" || selMeta.SelectionMode != "" || selMeta.ProfileID != "" || selMeta.ReasoningEffort != "" {
+		loop.ApplyPinnedSelection(runReq, loop.PinnedSelection{
+			SelectionID:     selMeta.SelectionID,
+			SelectionMode:   selMeta.SelectionMode,
+			ProfileID:       selMeta.ProfileID,
+			ResolvedModel:   firstNonEmpty(selMeta.ResolvedModel, resolvedModel),
+			ReasoningEffort: selMeta.ReasoningEffort,
+		})
 	}
 	if run.ParentRun != nil {
 		runReq.ParentRunID = strings.TrimSpace(*run.ParentRun)
@@ -2948,11 +2961,17 @@ func applyCloudRuntimeContext(run *loop.Run, snap hydrate.FrozenSnapshot, clk po
 	tz := ""
 	if snap.LocalClock != nil && strings.TrimSpace(snap.LocalClock.Timezone) != "" {
 		tz = strings.TrimSpace(snap.LocalClock.Timezone)
+	} else if run.Identity != nil && strings.TrimSpace(run.Identity.Timezone) != "" {
+		tz = strings.TrimSpace(run.Identity.Timezone)
 	}
 	resolved, _ := assemble.ResolveClock(assemble.ClockInput{
 		Now:         now,
 		BotTimezone: tz,
 	})
+	if run.Identity != nil {
+		updated := run.Identity.WithClock(now, resolved.TZ)
+		run.Identity = &updated
+	}
 
 	var b strings.Builder
 	b.WriteString("\n\n")
@@ -3016,6 +3035,172 @@ func applyCloudRuntimeContext(run *loop.Run, snap hydrate.FrozenSnapshot, clk po
 	}
 	b.WriteString("</runtime_context>")
 	run.Soul = strings.TrimSpace(run.Soul) + b.String()
+}
+
+// buildCloudRunIdentity populates structured bot, owner, tenancy, companion,
+// and routing metadata for cloud-executed runs so contextasm renders an
+// accurate "## Identity" block and interpolates SOUL.md placeholders (CR-039).
+func (e *CloudExecutor) buildCloudRunIdentity(
+	ctx context.Context,
+	bot bots.Bot,
+	run bots.Run,
+	resolvedModel string,
+	models engregistry.ModelRoles,
+) *interpolate.Identity {
+	id := interpolate.Identity{
+		BotID:        bot.ID,
+		Name:         strings.TrimSpace(bot.Name),
+		DisplayName:  interpolate.ResolveDisplayName("", bot.Name, ""),
+		AccountID:    run.AccountID,
+		PlatformName: interpolate.DefaultPlatformName,
+		Model:        strings.TrimSpace(resolvedModel),
+		Scenario:     "chat",
+	}
+	if id.Model == "" && strings.TrimSpace(models.Main.Model) != "" {
+		if strings.TrimSpace(models.Main.Engine) != "" {
+			id.Model = strings.TrimSpace(models.Main.Engine) + "/" + strings.TrimSpace(models.Main.Model)
+		} else {
+			id.Model = strings.TrimSpace(models.Main.Model)
+		}
+	}
+	if strings.TrimSpace(run.Origin) != "" && run.Origin != "user" {
+		id.Scenario = strings.TrimSpace(run.Origin)
+	}
+	switch strings.ToLower(strings.TrimSpace(bot.Placement)) {
+	case "cloud":
+		id.CompanionName = "HuGo Cloud"
+		id.CompanionKind = "cloud"
+	case "companion", "host_with_failover":
+		id.CompanionName = "Companion"
+		id.CompanionKind = "companion"
+	default:
+		id.CompanionName = "HuGo Cloud"
+		id.CompanionKind = "cloud"
+	}
+
+	scanOpt := func(tx *gorm.DB, query string, args []any, dest ...any) bool {
+		if err := tx.Exec("SAVEPOINT sp_cloud_id_opt").Error; err != nil {
+			return false
+		}
+		if err := tx.Raw(query, args...).Row().Scan(dest...); err != nil {
+			_ = tx.Exec("ROLLBACK TO SAVEPOINT sp_cloud_id_opt").Error
+			_ = tx.Exec("RELEASE SAVEPOINT sp_cloud_id_opt").Error
+			return false
+		}
+		_ = tx.Exec("RELEASE SAVEPOINT sp_cloud_id_opt").Error
+		return true
+	}
+
+	var defaultSelJSON string
+	var botTZ string
+	if e != nil && e.db != nil {
+		_ = e.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			if tx.Dialector != nil && tx.Dialector.Name() == "postgres" {
+				if err := tx.Exec("SELECT set_config('app.account_id', ?, true)", run.AccountID).Error; err != nil {
+					return err
+				}
+			}
+			var acctName, acctSlug, acctKind string
+			if scanOpt(tx, `SELECT COALESCE(name,''), COALESCE(slug,''), COALESCE(kind,'') FROM accounts WHERE id = ? LIMIT 1`,
+				[]any{run.AccountID}, &acctName, &acctSlug, &acctKind) {
+				id.AccountName = strings.TrimSpace(acctName)
+				id.AccountSlug = strings.TrimSpace(acctSlug)
+				id.TenancyMode = interpolate.TenancyModeFromAccountKind(acctKind)
+			}
+
+			var handle, peerCard, ownerUserID, tz, defaultSel string
+			scanOpt(tx, `SELECT COALESCE(handle,'') FROM bots WHERE account_id = ? AND id = ? LIMIT 1`, []any{run.AccountID, bot.ID}, &handle)
+			scanOpt(tx, `SELECT COALESCE(peer_card,'') FROM bots WHERE account_id = ? AND id = ? LIMIT 1`, []any{run.AccountID, bot.ID}, &peerCard)
+			scanOpt(tx, `SELECT COALESCE(owner_user_id,'') FROM bots WHERE account_id = ? AND id = ? LIMIT 1`, []any{run.AccountID, bot.ID}, &ownerUserID)
+			scanOpt(tx, `SELECT COALESCE(timezone,'') FROM bots WHERE account_id = ? AND id = ? LIMIT 1`, []any{run.AccountID, bot.ID}, &tz)
+			scanOpt(tx, `SELECT COALESCE(CAST(default_selection AS TEXT),'') FROM bots WHERE account_id = ? AND id = ? LIMIT 1`, []any{run.AccountID, bot.ID}, &defaultSel)
+
+			if h := interpolate.NormalizeHandle(handle); h != "" {
+				id.Handle = h
+				id.DisplayName = interpolate.ResolveDisplayName("", bot.Name, h)
+			}
+			if pc := strings.TrimSpace(peerCard); pc != "" {
+				id.Description = pc
+			}
+			botTZ = strings.TrimSpace(tz)
+			defaultSelJSON = strings.TrimSpace(defaultSel)
+
+			if uid := strings.TrimSpace(ownerUserID); uid != "" {
+				var ownerName, ownerEmail string
+				if scanOpt(tx, `SELECT COALESCE(display_name,''), COALESCE(email,'') FROM users WHERE id = ? LIMIT 1`,
+					[]any{uid}, &ownerName, &ownerEmail) {
+					id.OwnerName = strings.TrimSpace(ownerName)
+					id.OwnerEmail = strings.TrimSpace(ownerEmail)
+				}
+			}
+
+			if bot.ComputerID != nil && strings.TrimSpace(*bot.ComputerID) != "" {
+				var cName, cProvider string
+				if scanOpt(tx, `SELECT COALESCE(name,''), COALESCE(provider,'') FROM computers WHERE account_id = ? AND id = ? LIMIT 1`,
+					[]any{run.AccountID, strings.TrimSpace(*bot.ComputerID)}, &cName, &cProvider) && strings.TrimSpace(cName) != "" {
+					id.CompanionName = strings.TrimSpace(cName)
+					if strings.TrimSpace(cProvider) != "" {
+						id.CompanionKind = strings.TrimSpace(cProvider)
+					}
+				}
+			}
+			return nil
+		})
+	}
+
+	type selShape struct {
+		SelectionMode   string `json:"selection_mode"`
+		Mode            string `json:"mode"`
+		ReasoningEffort string `json:"reasoning_effort"`
+	}
+	var selMode, mode, effort string
+	applySel := func(s selShape) {
+		if selMode == "" {
+			selMode = s.SelectionMode
+		}
+		if mode == "" {
+			mode = s.Mode
+		}
+		if effort == "" {
+			effort = s.ReasoningEffort
+		}
+	}
+	// Per-run pinned selection metadata in run.Usage takes precedence over bot defaults.
+	if runSel := extractSelectionMetaFromUsage(run.Usage); runSel.SelectionMode != "" || runSel.ReasoningEffort != "" {
+		applySel(selShape{
+			SelectionMode:   string(runSel.SelectionMode),
+			Mode:            string(runSel.SelectionMode),
+			ReasoningEffort: string(runSel.ReasoningEffort),
+		})
+		if runSel.ResolvedModel != "" && id.Model == "" {
+			id.Model = runSel.ResolvedModel
+		}
+	}
+	if defaultSelJSON != "" {
+		var sel selShape
+		if json.Unmarshal([]byte(defaultSelJSON), &sel) == nil {
+			applySel(sel)
+		}
+	}
+	// CreateBot/UpdateBot also persist CR-010 default_selection under bots.models._default_selection.
+	if len(bot.Models) > 0 {
+		var mWrap struct {
+			DefaultSelection *selShape `json:"_default_selection"`
+		}
+		if json.Unmarshal(bot.Models, &mWrap) == nil && mWrap.DefaultSelection != nil {
+			applySel(*mWrap.DefaultSelection)
+		}
+	}
+	if effort == "" {
+		effort = models.Main.Effort
+	}
+	id.RoutingMode = interpolate.RoutingModeFromSelection(selMode, mode, effort, id.Model)
+	now := time.Now().UTC()
+	if e != nil && e.clock != nil {
+		now = e.clock.Now().UTC()
+	}
+	id = id.WithClock(now, botTZ).Normalized()
+	return &id
 }
 
 var cloudMetadataEscaper = strings.NewReplacer(

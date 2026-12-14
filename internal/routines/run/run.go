@@ -23,6 +23,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/agent/loop"
 	"github.com/hugo-ai/hugo/internal/agent/pipeline/hydrate"
 	"github.com/hugo-ai/hugo/internal/agent/pipeline/settle"
+	"github.com/hugo-ai/hugo/internal/agent/prompts/interpolate"
 	"github.com/hugo-ai/hugo/internal/bot/eventlog"
 	"github.com/hugo-ai/hugo/internal/engine/registry"
 	"github.com/hugo-ai/hugo/internal/routines/fire"
@@ -272,6 +273,10 @@ type Request struct {
 	// ThreadID optionally pins the dedicated routine thread conversation ID.
 	// Must not equal CreatingChatID when both are non-empty.
 	ThreadID string
+
+	// Identity optionally carries structured bot identity metadata for prompt
+	// assembly and SOUL.md interpolation (CR-039).
+	Identity *interpolate.Identity
 
 	// BaseModels are the bot's default model roles before applying Routine.Model.
 	BaseModels registry.ModelRoles
@@ -954,6 +959,7 @@ func (e *Executor) Execute(ctx context.Context, req Request) (Result, error) {
 			Origin:           RoutineOrigin,
 			PolicyMode:       req.PolicyMode,
 			Models:           effectiveModels,
+			Identity:         req.Identity,
 			Soul:             req.Soul,
 			MemoryOn:         req.MemoryOn,
 			Memory:           req.Memory,

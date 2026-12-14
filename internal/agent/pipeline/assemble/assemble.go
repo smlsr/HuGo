@@ -14,6 +14,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"reflect"
 	"sort"
 	"strings"
 	"time"
@@ -22,6 +23,7 @@ import (
 
 	"github.com/hugo-ai/hugo/internal/agent/prompts"
 	"github.com/hugo-ai/hugo/internal/agent/prompts/catalog"
+	"github.com/hugo-ai/hugo/internal/agent/prompts/interpolate"
 	promptreg "github.com/hugo-ai/hugo/internal/agent/prompts/registry"
 	"github.com/hugo-ai/hugo/internal/agent/prompts/render"
 	promptstore "github.com/hugo-ai/hugo/internal/store/prompts"
@@ -308,13 +310,12 @@ func (a *Assembler) Assemble(ctx context.Context, req Request) (PromptPack, erro
 
 	clkCtx, warnings := ResolveClock(clockIn)
 
-	// Merge caller vars with canonical Clock struct and Scenario.
-	vars := make(map[string]any, len(req.Vars)+4)
-	for k, v := range req.Vars {
-		vars[k] = v
-	}
+	// Merge caller vars with canonical Clock struct, Platform/Bot identity normalization,
+	// and Scenario (CR-039).
+	vars := deepCopyMap(req.Vars)
 	if _, hasClock := vars["Clock"]; !hasClock {
 		vars["Clock"] = map[string]any{
+			"Local":             clkCtx.NowISO,
 			"NowISO":            clkCtx.NowISO,
 			"UTC":               clkCtx.UTC,
 			"Date":              clkCtx.Date,
@@ -332,6 +333,7 @@ func (a *Assembler) Assemble(ctx context.Context, req Request) (PromptPack, erro
 	if _, hasScenario := vars["Scenario"]; !hasScenario && req.Scenario != "" {
 		vars["Scenario"] = string(req.Scenario)
 	}
+	normalizeAssemblyVars(vars, req.Scenario)
 
 	slotIDs := req.SlotIDs
 	if len(slotIDs) == 0 {
@@ -546,6 +548,178 @@ func prepareVarsForSlot(s catalog.Slot, all map[string]any) map[string]any {
 		ensurePath(out, parts, defaultZeroForVar(v))
 	}
 	return out
+}
+
+// normalizeAssemblyVars fills safe non-empty identity/platform defaults, ensures
+// raw opaque ULIDs never become the bot's display name, and interpolates any
+// template placeholders embedded inside Bot.Instructions (CR-039).
+// structuredVarNamespaces lists the known object namespaces in Request.Vars that
+// callers may pass as Go structs or typed maps. Other top-level values (such as
+// time.Time timestamps or render.Untrusted wrappers) are left untouched.
+var structuredVarNamespaces = map[string]bool{
+	"Platform":  true,
+	"Bot":       true,
+	"Account":   true,
+	"Owner":     true,
+	"User":      true,
+	"Companion": true,
+	"Computer":  true,
+	"Routing":   true,
+	"Model":     true,
+	"Channel":   true,
+	"Board":     true,
+	"Routine":   true,
+	"Task":      true,
+}
+
+func normalizeAssemblyVars(vars map[string]any, sc Scenario) {
+	if vars == nil {
+		return
+	}
+	// Convert Go struct or typed string-keyed map entries for known prompt
+	// namespaces into map[string]any while leaving primitive values, time.Time,
+	// and render.Untrusted structs strictly untouched.
+	for k := range structuredVarNamespaces {
+		v, exists := vars[k]
+		if !exists || v == nil {
+			continue
+		}
+		if _, isMap := v.(map[string]any); isMap {
+			continue
+		}
+		if converted, ok := convertToStringAnyMap(v); ok {
+			vars[k] = converted
+		}
+	}
+
+	if platformMap, ok := ensureSubMap(vars, "Platform"); ok {
+		if strings.TrimSpace(stringField(platformMap, "Name")) == "" {
+			platformMap["Name"] = interpolate.DefaultPlatformName
+		}
+	}
+
+	if botMap, ok := ensureSubMap(vars, "Bot"); ok {
+		displayName := stringField(botMap, "DisplayName")
+		name := stringField(botMap, "Name")
+		handle := interpolate.NormalizeHandle(stringField(botMap, "Handle"))
+		resolved := interpolate.ResolveDisplayName(displayName, name, handle)
+		if displayName == "" || interpolate.IsRawOpaqueID(displayName) {
+			botMap["DisplayName"] = resolved
+		}
+		if name == "" || interpolate.IsRawOpaqueID(name) {
+			botMap["Name"] = resolved
+		}
+		if handle != "" {
+			botMap["Handle"] = handle
+		}
+	}
+
+	if acctMap, ok := vars["Account"].(map[string]any); ok {
+		if tm := stringField(acctMap, "TenancyMode"); tm != "" {
+			acctMap["TenancyMode"] = interpolate.TenancyModeFromAccountKind(tm)
+		}
+	}
+
+	if sc == ScenarioRoutine {
+		if strings.TrimSpace(stringField(vars, "Mode")) == "" {
+			vars["Mode"] = "routine"
+		}
+		if strings.TrimSpace(stringField(vars, "SilentToken")) == "" {
+			vars["SilentToken"] = "[SILENT]"
+		}
+		if strings.TrimSpace(stringField(vars, "NeedsInputToken")) == "" {
+			vars["NeedsInputToken"] = "NEEDS INPUT:"
+		}
+		if strings.TrimSpace(stringField(vars, "FailureToken")) == "" {
+			vars["FailureToken"] = "[RUN_FAILURE]"
+		}
+	}
+
+	if botMap, ok := vars["Bot"].(map[string]any); ok {
+		if inst := stringField(botMap, "Instructions"); inst != "" {
+			botMap["Instructions"] = interpolate.RenderText(inst, vars)
+		}
+	}
+}
+
+// ensureSubMap returns a mutable map[string]any at root[key], creating one when
+// missing or nil, or converting a struct/typed-map namespace. If root[key] is
+// already a non-nil scalar value (e.g., router.engagement declaring .Bot as a
+// string), it preserves the scalar and returns (nil, false).
+func ensureSubMap(root map[string]any, key string) (map[string]any, bool) {
+	if existing, ok := root[key]; ok && existing != nil {
+		if m, ok := existing.(map[string]any); ok {
+			return m, true
+		}
+		if converted, ok := convertToStringAnyMap(existing); ok {
+			root[key] = converted
+			return converted, true
+		}
+		return nil, false
+	}
+	m := make(map[string]any)
+	root[key] = m
+	return m, true
+}
+
+// convertToStringAnyMap preserves Go struct, *struct, and typed string-keyed map
+// values supplied by callers in Request.Vars so normalization never discards
+// caller-provided Bot/Platform fields.
+func convertToStringAnyMap(v any) (map[string]any, bool) {
+	if v == nil {
+		return nil, false
+	}
+	// Never flatten scalar-like domain types such as time.Time or render.Untrusted.
+	switch v.(type) {
+	case time.Time, *time.Time, render.Untrusted, *render.Untrusted:
+		return nil, false
+	}
+	rv := reflect.ValueOf(v)
+	for rv.Kind() == reflect.Pointer {
+		if rv.IsNil() {
+			return nil, false
+		}
+		rv = rv.Elem()
+	}
+	switch rv.Kind() {
+	case reflect.Map:
+		if rv.Type().Key().Kind() != reflect.String {
+			return nil, false
+		}
+		out := make(map[string]any, rv.Len())
+		iter := rv.MapRange()
+		for iter.Next() {
+			out[iter.Key().String()] = iter.Value().Interface()
+		}
+		return out, true
+	case reflect.Struct:
+		rt := rv.Type()
+		out := make(map[string]any, rt.NumField())
+		for i := 0; i < rt.NumField(); i++ {
+			sf := rt.Field(i)
+			if !sf.IsExported() {
+				continue
+			}
+			out[sf.Name] = rv.Field(i).Interface()
+		}
+		return out, true
+	default:
+		return nil, false
+	}
+}
+
+func stringField(m map[string]any, key string) string {
+	if m == nil {
+		return ""
+	}
+	v, ok := m[key]
+	if !ok || v == nil {
+		return ""
+	}
+	if s, ok := v.(string); ok {
+		return strings.TrimSpace(s)
+	}
+	return strings.TrimSpace(fmt.Sprint(v))
 }
 
 func deepCopyMap(src map[string]any) map[string]any {

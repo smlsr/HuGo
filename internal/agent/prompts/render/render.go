@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/hugo-ai/hugo/internal/agent/prompts/catalog"
+	"github.com/hugo-ai/hugo/internal/agent/prompts/interpolate"
 	"github.com/hugo-ai/hugo/pkg/ports"
 	"github.com/hugo-ai/hugo/pkg/ports/collab"
 )
@@ -255,11 +256,12 @@ func isEmptyValue(v any) bool {
 // variables rendered outside fence, and verifies the catalog example render
 // fits within slot.MaxBytes.
 func ValidateTemplate(slot catalog.Slot, tmplStr string) error {
-	tmpl, err := parseStrict(slot.ID, tmplStr)
+	normalized := NormalizeTemplateAliases(slot, tmplStr)
+	tmpl, err := parseStrict(slot.ID, normalized)
 	if err != nil {
 		return err
 	}
-	if err := validateAST(slot, tmplStr, tmpl.Tree); err != nil {
+	if err := validateAST(slot, normalized, tmpl.Tree); err != nil {
 		return err
 	}
 	exampleData := BuildExampleVars(slot)
@@ -299,11 +301,12 @@ func ValidateForSave(slot catalog.Slot, tmplStr string) error {
 // declared variables in Untrusted as second-line runtime defense, enforcing
 // MaxBytes truncation when runtime input overflows, and computing the SHA-256.
 func Render(slot catalog.Slot, tmplStr string, vars map[string]any, layers []collab.PromptLayer) (collab.RenderedSlot, error) {
-	tmpl, err := parseStrict(slot.ID, tmplStr)
+	normalized := NormalizeTemplateAliases(slot, tmplStr)
+	tmpl, err := parseStrict(slot.ID, normalized)
 	if err != nil {
 		return collab.RenderedSlot{}, err
 	}
-	if err := validateAST(slot, tmplStr, tmpl.Tree); err != nil {
+	if err := validateAST(slot, normalized, tmpl.Tree); err != nil {
 		return collab.RenderedSlot{}, err
 	}
 
@@ -311,6 +314,9 @@ func Render(slot catalog.Slot, tmplStr string, vars map[string]any, layers []col
 	text, err := executeParsed(slot, tmpl, prepared)
 	if err != nil {
 		return collab.RenderedSlot{}, err
+	}
+	if !strings.Contains(normalized, "<no value>") && strings.Contains(text, "<no value>") {
+		text = strings.ReplaceAll(text, "<no value>", "")
 	}
 
 	truncated := false
@@ -933,6 +939,8 @@ func prepareRuntimeVars(slot catalog.Slot, in map[string]any) map[string]any {
 	// Ensure non-required declared variables default to typed zero values so
 	// {{if .Optional}} checks succeed under missingkey=error while required
 	// missing variables and unknown variables still fail strictly.
+	// Also coerce explicit nil values at declared paths to typed zero values so
+	// Go text/template never renders literal "<no value>".
 	for _, sv := range slot.Vars {
 		if !hasNestedPath(out, sv.Name) {
 			if !sv.Required {
@@ -940,11 +948,246 @@ func prepareRuntimeVars(slot catalog.Slot, in map[string]any) map[string]any {
 			}
 			continue
 		}
+		if isNilAtPath(out, sv.Name) {
+			setNestedPath(out, sv.Name, zeroForVarType(sv.Type))
+		}
 		if sv.Trust == catalog.TrustUntrusted {
 			applyUntrustedDeepAtPath(out, sv.Name)
 		}
 	}
 	return out
+}
+
+var (
+	aliasDoubleBraceRe = regexp.MustCompile(`(?s)\{\{(.*?)\}\}`)
+	aliasSingleBraceRe = regexp.MustCompile(`(^|[^{])\{([a-zA-Z][a-zA-Z0-9_.-]{1,48})\}([^}]|$)`)
+	inlineCodeSpanRe   = regexp.MustCompile("`[^`]*`")
+	templateReserved   = map[string]bool{
+		"if": true, "else": true, "end": true, "range": true, "with": true,
+		"define": true, "template": true, "block": true, "nil": true,
+		"true": true, "false": true, "and": true, "or": true, "not": true,
+		"eq": true, "ne": true, "lt": true, "le": true, "gt": true, "ge": true,
+		"len": true, "index": true, "print": true, "printf": true, "println": true,
+		"fence": true, "truncate": true, "join": true, "date": true, "bytes": true,
+		"default": true, "upper": true, "lower": true, "list": true,
+	}
+)
+
+// NormalizeTemplateAliases rewrites mustache-style ({{bot_name}}, {{ bot_name }}),
+// flat Go-style ({{.BotName}}), and known single-brace ({bot_name}) tokens to
+// canonical dotted Go template paths declared on slot (CR-039). Unknown
+// variables and untrusted variables still pass through strict AST validation.
+func NormalizeTemplateAliases(slot catalog.Slot, tmplStr string) string {
+	if tmplStr == "" || len(slot.Vars) == 0 {
+		return tmplStr
+	}
+	declared := make(map[string]bool, len(slot.Vars))
+	declaredLower := make(map[string]string, len(slot.Vars))
+	for _, sv := range slot.Vars {
+		norm := normalizeVarPath(sv.Name)
+		if norm == "" {
+			continue
+		}
+		declared[norm] = true
+		declaredLower[strings.ToLower(norm)] = norm
+	}
+
+	resolveExplicitAlias := func(token string) (string, bool) {
+		t := strings.TrimSpace(token)
+		if t == "" || strings.ContainsAny(t, " \t\n\r|()\"'`$") {
+			return "", false
+		}
+		for _, cand := range interpolate.LookupAliasCandidatePaths(t) {
+			dotCand := "." + strings.TrimPrefix(cand, ".")
+			if declared[dotCand] {
+				return dotCand, true
+			}
+			if canon, ok := declaredLower[strings.ToLower(dotCand)]; ok {
+				return canon, true
+			}
+		}
+		return "", false
+	}
+
+	resolveForSlot := func(token string) (string, bool) {
+		t := strings.TrimSpace(token)
+		if t == "" || strings.ContainsAny(t, " \t\n\r|()\"'`$") {
+			return "", false
+		}
+		bare := strings.TrimPrefix(t, ".")
+		if templateReserved[strings.ToLower(bare)] {
+			return "", false
+		}
+		withDot := "." + bare
+		if declared[withDot] {
+			return withDot, true
+		}
+		if canon, ok := declaredLower[strings.ToLower(withDot)]; ok {
+			return canon, true
+		}
+		return resolveExplicitAlias(t)
+	}
+
+	// Helper that rewrites explicit identity single-brace aliases ONLY inside
+	// literal text outside `{{...}}` template actions/comments and inline
+	// backtick code spans, respecting dot scope and leaving REST path params
+	// such as `{date}`, `{model}`, and `{username}` untouched.
+	rewriteLiteralSingleBraces := func(lit string, scoped bool) string {
+		if !strings.Contains(lit, "{") {
+			return lit
+		}
+		prefixRoot := ""
+		if scoped {
+			prefixRoot = "$"
+		}
+		rewriteChunk := func(chunk string) string {
+			out := chunk
+			for {
+				next := aliasSingleBraceRe.ReplaceAllStringFunc(out, func(match string) string {
+					sub := aliasSingleBraceRe.FindStringSubmatch(match)
+					if len(sub) < 4 {
+						return match
+					}
+					prefix, token, suffix := sub[1], sub[2], sub[3]
+					if !interpolate.IsSingleBraceSafeAlias(token) {
+						return match
+					}
+					if canon, ok := resolveExplicitAlias(token); ok {
+						return prefix + "{{" + prefixRoot + canon + "}}" + suffix
+					}
+					return match
+				})
+				if next == out {
+					break
+				}
+				out = next
+			}
+			return out
+		}
+		spans := inlineCodeSpanRe.FindAllStringIndex(lit, -1)
+		if len(spans) == 0 {
+			return rewriteChunk(lit)
+		}
+		var sb strings.Builder
+		last := 0
+		for _, sp := range spans {
+			if sp[0] > last {
+				sb.WriteString(rewriteChunk(lit[last:sp[0]]))
+			}
+			sb.WriteString(lit[sp[0]:sp[1]])
+			last = sp[1]
+		}
+		if last < len(lit) {
+			sb.WriteString(rewriteChunk(lit[last:]))
+		}
+		return sb.String()
+	}
+
+	// Track block nesting (`with`/`range` change dot `.` scope; `if`/`define`/`block` do not;
+	// `else` on `with`/`range` restores outer dot scope; `else with` enters dot scope)
+	// so relative field accesses and template actions/comments are never corrupted.
+	var blockStack []bool // true => current branch changes dot scope (`with`/`range`)
+	scopedDepth := 0
+	var outBuf strings.Builder
+	outBuf.Grow(len(tmplStr))
+	lastIdx := 0
+	for _, loc := range aliasDoubleBraceRe.FindAllStringSubmatchIndex(tmplStr, -1) {
+		outBuf.WriteString(rewriteLiteralSingleBraces(tmplStr[lastIdx:loc[0]], scopedDepth > 0))
+		match := tmplStr[loc[0]:loc[1]]
+		inner := tmplStr[loc[2]:loc[3]]
+		expr := strings.TrimSpace(inner)
+		// Strip optional trim markers `{{-` / `-}}` only for keyword classification.
+		trimExpr := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(expr, "-"), "-"))
+		kw1, kw2 := firstTwoTemplateKeywords(trimExpr)
+		switch kw1 {
+		case "range", "with":
+			blockStack = append(blockStack, true)
+			scopedDepth++
+			outBuf.WriteString(match)
+		case "if", "define", "block":
+			blockStack = append(blockStack, false)
+			outBuf.WriteString(match)
+		case "else":
+			if n := len(blockStack); n > 0 {
+				if kw2 == "with" {
+					if !blockStack[n-1] {
+						blockStack[n-1] = true
+						scopedDepth++
+					}
+				} else {
+					// Plain `{{else}}` or `{{else if ...}}` restores outer dot scope.
+					if blockStack[n-1] {
+						blockStack[n-1] = false
+						scopedDepth--
+					}
+				}
+			}
+			outBuf.WriteString(match)
+		case "end":
+			if n := len(blockStack); n > 0 {
+				if blockStack[n-1] {
+					scopedDepth--
+				}
+				blockStack = blockStack[:n-1]
+			}
+			outBuf.WriteString(match)
+		default:
+			if strings.HasPrefix(expr, "/*") || strings.HasPrefix(expr, "-") || strings.HasSuffix(expr, "-") {
+				outBuf.WriteString(match)
+			} else if scopedDepth > 0 {
+				// Inside `with`/`range`, never rewrite dot-prefixed relative accesses (`.Name`);
+				// rewrite bare mustache aliases (`{{bot_name}}`) using root `$` (`{{$.Bot.DisplayName}}`).
+				if !strings.HasPrefix(expr, ".") {
+					if canon, ok := resolveExplicitAlias(expr); ok {
+						outBuf.WriteString("{{$" + canon + "}}")
+					} else {
+						outBuf.WriteString(match)
+					}
+				} else {
+					outBuf.WriteString(match)
+				}
+			} else if canon, ok := resolveForSlot(expr); ok {
+				outBuf.WriteString("{{" + canon + "}}")
+			} else {
+				outBuf.WriteString(match)
+			}
+		}
+		lastIdx = loc[1]
+	}
+	outBuf.WriteString(rewriteLiteralSingleBraces(tmplStr[lastIdx:], scopedDepth > 0))
+	return outBuf.String()
+}
+
+func firstTwoTemplateKeywords(expr string) (string, string) {
+	fields := strings.Fields(expr)
+	switch len(fields) {
+	case 0:
+		return "", ""
+	case 1:
+		return fields[0], ""
+	default:
+		return fields[0], fields[1]
+	}
+}
+
+func isNilAtPath(root map[string]any, dotted string) bool {
+	parts := strings.Split(strings.TrimPrefix(normalizeVarPath(dotted), "."), ".")
+	if len(parts) == 0 {
+		return false
+	}
+	var cur any = root
+	for _, p := range parts {
+		m, ok := cur.(map[string]any)
+		if !ok || m == nil {
+			return false
+		}
+		next, exists := m[p]
+		if !exists {
+			return false
+		}
+		cur = next
+	}
+	return cur == nil
 }
 
 // normalizeVar dereferences pointer chains (returning nil for typed-nil pointers
