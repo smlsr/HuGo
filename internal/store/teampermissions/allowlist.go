@@ -84,6 +84,8 @@ func ValidateAllowlistPattern(raw string) (string, error) {
 		hostPort := host
 		if port := parsed.Port(); port != "" {
 			hostPort = net.JoinHostPort(host, port)
+		} else if strings.Contains(host, ":") {
+			hostPort = "[" + host + "]"
 		}
 		return scheme + "://" + hostPort + pathPart, nil
 	}

@@ -462,6 +462,14 @@ func (h *Handler) PutTeamPermissions(w http.ResponseWriter, r *http.Request, acc
 		if !h.decodeBody(w, r, &req) {
 			return
 		}
+		// Validate MCP allowlist patterns up front before mutating team_inference_policies.
+		if req.McpAllowlist != nil {
+			if _, aErr := permstore.NormalizeAllowlist(*req.McpAllowlist); aErr != nil {
+				h.handleStoreErr(w, r, aErr)
+				return
+			}
+		}
+
 		// Validate allowed_models before persisting: Team/Org allowlists may never include
 		// personal_byok / user_byok / local:* references (mirrors inferencetiers policy rules).
 		if req.AllowedModels != nil {
@@ -476,34 +484,82 @@ func (h *Handler) PutTeamPermissions(w http.ResponseWriter, r *http.Request, acc
 		}
 
 		// Pre-read team_inference_policies before writing so transient lookup errors fail
-		// cleanly without partially updating team_permissions_policies or clobbering budgets.
+		// cleanly, optimistic locking prevents clobbering concurrent inference edits, and
+		// first-time partial updates inherit any existing restrictive team_inference_policies row.
 		var (
-			syncTiersStore *tiersstore.Store
-			syncTiersPol   tiersstore.TeamInferencePolicy
-			needTiersSync  bool
+			syncTiersStore  *tiersstore.Store
+			syncTiersPol    tiersstore.TeamInferencePolicy
+			syncTiersExists bool
+			needTiersSync   bool
 		)
-		if req.CloudInferenceEnabled != nil || req.AllowedModels != nil {
-			if ts := h.currentTiersStore(); ts != nil {
-				cur, exists, gErr := ts.GetTeamPolicy(r.Context(), acct.ID)
-				if gErr != nil {
-					httpx.ErrorContext(w, r.Context(), http.StatusInternalServerError, httpx.CodeInternal,
-						errors.New("failed to load team inference policy for synchronization"))
-					return
-				}
-				if !exists {
-					cur = tiersstore.TeamInferencePolicy{
-						AccountID:        acct.ID,
-						TeamTokenEnabled: true,
-						TeamByokEnabled:  true,
-					}
-				}
-				syncTiersStore = ts
+		if ts := h.currentTiersStore(); ts != nil {
+			cur, exists, gErr := ts.GetTeamPolicy(r.Context(), acct.ID)
+			if gErr != nil {
+				httpx.ErrorContext(w, r.Context(), http.StatusInternalServerError, httpx.CodeInternal,
+					errors.New("failed to load team inference policy for synchronization"))
+				return
+			}
+			syncTiersStore = ts
+			syncTiersExists = exists
+			if exists {
 				syncTiersPol = cur
+			} else {
+				syncTiersPol = tiersstore.TeamInferencePolicy{
+					AccountID:        acct.ID,
+					TeamTokenEnabled: true,
+					TeamByokEnabled:  true,
+				}
+			}
+			if req.CloudInferenceEnabled != nil || req.AllowedModels != nil {
 				needTiersSync = true
 			}
 		}
 
+		// On first creation of team_permissions_policies, inherit existing team_inference_policies
+		// fields whenever the partial PUT omits them so we never silently relax inference governance.
+		cloudInfUpd := req.CloudInferenceEnabled
+		allowedModelsUpd := req.AllowedModels
+		if syncTiersExists && (cloudInfUpd == nil || allowedModelsUpd == nil) {
+			if _, permExists, gErr := h.store.GetPolicy(r.Context(), acct.ID); gErr == nil && !permExists {
+				if cloudInfUpd == nil {
+					v := syncTiersPol.TeamTokenEnabled
+					cloudInfUpd = &v
+				}
+				if allowedModelsUpd == nil && len(syncTiersPol.EnabledModels) > 0 {
+					copied := append([]string(nil), syncTiersPol.EnabledModels...)
+					allowedModelsUpd = &copied
+				}
+			}
+		}
+
 		actor := h.actorLabel(r.Context(), principal)
+		// Synchronize team_inference_policies FIRST with optimistic version check so a
+		// concurrent edit conflict returns 409 before mutating team_permissions_policies.
+		if needTiersSync {
+			if req.CloudInferenceEnabled != nil {
+				syncTiersPol.TeamTokenEnabled = *req.CloudInferenceEnabled
+			}
+			if req.AllowedModels != nil {
+				syncTiersPol.EnabledModels = *req.AllowedModels
+			}
+			syncTiersPol.UpdatedBy = actor
+			var expectedVer *int64
+			if syncTiersExists {
+				v := syncTiersPol.Version
+				expectedVer = &v
+			}
+			if _, pErr := syncTiersStore.PutTeamPolicy(r.Context(), syncTiersPol, expectedVer); pErr != nil {
+				if errors.Is(pErr, ports.ErrConflict) {
+					httpx.ErrorContext(w, r.Context(), http.StatusConflict, httpx.CodeConflict,
+						errors.New("team inference policy was modified concurrently; retry"))
+					return
+				}
+				httpx.ErrorContext(w, r.Context(), http.StatusInternalServerError, httpx.CodeInternal,
+					errors.New("failed to synchronize team inference policy"))
+				return
+			}
+		}
+
 		pol, err := h.store.UpsertPolicy(r.Context(), acct.ID, permstore.PolicyUpdate{
 			AllowPersonalMCP:          req.AllowPersonalMcp,
 			MCPAllowlist:              req.McpAllowlist,
@@ -511,29 +567,13 @@ func (h *Handler) PutTeamPermissions(w http.ResponseWriter, r *http.Request, acc
 			AllowPersonalSkills:       req.AllowPersonalSkills,
 			AllowPersonalPlugins:      req.AllowPersonalPlugins,
 			AllowPersonalBYOK:         req.AllowPersonalByok,
-			CloudInferenceEnabled:     req.CloudInferenceEnabled,
-			AllowedModels:             req.AllowedModels,
+			CloudInferenceEnabled:     cloudInfUpd,
+			AllowedModels:             allowedModelsUpd,
 			UpdatedBy:                 actor,
 		})
 		if err != nil {
 			h.handleStoreErr(w, r, err)
 			return
-		}
-
-		// Synchronize Cloud Inference & Allowed Models cleanly with team_inference_policies (CR-031).
-		if needTiersSync {
-			if req.CloudInferenceEnabled != nil {
-				syncTiersPol.TeamTokenEnabled = *req.CloudInferenceEnabled
-			}
-			if req.AllowedModels != nil {
-				syncTiersPol.EnabledModels = pol.AllowedModels
-			}
-			syncTiersPol.UpdatedBy = actor
-			if _, pErr := syncTiersStore.PutTeamPolicy(r.Context(), syncTiersPol, nil); pErr != nil {
-				httpx.ErrorContext(w, r.Context(), http.StatusInternalServerError, httpx.CodeInternal,
-					errors.New("failed to synchronize team inference policy"))
-				return
-			}
 		}
 
 		h.recordAudit(r.Context(), acct.ID, principal, "team_permissions.updated", "account:"+acct.ID, "allow", map[string]any{
@@ -966,24 +1006,38 @@ func (h *Handler) GetMyWorkspaceCapabilities(w http.ResponseWriter, r *http.Requ
 			"Personal integrations are disabled by Team Permissions and no Team integrations are currently enabled.",
 			"Personal integrations are disabled by Team Permissions; Team-enabled integrations remain available.",
 		),
-		Models: gen.SettingsMenuItemCapability{
-			Visible:         true,
-			Enabled:         eff.CloudInferenceEnabled || eff.AllowPersonalBYOK || len(eff.AllowedModels) > 0,
-			PersonalAllowed: eff.AllowPersonalBYOK,
-			TeamSharedCount: len(eff.AllowedModels),
-			Reason: func() string {
-				if !eff.CloudInferenceEnabled && !eff.AllowPersonalBYOK {
-					return "Cloud Inference and Personal BYOK are disabled by Team Permissions."
+		Models: func() gen.SettingsMenuItemCapability {
+			hasUsableTeamModel := false
+			for _, m := range eff.AllowedModels {
+				if tiersstore.IsTeamByokModelRef(m) {
+					hasUsableTeamModel = true
+					break
 				}
-				if !eff.CloudInferenceEnabled {
-					return "Cloud Inference is disabled by Team Permissions; Personal BYOK remains allowed."
+				if eff.CloudInferenceEnabled {
+					hasUsableTeamModel = true
+					break
 				}
-				if !eff.AllowPersonalBYOK {
-					return "Personal Models & BYOK are disabled by Team Permissions; use Team-allowed Cloud models."
-				}
-				return ""
-			}(),
-		},
+			}
+			modelsEnabled := eff.CloudInferenceEnabled || eff.AllowPersonalBYOK || hasUsableTeamModel
+			reason := ""
+			switch {
+			case !modelsEnabled:
+				reason = "Cloud Inference and Personal BYOK are disabled by Team Permissions."
+			case !eff.CloudInferenceEnabled && !eff.AllowPersonalBYOK:
+				reason = "Cloud Inference and Personal BYOK are disabled; only Team BYOK models remain available."
+			case !eff.CloudInferenceEnabled:
+				reason = "Cloud Inference is disabled by Team Permissions; Personal BYOK remains allowed."
+			case !eff.AllowPersonalBYOK:
+				reason = "Personal Models & BYOK are disabled by Team Permissions; use Team-allowed Cloud models."
+			}
+			return gen.SettingsMenuItemCapability{
+				Visible:         true,
+				Enabled:         modelsEnabled,
+				PersonalAllowed: eff.AllowPersonalBYOK,
+				TeamSharedCount: len(eff.AllowedModels),
+				Reason:          reason,
+			}
+		}(),
 		Byok: gen.SettingsMenuItemCapability{
 			Visible:         true,
 			Enabled:         eff.AllowPersonalBYOK,

@@ -1761,6 +1761,9 @@ func (h *Handler) DeleteSkillFile(w http.ResponseWriter, r *http.Request, skillI
 	if !ok {
 		return
 	}
+	if !h.checkPersonalSkillsAllowed(w, r, caller.accountID) {
+		return
+	}
 
 	sk, err := h.getOwnedSkill(ctx, caller.accountID, skillId)
 	if err != nil {

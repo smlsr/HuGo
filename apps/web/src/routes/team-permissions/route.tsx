@@ -339,6 +339,16 @@ export function TeamPermissionsRoute() {
     }
   };
 
+  const runRowAction = (action: () => Promise<unknown>, fallbackError: string) => {
+    setBanner(null);
+    void action().catch((err: unknown) => {
+      setBanner({
+        tone: 'error',
+        text: err instanceof Error ? err.message : fallbackError,
+      });
+    });
+  };
+
   if (query.error instanceof TeamPermissionsOrgRequiredError) {
     return (
       <section data-testid="screen-team-permissions" className="mx-auto max-w-5xl space-y-6">
@@ -685,10 +695,14 @@ export function TeamPermissionsRoute() {
                               disabled={updateMcpMut.isPending}
                               style={BUTTON_PAD_STYLE}
                               onClick={() =>
-                                void updateMcpMut.mutateAsync({
-                                  serverId: srv.id,
-                                  body: { enabled: !srv.enabled },
-                                })
+                                runRowAction(
+                                  () =>
+                                    updateMcpMut.mutateAsync({
+                                      serverId: srv.id,
+                                      body: { enabled: !srv.enabled },
+                                    }),
+                                  'Unable to update Team MCP server.',
+                                )
                               }
                             >
                               {srv.enabled ? 'Disable' : 'Enable'}
@@ -700,7 +714,12 @@ export function TeamPermissionsRoute() {
                               data-testid={`team-perm-mcp-delete-${srv.id}`}
                               disabled={deleteMcpMut.isPending}
                               style={BUTTON_PAD_STYLE}
-                              onClick={() => void deleteMcpMut.mutateAsync(srv.id)}
+                              onClick={() =>
+                                runRowAction(
+                                  () => deleteMcpMut.mutateAsync(srv.id),
+                                  'Unable to remove Team MCP server.',
+                                )
+                              }
                             >
                               Remove
                             </Button>
@@ -872,14 +891,18 @@ export function TeamPermissionsRoute() {
                             data-testid={`team-perm-integration-toggle-${item.id}`}
                             style={BUTTON_PAD_STYLE}
                             onClick={() =>
-                              void upsertIntegMut.mutateAsync({
-                                integration_key: item.integration_key,
-                                display_name: item.display_name,
-                                category: item.category,
-                                description: item.description,
-                                auth_mode: item.auth_mode,
-                                enabled: !item.enabled,
-                              })
+                              runRowAction(
+                                () =>
+                                  upsertIntegMut.mutateAsync({
+                                    integration_key: item.integration_key,
+                                    display_name: item.display_name,
+                                    category: item.category,
+                                    description: item.description,
+                                    auth_mode: item.auth_mode,
+                                    enabled: !item.enabled,
+                                  }),
+                                'Unable to update Team integration.',
+                              )
                             }
                           >
                             {item.enabled ? 'Disable' : 'Enable'}
@@ -890,7 +913,12 @@ export function TeamPermissionsRoute() {
                             size="sm"
                             data-testid={`team-perm-integration-delete-${item.id}`}
                             style={BUTTON_PAD_STYLE}
-                            onClick={() => void deleteIntegMut.mutateAsync(item.id)}
+                            onClick={() =>
+                              runRowAction(
+                                () => deleteIntegMut.mutateAsync(item.id),
+                                'Unable to remove Team integration.',
+                              )
+                            }
                           >
                             Remove
                           </Button>
@@ -1031,12 +1059,16 @@ export function TeamPermissionsRoute() {
                             data-testid={`team-perm-skill-toggle-${skill.id}`}
                             style={BUTTON_PAD_STYLE}
                             onClick={() =>
-                              void upsertSkillMut.mutateAsync({
-                                skill_key: skill.skill_key,
-                                display_name: skill.display_name,
-                                description: skill.description,
-                                enabled: !skill.enabled,
-                              })
+                              runRowAction(
+                                () =>
+                                  upsertSkillMut.mutateAsync({
+                                    skill_key: skill.skill_key,
+                                    display_name: skill.display_name,
+                                    description: skill.description,
+                                    enabled: !skill.enabled,
+                                  }),
+                                'Unable to update Team skill.',
+                              )
                             }
                           >
                             {skill.enabled ? 'Disable' : 'Enable'}
@@ -1047,7 +1079,12 @@ export function TeamPermissionsRoute() {
                             size="sm"
                             data-testid={`team-perm-skill-delete-${skill.id}`}
                             style={BUTTON_PAD_STYLE}
-                            onClick={() => void deleteSkillMut.mutateAsync(skill.id)}
+                            onClick={() =>
+                              runRowAction(
+                                () => deleteSkillMut.mutateAsync(skill.id),
+                                'Unable to remove Team skill.',
+                              )
+                            }
                           >
                             Remove
                           </Button>
@@ -1179,13 +1216,17 @@ export function TeamPermissionsRoute() {
                             data-testid={`team-perm-plugin-toggle-${plugin.id}`}
                             style={BUTTON_PAD_STYLE}
                             onClick={() =>
-                              void upsertPluginMut.mutateAsync({
-                                plugin_name: plugin.plugin_name,
-                                display_name: plugin.display_name,
-                                pinned_version: plugin.pinned_version,
-                                description: plugin.description,
-                                enabled: !plugin.enabled,
-                              })
+                              runRowAction(
+                                () =>
+                                  upsertPluginMut.mutateAsync({
+                                    plugin_name: plugin.plugin_name,
+                                    display_name: plugin.display_name,
+                                    pinned_version: plugin.pinned_version,
+                                    description: plugin.description,
+                                    enabled: !plugin.enabled,
+                                  }),
+                                'Unable to update Team plugin.',
+                              )
                             }
                           >
                             {plugin.enabled ? 'Disable' : 'Enable'}
@@ -1196,7 +1237,12 @@ export function TeamPermissionsRoute() {
                             size="sm"
                             data-testid={`team-perm-plugin-delete-${plugin.id}`}
                             style={BUTTON_PAD_STYLE}
-                            onClick={() => void deletePluginMut.mutateAsync(plugin.id)}
+                            onClick={() =>
+                              runRowAction(
+                                () => deletePluginMut.mutateAsync(plugin.id),
+                                'Unable to remove Team plugin.',
+                              )
+                            }
                           >
                             Remove
                           </Button>

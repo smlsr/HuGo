@@ -1254,6 +1254,9 @@ func (h *Handler) ListMyAvailableModels(w http.ResponseWriter, r *http.Request) 
 		cloudModelRef := tiersstore.CanonicalCloudModelRef(provStr, m.Id)
 
 		orgAllows := !isOrg || !polFound || tiersstore.ModelMatchesAllowlist(m.Id, aliases, pol.EnabledModels)
+		if isOrg && hasTeamPermEff && permEff.Enforced && len(permEff.AllowedModels) > 0 {
+			orgAllows = orgAllows && tiersstore.ModelMatchesAllowlist(m.Id, aliases, permEff.AllowedModels)
+		}
 		canUseHugoInference := (!isOrg) || (teamTokenAvailable && orgAllows)
 
 		// Tier 1: Platform HuGo Inference (Cloud Bifrost)

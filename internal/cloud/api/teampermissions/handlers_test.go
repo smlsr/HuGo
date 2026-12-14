@@ -919,6 +919,11 @@ func TestCR036_BugbotRound2_Regressions(t *testing.T) {
 	if appScrRec.Code != http.StatusForbidden || decodeErrCode(t, appScrRec.Body.Bytes()) != permstore.CodePersonalSkillsDisabled {
 		t.Fatalf("expected 403 on ApproveSkillScript when disabled, got %d %s", appScrRec.Code, appScrRec.Body.String())
 	}
+	delFileRec := httptest.NewRecorder()
+	h.skillsHandler.DeleteSkillFile(delFileRec, reqWithAuth(http.MethodDelete, "/api/v1/skills/"+createdSk.ID+"/files/content?path=references/a.md", acmeAcctID, acmeMemberID, nil), createdSk.ID, gen.DeleteSkillFileParams{Path: "references/a.md"})
+	if delFileRec.Code != http.StatusForbidden || decodeErrCode(t, delFileRec.Body.Bytes()) != permstore.CodePersonalSkillsDisabled {
+		t.Fatalf("expected 403 on DeleteSkillFile when disabled, got %d %s", delFileRec.Code, delFileRec.Body.String())
+	}
 	// Disable-only PutSkill remains allowed.
 	disOnlySkRec := httptest.NewRecorder()
 	h.skillsHandler.PutSkill(disOnlySkRec, reqWithAuth(http.MethodPut, "/api/v1/skills/"+createdSk.ID, acmeAcctID, acmeMemberID, map[string]any{
@@ -984,6 +989,28 @@ func TestCR036_BugbotRound2_Regressions(t *testing.T) {
 	}), createdMod.ID)
 	if updModDisRec.Code != http.StatusOK {
 		t.Fatalf("expected 200 disabling personal BYOK model, got %d %s", updModDisRec.Code, updModDisRec.Body.String())
+	}
+
+	// 5b. Models menu capability is disabled when both Cloud Inference and Personal BYOK are
+	// disabled and allowed_models contains only cloud models.
+	disBothRec := httptest.NewRecorder()
+	h.permHandler.PutTeamPermissions(disBothRec, reqWithAuth(http.MethodPut, "/api/v1/accounts/"+acmeAcctID+"/permissions", acmeAcctID, acmeOwnerID, map[string]any{
+		"cloud_inference_enabled": false,
+		"allow_personal_byok":     false,
+		"allowed_models":          []string{"hugo/fast"},
+	}), acmeAcctID, gen.PutTeamPermissionsParams{})
+	if disBothRec.Code != http.StatusOK {
+		t.Fatalf("PutTeamPermissions disable cloud+byok: %d %s", disBothRec.Code, disBothRec.Body.String())
+	}
+	capsRec := httptest.NewRecorder()
+	h.permHandler.GetMyWorkspaceCapabilities(capsRec, reqWithAuth(http.MethodGet, "/api/v1/me/workspace-capabilities", acmeAcctID, acmeMemberID, nil))
+	if capsRec.Code != http.StatusOK {
+		t.Fatalf("GetMyWorkspaceCapabilities: %d %s", capsRec.Code, capsRec.Body.String())
+	}
+	var caps gen.WorkspaceCapabilities
+	_ = json.Unmarshal(capsRec.Body.Bytes(), &caps)
+	if caps.SettingsMenu.Models.Enabled {
+		t.Fatalf("expected settings_menu.models.enabled=false when cloud inference and personal BYOK are both disabled, got %+v", caps.SettingsMenu.Models)
 	}
 
 	// 6. ListMyAvailableModels fails CLOSED (500) on Team Permissions store failure instead of failing open.

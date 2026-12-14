@@ -368,6 +368,18 @@ func TestAllowlist_SpoofedServerNameAndPathTraversalRejected(t *testing.T) {
 	if !teampermissions.MatchMCPAllowlist(pathPat, "linear", "https://mcp.linear.app/v1/tools", "") {
 		t.Fatalf("valid URL under /v1/* should match")
 	}
+
+	// IPv6 URL pattern without port must keep brackets so it parses and matches cleanly.
+	ipv6Pat, err := teampermissions.ValidateAllowlistPattern("https://[fd00::1]/mcp/*")
+	if err != nil {
+		t.Fatalf("ValidateAllowlistPattern(IPv6): %v", err)
+	}
+	if ipv6Pat != "https://[fd00::1]/mcp/*" {
+		t.Fatalf("expected bracketed IPv6 pattern, got %q", ipv6Pat)
+	}
+	if !teampermissions.MatchMCPAllowlist([]string{ipv6Pat}, "v6", "https://[fd00::1]/mcp/tools", "") {
+		t.Fatalf("expected IPv6 URL pattern without port to match")
+	}
 }
 
 func TestUpsertPolicy_ConcurrentUpdatesNoLostUpdatesOrPKConflict(t *testing.T) {

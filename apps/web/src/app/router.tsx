@@ -687,11 +687,15 @@ function ProtectedShellLayout({
   const [navOpen, setNavOpen] = useState(true);
   const [theme, setTheme] = useState<ShellTheme>(initialTheme);
   const [userSettingsOpen, setUserSettingsOpen] = useState(false);
+  const isPrimaryUserRoute = (pathname: string): boolean => {
+    if (!pathname || isUserSettingsPath(pathname)) return false;
+    return inferModeForPath(pathname, ['user', 'org-admin', 'platform-admin'], 'user') === 'user';
+  };
   const [userSettingsMode, setUserSettingsMode] = useState<boolean>(() =>
     isUserSettingsPath(locationInfo.pathname),
   );
   const lastPrimaryUserPathRef = useRef<string>(
-    isUserSettingsPath(locationInfo.pathname) ? '/' : locationInfo.pathname,
+    isPrimaryUserRoute(locationInfo.pathname) ? locationInfo.pathname : '/',
   );
   const prevUserPathRef = useRef<string>(locationInfo.pathname);
 
@@ -823,9 +827,9 @@ function ProtectedShellLayout({
     if (activeMode !== 'user') return;
     if (isUserSettingsPath(locationInfo.pathname)) {
       setUserSettingsMode(true);
-    } else {
+    } else if (isPrimaryUserRoute(locationInfo.pathname)) {
       lastPrimaryUserPathRef.current = locationInfo.pathname || '/';
-      if (isUserSettingsPath(prevPath)) {
+      if (prevPath !== locationInfo.pathname) {
         setUserSettingsMode(false);
       }
     }
@@ -937,7 +941,8 @@ function ProtectedShellLayout({
     setUserSettingsMode(false);
     setUserSettingsOpen(false);
     if (isUserSettingsPath(locationInfo.pathname)) {
-      const returnTarget = lastPrimaryUserPathRef.current || '/';
+      const candidate = lastPrimaryUserPathRef.current;
+      const returnTarget = isPrimaryUserRoute(candidate) ? candidate : '/';
       void navigate({ to: returnTarget });
     }
   };
