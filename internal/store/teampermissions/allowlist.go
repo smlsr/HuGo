@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"path"
 	"regexp"
 	"strings"
 )
@@ -215,7 +216,7 @@ func matchSinglePattern(pat, serverName string, u *url.URL, command string) bool
 		if patPort := pu.Port(); patPort != "" && u.Port() != patPort {
 			return false
 		}
-		return matchURLPath(pu.EscapedPath(), u.EscapedPath())
+		return matchURLPath(pu.EscapedPath(), u)
 	}
 
 	// Wildcard domain pattern `*.example.com`
@@ -227,28 +228,24 @@ func matchSinglePattern(pat, serverName string, u *url.URL, command string) bool
 		return matchesSubdomain(strings.ToLower(u.Hostname()), base)
 	}
 
-	// Exact domain pattern (contains `.`)
+	// Exact domain pattern (contains `.`): strictly matches parsed serverURL host,
+	// NEVER user-controlled serverName.
 	if strings.Contains(pat, ".") {
-		if u != nil && strings.EqualFold(u.Hostname(), pat) {
-			return true
-		}
-		return serverName != "" && serverName == pat
+		return u != nil && strings.EqualFold(u.Hostname(), pat)
 	}
 
-	// Identifier slug (exact match against server name or stdio command basename).
-	if serverName != "" && serverName == pat {
-		return true
+	// Identifier slug: never allowed to bypass a remote serverURL.
+	if u != nil {
+		return false
 	}
 	if command != "" {
 		baseCmd := command
 		if idx := strings.LastIndex(baseCmd, "/"); idx >= 0 {
 			baseCmd = baseCmd[idx+1:]
 		}
-		if baseCmd == pat {
-			return true
-		}
+		return baseCmd == pat
 	}
-	return false
+	return serverName != "" && serverName == pat
 }
 
 func matchesSubdomain(host, baseDomain string) bool {
@@ -260,18 +257,46 @@ func matchesSubdomain(host, baseDomain string) bool {
 	return strings.HasSuffix(host, "."+baseDomain) && len(host) > len(baseDomain)+1
 }
 
-func matchURLPath(patPath, candPath string) bool {
+func hasPathTraversal(rawEscapedPath string) bool {
+	if strings.Contains(rawEscapedPath, "\\") {
+		return true
+	}
+	lower := strings.ToLower(rawEscapedPath)
+	// Reject percent-encoded dots, slashes, or backslashes that could decode differently upstream.
+	if strings.Contains(lower, "%2e") || strings.Contains(lower, "%2f") || strings.Contains(lower, "%5c") {
+		return true
+	}
+	for _, seg := range strings.Split(rawEscapedPath, "/") {
+		if seg == "." || seg == ".." {
+			return true
+		}
+	}
+	return false
+}
+
+func matchURLPath(patPath string, u *url.URL) bool {
+	if u == nil {
+		return false
+	}
+	if hasPathTraversal(u.RawPath) || hasPathTraversal(u.Path) || hasPathTraversal(u.EscapedPath()) {
+		return false
+	}
+	candPath := u.EscapedPath()
 	if patPath == "" || patPath == "/" || patPath == "/*" {
 		return true
 	}
 	if candPath == "" {
 		candPath = "/"
 	}
+	cleaned := path.Clean(candPath)
+	if strings.HasSuffix(candPath, "/") && cleaned != "/" {
+		cleaned += "/"
+	}
 	if strings.HasSuffix(patPath, "/*") {
 		prefix := strings.TrimSuffix(patPath, "/*")
-		return candPath == prefix || strings.HasPrefix(candPath, prefix+"/")
+		return cleaned == prefix || strings.HasPrefix(cleaned, prefix+"/")
 	}
-	return candPath == patPath
+	return cleaned == patPath
 }
 
 func validWildcardDomain(base string) bool {

@@ -83,39 +83,6 @@ sections:
         created_at: "2026-12-14T10:00:00Z"
         updated_at: "2026-12-14T10:00:00Z"
 
-  - entity: team_mcp_member_auth
-    natural_key: [id]
-    tenant_scoped: true
-    records:
-      - id: 01J0000000000000000TMMA001
-        account_id: 01J0000000000000000000ACME
-        server_id: 01J0000000000000000TMCP001
-        user_id: 01J00000000000000000ACME01
-        status: connected
-        account_hint: owner@acme.test
-        granted_scopes:
-          - read
-          - write
-        fingerprint: sha256:acme-owner-linear-fixture-v1
-        ciphertext: null
-        dek_wrapped: null
-        kms_key_version: seed-metadata-only
-        connected_at: "2026-12-14T10:00:00Z"
-        updated_at: "2026-12-14T10:00:00Z"
-      - id: 01J0000000000000000TMMA002
-        account_id: 01J0000000000000000000ACME
-        server_id: 01J0000000000000000TMCP002
-        user_id: 01J00000000000000000ACME03
-        status: disconnected
-        account_hint: ""
-        granted_scopes: []
-        fingerprint: ""
-        ciphertext: null
-        dek_wrapped: null
-        kms_key_version: ""
-        connected_at: null
-        updated_at: "2026-12-14T10:00:00Z"
-
   - entity: team_shared_integrations
     natural_key: [account_id, integration_key]
     tenant_scoped: true

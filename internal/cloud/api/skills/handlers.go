@@ -871,6 +871,13 @@ func (h *Handler) ListSkills(w http.ResponseWriter, r *http.Request, params gen.
 // --- Operation 2: POST /api/v1/skills (createSkill) ---
 
 func (h *Handler) checkPersonalSkillsAllowed(w http.ResponseWriter, r *http.Request, accountID string) bool {
+	return h.checkSkillPolicyAllowed(w, r, accountID, "")
+}
+
+// checkSkillPolicyAllowed enforces CR-036 `allow_personal_skills`. When teamSkillKey
+// is non-empty (e.g. AttachBotSkill), attaching a skill whose key matches an enabled
+// Team-shared skill stays allowed even when personal skills are disabled.
+func (h *Handler) checkSkillPolicyAllowed(w http.ResponseWriter, r *http.Request, accountID, teamSkillKey string) bool {
 	if h == nil || h.teamPermissions == nil {
 		return true
 	}
@@ -884,12 +891,26 @@ func (h *Handler) checkPersonalSkillsAllowed(w http.ResponseWriter, r *http.Requ
 		httpx.ErrorContext(w, r.Context(), http.StatusInternalServerError, httpx.CodeInternal, errors.New("failed to evaluate team permissions policy"))
 		return false
 	}
-	if eff.Enforced && !eff.AllowPersonalSkills {
-		h.logOp(r.Context(), accountID, "", permstore.CodePersonalSkillsDisabled)
-		httpx.ErrorContext(w, r.Context(), http.StatusForbidden, permstore.CodePersonalSkillsDisabled, errors.New("personal skills are disabled by Team Permissions"))
-		return false
+	if !eff.Enforced || eff.AllowPersonalSkills {
+		return true
 	}
-	return true
+	key := strings.TrimSpace(teamSkillKey)
+	if key != "" {
+		teamSkills, tsErr := st.ListTeamSharedSkills(r.Context(), accountID, true)
+		if tsErr != nil {
+			h.logOp(r.Context(), accountID, "", "team_permissions_error")
+			httpx.ErrorContext(w, r.Context(), http.StatusInternalServerError, httpx.CodeInternal, errors.New("failed to evaluate team shared skills"))
+			return false
+		}
+		for _, ts := range teamSkills {
+			if strings.EqualFold(strings.TrimSpace(ts.SkillKey), key) {
+				return true
+			}
+		}
+	}
+	h.logOp(r.Context(), accountID, "", permstore.CodePersonalSkillsDisabled)
+	httpx.ErrorContext(w, r.Context(), http.StatusForbidden, permstore.CodePersonalSkillsDisabled, errors.New("personal skills are disabled by Team Permissions"))
+	return false
 }
 
 // CreateSkill handles POST /api/v1/skills.
@@ -1167,6 +1188,12 @@ func (h *Handler) PutSkill(w http.ResponseWriter, r *http.Request, skillId strin
 	}
 
 	hasContentUpdate := req.SkillMd != nil || req.Manifest != nil || req.ReplayYaml != nil || (req.Files != nil && len(*req.Files) > 0)
+	// CR-036 fail-closed enforcement: disabling an existing skill (`enabled: false` only)
+	// remains allowed, while content edits, source changes, or re-enabling require `allow_personal_skills`.
+	disableOnly := !hasContentUpdate && src == "" && req.Enabled != nil && !*req.Enabled
+	if !disableOnly && !h.checkPersonalSkillsAllowed(w, r, caller.accountID) {
+		return
+	}
 	var files []loader.InputFile
 	if hasContentUpdate {
 		var fieldErr error
@@ -1321,6 +1348,9 @@ func (h *Handler) ListSkillRevisions(w http.ResponseWriter, r *http.Request, ski
 func (h *Handler) RollbackSkill(w http.ResponseWriter, r *http.Request, skillId string, params gen.RollbackSkillParams) {
 	ctx, caller, ok := h.callerContext(w, r)
 	if !ok {
+		return
+	}
+	if !h.checkPersonalSkillsAllowed(w, r, caller.accountID) {
 		return
 	}
 
@@ -1608,6 +1638,9 @@ func (h *Handler) PutSkillFile(w http.ResponseWriter, r *http.Request, skillId s
 	if !ok {
 		return
 	}
+	if !h.checkPersonalSkillsAllowed(w, r, caller.accountID) {
+		return
+	}
 
 	sk, err := h.getOwnedSkill(ctx, caller.accountID, skillId)
 	if err != nil {
@@ -1796,6 +1829,9 @@ func (h *Handler) ApproveSkillScript(w http.ResponseWriter, r *http.Request, ski
 	if !ok {
 		return
 	}
+	if !h.checkPersonalSkillsAllowed(w, r, caller.accountID) {
+		return
+	}
 
 	if h.scriptApprovals == nil {
 		h.logOp(ctx, caller.accountID, "", "unavailable")
@@ -1974,9 +2010,13 @@ func (h *Handler) AttachBotSkill(w http.ResponseWriter, r *http.Request, botId s
 			return
 		}
 	}
-	if _, err := h.getOwnedSkill(ctx, caller.accountID, skillId); err != nil {
+	sk, err := h.getOwnedSkill(ctx, caller.accountID, skillId)
+	if err != nil {
 		h.logOp(ctx, caller.accountID, botId, outcomeFromErr(err))
 		httpx.FromError(w, r, err)
+		return
+	}
+	if !h.checkSkillPolicyAllowed(w, r, caller.accountID, sk.Name) {
 		return
 	}
 

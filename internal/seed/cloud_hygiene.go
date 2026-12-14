@@ -139,26 +139,18 @@ func TransformRecordForEnv(ctx context.Context, sec Section, rec Record, opts Ru
 	if googlejitstore.IsLocalOrTestEnv(opts.Env) {
 		return transformLocalPasswordRecord(sec, rec, opts)
 	}
-	if sec.Entity == "bots" || sec.Entity == "peer_grants" || sec.Entity == "peer_requests" || sec.Entity == "team_mcp_member_auth" {
+	if sec.Entity == "bots" || sec.Entity == "peer_grants" || sec.Entity == "peer_requests" {
 		acctID, _ := rec["account_id"].(string)
 		ownerID := canonicalCloudOwnerIDFromContext(ctx)
 		if strings.TrimSpace(acctID) != seedAcmeAccountID || ownerID == "" {
 			return rec
 		}
 		field := "owner_user_id"
-		switch sec.Entity {
-		case "bots":
-			field = "owner_user_id"
-		case "team_mcp_member_auth":
-			field = "user_id"
-		default:
+		if sec.Entity != "bots" {
 			field = "decided_by"
 		}
 		rawVal, ok := rec[field].(string)
 		if !ok || !isSeededAcmeDotTestUserID(rawVal) {
-			return rec
-		}
-		if sec.Entity == "team_mcp_member_auth" && strings.TrimSpace(rawVal) != "01J00000000000000000ACME01" {
 			return rec
 		}
 		cloned := make(Record, len(rec))
@@ -899,31 +891,6 @@ func ApplyCloudSeedHygieneTx(ctx context.Context, tx *sql.Tx, isPostgres bool, o
 			res, err := tx.ExecContext(ctx, rebindSQL(q, isPostgres), canonicalOwnerID, seedAcmeAccountID, canonicalOwnerID, BootstrapAdminUserID, BootstrapAdminUserID)
 			if err != nil {
 				return false, fmt.Errorf("rebind %s decided_by: %w", tbl, err)
-			}
-			if n, _ := res.RowsAffected(); n > 0 {
-				changed = true
-			}
-		}
-
-		hasTeamMCPAuth, err := sqlColumnExistsTx(ctx, tx, isPostgres, "team_mcp_member_auth", "user_id")
-		if err != nil {
-			return false, err
-		}
-		if hasTeamMCPAuth {
-			res, err := tx.ExecContext(ctx, rebindSQL(`
-				UPDATE team_mcp_member_auth
-				SET user_id = ?
-				WHERE account_id = ?
-				  AND user_id = '01J00000000000000000ACME01'
-				  AND user_id <> ?
-				  AND NOT EXISTS (
-					SELECT 1 FROM team_mcp_member_auth t2
-					WHERE t2.account_id = team_mcp_member_auth.account_id
-					  AND t2.server_id = team_mcp_member_auth.server_id
-					  AND t2.user_id = ?
-				  )`, isPostgres), canonicalOwnerID, seedAcmeAccountID, canonicalOwnerID, canonicalOwnerID)
-			if err != nil {
-				return false, fmt.Errorf("rebind team_mcp_member_auth user_id: %w", err)
 			}
 			if n, _ := res.RowsAffected(); n > 0 {
 				changed = true

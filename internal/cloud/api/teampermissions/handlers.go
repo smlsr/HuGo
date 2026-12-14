@@ -462,6 +462,47 @@ func (h *Handler) PutTeamPermissions(w http.ResponseWriter, r *http.Request, acc
 		if !h.decodeBody(w, r, &req) {
 			return
 		}
+		// Validate allowed_models before persisting: Team/Org allowlists may never include
+		// personal_byok / user_byok / local:* references (mirrors inferencetiers policy rules).
+		if req.AllowedModels != nil {
+			for _, rawModel := range *req.AllowedModels {
+				low := strings.ToLower(strings.TrimSpace(rawModel))
+				if tiersstore.IsPersonalByokModelRef(low) || strings.HasPrefix(low, "local:") {
+					httpx.ErrorContext(w, r.Context(), http.StatusBadRequest, httpx.CodeInvalidRequest,
+						fmt.Errorf("allowed_models cannot contain personal BYOK or local model ref %q", strings.TrimSpace(rawModel)))
+					return
+				}
+			}
+		}
+
+		// Pre-read team_inference_policies before writing so transient lookup errors fail
+		// cleanly without partially updating team_permissions_policies or clobbering budgets.
+		var (
+			syncTiersStore *tiersstore.Store
+			syncTiersPol   tiersstore.TeamInferencePolicy
+			needTiersSync  bool
+		)
+		if req.CloudInferenceEnabled != nil || req.AllowedModels != nil {
+			if ts := h.currentTiersStore(); ts != nil {
+				cur, exists, gErr := ts.GetTeamPolicy(r.Context(), acct.ID)
+				if gErr != nil {
+					httpx.ErrorContext(w, r.Context(), http.StatusInternalServerError, httpx.CodeInternal,
+						errors.New("failed to load team inference policy for synchronization"))
+					return
+				}
+				if !exists {
+					cur = tiersstore.TeamInferencePolicy{
+						AccountID:        acct.ID,
+						TeamTokenEnabled: true,
+						TeamByokEnabled:  true,
+					}
+				}
+				syncTiersStore = ts
+				syncTiersPol = cur
+				needTiersSync = true
+			}
+		}
+
 		actor := h.actorLabel(r.Context(), principal)
 		pol, err := h.store.UpsertPolicy(r.Context(), acct.ID, permstore.PolicyUpdate{
 			AllowPersonalMCP:          req.AllowPersonalMcp,
@@ -480,24 +521,18 @@ func (h *Handler) PutTeamPermissions(w http.ResponseWriter, r *http.Request, acc
 		}
 
 		// Synchronize Cloud Inference & Allowed Models cleanly with team_inference_policies (CR-031).
-		if req.CloudInferenceEnabled != nil || req.AllowedModels != nil {
-			if ts := h.currentTiersStore(); ts != nil {
-				cur, exists, _ := ts.GetTeamPolicy(r.Context(), acct.ID)
-				if !exists {
-					cur = tiersstore.TeamInferencePolicy{
-						AccountID:        acct.ID,
-						TeamTokenEnabled: true,
-						TeamByokEnabled:  true,
-					}
-				}
-				if req.CloudInferenceEnabled != nil {
-					cur.TeamTokenEnabled = *req.CloudInferenceEnabled
-				}
-				if req.AllowedModels != nil {
-					cur.EnabledModels = pol.AllowedModels
-				}
-				cur.UpdatedBy = actor
-				_, _ = ts.PutTeamPolicy(r.Context(), cur, nil)
+		if needTiersSync {
+			if req.CloudInferenceEnabled != nil {
+				syncTiersPol.TeamTokenEnabled = *req.CloudInferenceEnabled
+			}
+			if req.AllowedModels != nil {
+				syncTiersPol.EnabledModels = pol.AllowedModels
+			}
+			syncTiersPol.UpdatedBy = actor
+			if _, pErr := syncTiersStore.PutTeamPolicy(r.Context(), syncTiersPol, nil); pErr != nil {
+				httpx.ErrorContext(w, r.Context(), http.StatusInternalServerError, httpx.CodeInternal,
+					errors.New("failed to synchronize team inference policy"))
+				return
 			}
 		}
 

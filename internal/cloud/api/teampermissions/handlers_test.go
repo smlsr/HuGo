@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"gorm.io/gorm"
+
 	"github.com/hugo-ai/hugo/api/gen"
 	authzenforcer "github.com/hugo-ai/hugo/internal/authz/enforcer"
 	"github.com/hugo-ai/hugo/internal/authz/load"
@@ -62,6 +64,7 @@ type testHarness struct {
 	pluginHandler *pluginsapi.Handler
 	discoveries   ports.Repo[prodcap.DiscoveredIntegration]
 	enforcer      *authzenforcer.Enforcer
+	db            *gorm.DB
 	clk           fixedClk
 }
 
@@ -242,6 +245,7 @@ func newHarness(t *testing.T) *testHarness {
 		pluginHandler: plugH,
 		discoveries:   prodStore.DiscoveredIntegrations(),
 		enforcer:      enf,
+		db:            cs.DB(),
 		clk:           clk,
 	}
 }
@@ -718,5 +722,277 @@ func TestCR036_AC8_CasbinAllowDenyCrossTenantAndPersonalOrgGuard(t *testing.T) {
 	h.permHandler.GetTeamPermissions(persRec, reqWithAuth(http.MethodGet, "/api/v1/accounts/"+globexAcctID+"/permissions", globexAcctID, globexOwnID, nil), globexAcctID)
 	if persRec.Code != http.StatusForbidden || decodeErrCode(t, persRec.Body.Bytes()) != teampermissionsapi.CodeTeamPermissionsOrgRequired {
 		t.Errorf("expected 403 %s for personal account, got %d %s", teampermissionsapi.CodeTeamPermissionsOrgRequired, persRec.Code, persRec.Body.String())
+	}
+}
+
+func TestCR036_BugbotRound2_Regressions(t *testing.T) {
+	h := newHarness(t)
+
+	// 1. PutTeamPermissions rejects personal_byok / local model refs in allowed_models.
+	badModelsRec := httptest.NewRecorder()
+	h.permHandler.PutTeamPermissions(badModelsRec, reqWithAuth(http.MethodPut, "/api/v1/accounts/"+acmeAcctID+"/permissions", acmeAcctID, acmeOwnerID, map[string]any{
+		"allowed_models": []string{"hugo/fast", "personal_byok:openai/gpt-4.1"},
+	}), acmeAcctID, gen.PutTeamPermissionsParams{})
+	if badModelsRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 rejecting personal_byok in allowed_models, got %d %s", badModelsRec.Code, badModelsRec.Body.String())
+	}
+
+	// 2. UpdateMcpServer enforces allowlist & allow_personal_mcp, while allowing disable-only.
+	setAllowRec := httptest.NewRecorder()
+	h.permHandler.PutTeamPermissions(setAllowRec, reqWithAuth(http.MethodPut, "/api/v1/accounts/"+acmeAcctID+"/permissions", acmeAcctID, acmeOwnerID, map[string]any{
+		"allow_personal_mcp": true,
+		"mcp_allowlist":      []string{"https://mcp.linear.app/*"},
+	}), acmeAcctID, gen.PutTeamPermissionsParams{})
+	if setAllowRec.Code != http.StatusOK {
+		t.Fatalf("PutTeamPermissions allowlist: %d %s", setAllowRec.Code, setAllowRec.Body.String())
+	}
+
+	createMCPRec := httptest.NewRecorder()
+	h.mcpHandler.CreateMcpServer(createMCPRec, reqWithAuth(http.MethodPost, "/api/v1/mcp/servers", acmeAcctID, acmeMemberID, map[string]any{
+		"name":      "my-linear",
+		"transport": "sse",
+		"url":       "https://mcp.linear.app/sse",
+	}), gen.CreateMcpServerParams{})
+	if createMCPRec.Code != http.StatusOK && createMCPRec.Code != http.StatusCreated {
+		t.Fatalf("CreateMcpServer allowlisted: %d %s", createMCPRec.Code, createMCPRec.Body.String())
+	}
+	var createdMCP struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(createMCPRec.Body.Bytes(), &createdMCP)
+
+	// Attempting to mutate URL to a non-allowlisted domain MUST fail with 403 mcp_not_allowlisted.
+	evilPatchRec := httptest.NewRecorder()
+	h.mcpHandler.UpdateMcpServer(evilPatchRec, reqWithAuth(http.MethodPatch, "/api/v1/mcp/servers/"+createdMCP.ID, acmeAcctID, acmeMemberID, map[string]any{
+		"url": "https://evil.example/mcp",
+	}), createdMCP.ID, gen.UpdateMcpServerParams{})
+	if evilPatchRec.Code != http.StatusForbidden || decodeErrCode(t, evilPatchRec.Body.Bytes()) != permstore.CodeMCPNotAllowlisted {
+		t.Fatalf("expected 403 %s on UpdateMcpServer non-allowlisted URL, got %d %s", permstore.CodeMCPNotAllowlisted, evilPatchRec.Code, evilPatchRec.Body.String())
+	}
+
+	// Disable personal MCP completely -> disable-only PATCH succeeds, re-enable fails with 403.
+	disMCPRec := httptest.NewRecorder()
+	h.permHandler.PutTeamPermissions(disMCPRec, reqWithAuth(http.MethodPut, "/api/v1/accounts/"+acmeAcctID+"/permissions", acmeAcctID, acmeOwnerID, map[string]any{
+		"allow_personal_mcp": false,
+	}), acmeAcctID, gen.PutTeamPermissionsParams{})
+	if disMCPRec.Code != http.StatusOK {
+		t.Fatalf("disable personal MCP: %d", disMCPRec.Code)
+	}
+	turnOffRec := httptest.NewRecorder()
+	h.mcpHandler.UpdateMcpServer(turnOffRec, reqWithAuth(http.MethodPatch, "/api/v1/mcp/servers/"+createdMCP.ID, acmeAcctID, acmeMemberID, map[string]any{
+		"enabled": false,
+	}), createdMCP.ID, gen.UpdateMcpServerParams{})
+	if turnOffRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 disabling existing MCP server, got %d %s", turnOffRec.Code, turnOffRec.Body.String())
+	}
+	reEnableRec := httptest.NewRecorder()
+	h.mcpHandler.UpdateMcpServer(reEnableRec, reqWithAuth(http.MethodPatch, "/api/v1/mcp/servers/"+createdMCP.ID, acmeAcctID, acmeMemberID, map[string]any{
+		"enabled": true,
+	}), createdMCP.ID, gen.UpdateMcpServerParams{})
+	if reEnableRec.Code != http.StatusForbidden || decodeErrCode(t, reEnableRec.Body.Bytes()) != permstore.CodePersonalMCPDisabled {
+		t.Fatalf("expected 403 %s re-enabling MCP server while disabled, got %d %s", permstore.CodePersonalMCPDisabled, reEnableRec.Code, reEnableRec.Body.String())
+	}
+
+	// 3. Plugins: pinned_version enforcement + UpdatePlugin & StrictInstall/UpdatePlugin enforcement.
+	addTeamPlugRec := httptest.NewRecorder()
+	h.permHandler.UpsertTeamSharedPlugin(addTeamPlugRec, reqWithAuth(http.MethodPost, "/api/v1/accounts/"+acmeAcctID+"/permissions/plugins", acmeAcctID, acmeOwnerID, map[string]any{
+		"plugin_name":    "acme-crm",
+		"display_name":   "Acme CRM",
+		"pinned_version": "1.4.0",
+		"enabled":        true,
+	}), acmeAcctID, gen.UpsertTeamSharedPluginParams{})
+	if addTeamPlugRec.Code != http.StatusOK && addTeamPlugRec.Code != http.StatusCreated {
+		t.Fatalf("UpsertTeamSharedPlugin: %d %s", addTeamPlugRec.Code, addTeamPlugRec.Body.String())
+	}
+	disPlugRec := httptest.NewRecorder()
+	h.permHandler.PutTeamPermissions(disPlugRec, reqWithAuth(http.MethodPut, "/api/v1/accounts/"+acmeAcctID+"/permissions", acmeAcctID, acmeOwnerID, map[string]any{
+		"allow_personal_plugins": false,
+	}), acmeAcctID, gen.PutTeamPermissionsParams{})
+	if disPlugRec.Code != http.StatusOK {
+		t.Fatalf("disable personal plugins: %d", disPlugRec.Code)
+	}
+	digest1 := "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+	// Wrong version for pinned team plugin -> 403.
+	wrongVerRec := httptest.NewRecorder()
+	h.pluginHandler.InstallPlugin(wrongVerRec, reqWithAuth(http.MethodPost, "/api/v1/plugins", acmeAcctID, acmeMemberID, map[string]any{
+		"name":         "acme-crm",
+		"version":      "1.5.0",
+		"digest":       digest1,
+		"signature_ok": true,
+		"consent":      map[string]any{"granted": true},
+	}), gen.InstallPluginParams{})
+	if wrongVerRec.Code != http.StatusForbidden || decodeErrCode(t, wrongVerRec.Body.Bytes()) != permstore.CodePersonalPluginsDisabled {
+		t.Fatalf("expected 403 for unpinned version on Team plugin, got %d %s", wrongVerRec.Code, wrongVerRec.Body.String())
+	}
+	// Exact pinned version -> 200.
+	rightVerRec := httptest.NewRecorder()
+	h.pluginHandler.InstallPlugin(rightVerRec, reqWithAuth(http.MethodPost, "/api/v1/plugins", acmeAcctID, acmeMemberID, map[string]any{
+		"name":         "acme-crm",
+		"version":      "1.4.0",
+		"digest":       digest1,
+		"signature_ok": true,
+		"consent":      map[string]any{"granted": true},
+	}), gen.InstallPluginParams{})
+	if rightVerRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 installing Team plugin at pinned version, got %d %s", rightVerRec.Code, rightVerRec.Body.String())
+	}
+	// UpdatePlugin to non-pinned version -> 403.
+	updWrongRec := httptest.NewRecorder()
+	h.pluginHandler.UpdatePlugin(updWrongRec, reqWithAuth(http.MethodPost, "/api/v1/plugins/acme-crm/update", acmeAcctID, acmeMemberID, map[string]any{
+		"version":      "2.0.0",
+		"digest":       digest1,
+		"signature_ok": true,
+		"consent":      map[string]any{"granted": true},
+	}), "acme-crm", gen.UpdatePluginParams{})
+	if updWrongRec.Code != http.StatusForbidden || decodeErrCode(t, updWrongRec.Body.Bytes()) != permstore.CodePersonalPluginsDisabled {
+		t.Fatalf("expected 403 on UpdatePlugin violating pinned_version, got %d %s", updWrongRec.Code, updWrongRec.Body.String())
+	}
+	// StrictInstallPlugin for unapproved plugin -> 403 error.
+	strictCtx := ports.WithAccount(context.Background(), acmeAcctID)
+	strictBody := gen.InstallPluginJSONRequestBody{
+		"name":         "rogue-plug",
+		"version":      "1.0.0",
+		"digest":       digest1,
+		"signature_ok": true,
+		"consent":      map[string]any{"granted": true},
+	}
+	if _, err := h.pluginHandler.StrictInstallPlugin(strictCtx, gen.InstallPluginRequestObject{Body: &strictBody}); err == nil {
+		t.Fatalf("expected StrictInstallPlugin to fail closed for unapproved plugin")
+	}
+	strictUpdBody := gen.UpdatePluginJSONRequestBody{
+		"version":      "2.0.0",
+		"digest":       digest1,
+		"signature_ok": true,
+		"consent":      map[string]any{"granted": true},
+	}
+	if _, err := h.pluginHandler.StrictUpdatePlugin(strictCtx, gen.UpdatePluginRequestObject{Name: "acme-crm", Body: &strictUpdBody}); err == nil {
+		t.Fatalf("expected StrictUpdatePlugin to fail closed for unpinned version")
+	}
+
+	// 4. Skills mutation endpoints (PutSkill, PutSkillFile, RollbackSkill, ApproveSkillScript) enforce allow_personal_skills.
+	createSkRec := httptest.NewRecorder()
+	h.skillsHandler.CreateSkill(createSkRec, reqWithAuth(http.MethodPost, "/api/v1/skills", acmeAcctID, acmeMemberID, map[string]any{
+		"skill_md": "---\nname: member-notes\ndescription: Member notes skill\n---\n# Member Notes\n",
+	}), gen.CreateSkillParams{})
+	if createSkRec.Code != http.StatusOK && createSkRec.Code != http.StatusCreated {
+		t.Fatalf("CreateSkill before disabling: %d %s", createSkRec.Code, createSkRec.Body.String())
+	}
+	var createdSk struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(createSkRec.Body.Bytes(), &createdSk)
+
+	disSkRec := httptest.NewRecorder()
+	h.permHandler.PutTeamPermissions(disSkRec, reqWithAuth(http.MethodPut, "/api/v1/accounts/"+acmeAcctID+"/permissions", acmeAcctID, acmeOwnerID, map[string]any{
+		"allow_personal_skills": false,
+	}), acmeAcctID, gen.PutTeamPermissionsParams{})
+	if disSkRec.Code != http.StatusOK {
+		t.Fatalf("disable personal skills: %d", disSkRec.Code)
+	}
+	putSkRec := httptest.NewRecorder()
+	h.skillsHandler.PutSkill(putSkRec, reqWithAuth(http.MethodPut, "/api/v1/skills/"+createdSk.ID, acmeAcctID, acmeMemberID, map[string]any{
+		"skill_md": "---\nname: member-notes\ndescription: Mutated\n---\n# Mutated\n",
+	}), createdSk.ID, gen.PutSkillParams{})
+	if putSkRec.Code != http.StatusForbidden || decodeErrCode(t, putSkRec.Body.Bytes()) != permstore.CodePersonalSkillsDisabled {
+		t.Fatalf("expected 403 on PutSkill content mutation when disabled, got %d %s", putSkRec.Code, putSkRec.Body.String())
+	}
+	putFileRec := httptest.NewRecorder()
+	h.skillsHandler.PutSkillFile(putFileRec, reqWithAuth(http.MethodPut, "/api/v1/skills/"+createdSk.ID+"/files/content", acmeAcctID, acmeMemberID, map[string]any{
+		"path":    "references/a.md",
+		"content": "hello",
+	}), createdSk.ID, gen.PutSkillFileParams{})
+	if putFileRec.Code != http.StatusForbidden || decodeErrCode(t, putFileRec.Body.Bytes()) != permstore.CodePersonalSkillsDisabled {
+		t.Fatalf("expected 403 on PutSkillFile when disabled, got %d %s", putFileRec.Code, putFileRec.Body.String())
+	}
+	rbRec := httptest.NewRecorder()
+	h.skillsHandler.RollbackSkill(rbRec, reqWithAuth(http.MethodPost, "/api/v1/skills/"+createdSk.ID+"/rollback", acmeAcctID, acmeMemberID, map[string]any{
+		"target_revision": 1,
+	}), createdSk.ID, gen.RollbackSkillParams{})
+	if rbRec.Code != http.StatusForbidden || decodeErrCode(t, rbRec.Body.Bytes()) != permstore.CodePersonalSkillsDisabled {
+		t.Fatalf("expected 403 on RollbackSkill when disabled, got %d %s", rbRec.Code, rbRec.Body.String())
+	}
+	appScrRec := httptest.NewRecorder()
+	h.skillsHandler.ApproveSkillScript(appScrRec, reqWithAuth(http.MethodPost, "/api/v1/skills/"+createdSk.ID+"/scripts/approve", acmeAcctID, acmeMemberID, map[string]any{
+		"script_path": "scripts/run.sh",
+		"sha256":      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+	}), createdSk.ID, gen.ApproveSkillScriptParams{})
+	if appScrRec.Code != http.StatusForbidden || decodeErrCode(t, appScrRec.Body.Bytes()) != permstore.CodePersonalSkillsDisabled {
+		t.Fatalf("expected 403 on ApproveSkillScript when disabled, got %d %s", appScrRec.Code, appScrRec.Body.String())
+	}
+	// Disable-only PutSkill remains allowed.
+	disOnlySkRec := httptest.NewRecorder()
+	h.skillsHandler.PutSkill(disOnlySkRec, reqWithAuth(http.MethodPut, "/api/v1/skills/"+createdSk.ID, acmeAcctID, acmeMemberID, map[string]any{
+		"enabled": false,
+	}), createdSk.ID, gen.PutSkillParams{})
+	if disOnlySkRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on disable-only PutSkill, got %d %s", disOnlySkRec.Code, disOnlySkRec.Body.String())
+	}
+
+	// 5. BYOK RotateMyByokKey & UpdateMyByokModel enforce allow_personal_byok (disable-only allowed).
+	createKeyRec := httptest.NewRecorder()
+	h.tiersHandler.CreateMyByokKey(createKeyRec, reqWithAuth(http.MethodPost, "/api/v1/me/byok/keys", acmeAcctID, acmeMemberID, map[string]any{
+		"provider": "openai",
+		"label":    "Member OpenAI",
+		"api_key":  "sk-member-initial-key-123456",
+	}), gen.CreateMyByokKeyParams{})
+	if createKeyRec.Code != http.StatusCreated {
+		t.Fatalf("CreateMyByokKey before disable: %d %s", createKeyRec.Code, createKeyRec.Body.String())
+	}
+	var createdKey struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(createKeyRec.Body.Bytes(), &createdKey)
+
+	createModRec := httptest.NewRecorder()
+	h.tiersHandler.CreateMyByokModel(createModRec, reqWithAuth(http.MethodPost, "/api/v1/me/byok/models", acmeAcctID, acmeMemberID, map[string]any{
+		"key_id":       createdKey.ID,
+		"model_id":     "gpt-4.1-mini",
+		"display_name": "My Mini",
+	}), gen.CreateMyByokModelParams{})
+	if createModRec.Code != http.StatusCreated {
+		t.Fatalf("CreateMyByokModel before disable: %d %s", createModRec.Code, createModRec.Body.String())
+	}
+	var createdMod struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(createModRec.Body.Bytes(), &createdMod)
+
+	disByokRec := httptest.NewRecorder()
+	h.permHandler.PutTeamPermissions(disByokRec, reqWithAuth(http.MethodPut, "/api/v1/accounts/"+acmeAcctID+"/permissions", acmeAcctID, acmeOwnerID, map[string]any{
+		"allow_personal_byok": false,
+	}), acmeAcctID, gen.PutTeamPermissionsParams{})
+	if disByokRec.Code != http.StatusOK {
+		t.Fatalf("disable personal BYOK: %d", disByokRec.Code)
+	}
+	rotRec := httptest.NewRecorder()
+	h.tiersHandler.RotateMyByokKey(rotRec, reqWithAuth(http.MethodPost, "/api/v1/me/byok/keys/"+createdKey.ID+"/rotate", acmeAcctID, acmeMemberID, map[string]any{
+		"api_key": "sk-member-rotated-key-999999",
+	}), createdKey.ID, gen.RotateMyByokKeyParams{})
+	if rotRec.Code != http.StatusForbidden || decodeErrCode(t, rotRec.Body.Bytes()) != permstore.CodePersonalBYOKDisabled {
+		t.Fatalf("expected 403 on RotateMyByokKey when disabled, got %d %s", rotRec.Code, rotRec.Body.String())
+	}
+	updModEnableRec := httptest.NewRecorder()
+	h.tiersHandler.UpdateMyByokModel(updModEnableRec, reqWithAuth(http.MethodPatch, "/api/v1/me/byok/models/"+createdMod.ID, acmeAcctID, acmeMemberID, map[string]any{
+		"display_name": "Sneaky Rename",
+	}), createdMod.ID)
+	if updModEnableRec.Code != http.StatusForbidden || decodeErrCode(t, updModEnableRec.Body.Bytes()) != permstore.CodePersonalBYOKDisabled {
+		t.Fatalf("expected 403 on UpdateMyByokModel metadata edit when disabled, got %d %s", updModEnableRec.Code, updModEnableRec.Body.String())
+	}
+	updModDisRec := httptest.NewRecorder()
+	h.tiersHandler.UpdateMyByokModel(updModDisRec, reqWithAuth(http.MethodPatch, "/api/v1/me/byok/models/"+createdMod.ID, acmeAcctID, acmeMemberID, map[string]any{
+		"enabled": false,
+	}), createdMod.ID)
+	if updModDisRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 disabling personal BYOK model, got %d %s", updModDisRec.Code, updModDisRec.Body.String())
+	}
+
+	// 6. ListMyAvailableModels fails CLOSED (500) on Team Permissions store failure instead of failing open.
+	if err := h.db.Exec(`DROP TABLE team_permissions_policies`).Error; err != nil {
+		t.Fatalf("drop team_permissions_policies: %v", err)
+	}
+	availFailRec := httptest.NewRecorder()
+	h.tiersHandler.ListMyAvailableModels(availFailRec, reqWithAuth(http.MethodGet, "/api/v1/me/available-models", acmeAcctID, acmeMemberID, nil))
+	if availFailRec.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500 fail-closed on ListMyAvailableModels when Team Permissions store errors, got %d %s", availFailRec.Code, availFailRec.Body.String())
 	}
 }

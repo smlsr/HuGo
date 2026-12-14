@@ -752,6 +752,33 @@ func (h *Handler) resolveTeamPermissions() *permstore.Store {
 	return nil
 }
 
+func (h *Handler) checkPersonalMCPAllowed(w http.ResponseWriter, r *http.Request, acct string, cfg registry.ServerConfig, opName string) bool {
+	st := h.resolveTeamPermissions()
+	if st == nil {
+		return true
+	}
+	eff, pErr := st.EffectivePolicy(r.Context(), acct)
+	if pErr != nil {
+		h.logOutcome(r.Context(), acct, "", "team_permissions_error", opName)
+		httpx.ErrorContext(w, r.Context(), http.StatusInternalServerError, httpx.CodeInternal, errors.New("failed to evaluate team permissions policy"))
+		return false
+	}
+	if !eff.Enforced {
+		return true
+	}
+	if !eff.AllowPersonalMCP {
+		h.logOutcome(r.Context(), acct, "", permstore.CodePersonalMCPDisabled, opName)
+		httpx.ErrorContext(w, r.Context(), http.StatusForbidden, permstore.CodePersonalMCPDisabled, errors.New("personal MCP servers are disabled by Team Permissions"))
+		return false
+	}
+	if !permstore.MatchMCPAllowlist(eff.MCPAllowlist, cfg.Name, cfg.URL, cfg.Command) {
+		h.logOutcome(r.Context(), acct, "", permstore.CodeMCPNotAllowlisted, opName)
+		httpx.ErrorContext(w, r.Context(), http.StatusForbidden, permstore.CodeMCPNotAllowlisted, errors.New("MCP server is not permitted by the organization's MCP Allow List"))
+		return false
+	}
+	return true
+}
+
 // CreateMcpServer handles POST /api/v1/mcp/servers.
 func (h *Handler) CreateMcpServer(w http.ResponseWriter, r *http.Request, params gen.CreateMcpServerParams) {
 	acct, principal, r, ok := h.authorize(w, r, "mcp_server", "write", "createMcpServer")
@@ -779,25 +806,8 @@ func (h *Handler) CreateMcpServer(w http.ResponseWriter, r *http.Request, params
 		}
 
 		// CR-036 fail-closed Team Permissions enforcement for personal MCP creation & MCP allowlist.
-		if st := h.resolveTeamPermissions(); st != nil {
-			eff, pErr := st.EffectivePolicy(r.Context(), acct)
-			if pErr != nil {
-				h.logOutcome(r.Context(), acct, "", "team_permissions_error", "createMcpServer")
-				httpx.ErrorContext(w, r.Context(), http.StatusInternalServerError, httpx.CodeInternal, errors.New("failed to evaluate team permissions policy"))
-				return
-			}
-			if eff.Enforced {
-				if !eff.AllowPersonalMCP {
-					h.logOutcome(r.Context(), acct, "", permstore.CodePersonalMCPDisabled, "createMcpServer")
-					httpx.ErrorContext(w, r.Context(), http.StatusForbidden, permstore.CodePersonalMCPDisabled, errors.New("personal MCP servers are disabled by Team Permissions"))
-					return
-				}
-				if !permstore.MatchMCPAllowlist(eff.MCPAllowlist, cfg.Name, cfg.URL, cfg.Command) {
-					h.logOutcome(r.Context(), acct, "", permstore.CodeMCPNotAllowlisted, "createMcpServer")
-					httpx.ErrorContext(w, r.Context(), http.StatusForbidden, permstore.CodeMCPNotAllowlisted, errors.New("MCP server is not permitted by the organization's MCP Allow List"))
-					return
-				}
-			}
+		if !h.checkPersonalMCPAllowed(w, r, acct, cfg, "createMcpServer") {
+			return
 		}
 
 		if botID := botIDFromScope(cfg.Scope); botID != "" {
@@ -996,6 +1006,16 @@ func (h *Handler) UpdateMcpServer(w http.ResponseWriter, r *http.Request, server
 			h.logOutcome(r.Context(), acct, "", "validation_failed", "updateMcpServer")
 			httpx.FromError(w, r, err)
 			return
+		}
+
+		// CR-036 fail-closed Team Permissions enforcement on updates: disabling an
+		// existing server (`enabled: false` only) stays allowed so members can turn off
+		// legacy servers, while re-enabling or mutating URL/command/config must satisfy
+		// `allow_personal_mcp` and `mcp_allowlist`.
+		if !(enabledOnly && !updatedCfg.Enabled) {
+			if !h.checkPersonalMCPAllowed(w, r, acct, updatedCfg, "updateMcpServer") {
+				return
+			}
 		}
 
 		if botID := botIDFromScope(updatedCfg.Scope); botID != "" {

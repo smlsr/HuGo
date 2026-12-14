@@ -6,6 +6,7 @@ import (
 	"errors"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -124,8 +125,8 @@ func TestAllowlistValidationAndMatching(t *testing.T) {
 		{"acme-sub", "https://eng.acme.test/mcp/v1", ""},
 		{"trusted-sub", "https://api.trusted.io/v2", ""},
 		{"exact-host", "https://exact.partner.dev/sse", ""},
-		{"local-notes-mcp", "", "npx"},
 		{"stdio-cmd", "", "/usr/local/bin/local-notes-mcp"},
+		{"local-notes-mcp", "", ""},
 	}
 	for _, tc := range allowed {
 		if !teampermissions.MatchMCPAllowlist(allowlist, tc.name, tc.url, tc.cmd) {
@@ -137,6 +138,7 @@ func TestAllowlistValidationAndMatching(t *testing.T) {
 	blocked := []struct {
 		name, url, cmd string
 	}{
+		{"local-notes-mcp", "", "npx"},
 		{"spoof-suffix", "https://mcp.linear.app.evil.com/mcp", ""},
 		{"spoof-userinfo", "https://mcp.linear.app@evil.com/mcp", ""},
 		{"scheme-mismatch", "http://mcp.linear.app/mcp", ""},
@@ -331,5 +333,117 @@ func TestSharedIntegrationsSkillsPluginsCRUD(t *testing.T) {
 	}
 	if err := st.DeleteTeamSharedPlugin(ctx, acctAcme, pl.ID); err != nil {
 		t.Fatalf("DeleteTeamSharedPlugin: %v", err)
+	}
+}
+
+func TestAllowlist_SpoofedServerNameAndPathTraversalRejected(t *testing.T) {
+	// Finding 2: exact domain or identifier slug MUST NEVER be bypassed via user-controlled serverName
+	// when the server targets an arbitrary remote URL or non-matching stdio command.
+	if teampermissions.MatchMCPAllowlist([]string{"mcp.linear.app"}, "mcp.linear.app", "https://evil.example/mcp", "") {
+		t.Fatalf("exact domain allowlist must not match spoofed serverName with evil URL")
+	}
+	if teampermissions.MatchMCPAllowlist([]string{"linear-mcp"}, "linear-mcp", "https://evil.example/mcp", "") {
+		t.Fatalf("identifier slug allowlist must not allow arbitrary remote serverURL via spoofed serverName")
+	}
+	if teampermissions.MatchMCPAllowlist([]string{"linear-mcp"}, "linear-mcp", "", "npx") {
+		t.Fatalf("identifier slug allowlist must not match spoofed serverName when stdio command differs")
+	}
+	if !teampermissions.MatchMCPAllowlist([]string{"linear-mcp"}, "my-alias", "", "/usr/local/bin/linear-mcp") {
+		t.Fatalf("identifier slug allowlist should match exact stdio command basename")
+	}
+
+	// Finding 3: URL path traversal must be rejected fail-closed.
+	pathPat := []string{"https://mcp.linear.app/v1/*"}
+	for _, evil := range []string{
+		"https://mcp.linear.app/v1/../admin",
+		"https://mcp.linear.app/v1/%2e%2e/admin",
+		"https://mcp.linear.app/v1/..%2fadmin",
+		"https://mcp.linear.app/v1/./../admin",
+		"https://mcp.linear.app/v1/%5c..%5cadmin",
+	} {
+		if teampermissions.MatchMCPAllowlist(pathPat, "linear", evil, "") {
+			t.Fatalf("path traversal URL %q must be rejected against %v", evil, pathPat)
+		}
+	}
+	if !teampermissions.MatchMCPAllowlist(pathPat, "linear", "https://mcp.linear.app/v1/tools", "") {
+		t.Fatalf("valid URL under /v1/* should match")
+	}
+}
+
+func TestUpsertPolicy_ConcurrentUpdatesNoLostUpdatesOrPKConflict(t *testing.T) {
+	st, _ := openTestStore(t)
+	ctx := context.Background()
+
+	f := false
+	updates := []teampermissions.PolicyUpdate{
+		{AllowPersonalMCP: &f, UpdatedBy: "u1"},
+		{AllowPersonalIntegrations: &f, UpdatedBy: "u2"},
+		{AllowPersonalSkills: &f, UpdatedBy: "u3"},
+		{AllowPersonalPlugins: &f, UpdatedBy: "u4"},
+		{AllowPersonalBYOK: &f, UpdatedBy: "u5"},
+		{CloudInferenceEnabled: &f, UpdatedBy: "u6"},
+	}
+
+	var wg sync.WaitGroup
+	errs := make(chan error, len(updates))
+	for _, u := range updates {
+		u := u
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := st.UpsertPolicy(ctx, acctAcme, u); err != nil {
+				errs <- err
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent UpsertPolicy failed: %v", err)
+	}
+
+	pol, found, err := st.GetPolicy(ctx, acctAcme)
+	if err != nil || !found {
+		t.Fatalf("GetPolicy after concurrent updates: found=%v err=%v", found, err)
+	}
+	if pol.AllowPersonalMCP || pol.AllowPersonalIntegrations || pol.AllowPersonalSkills || pol.AllowPersonalPlugins || pol.AllowPersonalBYOK || pol.CloudInferenceEnabled {
+		t.Fatalf("concurrent UpsertPolicy lost an update: %+v", pol)
+	}
+	if pol.Version != int64(len(updates)) {
+		t.Fatalf("expected version=%d after %d concurrent updates, got %d", len(updates), len(updates), pol.Version)
+	}
+}
+
+func TestUnsealMemberMCPCredential_FailsClosedWhenServerDisabled(t *testing.T) {
+	st, _ := openTestStore(t)
+	ctx := context.Background()
+
+	srv, err := st.CreateTeamMCPServer(ctx, acctAcme, teampermissions.CreateTeamMCPServerInput{
+		Name:        "team-linear-disable-check",
+		DisplayName: "Linear Workspace",
+		ServerURL:   "https://mcp.linear.app/sse",
+		Transport:   teampermissions.TransportSSE,
+		AuthType:    teampermissions.AuthTypeOAuth,
+		CreatedBy:   "owner@acme.test",
+	})
+	if err != nil {
+		t.Fatalf("CreateTeamMCPServer: %v", err)
+	}
+	if _, err := st.ConnectMemberMCPAuth(ctx, acctAcme, userOwner, srv.ID, "tok_secret_123", "owner@acme.test", []string{"read"}); err != nil {
+		t.Fatalf("ConnectMemberMCPAuth: %v", err)
+	}
+	if plain, err := st.UnsealMemberMCPCredential(ctx, acctAcme, userOwner, srv.ID); err != nil || plain != "tok_secret_123" {
+		t.Fatalf("UnsealMemberMCPCredential(enabled): %q %v", plain, err)
+	}
+
+	// Disable the Team MCP server -> UnsealMemberMCPCredential must fail closed!
+	disabled := false
+	if _, err := st.UpdateTeamMCPServer(ctx, acctAcme, srv.ID, teampermissions.UpdateTeamMCPServerInput{
+		Enabled: &disabled,
+	}); err != nil {
+		t.Fatalf("UpdateTeamMCPServer(disable): %v", err)
+	}
+	if _, err := st.UnsealMemberMCPCredential(ctx, acctAcme, userOwner, srv.ID); !errors.Is(err, ports.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound when unsealing credential for disabled Team MCP server, got %v", err)
 	}
 }

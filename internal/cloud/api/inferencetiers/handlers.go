@@ -895,6 +895,9 @@ func (h *Handler) RotateMyByokKey(w http.ResponseWriter, r *http.Request, keyId 
 	if !ok {
 		return
 	}
+	if !h.checkPersonalByokAllowed(w, r, accountID, userID) {
+		return
+	}
 
 	h.withIdempotency(w, r, accountID, func(w http.ResponseWriter, r *http.Request) {
 		var req gen.RotateByokKeyRequest
@@ -1079,6 +1082,14 @@ func (h *Handler) UpdateMyByokModel(w http.ResponseWriter, r *http.Request, mode
 		httpx.ErrorContext(w, r.Context(), http.StatusBadRequest, httpx.CodeInvalidRequest, err)
 		return
 	}
+	// CR-036 fail-closed enforcement: allow disabling an existing personal BYOK model
+	// (`enabled: false` only), while re-enabling or mutating model metadata requires `allow_personal_byok`.
+	disableOnly := req.Enabled != nil && !*req.Enabled &&
+		req.DisplayName == nil && req.SupportsTools == nil &&
+		req.SupportsVision == nil && req.ContextWindow == nil
+	if !disableOnly && !h.checkPersonalByokAllowed(w, r, accountID, userID) {
+		return
+	}
 	updated, err := h.store.UpdateUserByokModel(r.Context(), accountID, userID, modelId, tiersstore.UserByokModelPatch{
 		DisplayName:    req.DisplayName,
 		Enabled:        req.Enabled,
@@ -1172,6 +1183,22 @@ func (h *Handler) ListMyAvailableModels(w http.ResponseWriter, r *http.Request) 
 	var teamByokAvailable bool
 	activeTeamKeys := make(map[string]tiersstore.TeamByokKey)
 
+	var (
+		permEff        permstore.EffectivePolicy
+		hasTeamPermEff bool
+	)
+	if h.teamPermissions != nil {
+		if permSt := h.teamPermissions(); permSt != nil {
+			eff, pErr := permSt.EffectivePolicy(r.Context(), accountID)
+			if pErr != nil {
+				httpx.ErrorContext(w, r.Context(), http.StatusInternalServerError, httpx.CodeInternal, errors.New("failed to evaluate team permissions policy"))
+				return
+			}
+			permEff = eff
+			hasTeamPermEff = true
+		}
+	}
+
 	if isOrg {
 		pol, polFound, err = h.store.GetTeamPolicy(r.Context(), accountID)
 		if err != nil {
@@ -1187,14 +1214,8 @@ func (h *Handler) ListMyAvailableModels(w http.ResponseWriter, r *http.Request) 
 		}
 		spend := h.queryCurrentMonthSpendMicros(r.Context(), accountID)
 		teamTokenAvailable = pol.TeamTokenEnabled && (pol.MonthlyBudgetMicros == 0 || pol.MonthlyBudgetMicros-spend > 0)
-		if h.teamPermissions != nil {
-			if permSt := h.teamPermissions(); permSt != nil {
-				if eff, pErr := permSt.EffectivePolicy(r.Context(), accountID); pErr == nil && eff.Enforced {
-					if !eff.CloudInferenceEnabled {
-						teamTokenAvailable = false
-					}
-				}
-			}
+		if hasTeamPermEff && permEff.Enforced && !permEff.CloudInferenceEnabled {
+			teamTokenAvailable = false
 		}
 
 		tKeys, err := h.store.ListTeamByokKeys(r.Context(), accountID)
@@ -1347,12 +1368,8 @@ func (h *Handler) ListMyAvailableModels(w http.ResponseWriter, r *http.Request) 
 
 	// Tier 3: User Personal BYOK models (direct_provider — never Cloud Bifrost)
 	allowPersonalByok := true
-	if h.teamPermissions != nil {
-		if permSt := h.teamPermissions(); permSt != nil {
-			if eff, pErr := permSt.EffectivePolicy(r.Context(), accountID); pErr == nil && eff.Enforced {
-				allowPersonalByok = eff.AllowPersonalBYOK
-			}
-		}
+	if hasTeamPermEff && permEff.Enforced {
+		allowPersonalByok = permEff.AllowPersonalBYOK
 	}
 	if allowPersonalByok {
 		myKeys, err := h.store.ListUserByokKeys(r.Context(), accountID, userID)

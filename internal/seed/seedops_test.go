@@ -103,7 +103,7 @@ const (
 	seedOpsKVCalendarRecords           = 18
 	seedOpsAttachmentsTransfersRecords = 8
 	seedOpsInferenceTiersRecords       = 8
-	seedOpsTeamPermissionsRecords      = 11
+	seedOpsTeamPermissionsRecords      = 9
 	// Verbatim parent-FK repeats / no-op column defaults across standalone-runnable
 	// manifests (270: 1, 280: 3, 281: 1, 283: 4, 291: 1 globex kind='personal') are
 	// idempotent no-ops on Run #1; partial column updates (185: 1 bot, 282: 4 users,

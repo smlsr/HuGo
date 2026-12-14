@@ -2,6 +2,7 @@ package seed_test
 
 import (
 	"context"
+	"crypto/rand"
 	"os"
 	"path/filepath"
 	"testing"
@@ -9,6 +10,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/seed"
 	"github.com/hugo-ai/hugo/internal/store/platformadmin"
 	permstore "github.com/hugo-ai/hugo/internal/store/teampermissions"
+	"github.com/hugo-ai/hugo/internal/vault"
 )
 
 func TestCR036_TeamPermissionsSeedManifest_ValidIdempotentAndAuditChainIntact(t *testing.T) {
@@ -40,7 +42,20 @@ func TestCR036_TeamPermissionsSeedManifest_ValidIdempotentAndAuditChainIntact(t 
 	}
 
 	// Verify seeded rows through the teampermissions store.
-	ps, err := permstore.New(permstore.DialectSQLite, store.DB())
+	var kek [32]byte
+	if _, err := rand.Read(kek[:]); err != nil {
+		t.Fatalf("rand.Read: %v", err)
+	}
+	ring, err := vault.NewLocalKeyRing("seed-test-v1", map[string][]byte{"seed-test-v1": kek[:]})
+	if err != nil {
+		t.Fatalf("NewLocalKeyRing: %v", err)
+	}
+	t.Cleanup(ring.Close)
+	cipher, err := vault.NewEnvelopeCipher(ring)
+	if err != nil {
+		t.Fatalf("NewEnvelopeCipher: %v", err)
+	}
+	ps, err := permstore.New(permstore.DialectSQLite, store.DB(), permstore.WithCipher(cipher))
 	if err != nil {
 		t.Fatalf("permstore.New: %v", err)
 	}
@@ -68,10 +83,31 @@ func TestCR036_TeamPermissionsSeedManifest_ValidIdempotentAndAuditChainIntact(t 
 		}
 	}
 
-	// Verify per-member auth independence: owner@acme.test connected on team-linear, member@acme.test disconnected.
+	// Verify per-member auth starts cleanly disconnected (never statically seeded) and
+	// that re-running seed preserves live per-member vault credentials without conflict.
 	ownerSrvs, err := ps.ListMemberTeamMCPServers(ctx, seedCoreAcmeID, "01J00000000000000000ACME01")
 	if err != nil || len(ownerSrvs) != 2 {
 		t.Fatalf("ListMemberTeamMCPServers(owner): %+v err=%v", ownerSrvs, err)
+	}
+	for _, os := range ownerSrvs {
+		if os.MemberAuthStatus != permstore.MemberAuthDisconnected {
+			t.Fatalf("fresh seed must leave owner disconnected on %s, got %s", os.Name, os.MemberAuthStatus)
+		}
+	}
+	if _, err := ps.ConnectMemberMCPAuth(ctx, seedCoreAcmeID, "01J00000000000000000ACME01", ownerSrvs[0].ID, "live-owner-oauth-token-must-survive-reseed", "owner@acme.test", []string{"read"}); err != nil {
+		t.Fatalf("ConnectMemberMCPAuth(owner): %v", err)
+	}
+	// Re-run seed after live member auth exists: must not error or wipe live ciphertext.
+	rep3, err := runner.Run(ctx, seed.RunOptions{})
+	if err != nil {
+		t.Fatalf("Run #3 after live member auth: %v", err)
+	}
+	if rep3.RowsChanged != 0 {
+		t.Fatalf("Run #3 RowsChanged=%d want 0", rep3.RowsChanged)
+	}
+	unsealed, err := ps.UnsealMemberMCPCredential(ctx, seedCoreAcmeID, "01J00000000000000000ACME01", ownerSrvs[0].ID)
+	if err != nil || unsealed != "live-owner-oauth-token-must-survive-reseed" {
+		t.Fatalf("expected live member credential to survive re-seed, got %q err=%v", unsealed, err)
 	}
 	memberSrvs, err := ps.ListMemberTeamMCPServers(ctx, seedCoreAcmeID, "01J00000000000000000ACME03")
 	if err != nil || len(memberSrvs) != 2 {
@@ -79,7 +115,7 @@ func TestCR036_TeamPermissionsSeedManifest_ValidIdempotentAndAuditChainIntact(t 
 	}
 	for _, ms := range memberSrvs {
 		if ms.MemberAuthStatus != permstore.MemberAuthDisconnected {
-			t.Fatalf("seeded member must be disconnected on %s, got %s", ms.Name, ms.MemberAuthStatus)
+			t.Fatalf("member must remain disconnected on %s when owner connects, got %s", ms.Name, ms.MemberAuthStatus)
 		}
 	}
 

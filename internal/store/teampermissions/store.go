@@ -9,9 +9,11 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	storebilling "github.com/hugo-ai/hugo/internal/store/billing"
 	"github.com/hugo-ai/hugo/internal/vault"
@@ -28,10 +30,11 @@ var (
 // Store persists CR-036 Team / Org Permissions governance tables across
 // PostgreSQL 17 and SQLite.
 type Store struct {
-	db      *gorm.DB
-	dialect Dialect
-	cipher  *vault.EnvelopeCipher
-	clock   ports.Clock
+	db       *gorm.DB
+	dialect  Dialect
+	cipher   *vault.EnvelopeCipher
+	clock    ports.Clock
+	policyMu sync.Mutex
 }
 
 // Option customizes Store construction.
@@ -547,100 +550,122 @@ func (s *Store) EffectivePolicy(ctx context.Context, accountID string) (Effectiv
 	}, nil
 }
 
-// UpsertPolicy creates or updates the Team Permissions policy for an org account.
+// UpsertPolicy atomically creates or updates the Team Permissions policy for an org account.
 func (s *Store) UpsertPolicy(ctx context.Context, accountID string, upd PolicyUpdate) (Policy, error) {
 	acct, err := s.RequireOrgAccount(ctx, accountID)
 	if err != nil {
 		return Policy{}, err
 	}
-	cur, exists, err := s.GetPolicy(ctx, acct.ID)
-	if err != nil {
-		return Policy{}, err
-	}
-	now := s.clock.Now().UTC()
-	next := cur
-	if !exists {
-		next = defaultPolicy(acct.ID, now)
-	}
-	if upd.AllowPersonalMCP != nil {
-		next.AllowPersonalMCP = *upd.AllowPersonalMCP
-	}
+	var normAllowlist []string
 	if upd.MCPAllowlist != nil {
-		norm, err := NormalizeAllowlist(*upd.MCPAllowlist)
+		normAllowlist, err = NormalizeAllowlist(*upd.MCPAllowlist)
 		if err != nil {
 			return Policy{}, err
 		}
-		next.MCPAllowlist = norm
-	}
-	if upd.AllowPersonalIntegrations != nil {
-		next.AllowPersonalIntegrations = *upd.AllowPersonalIntegrations
-	}
-	if upd.AllowPersonalSkills != nil {
-		next.AllowPersonalSkills = *upd.AllowPersonalSkills
-	}
-	if upd.AllowPersonalPlugins != nil {
-		next.AllowPersonalPlugins = *upd.AllowPersonalPlugins
-	}
-	if upd.AllowPersonalBYOK != nil {
-		next.AllowPersonalBYOK = *upd.AllowPersonalBYOK
-	}
-	if upd.CloudInferenceEnabled != nil {
-		next.CloudInferenceEnabled = *upd.CloudInferenceEnabled
-	}
-	if upd.AllowedModels != nil {
-		next.AllowedModels = normalizeStringSlice(*upd.AllowedModels)
-	}
-	if strings.TrimSpace(upd.UpdatedBy) != "" {
-		next.UpdatedBy = strings.TrimSpace(upd.UpdatedBy)
-	}
-	next.UpdatedAt = now
-	if exists {
-		next.Version = cur.Version + 1
-	} else {
-		next.Version = 1
-		next.CreatedAt = now
 	}
 
-	row := policyRow{
-		AccountID:                 acct.ID,
-		AllowPersonalMCP:          next.AllowPersonalMCP,
-		MCPAllowlist:              encodeStringSlice(next.MCPAllowlist),
-		AllowPersonalIntegrations: next.AllowPersonalIntegrations,
-		AllowPersonalSkills:       next.AllowPersonalSkills,
-		AllowPersonalPlugins:      next.AllowPersonalPlugins,
-		AllowPersonalBYOK:         next.AllowPersonalBYOK,
-		CloudInferenceEnabled:     next.CloudInferenceEnabled,
-		AllowedModels:             encodeStringSlice(next.AllowedModels),
-		Version:                   next.Version,
-		UpdatedBy:                 next.UpdatedBy,
-		CreatedAt:                 next.CreatedAt,
-		UpdatedAt:                 next.UpdatedAt,
+	// Serialize concurrent in-process SQLite updates cleanly; Postgres additionally takes
+	// an atomic row-level FOR UPDATE lock + ON CONFLICT upsert inside the same transaction.
+	if s.dialect != DialectPostgres {
+		s.policyMu.Lock()
+		defer s.policyMu.Unlock()
 	}
 
+	var result Policy
 	err = s.withTenantTx(ctx, acct.ID, func(tx *gorm.DB) error {
-		if exists {
-			return tx.Model(&policyRow{}).
-				Where("account_id = ?", acct.ID).
-				Updates(map[string]any{
-					"allow_personal_mcp":          row.AllowPersonalMCP,
-					"mcp_allowlist":               row.MCPAllowlist,
-					"allow_personal_integrations": row.AllowPersonalIntegrations,
-					"allow_personal_skills":       row.AllowPersonalSkills,
-					"allow_personal_plugins":      row.AllowPersonalPlugins,
-					"allow_personal_byok":         row.AllowPersonalBYOK,
-					"cloud_inference_enabled":     row.CloudInferenceEnabled,
-					"allowed_models":              row.AllowedModels,
-					"version":                     row.Version,
-					"updated_by":                  row.UpdatedBy,
-					"updated_at":                  row.UpdatedAt,
-				}).Error
+		now := s.clock.Now().UTC()
+		seedRow := policyRow{
+			AccountID:                 acct.ID,
+			AllowPersonalMCP:          true,
+			MCPAllowlist:              "[]",
+			AllowPersonalIntegrations: true,
+			AllowPersonalSkills:       true,
+			AllowPersonalPlugins:      true,
+			AllowPersonalBYOK:         true,
+			CloudInferenceEnabled:     true,
+			AllowedModels:             "[]",
+			Version:                   1,
+			UpdatedBy:                 "",
+			CreatedAt:                 now,
+			UpdatedAt:                 now,
 		}
-		return tx.Create(&row).Error
+		// Ensure the row exists atomically without primary-key race on initial insert.
+		insertRes := tx.Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "account_id"}},
+			DoNothing: true,
+		}).Create(&seedRow)
+		if insertRes.Error != nil {
+			return insertRes.Error
+		}
+
+		q := tx.Where("account_id = ?", acct.ID)
+		if s.dialect == DialectPostgres {
+			q = q.Clauses(clause.Locking{Strength: "UPDATE"})
+		}
+		var existing policyRow
+		if err := q.First(&existing).Error; err != nil {
+			return err
+		}
+
+		next := existing.toDomain()
+		if upd.AllowPersonalMCP != nil {
+			next.AllowPersonalMCP = *upd.AllowPersonalMCP
+		}
+		if upd.MCPAllowlist != nil {
+			next.MCPAllowlist = normAllowlist
+		}
+		if upd.AllowPersonalIntegrations != nil {
+			next.AllowPersonalIntegrations = *upd.AllowPersonalIntegrations
+		}
+		if upd.AllowPersonalSkills != nil {
+			next.AllowPersonalSkills = *upd.AllowPersonalSkills
+		}
+		if upd.AllowPersonalPlugins != nil {
+			next.AllowPersonalPlugins = *upd.AllowPersonalPlugins
+		}
+		if upd.AllowPersonalBYOK != nil {
+			next.AllowPersonalBYOK = *upd.AllowPersonalBYOK
+		}
+		if upd.CloudInferenceEnabled != nil {
+			next.CloudInferenceEnabled = *upd.CloudInferenceEnabled
+		}
+		if upd.AllowedModels != nil {
+			next.AllowedModels = normalizeStringSlice(*upd.AllowedModels)
+		}
+		if strings.TrimSpace(upd.UpdatedBy) != "" {
+			next.UpdatedBy = strings.TrimSpace(upd.UpdatedBy)
+		}
+		next.UpdatedAt = now
+		if insertRes.RowsAffected == 1 {
+			next.Version = 1
+		} else {
+			next.Version = existing.Version + 1
+		}
+
+		if err := tx.Model(&policyRow{}).
+			Where("account_id = ?", acct.ID).
+			Updates(map[string]any{
+				"allow_personal_mcp":          next.AllowPersonalMCP,
+				"mcp_allowlist":               encodeStringSlice(next.MCPAllowlist),
+				"allow_personal_integrations": next.AllowPersonalIntegrations,
+				"allow_personal_skills":       next.AllowPersonalSkills,
+				"allow_personal_plugins":      next.AllowPersonalPlugins,
+				"allow_personal_byok":         next.AllowPersonalBYOK,
+				"cloud_inference_enabled":     next.CloudInferenceEnabled,
+				"allowed_models":              encodeStringSlice(next.AllowedModels),
+				"version":                     next.Version,
+				"updated_by":                  next.UpdatedBy,
+				"updated_at":                  next.UpdatedAt,
+			}).Error; err != nil {
+			return err
+		}
+		result = next
+		return nil
 	})
 	if err != nil {
 		return Policy{}, fmt.Errorf("teampermissions: upsert policy: %w", err)
 	}
-	return next, nil
+	return result, nil
 }
 
 // SyncInferencePolicy updates only cloud_inference_enabled and allowed_models on
@@ -1181,6 +1206,13 @@ func (s *Store) UnsealMemberMCPCredential(ctx context.Context, accountID, userID
 	sid := strings.TrimSpace(serverID)
 	var row memberMCPAuthRow
 	err := s.withTenantTx(ctx, acctID, func(tx *gorm.DB) error {
+		var srv teamMCPServerRow
+		if err := tx.Where("id = ? AND account_id = ? AND enabled = ?", sid, acctID, true).First(&srv).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ports.ErrNotFound
+			}
+			return err
+		}
 		err := tx.Where("account_id = ? AND server_id = ? AND user_id = ? AND status = ?", acctID, sid, uid, MemberAuthConnected).
 			First(&row).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {

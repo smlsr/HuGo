@@ -258,39 +258,6 @@ func (h *Handler) handleInstallPlugin(w http.ResponseWriter, r *http.Request, pa
 		return
 	}
 
-	// CR-036 fail-closed Team Permissions enforcement for personal plugin installation.
-	if h.teamPermissions != nil {
-		if st := h.teamPermissions(); st != nil {
-			eff, pErr := st.EffectivePolicy(ctx, acct)
-			if pErr != nil {
-				h.logEvent(ctx, slog.LevelError, acct, "", "installPlugin", req.Name, req.DeviceID, "team_permissions_error")
-				httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("failed to evaluate team permissions policy"))
-				return
-			}
-			if eff.Enforced && !eff.AllowPersonalPlugins {
-				// Allow installing plugins explicitly shared & enabled by the Team.
-				teamPlugins, tpErr := st.ListTeamSharedPlugins(ctx, acct, true)
-				if tpErr != nil {
-					h.logEvent(ctx, slog.LevelError, acct, "", "installPlugin", req.Name, req.DeviceID, "team_permissions_error")
-					httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("failed to evaluate team shared plugins"))
-					return
-				}
-				isTeamApproved := false
-				for _, tp := range teamPlugins {
-					if strings.EqualFold(tp.PluginName, strings.TrimSpace(req.Name)) {
-						isTeamApproved = true
-						break
-					}
-				}
-				if !isTeamApproved {
-					h.logEvent(ctx, slog.LevelWarn, acct, "", "installPlugin", req.Name, req.DeviceID, permstore.CodePersonalPluginsDisabled)
-					httpx.ErrorContext(w, ctx, http.StatusForbidden, permstore.CodePersonalPluginsDisabled, errors.New("personal plugins are disabled by Team Permissions"))
-					return
-				}
-			}
-		}
-	}
-
 	idemKey := extractIdempotencyKey(params.IdempotencyKey, r)
 	saved, cmdID, err := h.executeInstall(ctx, acct, req, idemKey)
 	if err != nil {
@@ -591,7 +558,70 @@ type permissionSnapshot struct {
 	SkillScripts map[string]string // "<skill>/<script>" -> lowercase sha256
 }
 
+// checkTeamPluginAllowed enforces CR-036 Team Permissions for both HTTP and strict
+// plugin install/update paths, including pinned_version verification on Team-approved plugins.
+func (h *Handler) checkTeamPluginAllowed(ctx context.Context, acct, pluginName, requestedVersion string) error {
+	if h == nil || h.teamPermissions == nil {
+		return nil
+	}
+	st := h.teamPermissions()
+	if st == nil {
+		return nil
+	}
+	eff, pErr := st.EffectivePolicy(ctx, acct)
+	if pErr != nil {
+		return httpx.Problem{
+			Type:   httpx.DefaultProblemType,
+			Title:  http.StatusText(http.StatusInternalServerError),
+			Status: http.StatusInternalServerError,
+			Code:   httpx.CodeInternal,
+			Detail: "failed to evaluate team permissions policy",
+		}
+	}
+	if !eff.Enforced || eff.AllowPersonalPlugins {
+		return nil
+	}
+	teamPlugins, tpErr := st.ListTeamSharedPlugins(ctx, acct, true)
+	if tpErr != nil {
+		return httpx.Problem{
+			Type:   httpx.DefaultProblemType,
+			Title:  http.StatusText(http.StatusInternalServerError),
+			Status: http.StatusInternalServerError,
+			Code:   httpx.CodeInternal,
+			Detail: "failed to evaluate team shared plugins",
+		}
+	}
+	targetName := strings.TrimSpace(pluginName)
+	targetVer := strings.TrimPrefix(strings.TrimSpace(requestedVersion), "v")
+	for _, tp := range teamPlugins {
+		if !strings.EqualFold(tp.PluginName, targetName) {
+			continue
+		}
+		pinned := strings.TrimPrefix(strings.TrimSpace(tp.PinnedVersion), "v")
+		if pinned != "" && targetVer != pinned {
+			return httpx.Problem{
+				Type:   httpx.DefaultProblemType,
+				Title:  http.StatusText(http.StatusForbidden),
+				Status: http.StatusForbidden,
+				Code:   permstore.CodePersonalPluginsDisabled,
+				Detail: fmt.Sprintf("plugin %q must match Team pinned version %s", targetName, tp.PinnedVersion),
+			}
+		}
+		return nil
+	}
+	return httpx.Problem{
+		Type:   httpx.DefaultProblemType,
+		Title:  http.StatusText(http.StatusForbidden),
+		Status: http.StatusForbidden,
+		Code:   permstore.CodePersonalPluginsDisabled,
+		Detail: "personal plugins are disabled by Team Permissions",
+	}
+}
+
 func (h *Handler) executeInstall(ctx context.Context, acct string, req parsedInstallRequest, idemKey string) (mcpskills.PluginInstalled, string, error) {
+	if err := h.checkTeamPluginAllowed(ctx, acct, req.Name, req.Version); err != nil {
+		return mcpskills.PluginInstalled{}, "", err
+	}
 	if err := h.checkPolicy(ctx, acct, "plugin.install", req.Name); err != nil {
 		return mcpskills.PluginInstalled{}, "", err
 	}
@@ -688,6 +718,9 @@ func (h *Handler) executeInstall(ctx context.Context, acct string, req parsedIns
 }
 
 func (h *Handler) executeUpdate(ctx context.Context, acct string, req parsedUpdateRequest, idemKey string) (mcpskills.PluginInstalled, string, error) {
+	if err := h.checkTeamPluginAllowed(ctx, acct, req.Name, req.Version); err != nil {
+		return mcpskills.PluginInstalled{}, "", err
+	}
 	if err := h.checkPolicy(ctx, acct, "plugin.update", req.Name); err != nil {
 		return mcpskills.PluginInstalled{}, "", err
 	}
