@@ -367,7 +367,7 @@ export function UserSettingsDrawer({
                     : `${(apiKeysQuery.data ?? []).filter((k) => !k.revoked_at).length} active workspace API keys`}
                 </div>
               )}
-              {canOpenModelProfiles || canOpenModels || canReadUserByok || canReadUserJev ? (
+              {canOpenModelProfiles || canOpenModels || canReadUserByok ? (
                 <div className="flex flex-wrap gap-2">
                   {canOpenModelProfiles && (
                     <Button
@@ -380,7 +380,7 @@ export function UserSettingsDrawer({
                       Personal BYOK &amp; Models
                     </Button>
                   )}
-                  {(canReadUserByok || canReadUserJev) && (
+                  {canReadUserByok && (
                     <Button
                       type="button"
                       size="sm"
@@ -395,7 +395,7 @@ export function UserSettingsDrawer({
                     <Button
                       type="button"
                       size="sm"
-                      variant={canOpenModelProfiles || canReadUserByok || canReadUserJev ? 'outline' : 'primary'}
+                      variant={canOpenModelProfiles || canReadUserByok ? 'outline' : 'primary'}
                       data-testid="user-settings-open-models"
                       onClick={() => navigateAndClose('/models')}
                     >
@@ -403,11 +403,11 @@ export function UserSettingsDrawer({
                     </Button>
                   )}
                 </div>
-              ) : (
+              ) : !canReadUserJev ? (
                 <p className="m-0 text-xs" style={{ color: 'var(--hugo-ink-muted)' }}>
                   Personal BYOK and model profile management requires user_byok:read, user_jev:read, model_profile:read, model_policy:read, or inference:use permissions.
                 </p>
-              )}
+              ) : null}
               {canReadUserByok && (
                 <div className="border-t pt-3" style={{ borderColor: 'var(--hugo-fill-border)' }}>
                   <PersonalByokModelsPanel compact />
