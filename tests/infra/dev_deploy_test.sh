@@ -1815,9 +1815,13 @@ assert_not_contains "AC14 dev-deploy worker does not fall back to stale playwrig
   "${ROOT_DIR}/scripts/cloud/cloudbuild-dev-deploy-worker.sh" "playwright-chromium-v1-latest"
 assert_contains "AC14c dev-deploy worker installs Debian 13 docker-cli package instead of daemon-only docker.io" \
   "${ROOT_DIR}/scripts/cloud/cloudbuild-dev-deploy-worker.sh" "apt_pkgs+=(docker-cli)"
+assert_contains "AC14c dev-deploy worker validates real apt-cache policy candidate for docker-cli" \
+  "${ROOT_DIR}/scripts/cloud/cloudbuild-dev-deploy-worker.sh" "apt-cache policy docker-cli"
 assert_not_contains "AC14c dev-deploy worker never installs daemon-only docker.io under --no-install-recommends" \
   "${ROOT_DIR}/scripts/cloud/cloudbuild-dev-deploy-worker.sh" "apt_pkgs+=(docker.io)"
-assert_contains "AC14c dev-deploy worker includes static Docker CLI binary fallback" \
+assert_contains "AC14c dev-deploy worker includes published 26.1.4 static Docker CLI binary fallback" \
+  "${ROOT_DIR}/scripts/cloud/cloudbuild-dev-deploy-worker.sh" 'HUGO_DOCKER_CLI_VERSION:-26.1.4'
+assert_contains "AC14c dev-deploy worker downloads static Docker CLI from download.docker.com" \
   "${ROOT_DIR}/scripts/cloud/cloudbuild-dev-deploy-worker.sh" "https://download.docker.com/linux/static/stable/x86_64/docker-"
 assert_contains "AC14c dev-deploy worker verifies host Docker daemon connectivity before Buildx setup" \
   "${ROOT_DIR}/scripts/cloud/cloudbuild-dev-deploy-worker.sh" "docker info >/dev/null 2>&1"

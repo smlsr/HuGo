@@ -46,7 +46,7 @@ HELM_VERSION="${HUGO_HELM_VERSION:-3.17.1}"
 KUBECONFORM_VERSION="${HUGO_KUBECONFORM_VERSION:-0.6.7}"
 COSIGN_VERSION="${HUGO_COSIGN_VERSION:-2.4.3}"
 BUILDX_VERSION="${HUGO_BUILDX_VERSION:-0.22.0}"
-DOCKER_CLI_VERSION="${HUGO_DOCKER_CLI_VERSION:-26.1.5}"
+DOCKER_CLI_VERSION="${HUGO_DOCKER_CLI_VERSION:-26.1.4}"
 
 WORK_TMP="$(mktemp -d "${TMPDIR:-/tmp}/hugo-cb-dev-deploy.XXXXXX")"
 OUT_SUMMARY_DIR="${REPO_ROOT}/verification/dev-deploy"
@@ -316,8 +316,13 @@ setup_toolchains() {
       DEBIAN_FRONTEND=noninteractive apt-get update -qq
       # Debian 13 (trixie) splits docker-cli out of docker.io's Recommends;
       # Cloud Build mounts host /var/run/docker.sock so only docker-cli is needed.
-      if [ "$need_docker_apt" -eq 1 ] && apt-cache show docker-cli >/dev/null 2>&1; then
-        apt_pkgs+=(docker-cli)
+      # Require a real installable apt candidate (not virtual/none) before adding it.
+      if [ "$need_docker_apt" -eq 1 ]; then
+        local docker_cli_cand=""
+        docker_cli_cand="$(apt-cache policy docker-cli 2>/dev/null | awk '/^[[:space:]]*Candidate:[[:space:]]*/ {print $2; exit}' || true)"
+        if [ -n "$docker_cli_cand" ] && [ "$docker_cli_cand" != "(none)" ]; then
+          apt_pkgs+=(docker-cli)
+        fi
       fi
       if [ "${#apt_pkgs[@]}" -gt 0 ]; then
         printf '[dev-deploy-worker] installing OS packages: %s\n' "${apt_pkgs[*]}"
