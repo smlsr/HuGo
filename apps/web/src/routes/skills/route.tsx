@@ -1234,7 +1234,13 @@ export function SkillsRoute() {
                             )}
                           </div>
 
-                          {fileContentQuery.isPending || fileContentQuery.isLoading ? (
+                          {files.length === 0 ? (
+                            <ScreenState
+                              state="empty"
+                              emptyTitle="No bundle files yet"
+                              emptyDescription='Use "Edit SKILL.md" or add a file below to populate this skill bundle.'
+                            />
+                          ) : fileContentQuery.isLoading ? (
                             <ScreenState state="loading" />
                           ) : fileContentQuery.isError ? (
                             <ScreenState

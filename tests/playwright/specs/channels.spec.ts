@@ -28,9 +28,12 @@ test.describe('WEB-CHANNELS S19 Channel', () => {
       await page.getByTestId('channel-send').click();
       await expect(page.getByTestId('channel-messages')).toContainText('@atlas status check');
 
-      // Save members and update routing mode.
+      // Save members and update routing mode (wait for member save to settle before mutating routing).
       await page.getByTestId('channel-members-save').click();
-      await page.getByTestId('channel-routing-pick').selectOption('auto');
+      await expect(page.getByTestId('channel-action-notice')).toContainText('Members updated');
+      const routingPick = page.getByTestId('channel-routing-pick');
+      await expect(routingPick).toBeEnabled();
+      await routingPick.selectOption('auto');
       await expect(page.getByTestId('channel-action-notice')).toContainText('Routing saved');
     });
   });

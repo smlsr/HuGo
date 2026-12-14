@@ -1879,8 +1879,30 @@ func (r *CredentialRepo) Create(ctx context.Context, c Credential) (Credential, 
 	if c.CreatedAt.IsZero() {
 		c.CreatedAt = now
 	}
-	if err := r.store.dbFor(ctx).Create(&c).Error; err != nil {
-		return Credential{}, mapDBError(err)
+	db := r.store.dbFor(ctx)
+	if c.RevokedAt == nil {
+		var existingID string
+		err := db.Model(&Credential{}).
+			Select("id").
+			Where("account_id = ? AND name = ? AND revoked_at IS NULL", acct, c.Name).
+			Take(&existingID).Error
+		if err == nil {
+			return Credential{}, ports.ErrConflict
+		}
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return Credential{}, mapDBError(err)
+		}
+	}
+	insertDB := db
+	if r.store.dialect == DialectPostgres {
+		insertDB = insertDB.Clauses(clause.OnConflict{DoNothing: true})
+	}
+	res := insertDB.Create(&c)
+	if res.Error != nil {
+		return Credential{}, mapDBError(res.Error)
+	}
+	if res.RowsAffected == 0 {
+		return Credential{}, ports.ErrConflict
 	}
 	r.store.logEvent(ctx, acct, "", "", "ok", "credentials", "create")
 	return c, nil

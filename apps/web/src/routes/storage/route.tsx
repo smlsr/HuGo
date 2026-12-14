@@ -8,6 +8,7 @@ import {
   CardTitle,
   DialogContent,
   DialogRoot,
+  EntityLabel,
   Input,
   ScreenState,
   StatusPill,
@@ -321,8 +322,8 @@ export function StorageScreen({ deviceId }: StorageScreenProps = {}) {
                 <CardHeader>
                   <div>
                     <CardTitle>Local Cache Quota</CardTitle>
-                    <CardDescription className="font-mono text-xs">
-                      Device: {summary.device_id}
+                    <CardDescription className="text-xs">
+                      Device: <EntityLabel id={summary.device_id} />
                     </CardDescription>
                   </div>
                   <StatusPill
@@ -407,7 +408,7 @@ export function StorageScreen({ deviceId }: StorageScreenProps = {}) {
                           disabled={!canAdmin || !online}
                           value={defaultTierDraft}
                           onChange={(e) => setDefaultTierDraft(e.target.value as StorageTier)}
-                          className="w-full border px-2 py-2 text-sm disabled:opacity-50"
+                          className="w-full border px-3.5 py-2 text-sm disabled:opacity-50"
                           style={{
                             borderRadius: 'var(--hugo-radius-md)',
                             backgroundColor: 'var(--hugo-fill-subtle)',

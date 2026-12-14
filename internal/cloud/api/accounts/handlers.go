@@ -320,7 +320,7 @@ func (h *Handler) GetAccount(ctx context.Context, request gen.GetAccountRequestO
 
 	acct, err := h.resolveTargetAccount(ctx, request.AccountId)
 	if err != nil {
-		h.logOutcome(ctx, slog.LevelWarn, callerAccountID(ctx), "getAccount", outcomeForError(err))
+		h.logOutcome(ctx, logLevelForError(err), callerAccountID(ctx), "getAccount", outcomeForError(err))
 		return nil, err
 	}
 
@@ -342,13 +342,13 @@ func (h *Handler) UpdateAccount(ctx context.Context, request gen.UpdateAccountRe
 
 	targetAcct, err := h.resolveTargetAccount(ctx, request.AccountId)
 	if err != nil {
-		h.logOutcome(ctx, slog.LevelWarn, callerAccountID(ctx), "updateAccount", outcomeForError(err))
+		h.logOutcome(ctx, logLevelForError(err), callerAccountID(ctx), "updateAccount", outcomeForError(err))
 		return nil, err
 	}
 
 	namePatch, slugPatch, err := parseUpdateAccountBody(request.Body)
 	if err != nil {
-		h.logOutcome(ctx, slog.LevelWarn, targetAcct.ID, "updateAccount", "validation_failed")
+		h.logOutcome(ctx, slog.LevelInfo, targetAcct.ID, "updateAccount", "validation_failed")
 		return nil, err
 	}
 
@@ -403,7 +403,7 @@ func (h *Handler) UpdateAccount(ctx context.Context, request gen.UpdateAccountRe
 		})
 	})
 	if err != nil {
-		h.logOutcome(ctx, slog.LevelWarn, targetAcct.ID, "updateAccount", outcomeForError(err))
+		h.logOutcome(ctx, logLevelForError(err), targetAcct.ID, "updateAccount", outcomeForError(err))
 		return nil, err
 	}
 	if auditErr := h.recordAudit(ctx, updated.ID, "account.updated", "account", "ok"); auditErr != nil {
@@ -428,7 +428,7 @@ func (h *Handler) ListMembers(ctx context.Context, request gen.ListMembersReques
 
 	targetAcct, err := h.resolveTargetAccount(ctx, request.AccountId)
 	if err != nil {
-		h.logOutcome(ctx, slog.LevelWarn, callerAccountID(ctx), "listMembers", outcomeForError(err))
+		h.logOutcome(ctx, logLevelForError(err), callerAccountID(ctx), "listMembers", outcomeForError(err))
 		return nil, err
 	}
 
@@ -436,7 +436,7 @@ func (h *Handler) ListMembers(ctx context.Context, request gen.ListMembersReques
 	if request.Params.Cursor != nil && strings.TrimSpace(*request.Params.Cursor) != "" {
 		cursor = strings.TrimSpace(*request.Params.Cursor)
 		if err := httpx.ValidateCursor(cursor); err != nil {
-			h.logOutcome(ctx, slog.LevelWarn, targetAcct.ID, "listMembers", "invalid_cursor")
+			h.logOutcome(ctx, slog.LevelInfo, targetAcct.ID, "listMembers", "invalid_cursor")
 			return nil, err
 		}
 	}
@@ -444,7 +444,7 @@ func (h *Handler) ListMembers(ctx context.Context, request gen.ListMembersReques
 	limit := httpx.DefaultLimit
 	if request.Params.Limit != nil {
 		if *request.Params.Limit < 1 {
-			h.logOutcome(ctx, slog.LevelWarn, targetAcct.ID, "listMembers", "invalid_limit")
+			h.logOutcome(ctx, slog.LevelInfo, targetAcct.ID, "listMembers", "invalid_limit")
 			return nil, httpx.ErrInvalidLimit
 		}
 		limit = httpx.NormalizeLimit(*request.Params.Limit)
@@ -456,7 +456,7 @@ func (h *Handler) ListMembers(ctx context.Context, request gen.ListMembersReques
 		Limit:  limit,
 	})
 	if err != nil {
-		h.logOutcome(ctx, slog.LevelWarn, targetAcct.ID, "listMembers", outcomeForError(err))
+		h.logOutcome(ctx, logLevelForError(err), targetAcct.ID, "listMembers", outcomeForError(err))
 		return nil, err
 	}
 
@@ -501,13 +501,13 @@ func (h *Handler) InviteMember(ctx context.Context, request gen.InviteMemberRequ
 
 	targetAcct, err := h.resolveTargetAccount(ctx, request.AccountId)
 	if err != nil {
-		h.logOutcome(ctx, slog.LevelWarn, callerAccountID(ctx), "inviteMember", outcomeForError(err))
+		h.logOutcome(ctx, logLevelForError(err), callerAccountID(ctx), "inviteMember", outcomeForError(err))
 		return nil, err
 	}
 
 	parsed, err := parseInviteMemberBody(request.Body)
 	if err != nil {
-		h.logOutcome(ctx, slog.LevelWarn, targetAcct.ID, "inviteMember", "validation_failed")
+		h.logOutcome(ctx, slog.LevelInfo, targetAcct.ID, "inviteMember", "validation_failed")
 		return nil, err
 	}
 
@@ -619,7 +619,7 @@ func (h *Handler) InviteMember(ctx context.Context, request gen.InviteMemberRequ
 		})
 	})
 	if err != nil {
-		h.logOutcome(ctx, slog.LevelWarn, targetAcct.ID, "inviteMember", outcomeForError(err))
+		h.logOutcome(ctx, logLevelForError(err), targetAcct.ID, "inviteMember", outcomeForError(err))
 		return nil, err
 	}
 	if auditErr := h.recordAudit(ctx, targetAcct.ID, "member.invited", "member", "ok"); auditErr != nil {
@@ -648,19 +648,19 @@ func (h *Handler) UpdateMemberRole(ctx context.Context, request gen.UpdateMember
 
 	targetAcct, err := h.resolveTargetAccount(ctx, request.AccountId)
 	if err != nil {
-		h.logOutcome(ctx, slog.LevelWarn, callerAccountID(ctx), "updateMemberRole", outcomeForError(err))
+		h.logOutcome(ctx, logLevelForError(err), callerAccountID(ctx), "updateMemberRole", outcomeForError(err))
 		return nil, err
 	}
 
 	userID := strings.TrimSpace(request.UserId)
 	if userID == "" {
-		h.logOutcome(ctx, slog.LevelWarn, targetAcct.ID, "updateMemberRole", "not_found")
+		h.logOutcome(ctx, slog.LevelInfo, targetAcct.ID, "updateMemberRole", "not_found")
 		return nil, ports.ErrNotFound
 	}
 
 	newRole, err := parseUpdateMemberRoleBody(request.Body)
 	if err != nil {
-		h.logOutcome(ctx, slog.LevelWarn, targetAcct.ID, "updateMemberRole", "validation_failed")
+		h.logOutcome(ctx, slog.LevelInfo, targetAcct.ID, "updateMemberRole", "validation_failed")
 		return nil, err
 	}
 
@@ -754,7 +754,7 @@ func (h *Handler) UpdateMemberRole(ctx context.Context, request gen.UpdateMember
 		})
 	})
 	if err != nil {
-		h.logOutcome(ctx, slog.LevelWarn, targetAcct.ID, "updateMemberRole", outcomeForError(err))
+		h.logOutcome(ctx, logLevelForError(err), targetAcct.ID, "updateMemberRole", outcomeForError(err))
 		return nil, err
 	}
 	if auditErr := h.recordAudit(ctx, targetAcct.ID, "member.role_updated", "member", "ok"); auditErr != nil {
@@ -783,13 +783,13 @@ func (h *Handler) RemoveMember(ctx context.Context, request gen.RemoveMemberRequ
 
 	targetAcct, err := h.resolveTargetAccount(ctx, request.AccountId)
 	if err != nil {
-		h.logOutcome(ctx, slog.LevelWarn, callerAccountID(ctx), "removeMember", outcomeForError(err))
+		h.logOutcome(ctx, logLevelForError(err), callerAccountID(ctx), "removeMember", outcomeForError(err))
 		return nil, err
 	}
 
 	userID := strings.TrimSpace(request.UserId)
 	if userID == "" {
-		h.logOutcome(ctx, slog.LevelWarn, targetAcct.ID, "removeMember", "not_found")
+		h.logOutcome(ctx, slog.LevelInfo, targetAcct.ID, "removeMember", "not_found")
 		return nil, ports.ErrNotFound
 	}
 
@@ -859,7 +859,7 @@ func (h *Handler) RemoveMember(ctx context.Context, request gen.RemoveMemberRequ
 		})
 	})
 	if err != nil {
-		h.logOutcome(ctx, slog.LevelWarn, targetAcct.ID, "removeMember", outcomeForError(err))
+		h.logOutcome(ctx, logLevelForError(err), targetAcct.ID, "removeMember", outcomeForError(err))
 		return nil, err
 	}
 	if auditErr := h.recordAudit(ctx, targetAcct.ID, "member.removed", "member", "ok"); auditErr != nil {
@@ -1722,6 +1722,13 @@ func actorGrantSource(ctx context.Context) string {
 
 func errIsNotFound(err error) bool {
 	return errors.Is(err, ports.ErrNotFound)
+}
+
+func logLevelForError(err error) slog.Level {
+	if httpx.MapError(err).Status >= http.StatusInternalServerError {
+		return slog.LevelWarn
+	}
+	return slog.LevelInfo
 }
 
 func outcomeForError(err error) string {

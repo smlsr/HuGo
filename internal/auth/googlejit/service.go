@@ -112,7 +112,7 @@ func (s *Service) ResolveCallback(ctx context.Context, cb ssooidc.Callback) (aut
 	if !found || providerCfg.ProviderPreset != googlejitstore.PresetGoogle {
 		accounts, linkErr := s.kit.Link(ctx, ident)
 		if linkErr != nil {
-			s.logEvent(ctx, slog.LevelWarn, "", "enterprise_link_refused")
+			s.logEvent(ctx, slog.LevelInfo, "", "enterprise_link_refused")
 			return authweb.CallbackResolution{}, linkErr
 		}
 		return authweb.CallbackResolution{

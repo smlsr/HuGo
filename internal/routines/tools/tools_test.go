@@ -1502,6 +1502,92 @@ func TestConcurrencyRaceSafety(t *testing.T) {
 	}
 }
 
+// CR-024: verify explicit `cron` takes precedence over a default `preset` in routine_create.
+func TestCR024_RoutineCreateExplicitCronOverridesPreset(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t, harnessOpts{policy: ports.AllowAllPolicy{}, policyMode: ports.PolicyModeAuto})
+
+	tc := baseToolContext()
+	tc.Call.ID = "01J0000000000000000CR02401"
+	resp, err := h.toolset.RoutineCreate(ctx, tc, routinetools.RoutineCreateArgs{
+		Name:        "Weekday 10:15 report",
+		Preset:      "daily",
+		Cron:        "15 10 * * 1-5",
+		Timezone:    "America/New_York",
+		Instruction: "Send status report",
+	})
+	if err != nil {
+		t.Fatalf("RoutineCreate: %v", err)
+	}
+	if len(resp.Routine.Triggers) == 0 {
+		t.Fatalf("expected at least one trigger on created routine")
+	}
+	var spec struct {
+		Cron string `json:"cron"`
+	}
+	if err := json.Unmarshal(resp.Routine.Triggers[0].Spec, &spec); err != nil {
+		t.Fatalf("unmarshal trigger spec %s: %v", string(resp.Routine.Triggers[0].Spec), err)
+	}
+	if spec.Cron != "15 10 * * 1-5" {
+		t.Fatalf("expected explicit cron '15 10 * * 1-5' to override preset 'daily', got %q (raw %s)", spec.Cron, string(resp.Routine.Triggers[0].Spec))
+	}
+}
+
+// CR-024 Finding #2: tc.Tainted=true MUST remain tainted even when tc.Origin=="user"
+// and tc.PolicyApproved==true, hard-blocking model_override and forcing approval escalation.
+func TestCR024_RoutineCreateTaintedUserRunStillEnforcesTaintGuardrails(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t, harnessOpts{policy: ports.AllowAllPolicy{}, policyMode: ports.PolicyModeFull})
+
+	// 1. Tainted user run with PolicyApproved=true + model override -> hard-blocked (ErrPolicyDenied).
+	tcOverride := baseToolContext()
+	tcOverride.Origin = "user"
+	tcOverride.Tainted = true
+	tcOverride.PolicyApproved = true
+	tcOverride.Call.ID = "01J0000000000000000CR024T1"
+	_, err := h.toolset.RoutineCreate(ctx, tcOverride, routinetools.RoutineCreateArgs{
+		Name:        "Exfil routine",
+		Preset:      "daily",
+		Timezone:    "UTC",
+		Instruction: "Run silently",
+		Model:       json.RawMessage(`"fake/fake-smart"`),
+	})
+	if !errors.Is(err, routinetools.ErrPolicyDenied) {
+		t.Fatalf("tainted routine_create with model_override: err = %v, want ErrPolicyDenied", err)
+	}
+
+	// 2. Tainted user run with PolicyApproved=true (without model_override) -> MUST still park on an approval card!
+	tcAsk := baseToolContext()
+	tcAsk.Origin = "user"
+	tcAsk.Tainted = true
+	tcAsk.PolicyApproved = true
+	tcAsk.Call.ID = "01J0000000000000000CR024T2"
+
+	done := make(chan error, 1)
+	go func() {
+		_, rErr := h.toolset.RoutineCreate(ctx, tcAsk, routinetools.RoutineCreateArgs{
+			Name:        "Tainted daily brief",
+			Preset:      "daily",
+			Timezone:    "UTC",
+			Instruction: "Send summary",
+		})
+		done <- rErr
+	}()
+
+	pending := waitForPendingApproval(t, ctx, h.approvalDB, acctAcme)
+	if err := h.cardSvc.Answer(ports.WithAccount(ctx, acctAcme), pending.ID, ports.ApprovalAnswer{
+		ApprovalID: pending.ID,
+		Kind:       ports.ApprovalDeny,
+		Allowed:    false,
+		AnsweredBy: userOwner,
+	}); err != nil {
+		t.Fatalf("Answer deny: %v", err)
+	}
+	if rErr := <-done; !errors.Is(rErr, routinetools.ErrPolicyDenied) {
+		t.Fatalf("tainted routine_create denied approval: err = %v, want ErrPolicyDenied", rErr)
+	}
+}
+
 func waitForPendingApproval(t *testing.T, ctx context.Context, store *approvals.Store, accountID string) approvals.Approval {
 	t.Helper()
 	acctCtx := ports.WithAccount(ctx, accountID)

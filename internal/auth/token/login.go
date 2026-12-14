@@ -310,7 +310,7 @@ func (h *Handler) loginOnce(w http.ResponseWriter, r *http.Request) {
 	case string(gen.Test):
 		h.handleTestLogin(w, r, req)
 	default:
-		h.logEvent(ctx, slog.LevelWarn, "", "login_invalid_auth_type")
+		h.logEvent(ctx, slog.LevelInfo, "", "login_invalid_auth_type")
 		httpx.ErrorContext(w, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, httpx.Problem{
 			Status:  http.StatusUnprocessableEntity,
 			Code:    httpx.CodeValidationFailed,

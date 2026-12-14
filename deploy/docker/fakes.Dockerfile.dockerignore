@@ -3,7 +3,10 @@
 !go.mod
 !go.sum
 !scripts/buildinfo.sh
-!internal/buildinfo/**
-!pkg/ports/**
+!api/**
+!db/**
+!internal/**
+!pkg/**
 !cmd/hugo-fakes/**
 !fixtures/data/**
+!HUGO/reference/ssokit/ssokit/**

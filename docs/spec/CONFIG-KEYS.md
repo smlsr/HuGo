@@ -24,6 +24,7 @@ Precedence: flag > environment > `config/<env>.env` > default. Secrets come only
 | `SESSION_SIGNING_KEY` | generated | cloud | yes |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | `http://hugo-otel-collector:4317` | all | no |
 | `health.public_detail` | `true` (dev, qa, staging, uat), `false` (prod) | cloud | no |
+| `HUGO_HEALTH_RATE_LIMIT_REQUESTS` | `60` req/min per client IP (`600` in local Compose for high-throughput verification) | cloud | no |
 | `fleet.endpoints` | internal service names (JSON service → base URL) | cloud | no |
 | `HUGO_PUBLIC_PORTAL_URL` | `HUGO_BASE_URL`, i.e. `https://<site_domain>` (`https://hugoai.smldev.net`; CR-016, CR-019) | cloud | no |
 | `HUGO_PUBLIC_DOWNLOADS_BASE_URL` | `https://downloads.hugoai.smldev.net` (CR-016) | cloud | no |

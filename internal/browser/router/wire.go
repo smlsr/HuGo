@@ -162,7 +162,7 @@ func WireWithPolicy(a *botapp.App, policy ports.Policy) error {
 // is nil, WireCloud logs a structured warning and skips registration (fail closed,
 // matching vault.WireCloud).
 func WireCloud(a *cloudapp.App) {
-	if a == nil {
+	if a == nil || a.Config.Role == cloudapp.RoleHub || a.Config.Role == cloudapp.RoleScheduler {
 		return
 	}
 	if a.Policy == nil {

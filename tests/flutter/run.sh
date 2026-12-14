@@ -277,7 +277,7 @@ RUN_ID="${HUGO_RUN_ID:-$(hex_rand 8)}"
 redact_text() {
   python3 - "$1" <<'PYEOF'
 import re, sys
-text = sys.argv[1]
+text = sys.argv[1].encode("utf-8", "surrogateescape").decode("utf-8", "replace")
 text = re.sub(r"(?i)(Bearer|Basic)\s+[A-Za-z0-9._~+/-]+=*", r"\1 [REDACTED]", text)
 text = re.sub(r"(?i)(token|secret|password|authorization)\s*[:=]\s*[^\s,;\"']+", r"\1=[REDACTED]", text)
 text = re.sub(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", "[REDACTED_EMAIL]", text)
@@ -584,7 +584,13 @@ append_case_result() {
 import json, os, sys
 from pathlib import Path
 
-jsonl_path, out_dir, cid, name, project, persona, url, status, dur_ms, shot_abs, err_msg = sys.argv[1:]
+def sanitize_text(value: str) -> str:
+    return value.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+
+
+jsonl_path, out_dir, cid, name, project, persona, url, status, dur_ms, shot_abs, err_msg = [
+    sanitize_text(arg) for arg in sys.argv[1:]
+]
 shot_rel = ""
 if shot_abs and os.path.isfile(shot_abs):
     try:

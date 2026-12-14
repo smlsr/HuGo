@@ -209,6 +209,14 @@ func (f DeviceResolverFunc) ResolveBotDevice(ctx context.Context, botID string) 
 	return f(ctx, botID)
 }
 
+// CloudRunExecutor executes bot runs asynchronously inside hugo-cloud when
+// placement="cloud" or when no host/companion tunnel is connected outside
+// local/test environments (CR-024).
+type CloudRunExecutor interface {
+	ShouldExecute(bot bots.Bot, deviceOnline bool) bool
+	EnqueueRun(ctx context.Context, bot bots.Bot, conv bots.Conversation, run bots.Run, resolvedModel string) error
+}
+
 // Config configures the cloud conversations API Handler.
 type Config struct {
 	Bots          ports.BotRepo[bots.Bot]
@@ -228,6 +236,9 @@ type Config struct {
 	Commands       ports.Commands
 	DeviceResolver DeviceResolver
 	Bus            ports.Bus
+
+	// Optional server-side cloud run executor (CR-024).
+	CloudExecutor CloudRunExecutor
 
 	// Optional CR-010 model selection ports.
 	Selector         modelselect.ModelSelector
@@ -260,6 +271,7 @@ type Handler struct {
 	commands         ports.Commands
 	deviceResolver   DeviceResolver
 	bus              ports.Bus
+	cloudExecutor    CloudRunExecutor
 	selector         modelselect.ModelSelector
 	stagedPrompts    modelselect.StagedPromptStore
 	receipts         modelselect.SelectionReceiptRepo
@@ -308,6 +320,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		commands:         cfg.Commands,
 		deviceResolver:   cfg.DeviceResolver,
 		bus:              cfg.Bus,
+		cloudExecutor:    cfg.CloudExecutor,
 		selector:         cfg.Selector,
 		stagedPrompts:    cfg.StagedPrompts,
 		receipts:         cfg.Receipts,
@@ -1076,6 +1089,14 @@ func (h *Handler) SendMessage(w http.ResponseWriter, r *http.Request, conversati
 		h.publishMessageCreated(ctx, principal.AccountID, bot.ID, conv.ID, msgRec, blocks)
 	}
 
+	if plan.mode == remoteDeliveryCloud && h.cloudExecutor != nil {
+		if err := h.cloudExecutor.EnqueueRun(ctx, bot, conv, runRec, pin.ResolvedModel); err != nil {
+			h.markCloudRunEnqueueFailed(ctx, principal.AccountID, bot.ID, runRec, err)
+			httpx.FromError(w, r, err)
+			return
+		}
+	}
+
 	// Post-commit live forward (F4 Sync). If the bot disconnected after
 	// pre-flight (TOCTOU), fall back to Commands.Enqueue when configured so the
 	// committed message and run still deliver on reconnect.
@@ -1211,6 +1232,11 @@ func (h *Handler) handleLookupError(
 	act, op, botID string,
 	err error,
 ) {
+	if errors.Is(err, context.Canceled) {
+		h.logEvent(r.Context(), slog.LevelInfo, principal.AccountID, botID, "", "client_canceled", op, http.StatusRequestTimeout)
+		httpx.FromError(w, r, err)
+		return
+	}
 	if errors.Is(err, ports.ErrNotFound) {
 		if !h.localMode {
 			authzenforcer.RejectCrossTenant(w, r, principal, "conversation", act, h.auditor, h.enforcer, h.logger)
@@ -1282,6 +1308,7 @@ const (
 	remoteDeliveryNone remoteDeliveryMode = iota
 	remoteDeliveryOnline
 	remoteDeliveryQueue
+	remoteDeliveryCloud
 )
 
 type remoteDeliveryPlan struct {
@@ -1293,10 +1320,38 @@ type deviceOnlineChecker interface {
 	IsDeviceOnline(deviceID string) bool
 }
 
+func (h *Handler) markCloudRunEnqueueFailed(ctx context.Context, accountID, botID string, runRec bots.Run, enqErr error) {
+	if h.runs == nil {
+		return
+	}
+	cleanupCtx, cancel := context.WithTimeout(ports.WithAccount(context.WithoutCancel(ctx), accountID), 5*time.Second)
+	defer cancel()
+
+	if latest, err := h.runs.Get(cleanupCtx, runRec.ID); err == nil {
+		runRec = latest
+	}
+	now := h.clock.Now().UTC()
+	runRec.Status = "failed"
+	runRec.EndedAt = &now
+	merged := map[string]any{}
+	if runRec.Usage != nil && len(*runRec.Usage) > 0 {
+		_ = json.Unmarshal(*runRec.Usage, &merged)
+	}
+	merged["enqueue_error"] = enqErr.Error()
+	if raw, mErr := json.Marshal(merged); mErr == nil {
+		j := bots.JSON(raw)
+		runRec.Usage = &j
+	}
+	if putErr := h.runs.Put(cleanupCtx, runRec); putErr != nil {
+		h.logEvent(cleanupCtx, slog.LevelError, accountID, botID, runRec.ID, "cloud_enqueue_fail_update_error", "sendMessage", http.StatusInternalServerError)
+	}
+}
+
 // preflightRemoteDelivery resolves the bot's target device and verifies
 // reachability BEFORE consuming staged selection_ids or mutating DB state.
 // If the bot is offline and no Commands queue is configured, it writes
-// 503 bot_offline immediately and returns handled=true.
+// 503 bot_offline immediately and returns handled=true unless CloudExecutor
+// handles server-side cloud execution for this bot/environment (CR-024).
 func (h *Handler) preflightRemoteDelivery(
 	w http.ResponseWriter,
 	r *http.Request,
@@ -1305,7 +1360,21 @@ func (h *Handler) preflightRemoteDelivery(
 	bot bots.Bot,
 	op string,
 ) (remoteDeliveryPlan, bool) {
-	if h.localMode || (h.forwarder == nil && h.commands == nil) {
+	if h.localMode {
+		return remoteDeliveryPlan{mode: remoteDeliveryNone}, false
+	}
+
+	cloudFallback := func() remoteDeliveryPlan {
+		if op == "sendMessage" {
+			return remoteDeliveryPlan{mode: remoteDeliveryCloud}
+		}
+		return remoteDeliveryPlan{mode: remoteDeliveryNone}
+	}
+
+	if h.forwarder == nil && h.commands == nil {
+		if h.cloudExecutor != nil && h.cloudExecutor.ShouldExecute(bot, false) {
+			return cloudFallback(), false
+		}
 		return remoteDeliveryPlan{mode: remoteDeliveryNone}, false
 	}
 
@@ -1320,10 +1389,24 @@ func (h *Handler) preflightRemoteDelivery(
 		deviceID, hasDevice = strings.TrimSpace(d), ok && strings.TrimSpace(d) != ""
 	}
 	if !hasDevice {
+		if h.cloudExecutor != nil && h.cloudExecutor.ShouldExecute(bot, false) {
+			return cloudFallback(), false
+		}
 		return remoteDeliveryPlan{mode: remoteDeliveryNone}, false
 	}
 
+	// Only intercept offline bound-device requests for CloudExecutor on sendMessage
+	// (or pure cloud bots without a bound device, handled above). Offline
+	// createConversation for a bound host/companion device MUST still enqueue
+	// CommandKindCreateConversation (202) so the device receives it upon reconnect.
+	shouldUseCloudForBoundOffline := func() bool {
+		return op == "sendMessage" && h.cloudExecutor != nil && h.cloudExecutor.ShouldExecute(bot, false)
+	}
+
 	if h.forwarder == nil {
+		if shouldUseCloudForBoundOffline() {
+			return cloudFallback(), false
+		}
 		return remoteDeliveryPlan{mode: remoteDeliveryQueue, deviceID: deviceID}, false
 	}
 
@@ -1334,6 +1417,9 @@ func (h *Handler) preflightRemoteDelivery(
 	if !errors.Is(pErr, ports.ErrBotOffline) {
 		httpx.FromError(w, r, pErr)
 		return remoteDeliveryPlan{}, true
+	}
+	if shouldUseCloudForBoundOffline() {
+		return cloudFallback(), false
 	}
 	if h.commands == nil {
 		h.logEvent(ctx, slog.LevelInfo, principal.AccountID, bot.ID, "", httpx.CodeBotOffline, op, http.StatusServiceUnavailable)

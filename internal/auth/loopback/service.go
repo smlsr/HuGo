@@ -160,7 +160,7 @@ func (s *Service) Start(ctx context.Context, req gen.AppAuthHandoffStartRequest)
 	}
 	validated, fieldErr := ValidateStartRequest(req)
 	if fieldErr != nil {
-		s.logEvent(ctx, slog.LevelWarn, "", "start_validation_failed")
+		s.logEvent(ctx, slog.LevelInfo, "", "start_validation_failed")
 		return gen.AppAuthHandoffStartResponse{}, fieldErr
 	}
 
@@ -252,7 +252,7 @@ func (s *Service) ResolveTargetAccount(
 		}, nil
 	}
 	if s.accounts == nil {
-		s.logEvent(ctx, slog.LevelWarn, caller.AccountID, "complete_cross_tenant_denied")
+		s.logEvent(ctx, slog.LevelInfo, caller.AccountID, "complete_cross_tenant_denied")
 		return authweb.AccountIdentity{}, ErrCrossTenantAccount
 	}
 	ident, ok, err := s.accounts.ResolveActiveMembership(ctx, userID, requestedAcct)
@@ -260,7 +260,7 @@ func (s *Service) ResolveTargetAccount(
 		return authweb.AccountIdentity{}, err
 	}
 	if !ok {
-		s.logEvent(ctx, slog.LevelWarn, caller.AccountID, "complete_cross_tenant_denied")
+		s.logEvent(ctx, slog.LevelInfo, caller.AccountID, "complete_cross_tenant_denied")
 		return authweb.AccountIdentity{}, ErrCrossTenantAccount
 	}
 	if strings.TrimSpace(ident.AccountID) == "" {
@@ -323,13 +323,13 @@ func (s *Service) Complete(
 	if err != nil {
 		switch {
 		case errors.Is(err, storeloopback.ErrHandoffExpired):
-			s.logEvent(ctx, slog.LevelWarn, targetAccountID, "complete_expired")
+			s.logEvent(ctx, slog.LevelInfo, targetAccountID, "complete_expired")
 			return gen.AppAuthHandoffCompleteResponse{}, ErrHandoffExpired
 		case errors.Is(err, storeloopback.ErrHandoffConflict):
-			s.logEvent(ctx, slog.LevelWarn, targetAccountID, "complete_conflict")
+			s.logEvent(ctx, slog.LevelInfo, targetAccountID, "complete_conflict")
 			return gen.AppAuthHandoffCompleteResponse{}, ErrHandoffConflict
 		case errors.Is(err, ports.ErrNotFound):
-			s.logEvent(ctx, slog.LevelWarn, targetAccountID, "complete_not_found")
+			s.logEvent(ctx, slog.LevelInfo, targetAccountID, "complete_not_found")
 			return gen.AppAuthHandoffCompleteResponse{}, ports.ErrNotFound
 		default:
 			s.logEvent(ctx, slog.LevelError, targetAccountID, "complete_store_error")
@@ -377,7 +377,7 @@ func (s *Service) Exchange(ctx context.Context, req gen.AppAuthHandoffExchangeRe
 	handoffKey := strings.TrimSpace(req.HandoffKey)
 
 	if handoffID == "" || presentedCode == "" || verifier == "" || state == "" || handoffKey == "" {
-		s.logEvent(ctx, slog.LevelWarn, "", "exchange_refused")
+		s.logEvent(ctx, slog.LevelInfo, "", "exchange_refused")
 		return gen.Session{}, ErrInvalidCredentials
 	}
 
@@ -403,7 +403,7 @@ func (s *Service) Exchange(ctx context.Context, req gen.AppAuthHandoffExchangeRe
 	})
 	if err != nil {
 		if errors.Is(err, storeloopback.ErrInvalidCredentials) {
-			s.logEvent(ctx, slog.LevelWarn, "", "exchange_refused")
+			s.logEvent(ctx, slog.LevelInfo, "", "exchange_refused")
 			return gen.Session{}, ErrInvalidCredentials
 		}
 		s.logEvent(ctx, slog.LevelError, "", "exchange_store_error")
@@ -411,7 +411,7 @@ func (s *Service) Exchange(ctx context.Context, req gen.AppAuthHandoffExchangeRe
 	}
 
 	if consumed.AccountID == nil || consumed.UserID == nil || *consumed.AccountID == "" || *consumed.UserID == "" {
-		s.logEvent(ctx, slog.LevelWarn, "", "exchange_refused")
+		s.logEvent(ctx, slog.LevelInfo, "", "exchange_refused")
 		return gen.Session{}, ErrInvalidCredentials
 	}
 	accountID := *consumed.AccountID
@@ -428,7 +428,7 @@ func (s *Service) Exchange(ctx context.Context, req gen.AppAuthHandoffExchangeRe
 			return gen.Session{}, lookupErr
 		}
 		if !ok {
-			s.logEvent(ctx, slog.LevelWarn, "", "exchange_refused")
+			s.logEvent(ctx, slog.LevelInfo, "", "exchange_refused")
 			return gen.Session{}, ErrInvalidCredentials
 		}
 		ident = resolved

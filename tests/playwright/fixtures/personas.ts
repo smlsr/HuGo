@@ -6,6 +6,7 @@ import {
   test as base,
   expect,
   request,
+  type APIRequestContext,
   type Browser,
   type BrowserContext,
   type BrowserContextOptions,
@@ -80,6 +81,8 @@ export function isDevTokenEnvAllowed(env: NodeJS.ProcessEnv = process.env): bool
 export interface SignInResult {
   persona: IdpUser;
   storageStatePath: string;
+  /** Real SSO-minted EdDSA access JWT obtained via `POST /api/v1/auth/refresh` (or fallback login). */
+  accessToken?: string;
   mode: SignInMode;
   /** Underlying authentication mode that produced the storage state (preserved across cache reuse). */
   authMode: AuthFlowMode;
@@ -422,6 +425,98 @@ function readJwtExpSec(token: string): number | null {
   }
 }
 
+export function readStorageStateAccessToken(
+  statePath: string,
+  origin: string,
+): string | undefined {
+  if (!fs.existsSync(statePath)) {
+    return undefined;
+  }
+  try {
+    const raw = fs.readFileSync(statePath, 'utf8');
+    const state = JSON.parse(raw) as StoredStorageState;
+    const originEntry = state.origins?.find((o) => o.origin === origin);
+    const token =
+      originEntry?.localStorage?.find((item) => item.name === 'hugo.auth.access_token')?.value ||
+      originEntry?.localStorage?.find((item) => item.name === 'hugo.auth.session')?.value;
+    return typeof token === 'string' && token.split('.').length === 3 ? token : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export async function exchangeRefreshForAccessToken(
+  apiRequest: APIRequestContext,
+  baseURL: string,
+): Promise<{ status: number; accessToken: string }> {
+  const target = baseURL.replace(/\/+$/, '');
+  const resp = await apiRequest.post(`${target}/api/v1/auth/refresh`, {
+    headers: {
+      'Idempotency-Key': `pw-refresh-${crypto.randomUUID()}`,
+    },
+    data: {},
+  });
+  let accessToken = '';
+  if (resp.status() === 200) {
+    const body = (await resp.json()) as { access_token?: string; token?: string };
+    accessToken = (body.access_token || body.token || '').trim();
+  }
+  return { status: resp.status(), accessToken };
+}
+
+const BEARER_BYPASS_PATHS = new Set<string>([
+  '/api/v1/auth/refresh',
+  '/api/v1/auth/login',
+  '/api/v1/auth/sso/start',
+  '/api/v1/auth/sso/callback',
+  '/api/v1/auth/choose-account',
+  '/api/v1/auth/logout',
+  '/api/v1/auth/providers',
+  '/api/v1/healthz',
+]);
+
+/**
+ * Attaches the SSO-minted EdDSA `Authorization: Bearer` header to same-origin
+ * `/api/v1/**` calls in Playwright browser contexts so parallel tests reusing
+ * a persona's cached storageState do not replay the single-use `hugo_refresh`
+ * rotation cookie (`AUTH-TENANCY.md`).
+ */
+export async function installPersonaBearerAuth(
+  context: BrowserContext,
+  accessToken: string | undefined,
+  baseURL: string,
+): Promise<void> {
+  if (!accessToken) {
+    return;
+  }
+  const targetOrigin = new URL(baseURL).origin;
+  await context.route('**/api/v1/**', async (route) => {
+    const req = route.request();
+    let parsed: URL;
+    try {
+      parsed = new URL(req.url());
+    } catch {
+      await route.continue();
+      return;
+    }
+    if (
+      parsed.origin !== targetOrigin ||
+      BEARER_BYPASS_PATHS.has(parsed.pathname)
+    ) {
+      await route.continue();
+      return;
+    }
+    const headers = { ...req.headers() };
+    const hasAuth = Object.keys(headers).some((k) => k.toLowerCase() === 'authorization');
+    if (hasAuth) {
+      await route.continue();
+      return;
+    }
+    headers.authorization = `Bearer ${accessToken}`;
+    await route.continue({ headers });
+  });
+}
+
 export function readValidCachedAuthMode(
   statePath: string,
   persona: IdpUser,
@@ -462,6 +557,17 @@ export function readValidCachedAuthMode(
       return null;
     }
     const authMode = storedPersona.mode;
+    if (authMode === 'oidc-sso') {
+      const cachedSession = originEntry?.localStorage
+        ?.find((item) => item.name === 'hugo.auth.session')
+        ?.value?.trim();
+      if (cachedSession && cachedSession.split('.').length === 3) {
+        const tokenExp = readJwtExpSec(cachedSession);
+        if (tokenExp !== null && tokenExp <= nowSec + skewSec) {
+          return null;
+        }
+      }
+    }
     if (authMode === 'password-login') {
       // Stateless `password-login` cache must NEVER persist single-use `hugo_refresh`
       // cookies (which would trigger `ErrRefreshReplay` on reuse) and must hold a
@@ -1075,6 +1181,7 @@ export async function ensurePersonaStorageState(
       return {
         persona,
         storageStatePath: statePath,
+        accessToken: readStorageStateAccessToken(statePath, origin),
         mode: 'cached',
         authMode: cachedAuthMode,
         reused: true,
@@ -1163,6 +1270,26 @@ export async function ensurePersonaStorageState(
           await route.continue();
         });
         const page = await context.newPage();
+        let capturedAccessToken = '';
+        let refreshDone: Promise<void> = Promise.resolve();
+        page.on('response', (response) => {
+          if (
+            response.request().method() === 'POST' &&
+            response.url().startsWith(`${baseURL}/api/v1/auth/refresh`) &&
+            response.status() === 200
+          ) {
+            refreshDone = response
+              .json()
+              .then((body: { access_token?: string; token?: string }) => {
+                const tok = (body?.access_token || body?.token || '').trim();
+                if (tok.split('.').length === 3) {
+                  capturedAccessToken = tok;
+                }
+              })
+              .catch(() => {});
+          }
+        });
+
         const resp = await page.goto(ssoStartURL.toString(), {
           waitUntil: 'domcontentloaded',
         });
@@ -1171,6 +1298,11 @@ export async function ensurePersonaStorageState(
             `Live SSO flow failed with HTTP ${resp ? resp.status() : 'no-response'}`,
           );
         }
+        // Wait for the SPA's initial auth bootstrap (`GET /api/v1/me` -> 401 -> `POST /api/v1/auth/refresh`)
+        // to settle so we never race against it on the single-use `hugo_refresh` cookie.
+        await page.waitForLoadState('networkidle', { timeout: 5000 }).catch(() => {});
+        await refreshDone;
+
         // Ensure page is on our app origin before writing persona cache metadata to localStorage.
         if (!isUsableUrl(page.url()) || new URL(page.url()).origin !== origin) {
           const homeResp = await page.goto(returnTo, { waitUntil: 'domcontentloaded' });
@@ -1179,20 +1311,42 @@ export async function ensurePersonaStorageState(
               `Opening ${returnTo} after SSO callback failed with HTTP ${homeResp ? homeResp.status() : 'no-response'}`,
             );
           }
+          await page.waitForLoadState('networkidle', { timeout: 5000 }).catch(() => {});
+          await refreshDone;
+        }
+
+        if (!capturedAccessToken) {
+          const exchanged = await exchangeRefreshForAccessToken(context.request, baseURL);
+          if (exchanged.status !== 200 || !exchanged.accessToken) {
+            throw new Error(
+              `Exchanging hugo_refresh cookie at POST /api/v1/auth/refresh failed: HTTP ${exchanged.status}`,
+            );
+          }
+          capturedAccessToken = exchanged.accessToken;
         }
 
         const cookies = await context.cookies([
           origin,
+          `${origin}/api/v1/auth`,
           `${origin}/api/v1/auth/refresh`,
         ]);
-        const sessionCookie = cookies.find(
-          (c) => c.name === 'hugo_refresh' || c.name === 'hugo_session',
-        );
-        const defaultExp = Math.floor(Date.now() / 1000) + 15 * 60;
+        const sessionCookie =
+          cookies.find((c) => c.name === 'hugo_refresh' && c.value.length > 0) ??
+          cookies.find((c) => c.name === 'hugo_session' && c.value.length > 0);
+        if (!sessionCookie) {
+          throw new Error(
+            `Live SSO flow completed without setting hugo_refresh or hugo_session cookie on ${baseURL}`,
+          );
+        }
+        const nowSec = Math.floor(Date.now() / 1000);
+        const tokenExp = readJwtExpSec(capturedAccessToken);
+        const defaultExp = nowSec + 15 * 60;
         const expiresSec =
-          sessionCookie && sessionCookie.expires > Math.floor(Date.now() / 1000) + 60
-            ? Math.floor(sessionCookie.expires)
-            : defaultExp;
+          tokenExp !== null && tokenExp > nowSec + 60
+            ? Math.floor(tokenExp)
+            : sessionCookie.expires > nowSec + 60
+              ? Math.floor(sessionCookie.expires)
+              : defaultExp;
 
         const personaMeta: StoredPersonaMeta = {
           sub: persona.sub,
@@ -1206,11 +1360,12 @@ export async function ensurePersonaStorageState(
           mode: 'oidc-sso',
         };
         await page.evaluate(
-          ({ meta }) => {
+          ({ meta, session }) => {
+            window.localStorage.setItem('hugo.auth.session', session);
             window.localStorage.setItem('hugo.auth.persona', JSON.stringify(meta));
             window.localStorage.setItem('hugo.auth.mode', meta.mode);
           },
-          { meta: personaMeta },
+          { meta: personaMeta, session: capturedAccessToken },
         );
 
         const state = await context.storageState();
@@ -1218,6 +1373,7 @@ export async function ensurePersonaStorageState(
         return {
           persona,
           storageStatePath: statePath,
+          accessToken: capturedAccessToken,
           mode: 'oidc-sso',
           authMode: 'oidc-sso',
           reused: false,
@@ -1417,6 +1573,7 @@ export async function ensurePersonaStorageState(
       return {
         persona,
         storageStatePath: statePath,
+        accessToken: sessionToken,
         mode: authMode,
         authMode,
         reused: false,
@@ -1496,6 +1653,14 @@ export const test = base.extend<PersonaFixtures>({
       baseURL: targetBaseURL,
       ignoreHTTPSErrors: shouldIgnoreHTTPSErrors(),
     });
+    const stored = readStoredSessionToken(personaStorageState, targetBaseURL);
+    if (!stored || stored.mode === 'oidc-sso') {
+      const accessToken = readStorageStateAccessToken(
+        personaStorageState,
+        new URL(targetBaseURL).origin,
+      );
+      await installPersonaBearerAuth(context, accessToken, targetBaseURL);
+    }
     const page = await context.newPage();
     try {
       await use(page);

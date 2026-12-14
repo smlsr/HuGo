@@ -10,6 +10,7 @@ import {
   CardTitle,
   DialogContent,
   DialogRoot,
+  EntityLabel,
   Input,
   ScreenState,
   StatusPill,
@@ -298,7 +299,13 @@ export function CompanionsRoute() {
             <Card key={id} data-testid="companion-card" data-computer-id={id}>
               <CardHeader>
                 <div>
-                  <CardTitle>{computer.name || id}</CardTitle>
+                  <CardTitle>
+                    <EntityLabel
+                      id={id}
+                      displayName={computer.name}
+                      fallbackLabel="Companion"
+                    />
+                  </CardTitle>
                   <CardDescription>
                     {providerLabel(computer.provider)} · {sizeLabel(computer.size)} ·{' '}
                     {computer.region || 'default region'}
@@ -525,7 +532,7 @@ export function CompanionsRoute() {
                     onChange={(e) =>
                       setProvider(e.target.value as CreateCompanionInput['provider'])
                     }
-                    className="hugo-focus-ring w-full border px-2.5 py-2 text-sm"
+                    className="hugo-focus-ring w-full border px-3.5 py-2 text-sm"
                     style={{
                       borderRadius: 'var(--hugo-radius-md)',
                       backgroundColor: 'var(--hugo-fill-subtle)',
@@ -550,7 +557,7 @@ export function CompanionsRoute() {
                     data-testid="companion-size-select"
                     value={size}
                     onChange={(e) => setSize(e.target.value as CreateCompanionInput['size'])}
-                    className="hugo-focus-ring w-full border px-2.5 py-2 text-sm"
+                    className="hugo-focus-ring w-full border px-3.5 py-2 text-sm"
                     style={{
                       borderRadius: 'var(--hugo-radius-md)',
                       backgroundColor: 'var(--hugo-fill-subtle)',
@@ -575,7 +582,7 @@ export function CompanionsRoute() {
                     data-testid="companion-region-select"
                     value={region}
                     onChange={(e) => setRegion(e.target.value)}
-                    className="hugo-focus-ring w-full border px-2.5 py-2 text-sm"
+                    className="hugo-focus-ring w-full border px-3.5 py-2 text-sm"
                     style={{
                       borderRadius: 'var(--hugo-radius-md)',
                       backgroundColor: 'var(--hugo-fill-subtle)',

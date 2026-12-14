@@ -84,6 +84,10 @@ services:
   caddy:
     image: caddy:2.10-alpine
     restart: unless-stopped
+    networks:
+      default:
+        aliases:
+          - hugo.localtest.me
     ports:
       - "${HUGO_HTTPS_PORT:-443}:443"
     volumes:
@@ -91,11 +95,12 @@ services:
       - ${HUGO_ROUTES_DIR:-./routes.empty.d}:/etc/caddy/routes.d:ro
       - caddy_data:/data
       - caddy_config:/config
+      - caddy_ca:/ca-export
     healthcheck:
       test:
         [
           "CMD-SHELL",
-          "curl -skf --resolve hugo.localtest.me:443:127.0.0.1 https://hugo.localtest.me/_ready/ingress >/dev/null",
+          "curl -skf --resolve hugo.localtest.me:443:127.0.0.1 https://hugo.localtest.me/_ready/ingress >/dev/null && test -f /data/caddy/pki/authorities/local/root.crt && (cmp -s /data/caddy/pki/authorities/local/root.crt /ca-export/caddy-root.crt 2>/dev/null || (cp -f /data/caddy/pki/authorities/local/root.crt /ca-export/caddy-root.crt.tmp && chmod 0644 /ca-export/caddy-root.crt.tmp && mv -f /ca-export/caddy-root.crt.tmp /ca-export/caddy-root.crt))",
         ]
       interval: 2s
       timeout: 3s
@@ -108,3 +113,5 @@ volumes:
   gcs_data:
   caddy_data:
   caddy_config:
+  caddy_ca:
+    name: ${COMPOSE_PROJECT_NAME:-hugo}_caddy_ca
