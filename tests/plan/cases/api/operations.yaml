@@ -4677,7 +4677,7 @@ cases:
   - 201
   - 409
   body:
-    account_id: 01J0000000000000000000ACME
+    account_id: acme
     display_name: New Acme Member
     email: new.member@acme.test
     membership_type: member
@@ -4695,7 +4695,7 @@ cases:
   - approver
   cross_tenant: n/a
   path_params:
-    userId: 01J00000000000000000ACME03
+    userId: member@acme.test
   body:
     display_name: Updated Member Name
     status: active
