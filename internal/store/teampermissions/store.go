@@ -668,10 +668,10 @@ func (s *Store) UpsertPolicy(ctx context.Context, accountID string, upd PolicyUp
 	return result, nil
 }
 
-// SyncInferencePolicy updates only cloud_inference_enabled and allowed_models on
-// team_permissions_policies when PUT /api/v1/team/inference runs, keeping CR-031
-// and CR-036 cleanly synchronized.
-func (s *Store) SyncInferencePolicy(ctx context.Context, accountID string, cloudInferenceEnabled bool, allowedModels []string, updatedBy string) error {
+// SyncInferencePolicy updates cloud_inference_enabled, allow_personal_byok, and
+// allowed_models on team_permissions_policies when PUT /api/v1/team/inference runs,
+// keeping CR-031, CR-034, and CR-036 cleanly synchronized.
+func (s *Store) SyncInferencePolicy(ctx context.Context, accountID string, cloudInferenceEnabled bool, allowPersonalByok *bool, allowedModels []string, updatedBy string) error {
 	_, err := s.RequireOrgAccount(ctx, accountID)
 	if err != nil {
 		return nil
@@ -679,6 +679,7 @@ func (s *Store) SyncInferencePolicy(ctx context.Context, accountID string, cloud
 	modelsCopy := normalizeStringSlice(allowedModels)
 	_, err = s.UpsertPolicy(ctx, accountID, PolicyUpdate{
 		CloudInferenceEnabled: &cloudInferenceEnabled,
+		AllowPersonalBYOK:     allowPersonalByok,
 		AllowedModels:         &modelsCopy,
 		UpdatedBy:             updatedBy,
 	})

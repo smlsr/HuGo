@@ -21,6 +21,11 @@ CREATE TABLE IF NOT EXISTS org_per_user_budgets (
   updated_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 ALTER TABLE org_per_user_budgets ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS org_per_user_budgets_tenant_isolation ON org_per_user_budgets;
+CREATE POLICY org_per_user_budgets_tenant_isolation
+  ON org_per_user_budgets
+  USING (account_id = NULLIF(current_setting('app.account_id', true), ''))
+  WITH CHECK (account_id = NULLIF(current_setting('app.account_id', true), ''));
 
 CREATE TABLE IF NOT EXISTS per_user_budget_alerts (
   account_id char(26) NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
@@ -34,6 +39,11 @@ CREATE TABLE IF NOT EXISTS per_user_budget_alerts (
 );
 CREATE INDEX IF NOT EXISTS idx_per_user_budget_alerts_period ON per_user_budget_alerts (account_id, period);
 ALTER TABLE per_user_budget_alerts ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS per_user_budget_alerts_tenant_isolation ON per_user_budget_alerts;
+CREATE POLICY per_user_budget_alerts_tenant_isolation
+  ON per_user_budget_alerts
+  USING (account_id = NULLIF(current_setting('app.account_id', true), ''))
+  WITH CHECK (account_id = NULLIF(current_setting('app.account_id', true), ''));
 
 -- Normalize any pre-existing duplicate enabled OIDC providers per org (keep earliest id active)
 -- before enforcing the CR-035 single-active-IdP-per-organization invariant.
@@ -69,8 +79,10 @@ CREATE INDEX IF NOT EXISTS idx_platform_pipeline_prompt_releases_published_at
 DROP INDEX IF EXISTS idx_platform_pipeline_prompt_releases_published_at;
 DROP TABLE IF EXISTS platform_pipeline_prompt_releases;
 DROP INDEX IF EXISTS uq_oidc_providers_one_active_per_account;
+DROP POLICY IF EXISTS per_user_budget_alerts_tenant_isolation ON per_user_budget_alerts;
 DROP INDEX IF EXISTS idx_per_user_budget_alerts_period;
 DROP TABLE IF EXISTS per_user_budget_alerts;
+DROP POLICY IF EXISTS org_per_user_budgets_tenant_isolation ON org_per_user_budgets;
 DROP TABLE IF EXISTS org_per_user_budgets;
 DROP INDEX IF EXISTS idx_devices_run_by;
 DROP INDEX IF EXISTS idx_devices_created_by;

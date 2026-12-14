@@ -681,10 +681,12 @@ func (h *Handler) PutTeamInferenceConfig(w http.ResponseWriter, r *http.Request,
 			"version":                 updated.Version,
 		})
 
-		// Keep CR-036 team_permissions_policies synchronized with Cloud Inference & Allowed Models.
+		// Keep CR-036 team_permissions_policies synchronized with Cloud Inference, Personal BYOK, & Allowed Models.
 		if h.teamPermissions != nil {
 			if permSt := h.teamPermissions(); permSt != nil {
-				_ = permSt.SyncInferencePolicy(r.Context(), accountID, updated.TeamTokenEnabled, updated.EnabledModels, updated.UpdatedBy)
+				effectiveCloudInf := updated.IsCloudInferenceEnabled() && updated.TeamTokenEnabled
+				allowPersonal := updated.IsPersonalByokAllowed()
+				_ = permSt.SyncInferencePolicy(r.Context(), accountID, effectiveCloudInf, &allowPersonal, updated.EnabledModels, updated.UpdatedBy)
 			}
 		}
 

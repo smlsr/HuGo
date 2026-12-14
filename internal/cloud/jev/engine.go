@@ -873,8 +873,20 @@ func (e *Engine) resolveEligibleModels(ctx context.Context, accountID, userID st
 		out = append(out, c)
 	}
 
-	// Tier 1: HuGo Cloud Inference models (respecting Org team_token_enabled, monthly budget, + allowlist).
-	cloudAllowed := !isOrg || teamPol.TeamTokenEnabled
+	// Tier 1: HuGo Cloud Inference models (respecting CR-034 4-layer governance:
+	// Bifrost Router -> Plan -> Org cloud_inference_enabled / team_token_enabled / budget / allowlist).
+	var gov tiersstore.CloudInferenceGovernance
+	govLoaded := false
+	if e.tiers != nil {
+		if g, gErr := e.tiers.ResolveCloudInferenceGovernance(ctx, accountID); gErr == nil {
+			gov = g
+			govLoaded = true
+		}
+	}
+	cloudAllowed := !isOrg || (teamPol.TeamTokenEnabled && teamPol.IsCloudInferenceEnabled())
+	if govLoaded && !gov.CloudInferenceEnabled {
+		cloudAllowed = false
+	}
 	if isOrg && cloudAllowed && teamPol.MonthlyBudgetMicros > 0 && e.tiers != nil {
 		spend, sErr := e.tiers.MonthlyCloudTokenSpendMicros(ctx, accountID, e.clock.Now().UTC())
 		if sErr != nil {
@@ -883,6 +895,20 @@ func (e *Engine) resolveEligibleModels(ctx context.Context, accountID, userID st
 		if spend >= teamPol.MonthlyBudgetMicros {
 			cloudAllowed = false
 		}
+	}
+	cloudModelAllowed := func(modelID string, aliases []string) bool {
+		if govLoaded {
+			if gov.BifrostModelsConfigured && !tiersstore.ModelMatchesAllowlist(modelID, aliases, gov.BifrostEnabledModels) {
+				return false
+			}
+			if gov.PlanModelsConfigured && !tiersstore.ModelMatchesAllowlist(modelID, aliases, gov.PlanCloudInferenceModels) {
+				return false
+			}
+		}
+		if isOrg && teamPolFound && teamPol.IsEnabledModelsRestricted() && !tiersstore.ModelMatchesAllowlist(modelID, aliases, teamPol.EnabledModels) {
+			return false
+		}
+		return true
 	}
 	if cloudAllowed {
 		priceByModel := make(map[string]ports.PriceEntry)
@@ -893,7 +919,7 @@ func (e *Engine) resolveEligibleModels(ctx context.Context, accountID, userID st
 					if !p.Enabled || p.SKUKind != ports.UsageKindLLM {
 						continue
 					}
-					if isOrg && teamPolFound && !tiersstore.ModelMatchesAllowlist(p.Model, nil, teamPol.EnabledModels) {
+					if !cloudModelAllowed(p.Model, nil) {
 						continue
 					}
 					ref := tiersstore.CanonicalCloudModelRef(p.Provider, p.Model)
@@ -914,7 +940,7 @@ func (e *Engine) resolveEligibleModels(ctx context.Context, accountID, userID st
 			}
 		}
 		for _, m := range defaultCloudCatalogPresets {
-			if isOrg && teamPolFound && !tiersstore.ModelMatchesAllowlist(m.modelID, m.aliases, teamPol.EnabledModels) {
+			if !cloudModelAllowed(m.modelID, m.aliases) {
 				continue
 			}
 			ref := tiersstore.CanonicalCloudModelRef(m.provider, m.modelID)
@@ -991,8 +1017,13 @@ func (e *Engine) resolveEligibleModels(ctx context.Context, accountID, userID st
 		}
 	}
 
-	// Tier 3: Personal BYOK models (direct_provider; completion billed to personal_byok).
-	if e.tiers != nil && strings.TrimSpace(userID) != "" {
+	// Tier 3: Personal BYOK models (direct_provider; completion billed to personal_byok;
+	// respects CR-034/CR-036 Org allow_personal_byok governance).
+	personalByokAllowed := !isOrg || !teamPolFound || teamPol.IsPersonalByokAllowed()
+	if govLoaded && !gov.PersonalTokensAllowed {
+		personalByokAllowed = false
+	}
+	if personalByokAllowed && e.tiers != nil && strings.TrimSpace(userID) != "" {
 		myKeys, kErr := e.tiers.ListUserByokKeys(ctx, accountID, userID)
 		if kErr != nil {
 			return nil, fmt.Errorf("jev: list personal byok keys: %w", kErr)

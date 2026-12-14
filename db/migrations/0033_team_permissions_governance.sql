@@ -25,6 +25,11 @@ CREATE TABLE IF NOT EXISTS team_permissions_policies (
   updated_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 ALTER TABLE team_permissions_policies ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS team_permissions_policies_tenant_isolation ON team_permissions_policies;
+CREATE POLICY team_permissions_policies_tenant_isolation
+  ON team_permissions_policies
+  USING (account_id = NULLIF(current_setting('app.account_id', true), ''))
+  WITH CHECK (account_id = NULLIF(current_setting('app.account_id', true), ''));
 
 CREATE TABLE IF NOT EXISTS team_mcp_servers (
   id char(26) PRIMARY KEY,
@@ -46,6 +51,11 @@ CREATE TABLE IF NOT EXISTS team_mcp_servers (
 );
 CREATE INDEX IF NOT EXISTS idx_team_mcp_servers_account ON team_mcp_servers (account_id, enabled);
 ALTER TABLE team_mcp_servers ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS team_mcp_servers_tenant_isolation ON team_mcp_servers;
+CREATE POLICY team_mcp_servers_tenant_isolation
+  ON team_mcp_servers
+  USING (account_id = NULLIF(current_setting('app.account_id', true), ''))
+  WITH CHECK (account_id = NULLIF(current_setting('app.account_id', true), ''));
 
 CREATE TABLE IF NOT EXISTS team_mcp_member_auth (
   id char(26) PRIMARY KEY,
@@ -65,6 +75,11 @@ CREATE TABLE IF NOT EXISTS team_mcp_member_auth (
 );
 CREATE INDEX IF NOT EXISTS idx_team_mcp_member_auth_user ON team_mcp_member_auth (account_id, user_id, status);
 ALTER TABLE team_mcp_member_auth ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS team_mcp_member_auth_tenant_isolation ON team_mcp_member_auth;
+CREATE POLICY team_mcp_member_auth_tenant_isolation
+  ON team_mcp_member_auth
+  USING (account_id = NULLIF(current_setting('app.account_id', true), ''))
+  WITH CHECK (account_id = NULLIF(current_setting('app.account_id', true), ''));
 
 CREATE TABLE IF NOT EXISTS team_shared_integrations (
   id char(26) PRIMARY KEY,
@@ -82,6 +97,11 @@ CREATE TABLE IF NOT EXISTS team_shared_integrations (
 );
 CREATE INDEX IF NOT EXISTS idx_team_shared_integrations_account ON team_shared_integrations (account_id, enabled);
 ALTER TABLE team_shared_integrations ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS team_shared_integrations_tenant_isolation ON team_shared_integrations;
+CREATE POLICY team_shared_integrations_tenant_isolation
+  ON team_shared_integrations
+  USING (account_id = NULLIF(current_setting('app.account_id', true), ''))
+  WITH CHECK (account_id = NULLIF(current_setting('app.account_id', true), ''));
 
 CREATE TABLE IF NOT EXISTS team_shared_skills (
   id char(26) PRIMARY KEY,
@@ -97,6 +117,11 @@ CREATE TABLE IF NOT EXISTS team_shared_skills (
 );
 CREATE INDEX IF NOT EXISTS idx_team_shared_skills_account ON team_shared_skills (account_id, enabled);
 ALTER TABLE team_shared_skills ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS team_shared_skills_tenant_isolation ON team_shared_skills;
+CREATE POLICY team_shared_skills_tenant_isolation
+  ON team_shared_skills
+  USING (account_id = NULLIF(current_setting('app.account_id', true), ''))
+  WITH CHECK (account_id = NULLIF(current_setting('app.account_id', true), ''));
 
 CREATE TABLE IF NOT EXISTS team_shared_plugins (
   id char(26) PRIMARY KEY,
@@ -113,16 +138,27 @@ CREATE TABLE IF NOT EXISTS team_shared_plugins (
 );
 CREATE INDEX IF NOT EXISTS idx_team_shared_plugins_account ON team_shared_plugins (account_id, enabled);
 ALTER TABLE team_shared_plugins ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS team_shared_plugins_tenant_isolation ON team_shared_plugins;
+CREATE POLICY team_shared_plugins_tenant_isolation
+  ON team_shared_plugins
+  USING (account_id = NULLIF(current_setting('app.account_id', true), ''))
+  WITH CHECK (account_id = NULLIF(current_setting('app.account_id', true), ''));
 
 -- +goose Down
+DROP POLICY IF EXISTS team_shared_plugins_tenant_isolation ON team_shared_plugins;
 DROP INDEX IF EXISTS idx_team_shared_plugins_account;
 DROP TABLE IF EXISTS team_shared_plugins;
+DROP POLICY IF EXISTS team_shared_skills_tenant_isolation ON team_shared_skills;
 DROP INDEX IF EXISTS idx_team_shared_skills_account;
 DROP TABLE IF EXISTS team_shared_skills;
+DROP POLICY IF EXISTS team_shared_integrations_tenant_isolation ON team_shared_integrations;
 DROP INDEX IF EXISTS idx_team_shared_integrations_account;
 DROP TABLE IF EXISTS team_shared_integrations;
+DROP POLICY IF EXISTS team_mcp_member_auth_tenant_isolation ON team_mcp_member_auth;
 DROP INDEX IF EXISTS idx_team_mcp_member_auth_user;
 DROP TABLE IF EXISTS team_mcp_member_auth;
+DROP POLICY IF EXISTS team_mcp_servers_tenant_isolation ON team_mcp_servers;
 DROP INDEX IF EXISTS idx_team_mcp_servers_account;
 DROP TABLE IF EXISTS team_mcp_servers;
+DROP POLICY IF EXISTS team_permissions_policies_tenant_isolation ON team_permissions_policies;
 DROP TABLE IF EXISTS team_permissions_policies;

@@ -990,6 +990,7 @@ func (e *CloudExecutor) executeRun(
 		var jErr error
 		resolvedModel, jErr = e.resolveWithJevIfConfigured(ctx, bot, conv, run, history)
 		if jErr != nil {
+			workerOutcome = "error"
 			e.finishEarlyError(ctx, live, sink, run, fmt.Errorf("jev routing: %w", jErr))
 			return
 		}
@@ -1040,7 +1041,7 @@ func (e *CloudExecutor) executeRun(
 
 	driverResolver := e.driverResolver
 	if e.usageMeter != nil {
-		driverResolver = e.wrapMeteredDriverResolver(driverResolver, bot, conv, run)
+		driverResolver = e.wrapMeteredDriverResolver(driverResolver, bot, conv, run, resolvedModel)
 	}
 
 	runner, err := loop.NewRunner(loop.RunnerConfig{
@@ -1940,11 +1941,33 @@ func isSQLiteMissingTableErr(dialect corestore.Dialect, err error) bool {
 
 // --- Metering wrapper for cloud inference (Finding #13 / Opus M6) ---
 
+func (e *CloudExecutor) resolveRunUserID(ctx context.Context, bot bots.Bot, run bots.Run) string {
+	userID := ""
+	if p, ok := enforcer.PrincipalFromContext(ctx); ok {
+		userID = strings.TrimSpace(p.UserID)
+		if userID == "" && strings.HasPrefix(strings.TrimSpace(p.Subject), "user:") {
+			userID = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(p.Subject), "user:"))
+		}
+	}
+	if userID == "" && e.db != nil && e.db.Migrator().HasColumn("bots", "owner_user_id") {
+		var ownerID string
+		_ = e.withTenantTx(ctx, run.AccountID, func(tx *gorm.DB) error {
+			return tx.Table("bots").
+				Select("COALESCE(owner_user_id, '')").
+				Where("id = ? AND account_id = ?", bot.ID, run.AccountID).
+				Scan(&ownerID).Error
+		})
+		userID = strings.TrimSpace(ownerID)
+	}
+	return userID
+}
+
 func (e *CloudExecutor) wrapMeteredDriverResolver(
 	base loop.DriverResolver,
 	bot bots.Bot,
 	conv bots.Conversation,
 	run bots.Run,
+	resolvedModelRaw string,
 ) loop.DriverResolver {
 	var stepCounter atomic.Int64
 	rootRunID := run.ID
@@ -1956,26 +1979,12 @@ func (e *CloudExecutor) wrapMeteredDriverResolver(
 		if err != nil {
 			return nil, resolved, err
 		}
-		hostedBy, credSource := e.classifyCloudHostedBy(resolved.Ref.Engine)
+		hostedBy, credSource := e.classifyCloudHostedByForModel(resolvedModelRaw, resolved.Ref.Engine)
 		var inst *telemetry.Instruments
 		if e.telemetry != nil && e.telemetry.Instruments != nil {
 			inst = e.telemetry.Instruments
 		}
-		userID := ""
-		if p, ok := enforcer.PrincipalFromContext(ctx); ok {
-			userID = strings.TrimSpace(p.UserID)
-			if userID == "" && strings.HasPrefix(strings.TrimSpace(p.Subject), "user:") {
-				userID = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(p.Subject), "user:"))
-			}
-		}
-		if userID == "" && e.db != nil && e.db.Migrator().HasColumn("bots", "owner_user_id") {
-			var ownerID string
-			_ = e.db.WithContext(ctx).Table("bots").
-				Select("COALESCE(owner_user_id, '')").
-				Where("id = ? AND account_id = ?", bot.ID, run.AccountID).
-				Scan(&ownerID).Error
-			userID = strings.TrimSpace(ownerID)
-		}
+		userID := e.resolveRunUserID(ctx, bot, run)
 		return &cloudMeteredDriver{
 			inner:       drv,
 			meter:       e.usageMeter,
@@ -1996,6 +2005,29 @@ func (e *CloudExecutor) wrapMeteredDriverResolver(
 			credSource:  credSource,
 			stepCounter: &stepCounter,
 		}, resolved, nil
+	}
+}
+
+func (e *CloudExecutor) classifyCloudHostedByForModel(resolvedModelRaw, engineName string) (ports.HostedBy, string) {
+	low := strings.ToLower(strings.TrimSpace(resolvedModelRaw))
+	switch {
+	case strings.HasPrefix(low, "team_byok:"),
+		strings.HasPrefix(low, "org_byok:"),
+		strings.HasPrefix(low, "team-byok:"),
+		strings.HasPrefix(low, "personal_byok:"),
+		strings.HasPrefix(low, "user_byok:"),
+		strings.HasPrefix(low, "personal-byok:"),
+		strings.HasPrefix(low, "byok:"):
+		return ports.HostedByBYOK, meter.ResolveCredentialSource(ports.HostedByBYOK)
+	case strings.HasPrefix(low, "local:"):
+		return ports.HostedByLocal, meter.ResolveCredentialSource(ports.HostedByLocal)
+	case strings.HasPrefix(low, "cloud:"):
+		if strings.EqualFold(strings.TrimSpace(engineName), "fake") {
+			return ports.HostedByLocal, meter.ResolveCredentialSource(ports.HostedByLocal)
+		}
+		return ports.HostedByHugoCloud, meter.ResolveCredentialSource(ports.HostedByHugoCloud)
+	default:
+		return e.classifyCloudHostedBy(engineName)
 	}
 }
 
@@ -3430,10 +3462,7 @@ func (e *CloudExecutor) resolveWithJevIfConfigured(
 		if mode == "profile" && strings.TrimSpace(sel.ProfileID) != "" {
 			jevMode = jev.SelectionModeProfile
 		}
-		userID := ""
-		if p, ok := enforcer.PrincipalFromContext(ctx); ok {
-			userID = strings.TrimSpace(p.UserID)
-		}
+		userID := e.resolveRunUserID(ctx, bot, run)
 		res, err := decider.Decide(ctx, jev.DecideInput{
 			AccountID:      run.AccountID,
 			UserID:         userID,

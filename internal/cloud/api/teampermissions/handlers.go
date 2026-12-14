@@ -538,6 +538,15 @@ func (h *Handler) PutTeamPermissions(w http.ResponseWriter, r *http.Request, acc
 			}
 		}
 
+		// Validate MCP allowlist BEFORE mutating team_inference_policies so a 422 validation
+		// error never leaves team_inference_policies and team_permissions_policies out of sync.
+		if req.McpAllowlist != nil {
+			if _, err := permstore.NormalizeAllowlist(*req.McpAllowlist); err != nil {
+				h.handleStoreErr(w, r, err)
+				return
+			}
+		}
+
 		actor := h.actorLabel(r.Context(), principal)
 		// Synchronize team_inference_policies FIRST with optimistic version check so a
 		// concurrent edit conflict returns 409 before mutating team_permissions_policies.
@@ -551,6 +560,9 @@ func (h *Handler) PutTeamPermissions(w http.ResponseWriter, r *http.Request, acc
 			}
 			if req.AllowedModels != nil {
 				syncTiersPol.EnabledModels = *req.AllowedModels
+				syncTiersPol.EnabledModelsRestricted = tiersstore.BoolPtr(true)
+			} else if !syncTiersExists {
+				syncTiersPol.EnabledModelsRestricted = tiersstore.BoolPtr(false)
 			}
 			syncTiersPol.UpdatedBy = actor
 			var expectedVer *int64
