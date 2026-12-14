@@ -125,22 +125,24 @@ func (h *Handler) ListPlatformPlans(w http.ResponseWriter, r *http.Request, para
 
 	startIdx := 0
 	if pageParams.Cursor != "" {
-		cursorID, err := httpx.DecodeCursor(pageParams.Cursor)
+		rawCursor, err := httpx.DecodeCursor(pageParams.Cursor)
 		if err != nil {
 			h.logOutcome(r.Context(), "invalid_pagination")
 			httpx.FromError(w, r, err)
 			return
 		}
-		found := false
+		cursorKey, err := parsePlanCursorKey(rawCursor)
+		if err != nil {
+			h.logOutcome(r.Context(), "invalid_pagination")
+			httpx.FromError(w, r, err)
+			return
+		}
+		startIdx = len(filtered)
 		for i, item := range filtered {
-			if item.Id == cursorID {
-				startIdx = i + 1
-				found = true
+			if comparePlanKey(planSortKeyOf(item), cursorKey) > 0 {
+				startIdx = i
 				break
 			}
-		}
-		if !found {
-			startIdx = len(filtered)
 		}
 	}
 	if startIdx > len(filtered) {
@@ -154,7 +156,7 @@ func (h *Handler) ListPlatformPlans(w http.ResponseWriter, r *http.Request, para
 	endIdx := startIdx + limit
 	nextCursor := ""
 	if endIdx < len(filtered) {
-		nextCursor = httpx.EncodeCursor(filtered[endIdx-1].Id)
+		nextCursor = httpx.EncodeCursor(encodePlanCursorKey(planSortKeyOf(filtered[endIdx-1])))
 	} else {
 		endIdx = len(filtered)
 	}
@@ -410,6 +412,16 @@ func (h *Handler) UpdatePlatformPlan(w http.ResponseWriter, r *http.Request, pla
 			return nil
 		}
 
+		// Fetch account counts before committing the plan update so a transient
+		// count-lookup error fails before mutating state or appending an audit row,
+		// keeping Idempotency-Key retries safe and avoiding partial 500 responses.
+		accountCounts, countErr := h.lookupPlanAccountCounts(r.Context())
+		if countErr != nil {
+			h.logOutcome(r.Context(), "update_platform_plan_counts_error")
+			httpx.FromError(w, r, countErr)
+			return
+		}
+
 		if txPlans, ok := h.plans.(planUpdateTxRepo); ok {
 			err = txPlans.RunPlanUpdateTx(r.Context(), applyUpdate)
 		} else {
@@ -418,13 +430,6 @@ func (h *Handler) UpdatePlatformPlan(w http.ResponseWriter, r *http.Request, pla
 		if err != nil {
 			h.logOutcome(r.Context(), "update_platform_plan_error")
 			httpx.FromError(w, r, err)
-			return
-		}
-
-		accountCounts, countErr := h.lookupPlanAccountCounts(r.Context())
-		if countErr != nil {
-			h.logOutcome(r.Context(), "update_platform_plan_counts_error")
-			httpx.FromError(w, r, countErr)
 			return
 		}
 		updated.AccountCount = accountCounts[updated.Id]
@@ -748,7 +753,7 @@ func validateCreatePlatformPlanRequest(req gen.CreatePlatformPlanRequest, now ti
 	}
 
 	currency := "USD"
-	if req.Currency != nil && strings.TrimSpace(*req.Currency) != "" {
+	if req.Currency != nil {
 		currency = strings.ToUpper(strings.TrimSpace(*req.Currency))
 		if !planCurrencyPattern.MatchString(currency) {
 			return gen.PlatformPlan{}, "", &httpx.FieldError{
@@ -759,7 +764,7 @@ func validateCreatePlatformPlanRequest(req gen.CreatePlatformPlanRequest, now ti
 	}
 
 	interval := gen.Month
-	if req.BillingInterval != nil && strings.TrimSpace(string(*req.BillingInterval)) != "" {
+	if req.BillingInterval != nil {
 		interval, err = validateBillingInterval(*req.BillingInterval)
 		if err != nil {
 			return gen.PlatformPlan{}, "", err
@@ -767,7 +772,7 @@ func validateCreatePlatformPlanRequest(req gen.CreatePlatformPlanRequest, now ti
 	}
 
 	status := gen.PlatformPlanStatusActive
-	if req.Status != nil && strings.TrimSpace(string(*req.Status)) != "" {
+	if req.Status != nil {
 		status, err = validatePlanStatus(*req.Status)
 		if err != nil {
 			return gen.PlatformPlan{}, "", err
@@ -1284,23 +1289,84 @@ func computerPlanToPlatformPlan(row computers.Plan, accountCount int, auditID st
 	return out
 }
 
+type planSortKey struct {
+	archivedRank int // 0 = active, 1 = archived
+	priceCents   int64
+	defaultRank  int // 0 = default, 1 = non-default
+	id           string
+}
+
+func planSortKeyOf(p gen.PlatformPlan) planSortKey {
+	archRank := 0
+	if p.Status == gen.PlatformPlanStatusArchived {
+		archRank = 1
+	}
+	defRank := 1
+	if p.IsDefault {
+		defRank = 0
+	}
+	return planSortKey{
+		archivedRank: archRank,
+		priceCents:   p.PriceCents,
+		defaultRank:  defRank,
+		id:           p.Id,
+	}
+}
+
+func comparePlanKey(a, b planSortKey) int {
+	if a.archivedRank != b.archivedRank {
+		if a.archivedRank < b.archivedRank {
+			return -1
+		}
+		return 1
+	}
+	if a.priceCents != b.priceCents {
+		if a.priceCents < b.priceCents {
+			return -1
+		}
+		return 1
+	}
+	if a.defaultRank != b.defaultRank {
+		if a.defaultRank < b.defaultRank {
+			return -1
+		}
+		return 1
+	}
+	return strings.Compare(a.id, b.id)
+}
+
+func encodePlanCursorKey(k planSortKey) string {
+	return fmt.Sprintf("%d|%d|%d|%s", k.archivedRank, k.priceCents, k.defaultRank, k.id)
+}
+
+func parsePlanCursorKey(raw string) (planSortKey, error) {
+	parts := strings.SplitN(raw, "|", 4)
+	if len(parts) != 4 || strings.TrimSpace(parts[3]) == "" {
+		return planSortKey{}, httpx.ErrInvalidCursor
+	}
+	archRank, err := strconv.Atoi(parts[0])
+	if err != nil || (archRank != 0 && archRank != 1) {
+		return planSortKey{}, httpx.ErrInvalidCursor
+	}
+	priceCents, err := strconv.ParseInt(parts[1], 10, 64)
+	if err != nil || priceCents < 0 {
+		return planSortKey{}, httpx.ErrInvalidCursor
+	}
+	defRank, err := strconv.Atoi(parts[2])
+	if err != nil || (defRank != 0 && defRank != 1) {
+		return planSortKey{}, httpx.ErrInvalidCursor
+	}
+	return planSortKey{
+		archivedRank: archRank,
+		priceCents:   priceCents,
+		defaultRank:  defRank,
+		id:           parts[3],
+	}, nil
+}
+
 func sortPlatformPlans(plans []gen.PlatformPlan) {
 	sort.Slice(plans, func(i, j int) bool {
-		// Active before archived.
-		ai := plans[i].Status == gen.PlatformPlanStatusArchived
-		aj := plans[j].Status == gen.PlatformPlanStatusArchived
-		if ai != aj {
-			return !ai
-		}
-		// Lower price first (Free -> Pro -> Team -> Enterprise).
-		if plans[i].PriceCents != plans[j].PriceCents {
-			return plans[i].PriceCents < plans[j].PriceCents
-		}
-		// Default before non-default when prices match.
-		if plans[i].IsDefault != plans[j].IsDefault {
-			return plans[i].IsDefault
-		}
-		return plans[i].Id < plans[j].Id
+		return comparePlanKey(planSortKeyOf(plans[i]), planSortKeyOf(plans[j])) < 0
 	})
 }
 

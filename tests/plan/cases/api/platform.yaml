@@ -1038,6 +1038,7 @@ cases:
         allowed_sizes: [small, standard, large]
         allowed_providers: [docker, e2b, fly]
         hugo_inference_enabled: true
+    expected_statuses: [201, 409]
     allow:
       - operator
     deny:

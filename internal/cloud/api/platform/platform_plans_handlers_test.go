@@ -711,3 +711,76 @@ func TestAC6_PlatformPlanReasonValidationAuditAndPreRegisteredPlanRepoTx(t *test
 		t.Fatalf("expected atomic transactional audit row platform.plan.create, got %+v", audPage.Items)
 	}
 }
+
+func TestAC7_KeysetCursorResilienceAndStrictCreateEnumValidation(t *testing.T) {
+	env := setupPlatformTestEnv(t)
+
+	// Empty/whitespace currency, billing_interval, and status must fail with 422 on POST.
+	emptyStr := "   "
+	badCurr := sampleCreatePlanPayload("bad-curr", "Bad Curr", gen.PlatformPlanKindOrg, 1000, false)
+	badCurr.Currency = &emptyStr
+	reqC, recC := env.do(http.MethodPost, "/api/v1/platform/plans", "operator@hugo.test", nil, badCurr)
+	if recC.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("POST empty currency = %d, want 422 (body=%s)", recC.Code, recC.Body.String())
+	}
+	env.assertOpenAPIResponse(reqC, recC)
+
+	emptyInterval := gen.PlatformPlanBillingInterval(" ")
+	badInt := sampleCreatePlanPayload("bad-int", "Bad Int", gen.PlatformPlanKindOrg, 1000, false)
+	badInt.BillingInterval = &emptyInterval
+	reqI, recI := env.do(http.MethodPost, "/api/v1/platform/plans", "operator@hugo.test", nil, badInt)
+	if recI.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("POST empty billing_interval = %d, want 422 (body=%s)", recI.Code, recI.Body.String())
+	}
+	env.assertOpenAPIResponse(reqI, recI)
+
+	emptyStatus := gen.PlatformPlanStatus("")
+	badSt := sampleCreatePlanPayload("bad-st", "Bad St", gen.PlatformPlanKindOrg, 1000, false)
+	badSt.Status = &emptyStatus
+	reqS, recS := env.do(http.MethodPost, "/api/v1/platform/plans", "operator@hugo.test", nil, badSt)
+	if recS.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("POST empty status = %d, want 422 (body=%s)", recS.Code, recS.Body.String())
+	}
+	env.assertOpenAPIResponse(reqS, recS)
+
+	// Keyset cursor pagination must continue cleanly even if the page-1 boundary plan
+	// is archived (removed from status=active filter) before page 2 is fetched.
+	reqP1, recP1 := env.do(http.MethodGet, "/api/v1/platform/plans?status=active&limit=1", "operator@hugo.test", nil, nil)
+	if recP1.Code != http.StatusOK {
+		t.Fatalf("GET page 1 = %d, want 200 (body=%s)", recP1.Code, recP1.Body.String())
+	}
+	env.assertOpenAPIResponse(reqP1, recP1)
+	var page1 gen.PlatformPlanListResponse
+	if err := json.Unmarshal(recP1.Body.Bytes(), &page1); err != nil {
+		t.Fatalf("decode page1: %v", err)
+	}
+	if len(page1.Items) != 1 || page1.NextCursor == nil || *page1.NextCursor == "" {
+		t.Fatalf("expected 1 item + next_cursor on page 1, got %+v", page1)
+	}
+
+	// Archive the boundary item from page 1.
+	archived := gen.PlatformPlanStatusArchived
+	isDefFalse := false
+	reqArch, recArch := env.do(http.MethodPatch, "/api/v1/platform/plans/"+page1.Items[0].Id, "operator@hugo.test", nil, gen.UpdatePlatformPlanRequest{
+		Status:    &archived,
+		IsDefault: &isDefFalse,
+	})
+	if recArch.Code != http.StatusOK {
+		t.Fatalf("PATCH archive boundary plan = %d, want 200 (body=%s)", recArch.Code, recArch.Body.String())
+	}
+	env.assertOpenAPIResponse(reqArch, recArch)
+
+	// Fetch page 2 with the old cursor — must still yield the next active plan instead of truncating.
+	reqP2, recP2 := env.do(http.MethodGet, "/api/v1/platform/plans?status=active&limit=1&cursor="+*page1.NextCursor, "operator@hugo.test", nil, nil)
+	if recP2.Code != http.StatusOK {
+		t.Fatalf("GET page 2 after archive = %d, want 200 (body=%s)", recP2.Code, recP2.Body.String())
+	}
+	env.assertOpenAPIResponse(reqP2, recP2)
+	var page2 gen.PlatformPlanListResponse
+	if err := json.Unmarshal(recP2.Body.Bytes(), &page2); err != nil {
+		t.Fatalf("decode page2: %v", err)
+	}
+	if len(page2.Items) != 1 || page2.Items[0].Id == page1.Items[0].Id {
+		t.Fatalf("expected next active plan on page 2, got %+v", page2.Items)
+	}
+}
