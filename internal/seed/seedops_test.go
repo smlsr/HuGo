@@ -145,6 +145,14 @@ func (s *seedOpsSQLiteStore) q(ctx context.Context) sqliteQuerier {
 	return s.db
 }
 
+func (s *seedOpsSQLiteStore) ResolveCanonicalCloudOwnerID(ctx context.Context, opts seed.RunOptions) (string, error) {
+	tx, ok := ctx.Value(seedOpsTxKey{}).(*sql.Tx)
+	if !ok || tx == nil {
+		return "", nil
+	}
+	return seed.ResolveCanonicalCloudOwnerIDTx(ctx, tx, false, opts)
+}
+
 func (s *seedOpsSQLiteStore) columns(ctx context.Context, entity string) (map[string]string, error) {
 	if cols, ok := s.colInfo[entity]; ok {
 		return cols, nil

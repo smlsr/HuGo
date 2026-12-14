@@ -457,6 +457,10 @@ type postSeedHook interface {
 	AfterSeed(ctx context.Context, report Report) error
 }
 
+type cloudOwnerResolver interface {
+	ResolveCanonicalCloudOwnerID(ctx context.Context, opts RunOptions) (string, error)
+}
+
 // Run loads all manifests from the configured filesystem and executes them
 // inside a single transaction. When opts.Reset is true, all referenced entities
 // are cleared in reverse dependency order before applying manifests.
@@ -521,6 +525,18 @@ func (r *Runner) Run(ctx context.Context, opts RunOptions) (Report, error) {
 				}
 				resetByEntity[target.entity] = deleted
 				report.RowsReset += deleted
+			}
+		}
+
+		if isCloudEnv(opts.Env) {
+			if resolver, ok := r.store.(cloudOwnerResolver); ok {
+				ownerID, resolveErr := resolver.ResolveCanonicalCloudOwnerID(txCtx, opts)
+				if resolveErr != nil {
+					return fmt.Errorf("seed: resolve canonical cloud owner: %w", resolveErr)
+				}
+				if ownerID != "" {
+					txCtx = WithCanonicalCloudOwnerID(txCtx, ownerID)
+				}
 			}
 		}
 
