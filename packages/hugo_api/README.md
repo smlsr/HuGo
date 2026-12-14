@@ -49,13 +49,15 @@ import 'package:hugo_api/hugo_api.dart';
 
 
 final api = HugoApi().getAccountsApi();
-final String accountId = 01J00000000000000000000001; // String | Target tenant account ULID (or slug resolved to the caller's account).
+final String accountId = 01J0000000000000000000ACME; // String | ULID of the organization account.
+final CreateTeamMcpServerRequest createTeamMcpServerRequest = {"name":"team-jira","display_name":"Jira Engineering MCP","description":"Team Jira server; every member signs in with their own Atlassian account.","server_url":"https://mcp.atlassian.com/jira","transport":"streamable_http","auth_type":"oauth","required_scopes":["read:jira-work","write:jira-work"],"enabled":true}; // CreateTeamMcpServerRequest | 
+final String idempotencyKey = idempotencyKey_example; // String | 
 
 try {
-    final response = await api.getAccount(accountId);
+    final response = await api.createTeamMcpServer(accountId, createTeamMcpServerRequest, idempotencyKey);
     print(response);
 } on DioException catch (e) {
-    print("Exception when calling AccountsApi->getAccount: $e\n");
+    print("Exception when calling AccountsApi->createTeamMcpServer: $e\n");
 }
 
 ```
@@ -66,13 +68,25 @@ All URIs are relative to *https://hugo.localtest.me*
 
 Class | Method | HTTP request | Description
 ------------ | ------------- | ------------- | -------------
+[*AccountsApi*](doc/AccountsApi.md) | [**createTeamMcpServer**](doc/AccountsApi.md#createteammcpserver) | **POST** /api/v1/accounts/{accountId}/permissions/mcp-servers | Add a Team-Enabled MCP Server shared with all Org members (per-member auth enforced)
+[*AccountsApi*](doc/AccountsApi.md) | [**deleteTeamMcpServer**](doc/AccountsApi.md#deleteteammcpserver) | **DELETE** /api/v1/accounts/{accountId}/permissions/mcp-servers/{serverId} | Remove a Team-Enabled MCP Server and cascade-revoke member auth rows
+[*AccountsApi*](doc/AccountsApi.md) | [**deleteTeamSharedIntegration**](doc/AccountsApi.md#deleteteamsharedintegration) | **DELETE** /api/v1/accounts/{accountId}/permissions/integrations/{integrationId} | Remove a Team-Enabled Integration
+[*AccountsApi*](doc/AccountsApi.md) | [**deleteTeamSharedPlugin**](doc/AccountsApi.md#deleteteamsharedplugin) | **DELETE** /api/v1/accounts/{accountId}/permissions/plugins/{pluginId} | Remove a Team Plugin shared with Org members
+[*AccountsApi*](doc/AccountsApi.md) | [**deleteTeamSharedSkill**](doc/AccountsApi.md#deleteteamsharedskill) | **DELETE** /api/v1/accounts/{accountId}/permissions/skills/{skillId} | Remove a Team Skill shared with Org members
 [*AccountsApi*](doc/AccountsApi.md) | [**getAccount**](doc/AccountsApi.md#getaccount) | **GET** /api/v1/accounts/{accountId} | Get account
 [*AccountsApi*](doc/AccountsApi.md) | [**getAccountSummary**](doc/AccountsApi.md#getaccountsummary) | **GET** /api/v1/accounts/{accountId}/summary | Get Team/Org summary, shared resources, and active policy rules
+[*AccountsApi*](doc/AccountsApi.md) | [**getTeamPermissions**](doc/AccountsApi.md#getteampermissions) | **GET** /api/v1/accounts/{accountId}/permissions | Get Team / Org Permissions governance configuration
 [*AccountsApi*](doc/AccountsApi.md) | [**inviteMember**](doc/AccountsApi.md#invitemember) | **POST** /api/v1/accounts/{accountId}/members | Invite member
 [*AccountsApi*](doc/AccountsApi.md) | [**listMembers**](doc/AccountsApi.md#listmembers) | **GET** /api/v1/accounts/{accountId}/members | List members
+[*AccountsApi*](doc/AccountsApi.md) | [**listTeamMcpServers**](doc/AccountsApi.md#listteammcpservers) | **GET** /api/v1/accounts/{accountId}/permissions/mcp-servers | List Team-Enabled MCP Servers shared with Org members
+[*AccountsApi*](doc/AccountsApi.md) | [**putTeamPermissions**](doc/AccountsApi.md#putteampermissions) | **PUT** /api/v1/accounts/{accountId}/permissions | Update Team / Org Permissions governance toggles, MCP Allow List, and Allowed Models
 [*AccountsApi*](doc/AccountsApi.md) | [**removeMember**](doc/AccountsApi.md#removemember) | **DELETE** /api/v1/accounts/{accountId}/members/{userId} | Remove member
 [*AccountsApi*](doc/AccountsApi.md) | [**updateAccount**](doc/AccountsApi.md#updateaccount) | **PATCH** /api/v1/accounts/{accountId} | Update account
 [*AccountsApi*](doc/AccountsApi.md) | [**updateMemberRole**](doc/AccountsApi.md#updatememberrole) | **PATCH** /api/v1/accounts/{accountId}/members/{userId} | Update member role
+[*AccountsApi*](doc/AccountsApi.md) | [**updateTeamMcpServer**](doc/AccountsApi.md#updateteammcpserver) | **PATCH** /api/v1/accounts/{accountId}/permissions/mcp-servers/{serverId} | Update or enable/disable a Team-Enabled MCP Server
+[*AccountsApi*](doc/AccountsApi.md) | [**upsertTeamSharedIntegration**](doc/AccountsApi.md#upsertteamsharedintegration) | **POST** /api/v1/accounts/{accountId}/permissions/integrations | Add or update a Team-Enabled Integration shared with Org members
+[*AccountsApi*](doc/AccountsApi.md) | [**upsertTeamSharedPlugin**](doc/AccountsApi.md#upsertteamsharedplugin) | **POST** /api/v1/accounts/{accountId}/permissions/plugins | Add or update a Team Plugin shared with Org members
+[*AccountsApi*](doc/AccountsApi.md) | [**upsertTeamSharedSkill**](doc/AccountsApi.md#upsertteamsharedskill) | **POST** /api/v1/accounts/{accountId}/permissions/skills | Add or update a Team Skill shared with Org members
 [*AddressesApi*](doc/AddressesApi.md) | [**listAddressDirectory**](doc/AddressesApi.md#listaddressdirectory) | **GET** /api/v1/addresses | List the agent address directory
 [*AddressesApi*](doc/AddressesApi.md) | [**listBotTasks**](doc/AddressesApi.md#listbottasks) | **GET** /api/v1/bots/{botId}/tasks | List a bot&#39;s named tasks
 [*AddressesApi*](doc/AddressesApi.md) | [**putBotIdentity**](doc/AddressesApi.md#putbotidentity) | **PUT** /api/v1/bots/{botId}/identity | Set a bot&#39;s handle, peer card and timezone
@@ -261,15 +275,18 @@ Class | Method | HTTP request | Description
 [*KvApi*](doc/KvApi.md) | [**listBotKV**](doc/KvApi.md#listbotkv) | **GET** /api/v1/bots/{botId}/kv | List bot-scoped KV entries
 [*KvApi*](doc/KvApi.md) | [**putAccountKV**](doc/KvApi.md#putaccountkv) | **PUT** /api/v1/kv/{key} | Set a account-scoped KV entry
 [*KvApi*](doc/KvApi.md) | [**putBotKV**](doc/KvApi.md#putbotkv) | **PUT** /api/v1/bots/{botId}/kv/{key} | Set a bot-scoped KV entry
+[*McpApi*](doc/McpApi.md) | [**connectMyTeamMcpAuth**](doc/McpApi.md#connectmyteammcpauth) | **PUT** /api/v1/me/team-mcp-servers/{serverId}/auth | Connect or update the caller&#39;s own per-member auth for a Team-Enabled MCP Server
 [*McpApi*](doc/McpApi.md) | [**createMcpServer**](doc/McpApi.md#createmcpserver) | **POST** /api/v1/mcp/servers | Create mcp server
 [*McpApi*](doc/McpApi.md) | [**decideDiscoveredIntegration**](doc/McpApi.md#decidediscoveredintegration) | **POST** /api/v1/integrations/discover/{id}:decide | Record explicit decision for a discovered integration
 [*McpApi*](doc/McpApi.md) | [**deleteMcpServer**](doc/McpApi.md#deletemcpserver) | **DELETE** /api/v1/mcp/servers/{serverId} | Delete mcp server
+[*McpApi*](doc/McpApi.md) | [**disconnectMyTeamMcpAuth**](doc/McpApi.md#disconnectmyteammcpauth) | **DELETE** /api/v1/me/team-mcp-servers/{serverId}/auth | Disconnect and scrub the caller&#39;s own per-member auth for a Team-Enabled MCP Server
 [*McpApi*](doc/McpApi.md) | [**discoverDomainIntegrations**](doc/McpApi.md#discoverdomainintegrations) | **POST** /api/v1/integrations/discover | Discover integration candidates for a domain
 [*McpApi*](doc/McpApi.md) | [**getMcpServer**](doc/McpApi.md#getmcpserver) | **GET** /api/v1/mcp/servers/{serverId} | Get mcp server
 [*McpApi*](doc/McpApi.md) | [**listDomainPolicies**](doc/McpApi.md#listdomainpolicies) | **GET** /api/v1/integrations/domain-policies | List domain integration routing policies
 [*McpApi*](doc/McpApi.md) | [**listKnownDirectory**](doc/McpApi.md#listknowndirectory) | **GET** /api/v1/integrations/directory | List known connector directory entries
 [*McpApi*](doc/McpApi.md) | [**listMcpServers**](doc/McpApi.md#listmcpservers) | **GET** /api/v1/mcp/servers | List mcp servers
 [*McpApi*](doc/McpApi.md) | [**listMcpTools**](doc/McpApi.md#listmcptools) | **GET** /api/v1/mcp/servers/{serverId}/tools | List mcp tools
+[*McpApi*](doc/McpApi.md) | [**listMyTeamMcpServers**](doc/McpApi.md#listmyteammcpservers) | **GET** /api/v1/me/team-mcp-servers | List Team-Enabled MCP Servers with the caller&#39;s own per-member auth status
 [*McpApi*](doc/McpApi.md) | [**listTop20Integrations**](doc/McpApi.md#listtop20integrations) | **GET** /api/v1/integrations/top20 | List top-20 integration templates
 [*McpApi*](doc/McpApi.md) | [**mcpOAuthCallback**](doc/McpApi.md#mcpoauthcallback) | **GET** /api/v1/mcp/oauth/callback | Mcp oauth callback
 [*McpApi*](doc/McpApi.md) | [**parseMcpPaste**](doc/McpApi.md#parsemcppaste) | **POST** /api/v1/mcp/parse | Parse mcp paste
@@ -283,6 +300,7 @@ Class | Method | HTTP request | Description
 [*MeApi*](doc/MeApi.md) | [**getMe**](doc/MeApi.md#getme) | **GET** /api/v1/me | Get me
 [*MeApi*](doc/MeApi.md) | [**getMyPermissions**](doc/MeApi.md#getmypermissions) | **GET** /api/v1/me/permissions | Get my permissions
 [*MeApi*](doc/MeApi.md) | [**getMyProfile**](doc/MeApi.md#getmyprofile) | **GET** /api/v1/me/profile | Get my profile
+[*MeApi*](doc/MeApi.md) | [**getMyWorkspaceCapabilities**](doc/MeApi.md#getmyworkspacecapabilities) | **GET** /api/v1/me/workspace-capabilities | Get caller&#39;s effective User Workspace Settings capabilities governed by tenancy and Team Permissions
 [*MeApi*](doc/MeApi.md) | [**listMyAuthMethods**](doc/MeApi.md#listmyauthmethods) | **GET** /api/v1/me/auth-methods | List my linked auth methods
 [*MeApi*](doc/MeApi.md) | [**listMyTokens**](doc/MeApi.md#listmytokens) | **GET** /api/v1/me/tokens | List my active sessions and tokens
 [*MeApi*](doc/MeApi.md) | [**revokeMyToken**](doc/MeApi.md#revokemytoken) | **DELETE** /api/v1/me/tokens/{tokenId} | Revoke one of my sessions or tokens
@@ -618,6 +636,7 @@ Class | Method | HTTP request | Description
  - [ComputerFileWriteResponse](doc/ComputerFileWriteResponse.md)
  - [ComputerProcess](doc/ComputerProcess.md)
  - [ComputerProcessKillResponse](doc/ComputerProcessKillResponse.md)
+ - [ConnectTeamMcpAuthRequest](doc/ConnectTeamMcpAuthRequest.md)
  - [Conversation](doc/Conversation.md)
  - [CreateApiKeyRequest](doc/CreateApiKeyRequest.md)
  - [CreateAssignmentRequest](doc/CreateAssignmentRequest.md)
@@ -631,6 +650,7 @@ Class | Method | HTTP request | Description
  - [CreatePlatformSecretRequest](doc/CreatePlatformSecretRequest.md)
  - [CreateResearchBundleRequest](doc/CreateResearchBundleRequest.md)
  - [CreateRunTransferRequest](doc/CreateRunTransferRequest.md)
+ - [CreateTeamMcpServerRequest](doc/CreateTeamMcpServerRequest.md)
  - [CreateUserByokModelRequest](doc/CreateUserByokModelRequest.md)
  - [Credential](doc/Credential.md)
  - [CredentialKind](doc/CredentialKind.md)
@@ -746,6 +766,8 @@ Class | Method | HTTP request | Description
  - [McpTool](doc/McpTool.md)
  - [Me](doc/Me.md)
  - [MemberAllocation](doc/MemberAllocation.md)
+ - [MemberTeamMcpServer](doc/MemberTeamMcpServer.md)
+ - [MemberTeamMcpServerList](doc/MemberTeamMcpServerList.md)
  - [MemoryFile](doc/MemoryFile.md)
  - [MemoryJournalEntry](doc/MemoryJournalEntry.md)
  - [ModelComplexity](doc/ModelComplexity.md)
@@ -904,6 +926,7 @@ Class | Method | HTTP request | Description
  - [PutRoutineAttachmentsRequest](doc/PutRoutineAttachmentsRequest.md)
  - [PutStoragePolicyRequest](doc/PutStoragePolicyRequest.md)
  - [PutTeamInferenceConfigRequest](doc/PutTeamInferenceConfigRequest.md)
+ - [PutTeamPermissionsRequest](doc/PutTeamPermissionsRequest.md)
  - [ReauthDecision](doc/ReauthDecision.md)
  - [ReauthRequest](doc/ReauthRequest.md)
  - [ReauthRequestApproveRequest](doc/ReauthRequestApproveRequest.md)
@@ -974,6 +997,7 @@ Class | Method | HTTP request | Description
  - [SelectionCandidate](doc/SelectionCandidate.md)
  - [SendNotificationRequest](doc/SendNotificationRequest.md)
  - [Session](doc/Session.md)
+ - [SettingsMenuItemCapability](doc/SettingsMenuItemCapability.md)
  - [ShowcaseBot](doc/ShowcaseBot.md)
  - [ShowcaseChannel](doc/ShowcaseChannel.md)
  - [ShowcaseGrant](doc/ShowcaseGrant.md)
@@ -1033,6 +1057,15 @@ Class | Method | HTTP request | Description
  - [TeamByokKeyList](doc/TeamByokKeyList.md)
  - [TeamInferenceCatalogModel](doc/TeamInferenceCatalogModel.md)
  - [TeamInferenceConfig](doc/TeamInferenceConfig.md)
+ - [TeamMcpServer](doc/TeamMcpServer.md)
+ - [TeamMcpServerList](doc/TeamMcpServerList.md)
+ - [TeamPermissionDeleteResult](doc/TeamPermissionDeleteResult.md)
+ - [TeamPermissionsConfig](doc/TeamPermissionsConfig.md)
+ - [TeamPromptsPolicySummary](doc/TeamPromptsPolicySummary.md)
+ - [TeamSharedIntegration](doc/TeamSharedIntegration.md)
+ - [TeamSharedPlugin](doc/TeamSharedPlugin.md)
+ - [TeamSharedSkill](doc/TeamSharedSkill.md)
+ - [TeamStoragePolicySummary](doc/TeamStoragePolicySummary.md)
  - [TestModelProfileRequest](doc/TestModelProfileRequest.md)
  - [TieredSelectableModel](doc/TieredSelectableModel.md)
  - [TokenClass](doc/TokenClass.md)
@@ -1047,7 +1080,11 @@ Class | Method | HTTP request | Description
  - [UpdateModelProfileRequest](doc/UpdateModelProfileRequest.md)
  - [UpdatePlatformAdminRequest](doc/UpdatePlatformAdminRequest.md)
  - [UpdatePlatformPlanRequest](doc/UpdatePlatformPlanRequest.md)
+ - [UpdateTeamMcpServerRequest](doc/UpdateTeamMcpServerRequest.md)
  - [UpdateUserByokModelRequest](doc/UpdateUserByokModelRequest.md)
+ - [UpsertTeamSharedIntegrationRequest](doc/UpsertTeamSharedIntegrationRequest.md)
+ - [UpsertTeamSharedPluginRequest](doc/UpsertTeamSharedPluginRequest.md)
+ - [UpsertTeamSharedSkillRequest](doc/UpsertTeamSharedSkillRequest.md)
  - [UsageBudget](doc/UsageBudget.md)
  - [UsageExport](doc/UsageExport.md)
  - [UsageSummary](doc/UsageSummary.md)
@@ -1063,6 +1100,8 @@ Class | Method | HTTP request | Description
  - [UserTokenList](doc/UserTokenList.md)
  - [UserTokenSummary](doc/UserTokenSummary.md)
  - [WebhookEndpoint](doc/WebhookEndpoint.md)
+ - [WorkspaceCapabilities](doc/WorkspaceCapabilities.md)
+ - [WorkspaceSettingsMenuCapabilities](doc/WorkspaceSettingsMenuCapabilities.md)
  - [WriteComputerFileRequest](doc/WriteComputerFileRequest.md)
 
 

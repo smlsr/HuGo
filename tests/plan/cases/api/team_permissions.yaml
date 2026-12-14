@@ -1,0 +1,189 @@
+# CR-036 Team Manager Permissions Governance & User Workspace Capabilities API cases.
+# Covers every operation in api/openapi/paths/team_permissions.yaml.
+cases:
+  - id: team-permissions-get-owner-ok
+    name: Org owner reads Team Permissions governance config
+    operationId: getTeamPermissions
+    area: auth-tenancy
+    tags: [CR-036, team-permissions, AC-1]
+    method: GET
+    path: /api/v1/accounts/01J00000000000000000ACME01/permissions
+    persona: owner@acme.test
+    account: acme
+    expected_status: 200
+
+  - id: team-permissions-put-owner-ok
+    name: Org owner updates Team Permissions toggles, MCP allowlist, and allowed models
+    operationId: putTeamPermissions
+    area: auth-tenancy
+    tags: [CR-036, team-permissions, AC-1]
+    method: PUT
+    path: /api/v1/accounts/01J00000000000000000ACME01/permissions
+    persona: owner@acme.test
+    account: acme
+    expected_status: 200
+
+  - id: team-permissions-put-member-denied
+    name: Regular Org member cannot mutate Team Permissions (Casbin 403 deny)
+    operationId: putTeamPermissions
+    area: auth-tenancy
+    tags: [CR-036, team-permissions, authz-deny, AC-2]
+    method: PUT
+    path: /api/v1/accounts/01J00000000000000000ACME01/permissions
+    persona: member@acme.test
+    account: acme
+    expected_status: 403
+
+  - id: team-permissions-list-mcp-servers
+    name: Org owner lists Team-Enabled MCP servers
+    operationId: listTeamMcpServers
+    area: mcp
+    tags: [CR-036, team-permissions, AC-3]
+    method: GET
+    path: /api/v1/accounts/01J00000000000000000ACME01/permissions/mcp-servers
+    persona: owner@acme.test
+    account: acme
+    expected_status: 200
+
+  - id: team-permissions-create-mcp-server
+    name: Org owner creates a Team-Enabled MCP server with mandatory per_member_auth
+    operationId: createTeamMcpServer
+    area: mcp
+    tags: [CR-036, team-permissions, AC-3]
+    method: POST
+    path: /api/v1/accounts/01J00000000000000000ACME01/permissions/mcp-servers
+    persona: owner@acme.test
+    account: acme
+    expected_status: 201
+
+  - id: team-permissions-update-mcp-server
+    name: Org owner enables or disables a Team-Enabled MCP server
+    operationId: updateTeamMcpServer
+    area: mcp
+    tags: [CR-036, team-permissions, AC-3]
+    method: PATCH
+    path: /api/v1/accounts/01J00000000000000000ACME01/permissions/mcp-servers/01JTEAMPERM000000000MCP001
+    persona: owner@acme.test
+    account: acme
+    expected_status: 200
+
+  - id: team-permissions-delete-mcp-server
+    name: Org owner removes a Team-Enabled MCP server
+    operationId: deleteTeamMcpServer
+    area: mcp
+    tags: [CR-036, team-permissions, AC-3]
+    method: DELETE
+    path: /api/v1/accounts/01J00000000000000000ACME01/permissions/mcp-servers/01JTEAMPERM000000000MCP001
+    persona: owner@acme.test
+    account: acme
+    expected_status: 204
+
+  - id: team-permissions-upsert-integration
+    name: Org owner adds or updates a Team-Enabled Integration
+    operationId: upsertTeamSharedIntegration
+    area: integrations
+    tags: [CR-036, team-permissions, AC-4]
+    method: POST
+    path: /api/v1/accounts/01J00000000000000000ACME01/permissions/integrations
+    persona: owner@acme.test
+    account: acme
+    expected_status: 200
+
+  - id: team-permissions-delete-integration
+    name: Org owner removes a Team-Enabled Integration
+    operationId: deleteTeamSharedIntegration
+    area: integrations
+    tags: [CR-036, team-permissions, AC-4]
+    method: DELETE
+    path: /api/v1/accounts/01J00000000000000000ACME01/permissions/integrations/01JTEAMPERM00000000INT0001
+    persona: owner@acme.test
+    account: acme
+    expected_status: 204
+
+  - id: team-permissions-upsert-skill
+    name: Org owner shares a Team Skill with Org members
+    operationId: upsertTeamSharedSkill
+    area: skills
+    tags: [CR-036, team-permissions, AC-4]
+    method: POST
+    path: /api/v1/accounts/01J00000000000000000ACME01/permissions/skills
+    persona: owner@acme.test
+    account: acme
+    expected_status: 200
+
+  - id: team-permissions-delete-skill
+    name: Org owner removes a Team Skill
+    operationId: deleteTeamSharedSkill
+    area: skills
+    tags: [CR-036, team-permissions, AC-4]
+    method: DELETE
+    path: /api/v1/accounts/01J00000000000000000ACME01/permissions/skills/01JTEAMPERM00000000SKL0001
+    persona: owner@acme.test
+    account: acme
+    expected_status: 204
+
+  - id: team-permissions-upsert-plugin
+    name: Org owner shares an approved Team Plugin with Org members
+    operationId: upsertTeamSharedPlugin
+    area: plugins
+    tags: [CR-036, team-permissions, AC-4]
+    method: POST
+    path: /api/v1/accounts/01J00000000000000000ACME01/permissions/plugins
+    persona: owner@acme.test
+    account: acme
+    expected_status: 200
+
+  - id: team-permissions-delete-plugin
+    name: Org owner removes a Team Plugin
+    operationId: deleteTeamSharedPlugin
+    area: plugins
+    tags: [CR-036, team-permissions, AC-4]
+    method: DELETE
+    path: /api/v1/accounts/01J00000000000000000ACME01/permissions/plugins/01JTEAMPERM00000000PLG0001
+    persona: owner@acme.test
+    account: acme
+    expected_status: 204
+
+  - id: me-workspace-capabilities-member
+    name: Org member fetches effective User Workspace Settings capabilities
+    operationId: getMyWorkspaceCapabilities
+    area: auth-tenancy
+    tags: [CR-036, team-permissions, AC-5]
+    method: GET
+    path: /api/v1/me/workspace-capabilities
+    persona: member@acme.test
+    account: acme
+    expected_status: 200
+
+  - id: me-team-mcp-servers-list
+    name: Org member lists Team-Enabled MCP servers with their own per-member auth status
+    operationId: listMyTeamMcpServers
+    area: mcp
+    tags: [CR-036, team-permissions, AC-6]
+    method: GET
+    path: /api/v1/me/team-mcp-servers
+    persona: member@acme.test
+    account: acme
+    expected_status: 200
+
+  - id: me-team-mcp-auth-connect
+    name: Org member connects their own personal credentials to a Team-Enabled MCP server
+    operationId: connectMyTeamMcpAuth
+    area: mcp
+    tags: [CR-036, team-permissions, AC-6]
+    method: PUT
+    path: /api/v1/me/team-mcp-servers/01JTEAMPERM000000000MCP001/auth
+    persona: member@acme.test
+    account: acme
+    expected_status: 200
+
+  - id: me-team-mcp-auth-disconnect
+    name: Org member disconnects their own personal credentials from a Team-Enabled MCP server
+    operationId: disconnectMyTeamMcpAuth
+    area: mcp
+    tags: [CR-036, team-permissions, AC-6]
+    method: DELETE
+    path: /api/v1/me/team-mcp-servers/01JTEAMPERM000000000MCP001/auth
+    persona: member@acme.test
+    account: acme
+    expected_status: 200

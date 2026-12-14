@@ -343,6 +343,7 @@ screen_tables:
   S54: [team_inference_policies, team_byok_keys, price_list]
   S55: [user_byok_keys, user_byok_models, price_list]
   S56: [plans, accounts]
+  S57: [team_permissions_policies, team_mcp_servers, team_mcp_member_auth, team_shared_integrations, team_shared_skills, team_shared_plugins]
 
 # Explicit screen exclusions for stateless/live-probe/action-driven core screens
 # and planned CR screens whose backing manifests are listed in docs/spec/SEED.md.

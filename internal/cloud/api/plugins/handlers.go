@@ -27,6 +27,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/plugins/bundle"
 	"github.com/hugo-ai/hugo/internal/plugins/install"
 	mcpskills "github.com/hugo-ai/hugo/internal/store/mcp-skills"
+	permstore "github.com/hugo-ai/hugo/internal/store/teampermissions"
 	"github.com/hugo-ai/hugo/pkg/ports"
 )
 
@@ -122,6 +123,9 @@ type Config struct {
 
 	// Logger receives structured api.api_plugins telemetry logs.
 	Logger *slog.Logger
+
+	// TeamPermissions optionally resolves the CR-036 Team Permissions store for fail-closed checks.
+	TeamPermissions func() *permstore.Store
 }
 
 // Handler implements the 5 OpenAPI plugin operations (`listInstalledPlugins`,
@@ -135,9 +139,10 @@ type Handler struct {
 	idempotency *httpx.IdempotencyMiddleware
 	bus         ports.Bus
 	revocations RevocationChecker
-	policy      ports.Policy
-	clock       ports.Clock
-	logger      *slog.Logger
+	policy          ports.Policy
+	clock           ports.Clock
+	logger          *slog.Logger
+	teamPermissions func() *permstore.Store
 }
 
 // NewHandler constructs a plugins API Handler from cfg.
@@ -167,10 +172,11 @@ func NewHandler(cfg Config) (*Handler, error) {
 		forwarder:   cfg.Forwarder,
 		idempotency: idem,
 		bus:         cfg.Bus,
-		revocations: cfg.Revocations,
-		policy:      cfg.Policy,
-		clock:       clk,
-		logger:      logger,
+		revocations:     cfg.Revocations,
+		policy:          cfg.Policy,
+		clock:           clk,
+		logger:          logger,
+		teamPermissions: cfg.TeamPermissions,
 	}, nil
 }
 
@@ -250,6 +256,39 @@ func (h *Handler) handleInstallPlugin(w http.ResponseWriter, r *http.Request, pa
 		h.logEvent(ctx, slog.LevelInfo, acct, "", "installPlugin", req.Name, req.DeviceID, "validation_failed")
 		httpx.FromError(w, r, err)
 		return
+	}
+
+	// CR-036 fail-closed Team Permissions enforcement for personal plugin installation.
+	if h.teamPermissions != nil {
+		if st := h.teamPermissions(); st != nil {
+			eff, pErr := st.EffectivePolicy(ctx, acct)
+			if pErr != nil {
+				h.logEvent(ctx, slog.LevelError, acct, "", "installPlugin", req.Name, req.DeviceID, "team_permissions_error")
+				httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("failed to evaluate team permissions policy"))
+				return
+			}
+			if eff.Enforced && !eff.AllowPersonalPlugins {
+				// Allow installing plugins explicitly shared & enabled by the Team.
+				teamPlugins, tpErr := st.ListTeamSharedPlugins(ctx, acct, true)
+				if tpErr != nil {
+					h.logEvent(ctx, slog.LevelError, acct, "", "installPlugin", req.Name, req.DeviceID, "team_permissions_error")
+					httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("failed to evaluate team shared plugins"))
+					return
+				}
+				isTeamApproved := false
+				for _, tp := range teamPlugins {
+					if strings.EqualFold(tp.PluginName, strings.TrimSpace(req.Name)) {
+						isTeamApproved = true
+						break
+					}
+				}
+				if !isTeamApproved {
+					h.logEvent(ctx, slog.LevelWarn, acct, "", "installPlugin", req.Name, req.DeviceID, permstore.CodePersonalPluginsDisabled)
+					httpx.ErrorContext(w, ctx, http.StatusForbidden, permstore.CodePersonalPluginsDisabled, errors.New("personal plugins are disabled by Team Permissions"))
+					return
+				}
+			}
+		}
 	}
 
 	idemKey := extractIdempotencyKey(params.IdempotencyKey, r)
@@ -1548,6 +1587,14 @@ func WireApp(a *app.App) {
 		Policy:      a.Policy,
 		Clock:       a.Clock,
 		Logger:      a.Logger,
+		TeamPermissions: func() *permstore.Store {
+			if raw, ok := a.Repos.Lookup(permstore.RepoKeyStore); ok {
+				if st, ok := raw.(*permstore.Store); ok {
+					return st
+				}
+			}
+			return nil
+		},
 	})
 	if err != nil {
 		if a.Logger != nil {

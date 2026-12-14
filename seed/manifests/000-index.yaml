@@ -132,3 +132,6 @@ manifests:
   - file: 295-inference-tiers.yaml
     owner: CR-031
     description: Three-tier inference fixtures with Acme org Team/Org Token + Team BYOK key metadata + Org enabled-models allowlist and Personal BYOK keys/models (zero plaintext secrets).
+  - file: 296-team-permissions.yaml
+    owner: CR-036
+    description: Team / Org Permissions governance policy, MCP Allow List, per-member-auth Team MCP servers (metadata-only member auth), and Team-shared Integrations, Skills, and Plugins for acme.

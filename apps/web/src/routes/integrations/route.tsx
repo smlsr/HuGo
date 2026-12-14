@@ -17,6 +17,11 @@ import {
 } from '../../components/ui';
 import { PermissionGate, useOnlineStatus, usePermissions } from '../../app/auth';
 import {
+  TeamPolicyBanner,
+  TeamSharedIntegrationsSection,
+  useCurrentWorkspaceCapabilities,
+} from '../team-permissions/MemberGovernanceWidgets';
+import {
   useConnectTemplateMutation,
   useDecideDiscoveredIntegrationMutation,
   useDiscoverDomainIntegrationsMutation,
@@ -108,6 +113,8 @@ function protocolKindLabel(kind: string): string {
  */
 export function IntegrationsScreen() {
   const online = useOnlineStatus();
+  const capabilities = useCurrentWorkspaceCapabilities();
+  const personalIntegrationsAllowed = capabilities ? capabilities.allow_personal_integrations : true;
   const { permissionsLoaded, hasPermission } = usePermissions();
 
   const canRead = hasPermission('integration_policy', 'read');
@@ -418,6 +425,19 @@ export function IntegrationsScreen() {
         retryTestId="integrations-retry-btn"
       >
         <div className="space-y-6">
+          {!personalIntegrationsAllowed && (
+            <TeamPolicyBanner
+              testId="integrations-personal-disabled-banner"
+              title="Personal Integrations are disabled by your Team"
+              description="Your organization administrator allows only Team-Enabled Integrations. Personal integration approvals are disabled."
+            />
+          )}
+          {capabilities && (capabilities.team_integrations?.length ?? 0) > 0 && (
+            <TeamSharedIntegrationsSection
+              items={capabilities.team_integrations}
+              accountName={capabilities.account_name || capabilities.account_slug}
+            />
+          )}
           {/* 1. Multi-Protocol Domain Discovery & Consent */}
           <Card data-testid="integrations-discovery-card">
             <CardHeader>
@@ -528,7 +548,7 @@ export function IntegrationsScreen() {
                                 variant="primary"
                                 size="sm"
                                 data-testid={`integration-consent-approve-${candidate.id}`}
-                                disabled={!online || decideMutation.isPending}
+                                disabled={!online || decideMutation.isPending || !personalIntegrationsAllowed}
                                 onClick={() =>
                                   void handleDecision(
                                     candidate.id,

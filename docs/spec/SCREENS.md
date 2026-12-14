@@ -4,7 +4,10 @@ Every screen of the Flutter app (F) and the React web app and portal (W). Design
 
 UX rules: five states on every screen (loading, empty, error, ready, offline); every clickable below has the `data-testid` (web) or widget `Key` (Flutter) shown and a user-event test asserting the stated result; actions the caller lacks in `getMyPermissions` are hidden or disabled; status is never shown by colour alone; the version footer `ui-version` is on every screen.
 
-Shell navigation (`CR-028` three-mode shell): users choose between their Casbin-eligible workspace modes via the bottom-left identity bar and upward mode switcher (`mode-switcher-trigger` / `mode-switcher-menu`, shown when eligible for 2+ modes), which displays the user's name, `Individual` vs `<Org Name> · Member` account status, active mode badge, and (in User Mode only) the lower-left User Settings gear button (`user-settings-gear` opening `user-settings-panel`, including **Personal BYOK & Models** linking to `/model-profiles` and `/settings/models` plus embedded `<PersonalByokModelsPanel compact />` when `user_byok:read` is allowed). Each mode changes the sidebar exclusively to that mode's items and applies distinct visual framing (`data-workspace-mode`): **Platform Admin Mode** (`platform-admin`: System Health, Teams / Orgs Manager, Organizations & Users at `/admin/platform/orgs`, Platform Plans at `/admin/platform/plans`, Platform Admins, Secrets Vault, **HuGo Inference & Bifrost Router**, OTel Collector, Maintenance, Platform Audit Logs at `/admin/platform/audit`); **Team / Org Admin Mode** (`org-admin`, member org admins only — never `individual` accounts: Team / Org Manager, Audit Logs, Policies & Rules, Fleet & Bot Servers, Org Billing & Budgets, Plan & Limits, SSO, Token Policies, **Team Inference & BYOK** at `/portal/team-inference`, **Team BYOK & Enabled Models** at `/model-profiles`, Model/Knowledge/Browser/Connectors Governance); and **User Mode** (`user`: Bots & Roster, Approvals Inbox, Message Boards, Routines & Calendar, Assignments, Knowledge, Research, Companions, Devices, Skills, Plugins, MCP, Integrations, Browser Backends, Credentials, Models & BYOK, **Personal BYOK & Models** at `/settings/models`, Model Profiles, Prompts, Storage, Settings). The upper-right header renders the live **Bot Server & Companion Status** control (`runtime-status-trigger` / `runtime-status-popover`, showing explicit counts such as `No Bot Server · 0 Companions` or `1 Local Bot Server · 2 Companions`, connected vs offline `hugod` Bot Servers with named bots, connected Companions, pairing shortcuts, and secondary `Platform Event Stream: Live / Polling` status).
+Shell navigation (`CR-028` three-mode shell, updated `CR-036` Settings Mode & Team Permissions): users choose between their Casbin-eligible workspace modes via the bottom-left identity bar and upward mode switcher (`mode-switcher-trigger` / `mode-switcher-menu`, shown when eligible for 2+ modes), which displays the user's name, `Individual` vs `<Org Name> · Member` account status, active mode badge, and (in User Mode only) the lower-left User Settings gear button (`user-settings-gear`). Each mode changes the sidebar exclusively to that mode's items and applies distinct visual framing (`data-workspace-mode`): **Platform Admin Mode** (`platform-admin`: System Health, Teams / Orgs Manager, Organizations & Users at `/admin/platform/orgs`, Platform Plans at `/admin/platform/plans`, Platform Admins, Secrets Vault, **HuGo Inference & Bifrost Router**, OTel Collector, Maintenance, Platform Audit Logs at `/admin/platform/audit`); **Team / Org Admin Mode** (`org-admin`, member org admins only — never `individual` accounts: Team / Org Manager, **Permissions** at `/portal/permissions` (`S57`), Audit Logs, Policies & Rules, Fleet & Bot Servers, Org Billing & Budgets, Plan & Limits, **Storage** at `/portal/storage`, SSO, Token Policies, **Team Inference & BYOK** at `/portal/team-inference`, **Team BYOK & Enabled Models** at `/model-profiles`, Model/Knowledge/Browser/Connectors Governance); and **User Mode** (`user`), which splits cleanly into two sidebar views (`CR-036`):
+- **Normal User Workspace Mode** (default when NOT in Settings Mode): shows ONLY primary workspace items above `Skills` (`Bots & Roster`, `Approvals Inbox`, `Message Boards`, `Routines`, `Calendar & KV`, `Assignments`, `Knowledge`, `Research`, `Companions`, `Devices`) plus the `Settings` menu entry (`nav-settings`) and the lower-left Gear button (`user-settings-gear`). Everything from `Skills` downward is hidden from the sidebar menu list.
+- **User Settings Mode** (entered via `user-settings-gear`, `nav-settings`, or navigating directly to any Settings route from `Skills` downward): shows ONLY a **`← Back`** button (`user-settings-back`) at the top of the menu list (returning to Normal User Workspace Mode) followed by items from `Skills` downward (`Skills`, `Plugins`, `MCP Servers`, `Integrations`, `Browser Backends`, `Credentials`, `Models & BYOK`, **Personal BYOK & Models** at `/settings/models`, `Model Profiles`, `Prompts` — visible ONLY for `individual` users or Platform/Org admins, hidden for regular Org members, `Storage` — visible ONLY for `individual` users, hidden for Org members because Org Storage is managed on `/portal/storage`, and `Settings` at `/settings` plus quick preferences access `user-settings-quick-open`). Each capability item dynamically reflects the Team's enabled/disabled permissions from `GET /api/v1/me/workspace-capabilities`.
+The upper-right header renders the live **Bot Server & Companion Status** control (`runtime-status-trigger` / `runtime-status-popover`, showing explicit counts such as `No Bot Server · 0 Companions` or `1 Local Bot Server · 2 Companions`, connected vs offline `hugod` Bot Servers with named bots, connected Companions, pairing shortcuts, and secondary `Platform Event Stream: Live / Polling` status).
 
 ## Brand assets (`CR-006`, updated `CR-011`)
 
@@ -68,7 +71,8 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | `cmdk-open` | opens the command palette |
 | `runtime-status-trigger` | opens the upper-right Bot Server & Companion Status popover listing connected local `hugod` Bot Servers (with named bots), connected Companions, pairing shortcuts, and secondary Platform Event Stream state (`CR-028`) |
 | `mode-switcher-trigger` | opens the upward-positioned bottom-left workspace mode selector (`Platform Admin`, `Team / Org Admin`, `User`) when the user is eligible for 2+ modes (`CR-028`) |
-| `user-settings-gear` | opens the lower-left User Mode Settings panel (Profile, Notifications, Personal BYOK Keys, Companions & Devices, Preferences) when in User Mode (`CR-028`) |
+| `user-settings-gear` | enters User Settings Mode from the lower-left User box (hiding workspace items above `Skills`, showing `← Back` + `Skills` downward governed by Team Permissions; hidden in Org Admin and Platform Admin modes) (`CR-028`, `CR-036`) |
+| `user-settings-back` | exits User Settings Mode from the top of the Settings sidebar menu and returns to Normal User Workspace Mode (`CR-036`) |
 
 ## S03 Chat
 
@@ -978,6 +982,39 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | `platform-plan-id-toggle-<id>` | toggles and pins the monospace `ID: <id>` readout next to the plan's display name (reverts on second click, Escape, or outside click) |
 | `platform-plan-form-submit` | validates and saves the Create or Edit Plan form via `createPlatformPlan` or `updatePlatformPlan` and refreshes the plan catalog |
 | `platform-plan-form-cancel` | closes the Create or Edit Plan form without saving changes |
+
+## S57 Team Permissions (`CR-036`)
+
+- Route: `/portal/permissions` · Clients: W · Tickets: CR-036
+- Job: Team / Org Admin governance hub (`accounts.kind == 'org'`) for controlling member capabilities across MCP Servers (Personal MCP toggle + MCP Allow List + Team-Enabled MCP Servers with mandatory `per_member_auth: true`), Team-Enabled Integrations + Allow Personal Integrations checkbox, Team Skills + Allow Personal Skills toggle, Team Plugins + Allow Personal Plugins toggle, Allowed Models + Allow Personal Models & BYOK + Enable Cloud Inference (synced with Team Inference & BYOK), and policy summaries for Platform-layer Prompts and Team / Org Portal Storage (`/portal/storage`). Displays human-readable display names (`<EntityLabel />`) with click/hover ID reveal and generous pill/button horizontal padding.
+- Binds to: `getTeamPermissions`, `putTeamPermissions`, `listTeamMcpServers`, `createTeamMcpServer`, `updateTeamMcpServer`, `deleteTeamMcpServer`, `upsertTeamSharedIntegration`, `deleteTeamSharedIntegration`, `upsertTeamSharedSkill`, `deleteTeamSharedSkill`, `upsertTeamSharedPlugin`, `deleteTeamSharedPlugin`, `getMyPermissions`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `team-perm-personal-mcp-toggle` | enables or disables member ability to add Personal MCP Servers (`team_permissions:admin`) |
+| `team-perm-mcp-allowlist-add` | adds a URL pattern, domain, or identifier entry to the Personal MCP Allow List (`team_permissions:admin`) |
+| `team-perm-mcp-allowlist-remove-<index>` | removes an entry from the Personal MCP Allow List (`team_permissions:admin`) |
+| `team-perm-mcp-add` | adds a Team-Enabled MCP Server shared with all Org members with `per_member_auth: true` via `createTeamMcpServer` (`team_permissions:admin`) |
+| `team-perm-mcp-toggle-<id>` | enables or disables a Team-Enabled MCP Server via `updateTeamMcpServer` (`team_permissions:admin`) |
+| `team-perm-mcp-delete-<id>` | removes a Team-Enabled MCP Server via `deleteTeamMcpServer` (`team_permissions:admin`) |
+| `team-perm-personal-integrations-toggle` | toggles the checkbox allowing or disallowing Personal Integrations for Org members (`team_permissions:admin`) |
+| `team-perm-integration-add` | adds or updates a Team-Enabled Integration shared with Org members via `upsertTeamSharedIntegration` (`team_permissions:admin`) |
+| `team-perm-integration-toggle-<id>` | enables or disables a Team-Enabled Integration via `upsertTeamSharedIntegration` (`team_permissions:admin`) |
+| `team-perm-integration-delete-<id>` | removes a Team-Enabled Integration via `deleteTeamSharedIntegration` (`team_permissions:admin`) |
+| `team-perm-personal-skills-toggle` | toggles member ability to create or import Personal Skills (`team_permissions:admin`) |
+| `team-perm-skill-add` | adds a Team Skill shared with Org members via `upsertTeamSharedSkill` (`team_permissions:admin`) |
+| `team-perm-skill-toggle-<id>` | enables or disables a Team Skill via `upsertTeamSharedSkill` (`team_permissions:admin`) |
+| `team-perm-skill-delete-<id>` | removes a Team Skill via `deleteTeamSharedSkill` (`team_permissions:admin`) |
+| `team-perm-personal-plugins-toggle` | toggles member ability to install Personal Plugins (`team_permissions:admin`) |
+| `team-perm-plugin-add` | adds a Team Plugin shared with Org members via `upsertTeamSharedPlugin` (`team_permissions:admin`) |
+| `team-perm-plugin-toggle-<id>` | enables or disables a Team Plugin via `upsertTeamSharedPlugin` (`team_permissions:admin`) |
+| `team-perm-plugin-delete-<id>` | removes a Team Plugin via `deleteTeamSharedPlugin` (`team_permissions:admin`) |
+| `team-perm-personal-byok-toggle` | toggles member ability to add Personal Models and Personal BYOK keys (`team_permissions:admin`) |
+| `team-perm-cloud-inference-toggle` | toggles Cloud Inference availability for Org members synced with `team_inference_policies` (`team_permissions:admin`) |
+| `team-perm-model-toggle-<model>` | toggles whether a model is included in the Team's Allowed Models list (`team_permissions:admin`) |
+| `team-perm-save` | persists Team Permissions policy toggles, MCP Allow List, and Allowed Models via `putTeamPermissions` (`team_permissions:admin`) |
+| `team-perm-open-portal-storage` | navigates directly to Team / Org Portal Storage (`/portal/storage`) |
 
 ## Additive Clickables on Existing Screens (`CR-018`)
 

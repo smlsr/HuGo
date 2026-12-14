@@ -279,3 +279,8 @@ screens:
   title: Platform Plans
   clients: W
   ready: root test id visible and no error state
+- id: S57
+  route: /portal/permissions
+  title: Team Permissions
+  clients: W
+  ready: root test id visible and no error state

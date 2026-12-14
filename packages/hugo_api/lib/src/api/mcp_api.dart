@@ -9,6 +9,7 @@ import 'dart:convert';
 import 'package:hugo_api/src/deserialize.dart';
 import 'package:dio/dio.dart';
 
+import 'package:hugo_api/src/model/connect_team_mcp_auth_request.dart';
 import 'package:hugo_api/src/model/integration_decision_request.dart';
 import 'package:hugo_api/src/model/integration_decision_response.dart';
 import 'package:hugo_api/src/model/integration_discover_request.dart';
@@ -24,6 +25,8 @@ import 'package:hugo_api/src/model/mcp_o_auth_start_response.dart';
 import 'package:hugo_api/src/model/mcp_parse_response.dart';
 import 'package:hugo_api/src/model/mcp_server.dart';
 import 'package:hugo_api/src/model/mcp_test_result.dart';
+import 'package:hugo_api/src/model/member_team_mcp_server.dart';
+import 'package:hugo_api/src/model/member_team_mcp_server_list.dart';
 import 'package:hugo_api/src/model/problem.dart';
 import 'package:hugo_api/src/model/put_integration_domain_policy_request.dart';
 
@@ -32,6 +35,112 @@ class McpApi {
   final Dio _dio;
 
   const McpApi(this._dio);
+
+  /// Connect or update the caller&#39;s own per-member auth for a Team-Enabled MCP Server
+  /// Vault-seals the authenticated caller&#39;s own personal OAuth/bearer/header credentials for an enabled Team-Enabled MCP Server under per-member AAD (&#x60;team_mcp_member:&lt;account_id&gt;:&lt;user_id&gt;:&lt;server_id&gt;&#x60;). Write-only: never returns plaintext tokens and never shares credentials with other members or admins.  - Enforced by Casbin (&#x60;x-authz: {obj: self, act: write}&#x60;). - Disabled or cross-tenant &#x60;serverId&#x60; returns &#x60;404&#x60;. 
+  ///
+  /// Parameters:
+  /// * [serverId] - ULID of the Team-Enabled MCP Server.
+  /// * [connectTeamMcpAuthRequest] 
+  /// * [idempotencyKey] 
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [MemberTeamMcpServer] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<MemberTeamMcpServer>> connectMyTeamMcpAuth({ 
+    required String serverId,
+    required ConnectTeamMcpAuthRequest connectTeamMcpAuthRequest,
+    String? idempotencyKey,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/me/team-mcp-servers/{serverId}/auth'.replaceAll('{' r'serverId' '}', Uri.encodeComponent(serverId.toString()),);
+    final _options = Options(
+      method: r'PUT',
+      headers: <String, dynamic>{
+        if (idempotencyKey != null) r'Idempotency-Key': idempotencyKey,
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      contentType: 'application/json',
+      validateStatus: validateStatus,
+    );
+
+    dynamic _bodyData;
+
+    try {
+      _bodyData = jsonEncode(connectTeamMcpAuthRequest);
+
+    } catch(error, stackTrace) {
+      throw DioException(
+         requestOptions: _options.compose(
+          _dio.options,
+          _path,
+        ),
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    final _response = await _dio.request<Object>(
+      _path,
+      data: _bodyData,
+      options: _options,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    MemberTeamMcpServer? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<MemberTeamMcpServer, MemberTeamMcpServer>(rawData, 'MemberTeamMcpServer', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<MemberTeamMcpServer>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
 
   /// Create mcp server
   /// 
@@ -301,6 +410,88 @@ _responseData = rawData == null ? null : deserialize<IntegrationDecisionResponse
     );
 
     return _response;
+  }
+
+  /// Disconnect and scrub the caller&#39;s own per-member auth for a Team-Enabled MCP Server
+  /// Revokes the authenticated caller&#39;s own credential for the specified Team-Enabled MCP Server and scrubs ciphertext and wrapped DEKs at rest. Never affects any other member&#39;s connection.  - Enforced by Casbin (&#x60;x-authz: {obj: self, act: write}&#x60;). - Unknown or cross-tenant &#x60;serverId&#x60; returns &#x60;404&#x60;. 
+  ///
+  /// Parameters:
+  /// * [serverId] - ULID of the Team-Enabled MCP Server.
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [MemberTeamMcpServer] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<MemberTeamMcpServer>> disconnectMyTeamMcpAuth({ 
+    required String serverId,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/me/team-mcp-servers/{serverId}/auth'.replaceAll('{' r'serverId' '}', Uri.encodeComponent(serverId.toString()),);
+    final _options = Options(
+      method: r'DELETE',
+      headers: <String, dynamic>{
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      validateStatus: validateStatus,
+    );
+
+    final _response = await _dio.request<Object>(
+      _path,
+      options: _options,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    MemberTeamMcpServer? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<MemberTeamMcpServer, MemberTeamMcpServer>(rawData, 'MemberTeamMcpServer', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<MemberTeamMcpServer>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
   }
 
   /// Discover integration candidates for a domain
@@ -882,6 +1073,86 @@ _responseData = rawData == null ? null : deserialize<ListMcpTools200Response, Li
     }
 
     return Response<ListMcpTools200Response>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
+  /// List Team-Enabled MCP Servers with the caller&#39;s own per-member auth status
+  /// Lists all enabled Team-Enabled MCP Servers shared by the caller&#39;s organization, annotated strictly with the authenticated caller&#39;s own per-member connection status (&#x60;connected&#x60;, &#x60;disconnected&#x60;, &#x60;expired&#x60;). Credentials are strictly per-user and never shared across Org members.  - Enforced by Casbin (&#x60;x-authz: {obj: mcp_server, act: read}&#x60;). - Never returns plaintext tokens or another member&#39;s auth record. 
+  ///
+  /// Parameters:
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [MemberTeamMcpServerList] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<MemberTeamMcpServerList>> listMyTeamMcpServers({ 
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/me/team-mcp-servers';
+    final _options = Options(
+      method: r'GET',
+      headers: <String, dynamic>{
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      validateStatus: validateStatus,
+    );
+
+    final _response = await _dio.request<Object>(
+      _path,
+      options: _options,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    MemberTeamMcpServerList? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<MemberTeamMcpServerList, MemberTeamMcpServerList>(rawData, 'MemberTeamMcpServerList', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<MemberTeamMcpServerList>(
       data: _responseData,
       headers: _response.headers,
       isRedirect: _response.isRedirect,

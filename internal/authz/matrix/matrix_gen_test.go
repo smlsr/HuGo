@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	generatedMatrixPairCount = 136
+	generatedMatrixPairCount = 138
 	generatedMatrixRoleCount = 6
 )
 
@@ -153,6 +153,8 @@ var generatedMatrixCells = []Cell{
 	{Role: "owner", Obj: "teach", Act: "write", Allow: true},
 	{Role: "owner", Obj: "team_inference", Act: "admin", Allow: true},
 	{Role: "owner", Obj: "team_inference", Act: "read", Allow: true},
+	{Role: "owner", Obj: "team_permissions", Act: "admin", Allow: true},
+	{Role: "owner", Obj: "team_permissions", Act: "read", Allow: true},
 	{Role: "owner", Obj: "token_policy", Act: "admin", Allow: true},
 	{Role: "owner", Obj: "token_policy", Act: "read", Allow: true},
 	{Role: "owner", Obj: "user_byok", Act: "read", Allow: true},
@@ -289,6 +291,8 @@ var generatedMatrixCells = []Cell{
 	{Role: "admin", Obj: "teach", Act: "write", Allow: true},
 	{Role: "admin", Obj: "team_inference", Act: "admin", Allow: true},
 	{Role: "admin", Obj: "team_inference", Act: "read", Allow: true},
+	{Role: "admin", Obj: "team_permissions", Act: "admin", Allow: true},
+	{Role: "admin", Obj: "team_permissions", Act: "read", Allow: true},
 	{Role: "admin", Obj: "token_policy", Act: "admin", Allow: true},
 	{Role: "admin", Obj: "token_policy", Act: "read", Allow: true},
 	{Role: "admin", Obj: "user_byok", Act: "read", Allow: true},
@@ -425,6 +429,8 @@ var generatedMatrixCells = []Cell{
 	{Role: "member", Obj: "teach", Act: "write", Allow: true},
 	{Role: "member", Obj: "team_inference", Act: "admin", Allow: false},
 	{Role: "member", Obj: "team_inference", Act: "read", Allow: true},
+	{Role: "member", Obj: "team_permissions", Act: "admin", Allow: false},
+	{Role: "member", Obj: "team_permissions", Act: "read", Allow: true},
 	{Role: "member", Obj: "token_policy", Act: "admin", Allow: false},
 	{Role: "member", Obj: "token_policy", Act: "read", Allow: true},
 	{Role: "member", Obj: "user_byok", Act: "read", Allow: true},
@@ -561,6 +567,8 @@ var generatedMatrixCells = []Cell{
 	{Role: "viewer", Obj: "teach", Act: "write", Allow: false},
 	{Role: "viewer", Obj: "team_inference", Act: "admin", Allow: false},
 	{Role: "viewer", Obj: "team_inference", Act: "read", Allow: true},
+	{Role: "viewer", Obj: "team_permissions", Act: "admin", Allow: false},
+	{Role: "viewer", Obj: "team_permissions", Act: "read", Allow: true},
 	{Role: "viewer", Obj: "token_policy", Act: "admin", Allow: false},
 	{Role: "viewer", Obj: "token_policy", Act: "read", Allow: true},
 	{Role: "viewer", Obj: "user_byok", Act: "read", Allow: true},
@@ -697,6 +705,8 @@ var generatedMatrixCells = []Cell{
 	{Role: "approver", Obj: "teach", Act: "write", Allow: false},
 	{Role: "approver", Obj: "team_inference", Act: "admin", Allow: false},
 	{Role: "approver", Obj: "team_inference", Act: "read", Allow: false},
+	{Role: "approver", Obj: "team_permissions", Act: "admin", Allow: false},
+	{Role: "approver", Obj: "team_permissions", Act: "read", Allow: false},
 	{Role: "approver", Obj: "token_policy", Act: "admin", Allow: false},
 	{Role: "approver", Obj: "token_policy", Act: "read", Allow: false},
 	{Role: "approver", Obj: "user_byok", Act: "read", Allow: true},
@@ -833,6 +843,8 @@ var generatedMatrixCells = []Cell{
 	{Role: "operator", Obj: "teach", Act: "write", Allow: false},
 	{Role: "operator", Obj: "team_inference", Act: "admin", Allow: false},
 	{Role: "operator", Obj: "team_inference", Act: "read", Allow: false},
+	{Role: "operator", Obj: "team_permissions", Act: "admin", Allow: false},
+	{Role: "operator", Obj: "team_permissions", Act: "read", Allow: false},
 	{Role: "operator", Obj: "token_policy", Act: "admin", Allow: false},
 	{Role: "operator", Obj: "token_policy", Act: "read", Allow: false},
 	{Role: "operator", Obj: "user_byok", Act: "read", Allow: false},

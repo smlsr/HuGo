@@ -4880,6 +4880,33 @@
         ],
         "type": "object"
       },
+      "ConnectTeamMcpAuthRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "account_hint": {
+            "description": "Optional human-readable hint (e.g. caller's own email or handle on the upstream service).",
+            "maxLength": 160,
+            "type": "string"
+          },
+          "credential": {
+            "description": "Caller's own personal OAuth token, bearer token, or header credential; sealed with envelope encryption and never echoed back.",
+            "maxLength": 4096,
+            "minLength": 6,
+            "type": "string",
+            "writeOnly": true
+          },
+          "scopes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "credential"
+        ],
+        "type": "object"
+      },
       "Conversation": {
         "description": "Projection of table `conversations` (secret and tenant columns never returned).",
         "properties": {
@@ -5320,6 +5347,65 @@
         "required": [
           "target_placement",
           "mode"
+        ],
+        "type": "object"
+      },
+      "CreateTeamMcpServerRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "auth_type": {
+            "enum": [
+              "oauth",
+              "bearer",
+              "header"
+            ],
+            "type": "string"
+          },
+          "description": {
+            "maxLength": 500,
+            "type": "string"
+          },
+          "display_name": {
+            "maxLength": 120,
+            "minLength": 1,
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "name": {
+            "maxLength": 80,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,79}$",
+            "type": "string"
+          },
+          "required_scopes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "server_url": {
+            "format": "uri",
+            "maxLength": 512,
+            "minLength": 8,
+            "type": "string"
+          },
+          "transport": {
+            "enum": [
+              "streamable_http",
+              "sse",
+              "stdio"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "display_name",
+          "server_url",
+          "transport",
+          "auth_type"
         ],
         "type": "object"
       },
@@ -8240,6 +8326,115 @@
         },
         "required": [
           "user_id"
+        ],
+        "type": "object"
+      },
+      "MemberTeamMcpServer": {
+        "additionalProperties": false,
+        "properties": {
+          "account_id": {
+            "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+            "type": "string"
+          },
+          "auth_type": {
+            "enum": [
+              "oauth",
+              "bearer",
+              "header"
+            ],
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "id": {
+            "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+            "type": "string"
+          },
+          "member_account_hint": {
+            "type": "string"
+          },
+          "member_auth_status": {
+            "enum": [
+              "connected",
+              "disconnected",
+              "expired"
+            ],
+            "type": "string"
+          },
+          "member_connected_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "member_fingerprint": {
+            "type": "string"
+          },
+          "member_scopes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "name": {
+            "type": "string"
+          },
+          "per_member_auth": {
+            "type": "boolean"
+          },
+          "required_scopes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "server_url": {
+            "format": "uri",
+            "type": "string"
+          },
+          "transport": {
+            "enum": [
+              "streamable_http",
+              "sse",
+              "stdio"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "account_id",
+          "name",
+          "display_name",
+          "description",
+          "server_url",
+          "transport",
+          "auth_type",
+          "required_scopes",
+          "per_member_auth",
+          "enabled",
+          "member_auth_status",
+          "member_scopes"
+        ],
+        "type": "object"
+      },
+      "MemberTeamMcpServerList": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/MemberTeamMcpServer"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
         ],
         "type": "object"
       },
@@ -11716,6 +11911,42 @@
         ],
         "type": "object"
       },
+      "PutTeamPermissionsRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "allow_personal_byok": {
+            "type": "boolean"
+          },
+          "allow_personal_integrations": {
+            "type": "boolean"
+          },
+          "allow_personal_mcp": {
+            "type": "boolean"
+          },
+          "allow_personal_plugins": {
+            "type": "boolean"
+          },
+          "allow_personal_skills": {
+            "type": "boolean"
+          },
+          "allowed_models": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "cloud_inference_enabled": {
+            "type": "boolean"
+          },
+          "mcp_allowlist": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
       "ReauthDecision": {
         "description": "Human owner decision on a pending companion or subagent re-authorization request.",
         "enum": [
@@ -14310,6 +14541,35 @@
         },
         "type": "object"
       },
+      "SettingsMenuItemCapability": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "personal_allowed": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "team_shared_count": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "visible": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "visible",
+          "enabled",
+          "personal_allowed",
+          "team_shared_count",
+          "reason"
+        ],
+        "type": "object"
+      },
       "ShowcaseBot": {
         "properties": {
           "approval_mode": {
@@ -16505,6 +16765,492 @@
         ],
         "type": "object"
       },
+      "TeamMcpServer": {
+        "additionalProperties": false,
+        "properties": {
+          "account_id": {
+            "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+            "type": "string"
+          },
+          "auth_type": {
+            "enum": [
+              "oauth",
+              "bearer",
+              "header"
+            ],
+            "type": "string"
+          },
+          "connected_member_count": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "description": {
+            "maxLength": 500,
+            "type": "string"
+          },
+          "display_name": {
+            "maxLength": 120,
+            "minLength": 1,
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "id": {
+            "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 80,
+            "minLength": 1,
+            "type": "string"
+          },
+          "per_member_auth": {
+            "description": "Always true; every Org member authenticates with their own per-user credentials.",
+            "type": "boolean"
+          },
+          "required_scopes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "server_url": {
+            "format": "uri",
+            "type": "string"
+          },
+          "transport": {
+            "enum": [
+              "streamable_http",
+              "sse",
+              "stdio"
+            ],
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "version": {
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "account_id",
+          "name",
+          "display_name",
+          "description",
+          "server_url",
+          "transport",
+          "auth_type",
+          "required_scopes",
+          "per_member_auth",
+          "enabled",
+          "connected_member_count",
+          "version",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "TeamMcpServerList": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/TeamMcpServer"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "TeamPermissionDeleteResult": {
+        "additionalProperties": false,
+        "properties": {
+          "deleted": {
+            "type": "boolean"
+          },
+          "id": {
+            "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "deleted",
+          "id"
+        ],
+        "type": "object"
+      },
+      "TeamPermissionsConfig": {
+        "additionalProperties": false,
+        "properties": {
+          "account_id": {
+            "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+            "type": "string"
+          },
+          "account_kind": {
+            "enum": [
+              "org",
+              "personal"
+            ],
+            "type": "string"
+          },
+          "account_name": {
+            "type": "string"
+          },
+          "account_slug": {
+            "type": "string"
+          },
+          "allow_personal_byok": {
+            "type": "boolean"
+          },
+          "allow_personal_integrations": {
+            "type": "boolean"
+          },
+          "allow_personal_mcp": {
+            "type": "boolean"
+          },
+          "allow_personal_plugins": {
+            "type": "boolean"
+          },
+          "allow_personal_skills": {
+            "type": "boolean"
+          },
+          "allowed_models": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "available_models": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "cloud_inference_enabled": {
+            "type": "boolean"
+          },
+          "mcp_allowlist": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "prompts_policy": {
+            "$ref": "#/components/schemas/TeamPromptsPolicySummary"
+          },
+          "storage_policy": {
+            "$ref": "#/components/schemas/TeamStoragePolicySummary"
+          },
+          "team_integrations": {
+            "items": {
+              "$ref": "#/components/schemas/TeamSharedIntegration"
+            },
+            "type": "array"
+          },
+          "team_mcp_servers": {
+            "items": {
+              "$ref": "#/components/schemas/TeamMcpServer"
+            },
+            "type": "array"
+          },
+          "team_plugins": {
+            "items": {
+              "$ref": "#/components/schemas/TeamSharedPlugin"
+            },
+            "type": "array"
+          },
+          "team_skills": {
+            "items": {
+              "$ref": "#/components/schemas/TeamSharedSkill"
+            },
+            "type": "array"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "updated_by": {
+            "type": "string"
+          },
+          "version": {
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "account_id",
+          "account_name",
+          "account_slug",
+          "account_kind",
+          "allow_personal_mcp",
+          "mcp_allowlist",
+          "allow_personal_integrations",
+          "allow_personal_skills",
+          "allow_personal_plugins",
+          "allow_personal_byok",
+          "cloud_inference_enabled",
+          "allowed_models",
+          "available_models",
+          "team_mcp_servers",
+          "team_integrations",
+          "team_skills",
+          "team_plugins",
+          "prompts_policy",
+          "storage_policy",
+          "version",
+          "updated_by",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "TeamPromptsPolicySummary": {
+        "additionalProperties": false,
+        "properties": {
+          "individual_and_admin_access": {
+            "type": "boolean"
+          },
+          "org_member_access": {
+            "type": "boolean"
+          },
+          "scope": {
+            "enum": [
+              "platform_managed"
+            ],
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "scope",
+          "org_member_access",
+          "individual_and_admin_access",
+          "summary"
+        ],
+        "type": "object"
+      },
+      "TeamSharedIntegration": {
+        "additionalProperties": false,
+        "properties": {
+          "account_id": {
+            "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+            "type": "string"
+          },
+          "auth_mode": {
+            "enum": [
+              "per_member_oauth",
+              "org_app",
+              "webhook"
+            ],
+            "type": "string"
+          },
+          "category": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "description": {
+            "maxLength": 500,
+            "type": "string"
+          },
+          "display_name": {
+            "maxLength": 120,
+            "minLength": 1,
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "id": {
+            "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+            "type": "string"
+          },
+          "integration_key": {
+            "maxLength": 80,
+            "minLength": 1,
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "updated_by": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "account_id",
+          "integration_key",
+          "display_name",
+          "category",
+          "description",
+          "auth_mode",
+          "enabled",
+          "updated_by",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "TeamSharedPlugin": {
+        "additionalProperties": false,
+        "properties": {
+          "account_id": {
+            "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "description": {
+            "maxLength": 500,
+            "type": "string"
+          },
+          "display_name": {
+            "maxLength": 120,
+            "minLength": 1,
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "id": {
+            "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+            "type": "string"
+          },
+          "pinned_version": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "plugin_name": {
+            "maxLength": 120,
+            "minLength": 1,
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "updated_by": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "account_id",
+          "plugin_name",
+          "display_name",
+          "description",
+          "pinned_version",
+          "enabled",
+          "updated_by",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "TeamSharedSkill": {
+        "additionalProperties": false,
+        "properties": {
+          "account_id": {
+            "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "description": {
+            "maxLength": 500,
+            "type": "string"
+          },
+          "display_name": {
+            "maxLength": 120,
+            "minLength": 1,
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "id": {
+            "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+            "type": "string"
+          },
+          "skill_key": {
+            "maxLength": 80,
+            "minLength": 1,
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "updated_by": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "account_id",
+          "skill_key",
+          "display_name",
+          "description",
+          "enabled",
+          "updated_by",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "TeamStoragePolicySummary": {
+        "additionalProperties": false,
+        "properties": {
+          "individual_user_settings_visible": {
+            "type": "boolean"
+          },
+          "org_member_user_settings_visible": {
+            "type": "boolean"
+          },
+          "portal_route": {
+            "type": "string"
+          },
+          "scope": {
+            "enum": [
+              "team_org_portal"
+            ],
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "scope",
+          "portal_route",
+          "org_member_user_settings_visible",
+          "individual_user_settings_visible",
+          "summary"
+        ],
+        "type": "object"
+      },
       "TestModelProfileRequest": {
         "description": "Dry-run model profile evaluation request (`POST /api/v1/model-profiles:test`, CR-010).",
         "properties": {
@@ -16932,6 +17678,52 @@
         ],
         "type": "object"
       },
+      "UpdateTeamMcpServerRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "auth_type": {
+            "enum": [
+              "oauth",
+              "bearer",
+              "header"
+            ],
+            "type": "string"
+          },
+          "description": {
+            "maxLength": 500,
+            "type": "string"
+          },
+          "display_name": {
+            "maxLength": 120,
+            "minLength": 1,
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "required_scopes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "server_url": {
+            "format": "uri",
+            "maxLength": 512,
+            "minLength": 8,
+            "type": "string"
+          },
+          "transport": {
+            "enum": [
+              "streamable_http",
+              "sse",
+              "stdio"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "UpdateUserByokModelRequest": {
         "description": "Partial update for a caller-owned Personal BYOK model.",
         "properties": {
@@ -16956,6 +17748,106 @@
             "type": "boolean"
           }
         },
+        "type": "object"
+      },
+      "UpsertTeamSharedIntegrationRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "auth_mode": {
+            "enum": [
+              "per_member_oauth",
+              "org_app",
+              "webhook"
+            ],
+            "type": "string"
+          },
+          "category": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "description": {
+            "maxLength": 500,
+            "type": "string"
+          },
+          "display_name": {
+            "maxLength": 120,
+            "minLength": 1,
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "integration_key": {
+            "maxLength": 80,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,79}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "integration_key",
+          "display_name"
+        ],
+        "type": "object"
+      },
+      "UpsertTeamSharedPluginRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "maxLength": 500,
+            "type": "string"
+          },
+          "display_name": {
+            "maxLength": 120,
+            "minLength": 1,
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "pinned_version": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "plugin_name": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9._/@-]{0,119}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "plugin_name",
+          "display_name"
+        ],
+        "type": "object"
+      },
+      "UpsertTeamSharedSkillRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "maxLength": 500,
+            "type": "string"
+          },
+          "display_name": {
+            "maxLength": 120,
+            "minLength": 1,
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "skill_key": {
+            "maxLength": 80,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9._/-]{0,79}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "skill_key",
+          "display_name"
+        ],
         "type": "object"
       },
       "UsageBudget": {
@@ -17718,6 +18610,173 @@
         },
         "type": "object"
       },
+      "WorkspaceCapabilities": {
+        "additionalProperties": false,
+        "properties": {
+          "account_id": {
+            "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+            "type": "string"
+          },
+          "account_kind": {
+            "enum": [
+              "org",
+              "personal"
+            ],
+            "type": "string"
+          },
+          "account_name": {
+            "type": "string"
+          },
+          "account_slug": {
+            "type": "string"
+          },
+          "allow_personal_byok": {
+            "type": "boolean"
+          },
+          "allow_personal_integrations": {
+            "type": "boolean"
+          },
+          "allow_personal_mcp": {
+            "type": "boolean"
+          },
+          "allow_personal_plugins": {
+            "type": "boolean"
+          },
+          "allow_personal_skills": {
+            "type": "boolean"
+          },
+          "allowed_models": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "can_access_portal_storage": {
+            "type": "boolean"
+          },
+          "can_access_prompts": {
+            "type": "boolean"
+          },
+          "can_access_user_storage": {
+            "type": "boolean"
+          },
+          "cloud_inference_enabled": {
+            "type": "boolean"
+          },
+          "is_org_admin": {
+            "type": "boolean"
+          },
+          "is_platform_admin": {
+            "type": "boolean"
+          },
+          "mcp_allowlist": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "membership_status": {
+            "enum": [
+              "individual",
+              "member"
+            ],
+            "type": "string"
+          },
+          "settings_menu": {
+            "$ref": "#/components/schemas/WorkspaceSettingsMenuCapabilities"
+          },
+          "team_integrations": {
+            "items": {
+              "$ref": "#/components/schemas/TeamSharedIntegration"
+            },
+            "type": "array"
+          },
+          "team_mcp_servers": {
+            "items": {
+              "$ref": "#/components/schemas/MemberTeamMcpServer"
+            },
+            "type": "array"
+          },
+          "team_plugins": {
+            "items": {
+              "$ref": "#/components/schemas/TeamSharedPlugin"
+            },
+            "type": "array"
+          },
+          "team_skills": {
+            "items": {
+              "$ref": "#/components/schemas/TeamSharedSkill"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "account_id",
+          "account_name",
+          "account_slug",
+          "account_kind",
+          "membership_status",
+          "is_org_admin",
+          "is_platform_admin",
+          "can_access_prompts",
+          "can_access_user_storage",
+          "can_access_portal_storage",
+          "allow_personal_mcp",
+          "mcp_allowlist",
+          "allow_personal_integrations",
+          "allow_personal_skills",
+          "allow_personal_plugins",
+          "allow_personal_byok",
+          "cloud_inference_enabled",
+          "allowed_models",
+          "team_mcp_servers",
+          "team_integrations",
+          "team_skills",
+          "team_plugins",
+          "settings_menu"
+        ],
+        "type": "object"
+      },
+      "WorkspaceSettingsMenuCapabilities": {
+        "additionalProperties": false,
+        "properties": {
+          "byok": {
+            "$ref": "#/components/schemas/SettingsMenuItemCapability"
+          },
+          "integrations": {
+            "$ref": "#/components/schemas/SettingsMenuItemCapability"
+          },
+          "mcp": {
+            "$ref": "#/components/schemas/SettingsMenuItemCapability"
+          },
+          "models": {
+            "$ref": "#/components/schemas/SettingsMenuItemCapability"
+          },
+          "plugins": {
+            "$ref": "#/components/schemas/SettingsMenuItemCapability"
+          },
+          "prompts": {
+            "$ref": "#/components/schemas/SettingsMenuItemCapability"
+          },
+          "skills": {
+            "$ref": "#/components/schemas/SettingsMenuItemCapability"
+          },
+          "storage": {
+            "$ref": "#/components/schemas/SettingsMenuItemCapability"
+          }
+        },
+        "required": [
+          "skills",
+          "plugins",
+          "mcp",
+          "integrations",
+          "models",
+          "byok",
+          "prompts",
+          "storage"
+        ],
+        "type": "object"
+      },
       "WriteComputerFileRequest": {
         "description": "Request payload for writing a file under a companion computer's confined home directory (`PUT /api/v1/computers/{computerId}/files/content`).",
         "properties": {
@@ -18391,6 +19450,1400 @@
           }
         ],
         "summary": "Update member role",
+        "tags": [
+          "accounts"
+        ],
+        "x-audience": "external",
+        "x-status": "implemented"
+      }
+    },
+    "/api/v1/accounts/{accountId}/permissions": {
+      "get": {
+        "description": "Returns the full Team / Org Permissions governance configuration for an\norganization account (`accounts.kind == 'org'`): Personal MCP toggle and\nhost-bound MCP Allow List, Team-Enabled MCP Servers (strictly\n`per_member_auth: true`), Team-Enabled Integrations + Personal\nIntegrations toggle, Team Skills + Personal Skills toggle, Team Plugins +\nPersonal Plugins toggle, Allowed Models + Personal Models \u0026 BYOK + Cloud\nInference toggles (synchronized with `team_inference_policies`), and\npolicy summaries for Platform-layer Prompts and Team / Org Portal Storage.\n\n- Enforced by Casbin (`x-authz: {obj: team_permissions, act: read}`).\n- Standalone `personal` accounts fail closed with `403 team_permissions_org_required`.\n- Cross-tenant `accountId` lookups return `404`.\n",
+        "operationId": "getTeamPermissions",
+        "parameters": [
+          {
+            "description": "ULID of the organization account.",
+            "example": "01J0000000000000000000ACME",
+            "in": "path",
+            "name": "accountId",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "account_id": "01J0000000000000000000ACME",
+                  "account_kind": "org",
+                  "account_name": "Acme Robotics",
+                  "account_slug": "acme",
+                  "allow_personal_byok": true,
+                  "allow_personal_integrations": true,
+                  "allow_personal_mcp": true,
+                  "allow_personal_plugins": true,
+                  "allow_personal_skills": true,
+                  "allowed_models": [
+                    "hugo/fast",
+                    "hugo/smart",
+                    "claude-sonnet-4-6"
+                  ],
+                  "available_models": [
+                    "hugo/fast",
+                    "hugo/smart",
+                    "claude-sonnet-4-6",
+                    "gpt-5"
+                  ],
+                  "cloud_inference_enabled": true,
+                  "mcp_allowlist": [
+                    "https://hugo.localtest.me/*",
+                    "https://mcp.linear.app/*",
+                    "*.acme.test"
+                  ],
+                  "prompts_policy": {
+                    "individual_and_admin_access": true,
+                    "org_member_access": false,
+                    "scope": "platform_managed",
+                    "summary": "Prompts are maintained at the Platform layer and are visible in User Settings only for individual accounts and admins."
+                  },
+                  "storage_policy": {
+                    "individual_user_settings_visible": true,
+                    "org_member_user_settings_visible": false,
+                    "portal_route": "/portal/storage",
+                    "scope": "team_org_portal",
+                    "summary": "Storage for Org members is managed centrally on the Team / Org Portal (/portal/storage). Individual users manage storage in User Settings."
+                  },
+                  "team_integrations": [],
+                  "team_mcp_servers": [],
+                  "team_plugins": [],
+                  "team_skills": [],
+                  "updated_at": "2026-12-14T10:00:00Z",
+                  "updated_by": "owner@acme.test",
+                  "version": 1
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/TeamPermissionsConfig"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "description": "Always `no-store`.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Commit": {
+                "description": "9-character lowercase commit short hash (or dev) of the responding API instance.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Version": {
+                "$ref": "#/components/headers/Version"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Validation"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "apiKey": []
+          }
+        ],
+        "summary": "Get Team / Org Permissions governance configuration",
+        "tags": [
+          "accounts"
+        ],
+        "x-audience": "external",
+        "x-status": "implemented"
+      },
+      "put": {
+        "description": "Updates Team / Org Permissions policy settings for an organization\naccount (`accounts.kind == 'org'`): Personal MCP enablement, MCP Allow\nList, Personal Integrations/Skills/Plugins/BYOK enablement, Cloud\nInference enablement, and Allowed Models (synchronized with\n`team_inference_policies`).\n\n- Enforced by Casbin (`x-authz: {obj: team_permissions, act: admin}`).\n- Rejects malformed MCP allowlist entries with `422`.\n- Standalone `personal` accounts fail closed with `403 team_permissions_org_required`.\n",
+        "operationId": "putTeamPermissions",
+        "parameters": [
+          {
+            "description": "ULID of the organization account.",
+            "example": "01J0000000000000000000ACME",
+            "in": "path",
+            "name": "accountId",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "example": {
+                "allow_personal_byok": true,
+                "allow_personal_integrations": true,
+                "allow_personal_mcp": true,
+                "allow_personal_plugins": false,
+                "allow_personal_skills": false,
+                "allowed_models": [
+                  "hugo/fast",
+                  "hugo/smart"
+                ],
+                "cloud_inference_enabled": true,
+                "mcp_allowlist": [
+                  "https://hugo.localtest.me/*",
+                  "https://mcp.linear.app/*"
+                ]
+              },
+              "schema": {
+                "$ref": "#/components/schemas/PutTeamPermissionsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "account_id": "01J0000000000000000000ACME",
+                  "account_kind": "org",
+                  "account_name": "Acme Robotics",
+                  "account_slug": "acme",
+                  "allow_personal_byok": true,
+                  "allow_personal_integrations": true,
+                  "allow_personal_mcp": true,
+                  "allow_personal_plugins": false,
+                  "allow_personal_skills": false,
+                  "allowed_models": [
+                    "hugo/fast",
+                    "hugo/smart"
+                  ],
+                  "available_models": [
+                    "hugo/fast",
+                    "hugo/smart"
+                  ],
+                  "cloud_inference_enabled": true,
+                  "mcp_allowlist": [
+                    "https://hugo.localtest.me/*",
+                    "https://mcp.linear.app/*"
+                  ],
+                  "prompts_policy": {
+                    "individual_and_admin_access": true,
+                    "org_member_access": false,
+                    "scope": "platform_managed",
+                    "summary": "Prompts are maintained at the Platform layer and are visible in User Settings only for individual accounts and admins."
+                  },
+                  "storage_policy": {
+                    "individual_user_settings_visible": true,
+                    "org_member_user_settings_visible": false,
+                    "portal_route": "/portal/storage",
+                    "scope": "team_org_portal",
+                    "summary": "Storage for Org members is managed centrally on the Team / Org Portal (/portal/storage). Individual users manage storage in User Settings."
+                  },
+                  "team_integrations": [],
+                  "team_mcp_servers": [],
+                  "team_plugins": [],
+                  "team_skills": [],
+                  "updated_at": "2026-12-14T10:05:00Z",
+                  "updated_by": "owner@acme.test",
+                  "version": 2
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/TeamPermissionsConfig"
+                }
+              }
+            },
+            "description": "Updated",
+            "headers": {
+              "Cache-Control": {
+                "description": "Always `no-store`.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Commit": {
+                "description": "9-character lowercase commit short hash (or dev) of the responding API instance.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Version": {
+                "$ref": "#/components/headers/Version"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Validation"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "apiKey": []
+          }
+        ],
+        "summary": "Update Team / Org Permissions governance toggles, MCP Allow List, and Allowed Models",
+        "tags": [
+          "accounts"
+        ],
+        "x-audience": "external",
+        "x-status": "implemented"
+      }
+    },
+    "/api/v1/accounts/{accountId}/permissions/integrations": {
+      "post": {
+        "description": "Upserts a Team-Enabled Integration by `(account_id, integration_key)` for\nan organization account (`accounts.kind == 'org'`).\n\n- Enforced by Casbin (`x-authz: {obj: team_permissions, act: admin}`).\n",
+        "operationId": "upsertTeamSharedIntegration",
+        "parameters": [
+          {
+            "description": "ULID of the organization account.",
+            "example": "01J0000000000000000000ACME",
+            "in": "path",
+            "name": "accountId",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "example": {
+                "auth_mode": "per_member_oauth",
+                "category": "engineering",
+                "description": "Shared Linear integration; members authenticate with their own OAuth account.",
+                "display_name": "Linear Issue Tracking",
+                "enabled": true,
+                "integration_key": "linear"
+              },
+              "schema": {
+                "$ref": "#/components/schemas/UpsertTeamSharedIntegrationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "account_id": "01J0000000000000000000ACME",
+                  "auth_mode": "per_member_oauth",
+                  "category": "engineering",
+                  "created_at": "2026-12-14T10:00:00Z",
+                  "description": "Shared Linear integration; members authenticate with their own OAuth account.",
+                  "display_name": "Linear Issue Tracking",
+                  "enabled": true,
+                  "id": "01J0000000000000000TINT001",
+                  "integration_key": "linear",
+                  "updated_at": "2026-12-14T10:00:00Z",
+                  "updated_by": "owner@acme.test"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/TeamSharedIntegration"
+                }
+              }
+            },
+            "description": "Saved",
+            "headers": {
+              "Cache-Control": {
+                "description": "Always `no-store`.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Version": {
+                "$ref": "#/components/headers/Version"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Validation"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "apiKey": []
+          }
+        ],
+        "summary": "Add or update a Team-Enabled Integration shared with Org members",
+        "tags": [
+          "accounts"
+        ],
+        "x-audience": "external",
+        "x-status": "implemented"
+      }
+    },
+    "/api/v1/accounts/{accountId}/permissions/integrations/{integrationId}": {
+      "delete": {
+        "description": "Deletes a Team-Enabled Integration entry from the organization.\n\n- Enforced by Casbin (`x-authz: {obj: team_permissions, act: admin}`).\n",
+        "operationId": "deleteTeamSharedIntegration",
+        "parameters": [
+          {
+            "description": "ULID of the organization account.",
+            "example": "01J0000000000000000000ACME",
+            "in": "path",
+            "name": "accountId",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "ULID of the Team-Enabled Integration.",
+            "example": "01J0000000000000000TINT001",
+            "in": "path",
+            "name": "integrationId",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "deleted": true,
+                  "id": "01J0000000000000000TINT001"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/TeamPermissionDeleteResult"
+                }
+              }
+            },
+            "description": "Deleted",
+            "headers": {
+              "Cache-Control": {
+                "description": "Always `no-store`.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Version": {
+                "$ref": "#/components/headers/Version"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Validation"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "apiKey": []
+          }
+        ],
+        "summary": "Remove a Team-Enabled Integration",
+        "tags": [
+          "accounts"
+        ],
+        "x-audience": "external",
+        "x-status": "implemented"
+      }
+    },
+    "/api/v1/accounts/{accountId}/permissions/mcp-servers": {
+      "get": {
+        "description": "Lists Team-Enabled MCP Server definitions configured for an organization\naccount (`accounts.kind == 'org'`). Every Team-Enabled MCP Server enforces\n`per_member_auth: true` so each member authenticates with their own\ncredentials.\n\n- Enforced by Casbin (`x-authz: {obj: team_permissions, act: read}`).\n- Never exposes individual member tokens or credentials.\n",
+        "operationId": "listTeamMcpServers",
+        "parameters": [
+          {
+            "description": "ULID of the organization account.",
+            "example": "01J0000000000000000000ACME",
+            "in": "path",
+            "name": "accountId",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "items": [
+                    {
+                      "account_id": "01J0000000000000000000ACME",
+                      "auth_type": "oauth",
+                      "connected_member_count": 2,
+                      "created_at": "2026-12-14T10:00:00Z",
+                      "description": "Shared engineering issue tracker MCP; each member connects with their own Linear OAuth account.",
+                      "display_name": "Linear Workspace MCP",
+                      "enabled": true,
+                      "id": "01J0000000000000000TMCP001",
+                      "name": "team-linear",
+                      "per_member_auth": true,
+                      "required_scopes": [
+                        "read",
+                        "write"
+                      ],
+                      "server_url": "https://mcp.linear.app/mcp",
+                      "transport": "streamable_http",
+                      "updated_at": "2026-12-14T10:00:00Z",
+                      "version": 1
+                    }
+                  ]
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/TeamMcpServerList"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "description": "Always `no-store`.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Version": {
+                "$ref": "#/components/headers/Version"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Validation"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "apiKey": []
+          }
+        ],
+        "summary": "List Team-Enabled MCP Servers shared with Org members",
+        "tags": [
+          "accounts"
+        ],
+        "x-audience": "external",
+        "x-status": "implemented"
+      },
+      "post": {
+        "description": "Creates a Team-Enabled MCP Server shared with all members of an\norganization account (`accounts.kind == 'org'`). `per_member_auth` is\nalways forced to `true` — shared admin/org tokens are strictly disallowed;\nevery member connects using their own per-user credentials.\n\n- Enforced by Casbin (`x-authz: {obj: team_permissions, act: admin}`).\n- Duplicate server `name` within the account returns `409`.\n",
+        "operationId": "createTeamMcpServer",
+        "parameters": [
+          {
+            "description": "ULID of the organization account.",
+            "example": "01J0000000000000000000ACME",
+            "in": "path",
+            "name": "accountId",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "example": {
+                "auth_type": "oauth",
+                "description": "Team Jira server; every member signs in with their own Atlassian account.",
+                "display_name": "Jira Engineering MCP",
+                "enabled": true,
+                "name": "team-jira",
+                "required_scopes": [
+                  "read:jira-work",
+                  "write:jira-work"
+                ],
+                "server_url": "https://mcp.atlassian.com/jira",
+                "transport": "streamable_http"
+              },
+              "schema": {
+                "$ref": "#/components/schemas/CreateTeamMcpServerRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "account_id": "01J0000000000000000000ACME",
+                  "auth_type": "oauth",
+                  "connected_member_count": 0,
+                  "created_at": "2026-12-14T10:10:00Z",
+                  "description": "Team Jira server; every member signs in with their own Atlassian account.",
+                  "display_name": "Jira Engineering MCP",
+                  "enabled": true,
+                  "id": "01J0000000000000000TMCP003",
+                  "name": "team-jira",
+                  "per_member_auth": true,
+                  "required_scopes": [
+                    "read:jira-work",
+                    "write:jira-work"
+                  ],
+                  "server_url": "https://mcp.atlassian.com/jira",
+                  "transport": "streamable_http",
+                  "updated_at": "2026-12-14T10:10:00Z",
+                  "version": 1
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/TeamMcpServer"
+                }
+              }
+            },
+            "description": "Created",
+            "headers": {
+              "Cache-Control": {
+                "description": "Always `no-store`.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Version": {
+                "$ref": "#/components/headers/Version"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Validation"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "apiKey": []
+          }
+        ],
+        "summary": "Add a Team-Enabled MCP Server shared with all Org members (per-member auth enforced)",
+        "tags": [
+          "accounts"
+        ],
+        "x-audience": "external",
+        "x-status": "implemented"
+      }
+    },
+    "/api/v1/accounts/{accountId}/permissions/mcp-servers/{serverId}": {
+      "delete": {
+        "description": "Deletes a Team-Enabled MCP Server from the organization and scrubs all\nassociated per-member encrypted credential rows.\n\n- Enforced by Casbin (`x-authz: {obj: team_permissions, act: admin}`).\n- Cross-tenant `accountId` or unknown `serverId` returns `404`.\n",
+        "operationId": "deleteTeamMcpServer",
+        "parameters": [
+          {
+            "description": "ULID of the organization account.",
+            "example": "01J0000000000000000000ACME",
+            "in": "path",
+            "name": "accountId",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "ULID of the Team-Enabled MCP Server.",
+            "example": "01J0000000000000000TMCP001",
+            "in": "path",
+            "name": "serverId",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "deleted": true,
+                  "id": "01J0000000000000000TMCP001"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/TeamPermissionDeleteResult"
+                }
+              }
+            },
+            "description": "Deleted",
+            "headers": {
+              "Cache-Control": {
+                "description": "Always `no-store`.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Version": {
+                "$ref": "#/components/headers/Version"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Validation"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "apiKey": []
+          }
+        ],
+        "summary": "Remove a Team-Enabled MCP Server and cascade-revoke member auth rows",
+        "tags": [
+          "accounts"
+        ],
+        "x-audience": "external",
+        "x-status": "implemented"
+      },
+      "patch": {
+        "description": "Updates display metadata, URL, transport, auth type, scopes, or enabled\nflag of a Team-Enabled MCP Server. `per_member_auth` remains locked to\n`true`.\n\n- Enforced by Casbin (`x-authz: {obj: team_permissions, act: admin}`).\n- Cross-tenant `accountId` or unknown `serverId` returns `404`.\n",
+        "operationId": "updateTeamMcpServer",
+        "parameters": [
+          {
+            "description": "ULID of the organization account.",
+            "example": "01J0000000000000000000ACME",
+            "in": "path",
+            "name": "accountId",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "ULID of the Team-Enabled MCP Server.",
+            "example": "01J0000000000000000TMCP001",
+            "in": "path",
+            "name": "serverId",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "example": {
+                "display_name": "Linear Engineering MCP",
+                "enabled": false
+              },
+              "schema": {
+                "$ref": "#/components/schemas/UpdateTeamMcpServerRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "account_id": "01J0000000000000000000ACME",
+                  "auth_type": "oauth",
+                  "connected_member_count": 2,
+                  "created_at": "2026-12-14T10:00:00Z",
+                  "description": "Shared engineering issue tracker MCP; each member connects with their own Linear OAuth account.",
+                  "display_name": "Linear Engineering MCP",
+                  "enabled": false,
+                  "id": "01J0000000000000000TMCP001",
+                  "name": "team-linear",
+                  "per_member_auth": true,
+                  "required_scopes": [
+                    "read",
+                    "write"
+                  ],
+                  "server_url": "https://mcp.linear.app/mcp",
+                  "transport": "streamable_http",
+                  "updated_at": "2026-12-14T10:15:00Z",
+                  "version": 2
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/TeamMcpServer"
+                }
+              }
+            },
+            "description": "Updated",
+            "headers": {
+              "Cache-Control": {
+                "description": "Always `no-store`.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Version": {
+                "$ref": "#/components/headers/Version"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Validation"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "apiKey": []
+          }
+        ],
+        "summary": "Update or enable/disable a Team-Enabled MCP Server",
+        "tags": [
+          "accounts"
+        ],
+        "x-audience": "external",
+        "x-status": "implemented"
+      }
+    },
+    "/api/v1/accounts/{accountId}/permissions/plugins": {
+      "post": {
+        "description": "Upserts a Team Plugin approved and shared across members of an\norganization account (`accounts.kind == 'org'`).\n\n- Enforced by Casbin (`x-authz: {obj: team_permissions, act: admin}`).\n",
+        "operationId": "upsertTeamSharedPlugin",
+        "parameters": [
+          {
+            "description": "ULID of the organization account.",
+            "example": "01J0000000000000000000ACME",
+            "in": "path",
+            "name": "accountId",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "example": {
+                "description": "Signed Acme CRM plugin approved for all team members.",
+                "display_name": "Acme CRM Connector",
+                "enabled": true,
+                "pinned_version": "1.4.0",
+                "plugin_name": "acme/acme-crm"
+              },
+              "schema": {
+                "$ref": "#/components/schemas/UpsertTeamSharedPluginRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "account_id": "01J0000000000000000000ACME",
+                  "created_at": "2026-12-14T10:00:00Z",
+                  "description": "Signed Acme CRM plugin approved for all team members.",
+                  "display_name": "Acme CRM Connector",
+                  "enabled": true,
+                  "id": "01J0000000000000000TPLG001",
+                  "pinned_version": "1.4.0",
+                  "plugin_name": "acme/acme-crm",
+                  "updated_at": "2026-12-14T10:00:00Z",
+                  "updated_by": "owner@acme.test"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/TeamSharedPlugin"
+                }
+              }
+            },
+            "description": "Saved",
+            "headers": {
+              "Cache-Control": {
+                "description": "Always `no-store`.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Version": {
+                "$ref": "#/components/headers/Version"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Validation"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "apiKey": []
+          }
+        ],
+        "summary": "Add or update a Team Plugin shared with Org members",
+        "tags": [
+          "accounts"
+        ],
+        "x-audience": "external",
+        "x-status": "implemented"
+      }
+    },
+    "/api/v1/accounts/{accountId}/permissions/plugins/{pluginId}": {
+      "delete": {
+        "description": "Deletes a Team Plugin entry from the organization's shared plugin catalog.\n\n- Enforced by Casbin (`x-authz: {obj: team_permissions, act: admin}`).\n",
+        "operationId": "deleteTeamSharedPlugin",
+        "parameters": [
+          {
+            "description": "ULID of the organization account.",
+            "example": "01J0000000000000000000ACME",
+            "in": "path",
+            "name": "accountId",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "ULID of the Team Plugin.",
+            "example": "01J0000000000000000TPLG001",
+            "in": "path",
+            "name": "pluginId",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "deleted": true,
+                  "id": "01J0000000000000000TPLG001"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/TeamPermissionDeleteResult"
+                }
+              }
+            },
+            "description": "Deleted",
+            "headers": {
+              "Cache-Control": {
+                "description": "Always `no-store`.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Version": {
+                "$ref": "#/components/headers/Version"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Validation"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "apiKey": []
+          }
+        ],
+        "summary": "Remove a Team Plugin shared with Org members",
+        "tags": [
+          "accounts"
+        ],
+        "x-audience": "external",
+        "x-status": "implemented"
+      }
+    },
+    "/api/v1/accounts/{accountId}/permissions/skills": {
+      "post": {
+        "description": "Upserts a Team Skill shared across members of an organization account\n(`accounts.kind == 'org'`).\n\n- Enforced by Casbin (`x-authz: {obj: team_permissions, act: admin}`).\n",
+        "operationId": "upsertTeamSharedSkill",
+        "parameters": [
+          {
+            "description": "ULID of the organization account.",
+            "example": "01J0000000000000000000ACME",
+            "in": "path",
+            "name": "accountId",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "example": {
+                "description": "Curated Acme weekly reporting skill shared with all org members.",
+                "display_name": "Weekly Executive Report",
+                "enabled": true,
+                "skill_key": "weekly-report"
+              },
+              "schema": {
+                "$ref": "#/components/schemas/UpsertTeamSharedSkillRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "account_id": "01J0000000000000000000ACME",
+                  "created_at": "2026-12-14T10:00:00Z",
+                  "description": "Curated Acme weekly reporting skill shared with all org members.",
+                  "display_name": "Weekly Executive Report",
+                  "enabled": true,
+                  "id": "01J0000000000000000TSKL001",
+                  "skill_key": "weekly-report",
+                  "updated_at": "2026-12-14T10:00:00Z",
+                  "updated_by": "owner@acme.test"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/TeamSharedSkill"
+                }
+              }
+            },
+            "description": "Saved",
+            "headers": {
+              "Cache-Control": {
+                "description": "Always `no-store`.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Version": {
+                "$ref": "#/components/headers/Version"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Validation"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "apiKey": []
+          }
+        ],
+        "summary": "Add or update a Team Skill shared with Org members",
+        "tags": [
+          "accounts"
+        ],
+        "x-audience": "external",
+        "x-status": "implemented"
+      }
+    },
+    "/api/v1/accounts/{accountId}/permissions/skills/{skillId}": {
+      "delete": {
+        "description": "Removes a Team Skill entry from the organization's shared skill catalog.\n\n- Enforced by Casbin (`x-authz: {obj: team_permissions, act: admin}`).\n",
+        "operationId": "deleteTeamSharedSkill",
+        "parameters": [
+          {
+            "description": "ULID of the organization account.",
+            "example": "01J0000000000000000000ACME",
+            "in": "path",
+            "name": "accountId",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "ULID of the Team Skill.",
+            "example": "01J0000000000000000TSKL001",
+            "in": "path",
+            "name": "skillId",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "deleted": true,
+                  "id": "01J0000000000000000TSKL001"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/TeamPermissionDeleteResult"
+                }
+              }
+            },
+            "description": "Deleted",
+            "headers": {
+              "Cache-Control": {
+                "description": "Always `no-store`.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Version": {
+                "$ref": "#/components/headers/Version"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Validation"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "apiKey": []
+          }
+        ],
+        "summary": "Remove a Team Skill shared with Org members",
         "tags": [
           "accounts"
         ],
@@ -45939,6 +48392,330 @@
         "x-status": "implemented"
       }
     },
+    "/api/v1/me/team-mcp-servers": {
+      "get": {
+        "description": "Lists all enabled Team-Enabled MCP Servers shared by the caller's\norganization, annotated strictly with the authenticated caller's own\nper-member connection status (`connected`, `disconnected`, `expired`).\nCredentials are strictly per-user and never shared across Org members.\n\n- Enforced by Casbin (`x-authz: {obj: mcp_server, act: read}`).\n- Never returns plaintext tokens or another member's auth record.\n",
+        "operationId": "listMyTeamMcpServers",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "items": [
+                    {
+                      "account_id": "01J0000000000000000000ACME",
+                      "auth_type": "oauth",
+                      "description": "Shared engineering issue tracker MCP; each member connects with their own Linear OAuth account.",
+                      "display_name": "Linear Workspace MCP",
+                      "enabled": true,
+                      "id": "01J0000000000000000TMCP001",
+                      "member_account_hint": "member@acme.test",
+                      "member_auth_status": "connected",
+                      "member_connected_at": "2026-12-14T10:00:00Z",
+                      "member_scopes": [
+                        "read",
+                        "write"
+                      ],
+                      "name": "team-linear",
+                      "per_member_auth": true,
+                      "required_scopes": [
+                        "read",
+                        "write"
+                      ],
+                      "server_url": "https://mcp.linear.app/mcp",
+                      "transport": "streamable_http"
+                    }
+                  ]
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/MemberTeamMcpServerList"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "description": "Always `no-store`.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Version": {
+                "$ref": "#/components/headers/Version"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Validation"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "apiKey": []
+          }
+        ],
+        "summary": "List Team-Enabled MCP Servers with the caller's own per-member auth status",
+        "tags": [
+          "mcp"
+        ],
+        "x-audience": "external",
+        "x-status": "implemented"
+      }
+    },
+    "/api/v1/me/team-mcp-servers/{serverId}/auth": {
+      "delete": {
+        "description": "Revokes the authenticated caller's own credential for the specified\nTeam-Enabled MCP Server and scrubs ciphertext and wrapped DEKs at rest.\nNever affects any other member's connection.\n\n- Enforced by Casbin (`x-authz: {obj: self, act: write}`).\n- Unknown or cross-tenant `serverId` returns `404`.\n",
+        "operationId": "disconnectMyTeamMcpAuth",
+        "parameters": [
+          {
+            "description": "ULID of the Team-Enabled MCP Server.",
+            "example": "01J0000000000000000TMCP001",
+            "in": "path",
+            "name": "serverId",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "account_id": "01J0000000000000000000ACME",
+                  "auth_type": "oauth",
+                  "description": "Shared engineering issue tracker MCP; each member connects with their own Linear OAuth account.",
+                  "display_name": "Linear Workspace MCP",
+                  "enabled": true,
+                  "id": "01J0000000000000000TMCP001",
+                  "member_auth_status": "disconnected",
+                  "member_scopes": [],
+                  "name": "team-linear",
+                  "per_member_auth": true,
+                  "required_scopes": [
+                    "read",
+                    "write"
+                  ],
+                  "server_url": "https://mcp.linear.app/mcp",
+                  "transport": "streamable_http"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/MemberTeamMcpServer"
+                }
+              }
+            },
+            "description": "Disconnected",
+            "headers": {
+              "Cache-Control": {
+                "description": "Always `no-store`.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Version": {
+                "$ref": "#/components/headers/Version"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Validation"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "apiKey": []
+          }
+        ],
+        "summary": "Disconnect and scrub the caller's own per-member auth for a Team-Enabled MCP Server",
+        "tags": [
+          "mcp"
+        ],
+        "x-audience": "external",
+        "x-status": "implemented"
+      },
+      "put": {
+        "description": "Vault-seals the authenticated caller's own personal OAuth/bearer/header\ncredentials for an enabled Team-Enabled MCP Server under per-member AAD\n(`team_mcp_member:\u003caccount_id\u003e:\u003cuser_id\u003e:\u003cserver_id\u003e`). Write-only: never\nreturns plaintext tokens and never shares credentials with other members\nor admins.\n\n- Enforced by Casbin (`x-authz: {obj: self, act: write}`).\n- Disabled or cross-tenant `serverId` returns `404`.\n",
+        "operationId": "connectMyTeamMcpAuth",
+        "parameters": [
+          {
+            "description": "ULID of the Team-Enabled MCP Server.",
+            "example": "01J0000000000000000TMCP001",
+            "in": "path",
+            "name": "serverId",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "example": {
+                "account_hint": "member@acme.test",
+                "credential": "oauth_demo_member_token_123456",
+                "scopes": [
+                  "read",
+                  "write"
+                ]
+              },
+              "schema": {
+                "$ref": "#/components/schemas/ConnectTeamMcpAuthRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "account_id": "01J0000000000000000000ACME",
+                  "auth_type": "oauth",
+                  "description": "Shared engineering issue tracker MCP; each member connects with their own Linear OAuth account.",
+                  "display_name": "Linear Workspace MCP",
+                  "enabled": true,
+                  "id": "01J0000000000000000TMCP001",
+                  "member_account_hint": "member@acme.test",
+                  "member_auth_status": "connected",
+                  "member_connected_at": "2026-12-14T10:20:00Z",
+                  "member_fingerprint": "sha256:9f86d081884c",
+                  "member_scopes": [
+                    "read",
+                    "write"
+                  ],
+                  "name": "team-linear",
+                  "per_member_auth": true,
+                  "required_scopes": [
+                    "read",
+                    "write"
+                  ],
+                  "server_url": "https://mcp.linear.app/mcp",
+                  "transport": "streamable_http"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/MemberTeamMcpServer"
+                }
+              }
+            },
+            "description": "Connected",
+            "headers": {
+              "Cache-Control": {
+                "description": "Always `no-store`.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Version": {
+                "$ref": "#/components/headers/Version"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Validation"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "apiKey": []
+          }
+        ],
+        "summary": "Connect or update the caller's own per-member auth for a Team-Enabled MCP Server",
+        "tags": [
+          "mcp"
+        ],
+        "x-audience": "external",
+        "x-status": "implemented"
+      }
+    },
     "/api/v1/me/tokens": {
       "get": {
         "description": "Returns the authenticated user's active sessions and class-scoped tokens\n(`web_session`, `interactive_app`, `companion_daemon`, `subagent_worker`,\n`api_key`) with expiry timestamps, `reauth_required` flags, and device metadata.\nRaw token secrets are never returned.\n",
@@ -46083,6 +48860,170 @@
           }
         ],
         "summary": "Revoke one of my sessions or tokens",
+        "tags": [
+          "me"
+        ],
+        "x-audience": "external",
+        "x-status": "implemented"
+      }
+    },
+    "/api/v1/me/workspace-capabilities": {
+      "get": {
+        "description": "Returns the authenticated caller's effective workspace capabilities,\ncombining account tenancy (`individual` vs Org `member`), Casbin admin\ncapabilities, and (for Org members) the organization's active Team\nPermissions policy (`allow_personal_mcp`, `mcp_allowlist`,\n`allow_personal_integrations`, `allow_personal_skills`,\n`allow_personal_plugins`, `allow_personal_byok`,\n`cloud_inference_enabled`, `allowed_models`), enabled Team-shared\nresources (Team MCP servers annotated strictly with the caller's own\nper-member auth status, Team Integrations, Team Skills, Team Plugins),\nand computed visibility/enablement for User Settings menu entries\n(`Prompts` visible only for `individual` or admins; `Storage` visible in\nUser Settings only for `individual` and managed on `/portal/storage` for\nOrg members).\n\n- Enforced by Casbin (`x-authz: {obj: self, act: read}`).\n- Never exposes secrets or another member's auth credentials.\n",
+        "operationId": "getMyWorkspaceCapabilities",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "account_id": "01J0000000000000000000ACME",
+                  "account_kind": "org",
+                  "account_name": "Acme Robotics",
+                  "account_slug": "acme",
+                  "allow_personal_byok": true,
+                  "allow_personal_integrations": true,
+                  "allow_personal_mcp": true,
+                  "allow_personal_plugins": true,
+                  "allow_personal_skills": true,
+                  "allowed_models": [
+                    "hugo/fast",
+                    "hugo/smart"
+                  ],
+                  "can_access_portal_storage": false,
+                  "can_access_prompts": false,
+                  "can_access_user_storage": false,
+                  "cloud_inference_enabled": true,
+                  "is_org_admin": false,
+                  "is_platform_admin": false,
+                  "mcp_allowlist": [
+                    "https://hugo.localtest.me/*",
+                    "https://mcp.linear.app/*"
+                  ],
+                  "membership_status": "member",
+                  "settings_menu": {
+                    "byok": {
+                      "enabled": true,
+                      "personal_allowed": true,
+                      "reason": "",
+                      "team_shared_count": 0,
+                      "visible": true
+                    },
+                    "integrations": {
+                      "enabled": true,
+                      "personal_allowed": true,
+                      "reason": "",
+                      "team_shared_count": 3,
+                      "visible": true
+                    },
+                    "mcp": {
+                      "enabled": true,
+                      "personal_allowed": true,
+                      "reason": "",
+                      "team_shared_count": 2,
+                      "visible": true
+                    },
+                    "models": {
+                      "enabled": true,
+                      "personal_allowed": true,
+                      "reason": "",
+                      "team_shared_count": 2,
+                      "visible": true
+                    },
+                    "plugins": {
+                      "enabled": true,
+                      "personal_allowed": true,
+                      "reason": "",
+                      "team_shared_count": 1,
+                      "visible": true
+                    },
+                    "prompts": {
+                      "enabled": false,
+                      "personal_allowed": false,
+                      "reason": "Prompts are managed at the Platform layer and are hidden for organization members.",
+                      "team_shared_count": 0,
+                      "visible": false
+                    },
+                    "skills": {
+                      "enabled": true,
+                      "personal_allowed": true,
+                      "reason": "",
+                      "team_shared_count": 2,
+                      "visible": true
+                    },
+                    "storage": {
+                      "enabled": false,
+                      "personal_allowed": false,
+                      "reason": "Storage for organization members is managed centrally on the Team / Org Portal (/portal/storage).",
+                      "team_shared_count": 0,
+                      "visible": false
+                    }
+                  },
+                  "team_integrations": [],
+                  "team_mcp_servers": [],
+                  "team_plugins": [],
+                  "team_skills": []
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceCapabilities"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "description": "Always `no-store`.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Commit": {
+                "description": "9-character lowercase commit short hash (or dev) of the responding API instance.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Version": {
+                "$ref": "#/components/headers/Version"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Validation"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "apiKey": []
+          }
+        ],
+        "summary": "Get caller's effective User Workspace Settings capabilities governed by tenancy and Team Permissions",
         "tags": [
           "me"
         ],

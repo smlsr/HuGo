@@ -15,6 +15,11 @@ import {
 import { InstallCard, type InstallCardPlugin, type InstallConsentAnswer } from '../../components/chat';
 import { PermissionGate, useOnlineStatus, usePermissions } from '../../app/auth';
 import {
+  TeamPolicyBanner,
+  TeamSharedPluginsSection,
+  useCurrentWorkspaceCapabilities,
+} from '../team-permissions/MemberGovernanceWidgets';
+import {
   isPluginOfflineError,
   useInstalledPluginsQuery,
   useInstallPluginMutation,
@@ -340,6 +345,17 @@ function formatListingLabel(listing: string | undefined): string {
 export function PluginsRoute() {
   const online = useOnlineStatus();
   const { hasPermission } = usePermissions();
+  const capabilities = useCurrentWorkspaceCapabilities();
+  const personalPluginsAllowed = capabilities ? capabilities.allow_personal_plugins : true;
+  const teamApprovedPluginNames = useMemo(() => {
+    const names = new Set<string>();
+    for (const p of capabilities?.team_plugins ?? []) {
+      if (p.enabled && p.plugin_name) {
+        names.add(p.plugin_name.trim().toLowerCase());
+      }
+    }
+    return names;
+  }, [capabilities?.team_plugins]);
   const canAdmin = hasPermission('plugin', 'admin');
 
   const [searchInput, setSearchInput] = useState('');
@@ -666,6 +682,21 @@ export function PluginsRoute() {
 
         <StatusPill tone={online ? 'ok' : 'warn'} label={online ? 'Online' : 'Offline'} />
       </header>
+
+      {!personalPluginsAllowed && (
+        <TeamPolicyBanner
+          testId="plugins-personal-disabled-banner"
+          title="Personal Plugins are disabled by your Team"
+          description="Only Team-approved plugins shared by your organization administrator can be installed."
+        />
+      )}
+
+      {capabilities && (capabilities.team_plugins?.length ?? 0) > 0 && (
+        <TeamSharedPluginsSection
+          items={capabilities.team_plugins}
+          accountName={capabilities.account_name || capabilities.account_slug}
+        />
+      )}
 
       {/* Registry search bar */}
       <form
@@ -1098,23 +1129,32 @@ export function PluginsRoute() {
 
                     <CardFooter>
                       <PermissionGate require={{ obj: 'plugin', act: 'admin' }}>
-                        <Button
-                          size="sm"
-                          variant="primary"
-                          data-testid="plugin-install"
-                          data-plugin-name={slug}
-                          disabled={isRevoked || alreadyInstalled || !online}
-                          onClick={() => {
-                            setActionError(null);
-                            setInstallCandidate(reg);
-                          }}
-                        >
-                          {alreadyInstalled
-                            ? 'Installed'
-                            : isRevoked
-                              ? 'Revoked'
-                              : 'Install'}
-                        </Button>
+                        {(() => {
+                          const blockedByTeamPolicy =
+                            !personalPluginsAllowed &&
+                            !teamApprovedPluginNames.has(slug.toLowerCase());
+                          return (
+                            <Button
+                              size="sm"
+                              variant="primary"
+                              data-testid="plugin-install"
+                              data-plugin-name={slug}
+                              disabled={isRevoked || alreadyInstalled || !online || blockedByTeamPolicy}
+                              onClick={() => {
+                                setActionError(null);
+                                setInstallCandidate(reg);
+                              }}
+                            >
+                              {alreadyInstalled
+                                ? 'Installed'
+                                : isRevoked
+                                  ? 'Revoked'
+                                  : blockedByTeamPolicy
+                                    ? 'Disabled by Team'
+                                    : 'Install'}
+                            </Button>
+                          );
+                        })()}
                       </PermissionGate>
                     </CardFooter>
                   </Card>

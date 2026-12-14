@@ -38,6 +38,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/store/devices"
 	mcpskills "github.com/hugo-ai/hugo/internal/store/mcp-skills"
 	"github.com/hugo-ai/hugo/internal/store/prodcap"
+	permstore "github.com/hugo-ai/hugo/internal/store/teampermissions"
 	"github.com/hugo-ai/hugo/pkg/ports"
 	"github.com/hugo-ai/hugo/pkg/ports/core/fakes"
 	portprodcap "github.com/hugo-ai/hugo/pkg/ports/prodcap"
@@ -134,6 +135,7 @@ type Config struct {
 	LocalMode             bool
 	AllowPrivateEndpoints bool
 	OAuthStateSigningKey  []byte
+	TeamPermissions       func() *permstore.Store
 }
 
 // Handler serves the API-MCP OpenAPI operations.
@@ -170,6 +172,7 @@ type Handler struct {
 	localMode             bool
 	allowPrivateEndpoints bool
 	oauthStateKey         []byte
+	teamPermissions       func() *permstore.Store
 
 	metaMu         sync.RWMutex
 	metaByID       map[string]serverSecretMeta
@@ -304,6 +307,7 @@ func NewHandler(cfg Config) *Handler {
 		localMode:             cfg.LocalMode,
 		allowPrivateEndpoints: cfg.AllowPrivateEndpoints,
 		oauthStateKey:         defaultOAuthStateKey(cfg.OAuthStateSigningKey),
+		teamPermissions:       cfg.TeamPermissions,
 		metaByID:              make(map[string]serverSecretMeta),
 		oauthStateAcct:        make(map[string]oauthStateEntry),
 		domainPolicyMu:        make(map[string]*sync.Mutex),
@@ -545,6 +549,16 @@ func WireApp(a *app.App) {
 			cfg.Audit = aud
 		}
 	}
+	if cfg.TeamPermissions == nil {
+		cfg.TeamPermissions = func() *permstore.Store {
+			if raw, ok := a.Repos.Lookup(permstore.RepoKeyStore); ok {
+				if st, ok := raw.(*permstore.Store); ok {
+					return st
+				}
+			}
+			return nil
+		}
+	}
 
 	if cfg.Servers == nil && cfg.Directory == nil && cfg.DomainPolicies == nil && cfg.Discoveries == nil {
 		return
@@ -721,6 +735,23 @@ func (h *Handler) ListMcpServers(w http.ResponseWriter, r *http.Request, params 
 	_ = httpx.WriteJSON(w, http.StatusOK, resp)
 }
 
+func (h *Handler) resolveTeamPermissions() *permstore.Store {
+	if h == nil {
+		return nil
+	}
+	if h.teamPermissions != nil {
+		return h.teamPermissions()
+	}
+	if h.app != nil && h.app.Repos != nil {
+		if raw, ok := h.app.Repos.Lookup(permstore.RepoKeyStore); ok {
+			if st, ok := raw.(*permstore.Store); ok {
+				return st
+			}
+		}
+	}
+	return nil
+}
+
 // CreateMcpServer handles POST /api/v1/mcp/servers.
 func (h *Handler) CreateMcpServer(w http.ResponseWriter, r *http.Request, params gen.CreateMcpServerParams) {
 	acct, principal, r, ok := h.authorize(w, r, "mcp_server", "write", "createMcpServer")
@@ -745,6 +776,28 @@ func (h *Handler) CreateMcpServer(w http.ResponseWriter, r *http.Request, params
 			h.logOutcome(r.Context(), acct, "", "validation_failed", "createMcpServer")
 			httpx.FromError(w, r, err)
 			return
+		}
+
+		// CR-036 fail-closed Team Permissions enforcement for personal MCP creation & MCP allowlist.
+		if st := h.resolveTeamPermissions(); st != nil {
+			eff, pErr := st.EffectivePolicy(r.Context(), acct)
+			if pErr != nil {
+				h.logOutcome(r.Context(), acct, "", "team_permissions_error", "createMcpServer")
+				httpx.ErrorContext(w, r.Context(), http.StatusInternalServerError, httpx.CodeInternal, errors.New("failed to evaluate team permissions policy"))
+				return
+			}
+			if eff.Enforced {
+				if !eff.AllowPersonalMCP {
+					h.logOutcome(r.Context(), acct, "", permstore.CodePersonalMCPDisabled, "createMcpServer")
+					httpx.ErrorContext(w, r.Context(), http.StatusForbidden, permstore.CodePersonalMCPDisabled, errors.New("personal MCP servers are disabled by Team Permissions"))
+					return
+				}
+				if !permstore.MatchMCPAllowlist(eff.MCPAllowlist, cfg.Name, cfg.URL, cfg.Command) {
+					h.logOutcome(r.Context(), acct, "", permstore.CodeMCPNotAllowlisted, "createMcpServer")
+					httpx.ErrorContext(w, r.Context(), http.StatusForbidden, permstore.CodeMCPNotAllowlisted, errors.New("MCP server is not permitted by the organization's MCP Allow List"))
+					return
+				}
+			}
 		}
 
 		if botID := botIDFromScope(cfg.Scope); botID != "" {

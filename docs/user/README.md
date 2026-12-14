@@ -361,6 +361,12 @@ echo "Current build version: $(make version)"
 - **Screenshot (current build):** `verification/screenshots/s56-platform-plans-<hash>.png` (indexed in `verification/report.html`)
 - **What you can do:** Inspect all active and archived subscription plans with human-readable display names, assigned account counts, pricing, quotas (bots, seats, companions, always-on, computer hours, routines/bot, monthly token and spend limits, storage, HuGo Inference eligibility), and status pills (`Active`, `Default`, `Archived`); create new plans (`platform-plans-create`, `platform-plan-form-submit`), edit existing plan pricing/quotas/default flags (`platform-plan-edit-<id>`), and archive or reactivate plans without deleting referenced plans (`platform-plan-toggle-status-<id>`).
 
+### S57 Team Permissions (`CR-036`)
+
+- **Route:** `/portal/permissions` · **Clients:** Web Portal (`W`, Team / Org Admins)
+- **Screenshot (current build):** `verification/screenshots/s57-team-permissions-<hash>.png` (indexed in `verification/report.html`)
+- **What you can do:** Govern what Org members can use and add across Personal & Team MCP Servers (including a host-bound MCP Allow List and Team-Enabled MCP Servers where every member authenticates strictly with their own per-user OAuth/bearer/header credentials), Team-Enabled Integrations + Personal Integrations checkbox, Team Skills + Personal Skills toggle, Team Plugins + Personal Plugins toggle, Allowed Models + Personal Models & BYOK + Cloud Inference toggles (synced with Team Inference & BYOK), and centralized Team / Org Portal Storage (`/portal/storage`). In User Workspace mode, click the lower-left Gear button (`user-settings-gear`) or `Settings` (`nav-settings`) to switch into Settings Mode (`← Back` at top + `Skills` downward dynamically reflecting Team Permissions, with `Prompts` restricted to individuals/admins and `Storage` shown for individuals).
+
 ### Global Version Footer & About Surface
 
 - **Route:** Persistent on every Web, Flutter, and Extension screen

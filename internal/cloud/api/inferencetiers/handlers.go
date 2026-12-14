@@ -52,6 +52,7 @@ import (
 	storebilling "github.com/hugo-ai/hugo/internal/store/billing"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	tiersstore "github.com/hugo-ai/hugo/internal/store/inferencetiers"
+	permstore "github.com/hugo-ai/hugo/internal/store/teampermissions"
 	"github.com/hugo-ai/hugo/internal/vault"
 	"github.com/hugo-ai/hugo/pkg/ports"
 	"github.com/hugo-ai/hugo/pkg/ports/core/fakes"
@@ -92,20 +93,22 @@ type Config struct {
 	Enforcer        Authorizer
 	Auditor         AuditAppender
 	IdempotencyRepo ports.Repo[httpx.IdempotencyRecord]
+	TeamPermissions func() *permstore.Store
 	Clock           ports.Clock
 	Logger          *slog.Logger
 }
 
 // Handler implements the CR-031 Tier 2 and Tier 3 operations on gen.ServerInterface.
 type Handler struct {
-	store       *tiersstore.Store
-	db          *gorm.DB
-	prices      ports.PriceCatalog
-	enforcer    Authorizer
-	auditor     AuditAppender
-	idempotency *httpx.IdempotencyMiddleware
-	clock       ports.Clock
-	logger      *slog.Logger
+	store           *tiersstore.Store
+	db              *gorm.DB
+	prices          ports.PriceCatalog
+	enforcer        Authorizer
+	auditor         AuditAppender
+	idempotency     *httpx.IdempotencyMiddleware
+	teamPermissions func() *permstore.Store
+	clock           ports.Clock
+	logger          *slog.Logger
 }
 
 // New constructs a Handler from cfg.
@@ -138,8 +141,9 @@ func New(cfg Config) (*Handler, error) {
 			Repo:  idemRepo,
 			Clock: clk,
 		}),
-		clock:  clk,
-		logger: logger,
+		teamPermissions: cfg.TeamPermissions,
+		clock:           clk,
+		logger:          logger,
 	}, nil
 }
 
@@ -617,6 +621,13 @@ func (h *Handler) PutTeamInferenceConfig(w http.ResponseWriter, r *http.Request,
 			"version":               updated.Version,
 		})
 
+		// Keep CR-036 team_permissions_policies synchronized with Cloud Inference & Allowed Models.
+		if h.teamPermissions != nil {
+			if permSt := h.teamPermissions(); permSt != nil {
+				_ = permSt.SyncInferencePolicy(r.Context(), accountID, updated.TeamTokenEnabled, updated.EnabledModels, updated.UpdatedBy)
+			}
+		}
+
 		resp, err := h.buildTeamInferenceConfigResponse(r.Context(), acct)
 		if err != nil {
 			h.writeStoreError(w, r, err)
@@ -796,6 +807,28 @@ func (h *Handler) ListMyByokKeys(w http.ResponseWriter, r *http.Request) {
 	_ = httpx.WriteJSON(w, http.StatusOK, gen.UserByokKeyList{Items: out})
 }
 
+func (h *Handler) checkPersonalByokAllowed(w http.ResponseWriter, r *http.Request, accountID, userID string) bool {
+	if h == nil || h.teamPermissions == nil {
+		return true
+	}
+	st := h.teamPermissions()
+	if st == nil {
+		return true
+	}
+	eff, err := st.EffectivePolicy(r.Context(), accountID)
+	if err != nil {
+		h.logOutcome(r.Context(), accountID, userID, "team_permissions_error")
+		httpx.ErrorContext(w, r.Context(), http.StatusInternalServerError, httpx.CodeInternal, errors.New("failed to evaluate team permissions policy"))
+		return false
+	}
+	if eff.Enforced && !eff.AllowPersonalBYOK {
+		h.logOutcome(r.Context(), accountID, userID, permstore.CodePersonalBYOKDisabled)
+		httpx.ErrorContext(w, r.Context(), http.StatusForbidden, permstore.CodePersonalBYOKDisabled, errors.New("personal models and BYOK are disabled by Team Permissions"))
+		return false
+	}
+	return true
+}
+
 // CreateMyByokKey handles POST /api/v1/me/byok/keys.
 func (h *Handler) CreateMyByokKey(w http.ResponseWriter, r *http.Request, _ gen.CreateMyByokKeyParams) {
 	buildinfo.WriteHealthHeader(w)
@@ -807,6 +840,9 @@ func (h *Handler) CreateMyByokKey(w http.ResponseWriter, r *http.Request, _ gen.
 	}
 	userID, ok := h.requireCallerUserID(w, r, principal)
 	if !ok {
+		return
+	}
+	if !h.checkPersonalByokAllowed(w, r, accountID, userID) {
 		return
 	}
 
@@ -960,6 +996,9 @@ func (h *Handler) CreateMyByokModel(w http.ResponseWriter, r *http.Request, _ ge
 	}
 	userID, ok := h.requireCallerUserID(w, r, principal)
 	if !ok {
+		return
+	}
+	if !h.checkPersonalByokAllowed(w, r, accountID, userID) {
 		return
 	}
 
@@ -1148,6 +1187,15 @@ func (h *Handler) ListMyAvailableModels(w http.ResponseWriter, r *http.Request) 
 		}
 		spend := h.queryCurrentMonthSpendMicros(r.Context(), accountID)
 		teamTokenAvailable = pol.TeamTokenEnabled && (pol.MonthlyBudgetMicros == 0 || pol.MonthlyBudgetMicros-spend > 0)
+		if h.teamPermissions != nil {
+			if permSt := h.teamPermissions(); permSt != nil {
+				if eff, pErr := permSt.EffectivePolicy(r.Context(), accountID); pErr == nil && eff.Enforced {
+					if !eff.CloudInferenceEnabled {
+						teamTokenAvailable = false
+					}
+				}
+			}
+		}
 
 		tKeys, err := h.store.ListTeamByokKeys(r.Context(), accountID)
 		if err != nil {
@@ -1298,47 +1346,57 @@ func (h *Handler) ListMyAvailableModels(w http.ResponseWriter, r *http.Request) 
 	}
 
 	// Tier 3: User Personal BYOK models (direct_provider — never Cloud Bifrost)
-	myKeys, err := h.store.ListUserByokKeys(r.Context(), accountID, userID)
-	if err != nil {
-		h.writeStoreError(w, r, err)
-		return
-	}
-	activeUserKeys := make(map[string]tiersstore.UserByokKey, len(myKeys))
-	for _, k := range myKeys {
-		if k.Status == tiersstore.StatusActive {
-			activeUserKeys[k.ID] = k
+	allowPersonalByok := true
+	if h.teamPermissions != nil {
+		if permSt := h.teamPermissions(); permSt != nil {
+			if eff, pErr := permSt.EffectivePolicy(r.Context(), accountID); pErr == nil && eff.Enforced {
+				allowPersonalByok = eff.AllowPersonalBYOK
+			}
 		}
 	}
-	myModels, err := h.store.ListUserByokModels(r.Context(), accountID, userID)
-	if err != nil {
-		h.writeStoreError(w, r, err)
-		return
-	}
-	for _, m := range myModels {
-		if !m.Enabled {
-			continue
+	if allowPersonalByok {
+		myKeys, err := h.store.ListUserByokKeys(r.Context(), accountID, userID)
+		if err != nil {
+			h.writeStoreError(w, r, err)
+			return
 		}
-		key, keyActive := activeUserKeys[m.KeyID]
-		if !keyActive {
-			continue
+		activeUserKeys := make(map[string]tiersstore.UserByokKey, len(myKeys))
+		for _, k := range myKeys {
+			if k.Status == tiersstore.StatusActive {
+				activeUserKeys[k.ID] = k
+			}
 		}
-		keyID := key.ID
-		keyLabel := key.Label
-		personalOut = append(personalOut, gen.TieredSelectableModel{
-			ModelRef:            m.ModelRef,
-			DisplayName:         m.DisplayName,
-			Provider:            m.Provider,
-			ProviderDisplayName: tiersstore.ProviderDisplayName(m.Provider),
-			Tier:                gen.InferenceTierKindPersonalByok,
-			RoutingPlane:        gen.DirectProvider,
-			CredentialOwner:     gen.TieredSelectableModelCredentialOwnerUserByok,
-			KeyId:               &keyID,
-			KeyLabel:            &keyLabel,
-			Enabled:             true,
-			SupportsTools:       m.SupportsTools,
-			SupportsVision:      m.SupportsVision,
-			ContextWindow:       m.ContextWindow,
-		})
+		myModels, err := h.store.ListUserByokModels(r.Context(), accountID, userID)
+		if err != nil {
+			h.writeStoreError(w, r, err)
+			return
+		}
+		for _, m := range myModels {
+			if !m.Enabled {
+				continue
+			}
+			key, keyActive := activeUserKeys[m.KeyID]
+			if !keyActive {
+				continue
+			}
+			keyID := key.ID
+			keyLabel := key.Label
+			personalOut = append(personalOut, gen.TieredSelectableModel{
+				ModelRef:            m.ModelRef,
+				DisplayName:         m.DisplayName,
+				Provider:            m.Provider,
+				ProviderDisplayName: tiersstore.ProviderDisplayName(m.Provider),
+				Tier:                gen.InferenceTierKindPersonalByok,
+				RoutingPlane:        gen.DirectProvider,
+				CredentialOwner:     gen.TieredSelectableModelCredentialOwnerUserByok,
+				KeyId:               &keyID,
+				KeyLabel:            &keyLabel,
+				Enabled:             true,
+				SupportsTools:       m.SupportsTools,
+				SupportsVision:      m.SupportsVision,
+				ContextWindow:       m.ContextWindow,
+			})
+		}
 	}
 
 	acctKind := gen.AvailableModelsResponseAccountKindPersonal
@@ -1592,6 +1650,14 @@ func WireApp(a *app.App) {
 		Enforcer:        &dynamicAppAuthorizer{app: a},
 		Auditor:         auditor,
 		IdempotencyRepo: a.Repos.Idempotency,
+		TeamPermissions: func() *permstore.Store {
+			if raw, ok := a.Repos.Lookup(permstore.RepoKeyStore); ok {
+				if st, ok := raw.(*permstore.Store); ok {
+					return st
+				}
+			}
+			return nil
+		},
 		Clock:           a.Clock,
 		Logger:          a.Logger,
 	})

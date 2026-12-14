@@ -137,7 +137,12 @@ clickables:
 - screen: S02
   route: /
   testid: user-settings-gear
-  expect: opens the lower-left User Mode Settings panel (Profile, Notifications, Personal BYOK Keys, Companions & Devices, Preferences) when in User Mode (`CR-028`)
+  expect: enters User Settings Mode from the lower-left User box (hiding workspace items above `Skills`, showing `← Back` + `Skills` downward governed by Team Permissions; hidden in Org Admin and Platform Admin modes) (`CR-028`, `CR-036`)
+  persona: owner@acme.test
+- screen: S02
+  route: /
+  testid: user-settings-back
+  expect: exits User Settings Mode from the top of the Settings sidebar menu and returns to Normal User Workspace Mode (`CR-036`)
   persona: owner@acme.test
 - screen: S03
   route: /bots/:botId/c/:conversationId
@@ -1964,6 +1969,121 @@ clickables:
   testid: platform-plan-form-cancel
   expect: closes the Create or Edit Plan form without saving changes
   persona: operator@hugo.test
+- screen: S57
+  route: /portal/permissions
+  testid: team-perm-personal-mcp-toggle
+  expect: enables or disables member ability to add Personal MCP Servers (`team_permissions:admin`)
+  persona: owner@acme.test
+- screen: S57
+  route: /portal/permissions
+  testid: team-perm-mcp-allowlist-add
+  expect: adds a URL pattern, domain, or identifier entry to the Personal MCP Allow List (`team_permissions:admin`)
+  persona: owner@acme.test
+- screen: S57
+  route: /portal/permissions
+  testid: team-perm-mcp-allowlist-remove-<index>
+  expect: removes an entry from the Personal MCP Allow List (`team_permissions:admin`)
+  persona: owner@acme.test
+- screen: S57
+  route: /portal/permissions
+  testid: team-perm-mcp-add
+  expect: 'adds a Team-Enabled MCP Server shared with all Org members with `per_member_auth: true` via `createTeamMcpServer` (`team_permissions:admin`)'
+  persona: owner@acme.test
+- screen: S57
+  route: /portal/permissions
+  testid: team-perm-mcp-toggle-<id>
+  expect: enables or disables a Team-Enabled MCP Server via `updateTeamMcpServer` (`team_permissions:admin`)
+  persona: owner@acme.test
+- screen: S57
+  route: /portal/permissions
+  testid: team-perm-mcp-delete-<id>
+  expect: removes a Team-Enabled MCP Server via `deleteTeamMcpServer` (`team_permissions:admin`)
+  persona: owner@acme.test
+- screen: S57
+  route: /portal/permissions
+  testid: team-perm-personal-integrations-toggle
+  expect: toggles the checkbox allowing or disallowing Personal Integrations for Org members (`team_permissions:admin`)
+  persona: owner@acme.test
+- screen: S57
+  route: /portal/permissions
+  testid: team-perm-integration-add
+  expect: adds or updates a Team-Enabled Integration shared with Org members via `upsertTeamSharedIntegration` (`team_permissions:admin`)
+  persona: owner@acme.test
+- screen: S57
+  route: /portal/permissions
+  testid: team-perm-integration-toggle-<id>
+  expect: enables or disables a Team-Enabled Integration via `upsertTeamSharedIntegration` (`team_permissions:admin`)
+  persona: owner@acme.test
+- screen: S57
+  route: /portal/permissions
+  testid: team-perm-integration-delete-<id>
+  expect: removes a Team-Enabled Integration via `deleteTeamSharedIntegration` (`team_permissions:admin`)
+  persona: owner@acme.test
+- screen: S57
+  route: /portal/permissions
+  testid: team-perm-personal-skills-toggle
+  expect: toggles member ability to create or import Personal Skills (`team_permissions:admin`)
+  persona: owner@acme.test
+- screen: S57
+  route: /portal/permissions
+  testid: team-perm-skill-add
+  expect: adds a Team Skill shared with Org members via `upsertTeamSharedSkill` (`team_permissions:admin`)
+  persona: owner@acme.test
+- screen: S57
+  route: /portal/permissions
+  testid: team-perm-skill-toggle-<id>
+  expect: enables or disables a Team Skill via `upsertTeamSharedSkill` (`team_permissions:admin`)
+  persona: owner@acme.test
+- screen: S57
+  route: /portal/permissions
+  testid: team-perm-skill-delete-<id>
+  expect: removes a Team Skill via `deleteTeamSharedSkill` (`team_permissions:admin`)
+  persona: owner@acme.test
+- screen: S57
+  route: /portal/permissions
+  testid: team-perm-personal-plugins-toggle
+  expect: toggles member ability to install Personal Plugins (`team_permissions:admin`)
+  persona: owner@acme.test
+- screen: S57
+  route: /portal/permissions
+  testid: team-perm-plugin-add
+  expect: adds a Team Plugin shared with Org members via `upsertTeamSharedPlugin` (`team_permissions:admin`)
+  persona: owner@acme.test
+- screen: S57
+  route: /portal/permissions
+  testid: team-perm-plugin-toggle-<id>
+  expect: enables or disables a Team Plugin via `upsertTeamSharedPlugin` (`team_permissions:admin`)
+  persona: owner@acme.test
+- screen: S57
+  route: /portal/permissions
+  testid: team-perm-plugin-delete-<id>
+  expect: removes a Team Plugin via `deleteTeamSharedPlugin` (`team_permissions:admin`)
+  persona: owner@acme.test
+- screen: S57
+  route: /portal/permissions
+  testid: team-perm-personal-byok-toggle
+  expect: toggles member ability to add Personal Models and Personal BYOK keys (`team_permissions:admin`)
+  persona: owner@acme.test
+- screen: S57
+  route: /portal/permissions
+  testid: team-perm-cloud-inference-toggle
+  expect: toggles Cloud Inference availability for Org members synced with `team_inference_policies` (`team_permissions:admin`)
+  persona: owner@acme.test
+- screen: S57
+  route: /portal/permissions
+  testid: team-perm-model-toggle-<model>
+  expect: toggles whether a model is included in the Team's Allowed Models list (`team_permissions:admin`)
+  persona: owner@acme.test
+- screen: S57
+  route: /portal/permissions
+  testid: team-perm-save
+  expect: persists Team Permissions policy toggles, MCP Allow List, and Allowed Models via `putTeamPermissions` (`team_permissions:admin`)
+  persona: owner@acme.test
+- screen: S57
+  route: /portal/permissions
+  testid: team-perm-open-portal-storage
+  expect: navigates directly to Team / Org Portal Storage (`/portal/storage`)
+  persona: owner@acme.test
 - screen: S05
   route: /bots/:botId/panel
   testid: bot-handle-edit

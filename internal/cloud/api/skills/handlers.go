@@ -43,6 +43,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/store/capabilities"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	mcpskills "github.com/hugo-ai/hugo/internal/store/mcp-skills"
+	permstore "github.com/hugo-ai/hugo/internal/store/teampermissions"
 	"github.com/hugo-ai/hugo/pkg/ports"
 	"gorm.io/gorm"
 )
@@ -354,6 +355,9 @@ type Config struct {
 	// LocalMode disables cloud command enqueueing and executes testSkill locally
 	// (used on hugod's local HTTP API).
 	LocalMode bool
+
+	// TeamPermissions optionally resolves the CR-036 Team Permissions store for fail-closed checks.
+	TeamPermissions func() *permstore.Store
 }
 
 // Handler implements all 17 OpenAPI skills operations (base 9 + CR-003 8).
@@ -376,6 +380,7 @@ type Handler struct {
 	logger          *slog.Logger
 	newID           func() string
 	localMode       bool
+	teamPermissions func() *permstore.Store
 }
 
 // New constructs a validated skills API Handler.
@@ -486,6 +491,7 @@ func New(cfg Config) (*Handler, error) {
 		logger:          logger,
 		newID:           idGen,
 		localMode:       cfg.LocalMode,
+		teamPermissions: cfg.TeamPermissions,
 	}, nil
 }
 
@@ -752,6 +758,14 @@ func WireCloud(a *app.App) {
 		DeviceResolver:  deviceResolver,
 		Idempotency:     a.Repos.Idempotency,
 		Tx:              sharedTx,
+		TeamPermissions: func() *permstore.Store {
+			if raw, ok := a.Repos.Lookup(permstore.RepoKeyStore); ok {
+				if st, ok := raw.(*permstore.Store); ok {
+					return st
+				}
+			}
+			return nil
+		},
 		Clock:           a.Clock,
 		Logger:          a.Logger,
 	})
@@ -856,10 +870,35 @@ func (h *Handler) ListSkills(w http.ResponseWriter, r *http.Request, params gen.
 
 // --- Operation 2: POST /api/v1/skills (createSkill) ---
 
+func (h *Handler) checkPersonalSkillsAllowed(w http.ResponseWriter, r *http.Request, accountID string) bool {
+	if h == nil || h.teamPermissions == nil {
+		return true
+	}
+	st := h.teamPermissions()
+	if st == nil {
+		return true
+	}
+	eff, err := st.EffectivePolicy(r.Context(), accountID)
+	if err != nil {
+		h.logOp(r.Context(), accountID, "", "team_permissions_error")
+		httpx.ErrorContext(w, r.Context(), http.StatusInternalServerError, httpx.CodeInternal, errors.New("failed to evaluate team permissions policy"))
+		return false
+	}
+	if eff.Enforced && !eff.AllowPersonalSkills {
+		h.logOp(r.Context(), accountID, "", permstore.CodePersonalSkillsDisabled)
+		httpx.ErrorContext(w, r.Context(), http.StatusForbidden, permstore.CodePersonalSkillsDisabled, errors.New("personal skills are disabled by Team Permissions"))
+		return false
+	}
+	return true
+}
+
 // CreateSkill handles POST /api/v1/skills.
 func (h *Handler) CreateSkill(w http.ResponseWriter, r *http.Request, params gen.CreateSkillParams) {
 	ctx, caller, ok := h.callerContext(w, r)
 	if !ok {
+		return
+	}
+	if !h.checkPersonalSkillsAllowed(w, r, caller.accountID) {
 		return
 	}
 
@@ -985,6 +1024,9 @@ func (h *Handler) ImportSkill(w http.ResponseWriter, r *http.Request, params gen
 	}
 
 	previewOnly := req.Preview != nil && *req.Preview
+	if !previewOnly && !h.checkPersonalSkillsAllowed(w, r, caller.accountID) {
+		return
+	}
 	if previewOnly {
 		prev, err := h.importer.Preview(ctx, importer.PreviewRequest{
 			URL:       rawURL,

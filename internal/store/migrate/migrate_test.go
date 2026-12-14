@@ -60,6 +60,7 @@ var expectedCloudMigrations = []struct {
 	{28, "0028_message_boards.sql"},
 	{29, "0029_user_password_credentials.sql"},
 	{30, "0030_three_tier_inference_byok.sql"},
+	{31, "0031_team_permissions_governance.sql"},
 }
 
 var expectedBotMigrations = []struct {
