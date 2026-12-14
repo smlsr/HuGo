@@ -22,6 +22,8 @@ type PlatformPlanListResponse = components['schemas']['PlatformPlanListResponse'
 type PlatformPlanKind = components['schemas']['PlatformPlanKind'];
 type PlatformPlanBillingInterval = components['schemas']['PlatformPlanBillingInterval'];
 type PlatformPlanStatus = components['schemas']['PlatformPlanStatus'];
+type PerMemberLimits = components['schemas']['PerMemberLimits'];
+type AggregateTeamLimits = components['schemas']['AggregateTeamLimits'];
 type CreatePlatformPlanRequest = components['schemas']['CreatePlatformPlanRequest'];
 type UpdatePlatformPlanRequest = components['schemas']['UpdatePlatformPlanRequest'];
 type AllowedSize = PlatformPlan['quotas']['allowed_sizes'][number];
@@ -87,6 +89,7 @@ interface PlanFormState {
   kind: PlatformPlanKind;
   tier: string;
   priceDollars: string;
+  priceMonthlyDollars: string;
   currency: string;
   billingInterval: PlatformPlanBillingInterval;
   status: PlatformPlanStatus;
@@ -105,6 +108,19 @@ interface PlanFormState {
   allowedSizes: AllowedSize[];
   allowedProviders: AllowedProvider[];
   hugoInferenceEnabled: boolean;
+  perMemberEnabled: boolean;
+  perMemberMonthlyTokens: string;
+  perMemberMaxBots: string;
+  perMemberMaxCompanions: string;
+  perMemberMonthlyRuns: string;
+  perMemberMonthlySpendUsd: string;
+  teamLimitsEnabled: boolean;
+  teamMonthlyTokens: string;
+  teamMaxSeats: string;
+  teamMaxBots: string;
+  teamMaxCompanions: string;
+  teamMaxConcurrentRuns: string;
+  teamMonthlySpendUsd: string;
   reason: string;
 }
 
@@ -116,6 +132,7 @@ function defaultCreateForm(): PlanFormState {
     kind: 'org',
     tier: '',
     priceDollars: '0.00',
+    priceMonthlyDollars: '0.00',
     currency: 'USD',
     billingInterval: 'month',
     status: 'active',
@@ -134,11 +151,27 @@ function defaultCreateForm(): PlanFormState {
     allowedSizes: ['small', 'standard'],
     allowedProviders: ['docker', 'e2b'],
     hugoInferenceEnabled: true,
+    perMemberEnabled: true,
+    perMemberMonthlyTokens: '1000000',
+    perMemberMaxBots: '5',
+    perMemberMaxCompanions: '2',
+    perMemberMonthlyRuns: '500',
+    perMemberMonthlySpendUsd: '25.00',
+    teamLimitsEnabled: true,
+    teamMonthlyTokens: '5000000',
+    teamMaxSeats: '5',
+    teamMaxBots: '10',
+    teamMaxCompanions: '4',
+    teamMaxConcurrentRuns: '10',
+    teamMonthlySpendUsd: '150.00',
     reason: '',
   };
 }
 
 function planToFormState(plan: PlatformPlan): PlanFormState {
+  const pm = plan.per_member_limits;
+  const tl = plan.aggregate_team_limits;
+  const monthlyCents = plan.price_monthly_cents ?? plan.price_cents;
   return {
     slug: plan.slug,
     displayName: plan.display_name,
@@ -146,6 +179,7 @@ function planToFormState(plan: PlatformPlan): PlanFormState {
     kind: plan.kind,
     tier: plan.tier,
     priceDollars: (plan.price_cents / 100).toFixed(2),
+    priceMonthlyDollars: (monthlyCents / 100).toFixed(2),
     currency: plan.currency,
     billingInterval: plan.billing_interval,
     status: plan.status,
@@ -164,6 +198,19 @@ function planToFormState(plan: PlatformPlan): PlanFormState {
     allowedSizes: [...plan.quotas.allowed_sizes],
     allowedProviders: [...plan.quotas.allowed_providers],
     hugoInferenceEnabled: plan.quotas.hugo_inference_enabled,
+    perMemberEnabled: pm?.enabled ?? false,
+    perMemberMonthlyTokens: String(pm?.monthly_tokens_limit ?? 0),
+    perMemberMaxBots: String(pm?.max_bots_per_member ?? 0),
+    perMemberMaxCompanions: String(pm?.max_companions_per_member ?? 0),
+    perMemberMonthlyRuns: String(pm?.monthly_runs_limit ?? 0),
+    perMemberMonthlySpendUsd: ((pm?.monthly_spend_cents_limit ?? 0) / 100).toFixed(2),
+    teamLimitsEnabled: tl?.enabled ?? false,
+    teamMonthlyTokens: String(tl?.monthly_tokens_limit ?? 0),
+    teamMaxSeats: String(tl?.max_seats ?? plan.quotas.max_seats),
+    teamMaxBots: String(tl?.max_bots ?? plan.quotas.max_bots),
+    teamMaxCompanions: String(tl?.max_companions ?? plan.quotas.max_companions),
+    teamMaxConcurrentRuns: String(tl?.max_concurrent_runs ?? 0),
+    teamMonthlySpendUsd: ((tl?.monthly_spend_cents_limit ?? 0) / 100).toFixed(2),
     reason: '',
   };
 }
@@ -586,6 +633,56 @@ export function PlatformPlansPage() {
     }
     const priceCents = Math.round(priceRes.value * 100);
 
+    const monthlyPriceRes = parseNonNegFloat(formState.priceMonthlyDollars, 'Monthly price');
+    if (monthlyPriceRes.error || monthlyPriceRes.value === undefined) {
+      setFormError(monthlyPriceRes.error ?? 'Invalid monthly price.');
+      return;
+    }
+    const priceMonthlyCents = Math.round(monthlyPriceRes.value * 100);
+
+    const pmTokens = parseNonNegInt(formState.perMemberMonthlyTokens, 'Per-member monthly tokens', 0);
+    if (pmTokens.error || pmTokens.value === undefined) return setFormError(pmTokens.error ?? 'Invalid per-member tokens.');
+    const pmBots = parseNonNegInt(formState.perMemberMaxBots, 'Per-member max bots', 0);
+    if (pmBots.error || pmBots.value === undefined) return setFormError(pmBots.error ?? 'Invalid per-member max bots.');
+    const pmCompanions = parseNonNegInt(formState.perMemberMaxCompanions, 'Per-member max companions', 0);
+    if (pmCompanions.error || pmCompanions.value === undefined) return setFormError(pmCompanions.error ?? 'Invalid per-member max companions.');
+    const pmRuns = parseNonNegInt(formState.perMemberMonthlyRuns, 'Per-member monthly runs', 0);
+    if (pmRuns.error || pmRuns.value === undefined) return setFormError(pmRuns.error ?? 'Invalid per-member monthly runs.');
+    const pmSpend = parseNonNegFloat(formState.perMemberMonthlySpendUsd, 'Per-member monthly spend (USD)');
+    if (pmSpend.error || pmSpend.value === undefined) return setFormError(pmSpend.error ?? 'Invalid per-member monthly spend.');
+
+    const tlTokens = parseNonNegInt(formState.teamMonthlyTokens, 'Aggregate team monthly tokens', 0);
+    if (tlTokens.error || tlTokens.value === undefined) return setFormError(tlTokens.error ?? 'Invalid team monthly tokens.');
+    const tlSeats = parseNonNegInt(formState.teamMaxSeats, 'Aggregate team max seats', 0);
+    if (tlSeats.error || tlSeats.value === undefined) return setFormError(tlSeats.error ?? 'Invalid team max seats.');
+    const tlBots = parseNonNegInt(formState.teamMaxBots, 'Aggregate team max bots', 0);
+    if (tlBots.error || tlBots.value === undefined) return setFormError(tlBots.error ?? 'Invalid team max bots.');
+    const tlCompanions = parseNonNegInt(formState.teamMaxCompanions, 'Aggregate team max companions', 0);
+    if (tlCompanions.error || tlCompanions.value === undefined) return setFormError(tlCompanions.error ?? 'Invalid team max companions.');
+    const tlRuns = parseNonNegInt(formState.teamMaxConcurrentRuns, 'Aggregate team concurrent runs', 0);
+    if (tlRuns.error || tlRuns.value === undefined) return setFormError(tlRuns.error ?? 'Invalid team concurrent runs.');
+    const tlSpend = parseNonNegFloat(formState.teamMonthlySpendUsd, 'Aggregate team monthly spend (USD)');
+    if (tlSpend.error || tlSpend.value === undefined) return setFormError(tlSpend.error ?? 'Invalid team monthly spend.');
+
+    const perMemberLimits: PerMemberLimits = {
+      enabled: formState.perMemberEnabled,
+      monthly_tokens_limit: pmTokens.value,
+      max_bots_per_member: pmBots.value,
+      max_companions_per_member: pmCompanions.value,
+      monthly_runs_limit: pmRuns.value,
+      monthly_spend_cents_limit: Math.round(pmSpend.value * 100),
+    };
+
+    const aggregateTeamLimits: AggregateTeamLimits = {
+      enabled: formState.teamLimitsEnabled,
+      monthly_tokens_limit: tlTokens.value,
+      max_seats: tlSeats.value,
+      max_bots: tlBots.value,
+      max_companions: tlCompanions.value,
+      max_concurrent_runs: tlRuns.value,
+      monthly_spend_cents_limit: Math.round(tlSpend.value * 100),
+    };
+
     const maxBots = parseNonNegInt(formState.maxBots, 'Max bots', 0);
     if (maxBots.error || maxBots.value === undefined) return setFormError(maxBots.error ?? 'Invalid max bots.');
     const maxSeats = parseNonNegInt(formState.maxSeats, 'Max seats', 1);
@@ -644,12 +741,15 @@ export function PlatformPlansPage() {
         kind: formState.kind,
         tier,
         price_cents: priceCents,
+        price_monthly_cents: priceMonthlyCents,
         currency,
         billing_interval: formState.billingInterval,
         status: formState.status,
         is_default: formState.isDefault,
         is_public: formState.isPublic,
         quotas,
+        per_member_limits: perMemberLimits,
+        aggregate_team_limits: aggregateTeamLimits,
         reason: reason || undefined,
       });
       return;
@@ -664,12 +764,15 @@ export function PlatformPlansPage() {
           kind: formState.kind,
           tier,
           price_cents: priceCents,
+          price_monthly_cents: priceMonthlyCents,
           currency,
           billing_interval: formState.billingInterval,
           status: formState.status,
           is_default: formState.status === 'archived' ? false : formState.isDefault,
           is_public: formState.isPublic,
           quotas,
+          per_member_limits: perMemberLimits,
+          aggregate_team_limits: aggregateTeamLimits,
           reason: reason || undefined,
         },
       });
@@ -969,7 +1072,7 @@ export function PlatformPlansPage() {
                             {plan.quotas.storage_gb} GB · {plan.quotas.computer_hours_per_mo}h
                           </strong>
                         </div>
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
                           <StatusPill
                             tone={plan.quotas.hugo_inference_enabled ? 'ok' : 'idle'}
                             label={
@@ -981,6 +1084,40 @@ export function PlatformPlansPage() {
                           />
                         </div>
                       </div>
+
+                      {/* CR-035 Per-Member & Aggregate Team Limits Summary */}
+                      {(plan.per_member_limits || plan.aggregate_team_limits) && (
+                        <div
+                          className="flex flex-wrap items-center gap-2 border-t pt-2.5 text-xs"
+                          style={{
+                            borderColor: 'var(--hugo-fill-border)',
+                            color: 'var(--hugo-ink-secondary)',
+                          }}
+                        >
+                          {plan.per_member_limits && (
+                            <StatusPill
+                              tone={plan.per_member_limits.enabled ? 'info' : 'idle'}
+                              label={
+                                plan.per_member_limits.enabled
+                                  ? `Per-Member Limits: On (${formatTokens(plan.per_member_limits.monthly_tokens_limit)} tok · $${(plan.per_member_limits.monthly_spend_cents_limit / 100).toFixed(0)}/mo)`
+                                  : 'Per-Member Limits: Off'
+                              }
+                              style={PILL_STYLE}
+                            />
+                          )}
+                          {plan.aggregate_team_limits && (
+                            <StatusPill
+                              tone={plan.aggregate_team_limits.enabled ? 'info' : 'idle'}
+                              label={
+                                plan.aggregate_team_limits.enabled
+                                  ? `Team Limits: On (${formatTokens(plan.aggregate_team_limits.monthly_tokens_limit)} tok · $${(plan.aggregate_team_limits.monthly_spend_cents_limit / 100).toFixed(0)}/mo)`
+                                  : 'Team Limits: Off'
+                              }
+                              style={PILL_STYLE}
+                            />
+                          )}
+                        </div>
+                      )}
                     </div>
                   );
                 })}
@@ -1134,9 +1271,32 @@ export function PlatformPlansPage() {
                   <Input
                     data-testid="platform-plan-input-price"
                     value={formState.priceDollars}
-                    onChange={(e) =>
-                      setFormState((prev) => ({ ...prev, priceDollars: e.target.value }))
-                    }
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setFormState((prev) => ({
+                        ...prev,
+                        priceDollars: next,
+                        ...(prev.billingInterval === 'month' ? { priceMonthlyDollars: next } : {}),
+                      }));
+                    }}
+                    placeholder="29.00"
+                    style={INPUT_STYLE}
+                  />
+                </label>
+
+                <label className="flex flex-col gap-1 text-xs font-medium">
+                  <span>Monthly Price ($$/mo {formState.currency || 'USD'})</span>
+                  <Input
+                    data-testid="platform-plan-input-monthly-price"
+                    value={formState.priceMonthlyDollars}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setFormState((prev) => ({
+                        ...prev,
+                        priceMonthlyDollars: next,
+                        ...(prev.billingInterval === 'month' ? { priceDollars: next } : {}),
+                      }));
+                    }}
                     placeholder="29.00"
                     style={INPUT_STYLE}
                   />
@@ -1345,6 +1505,221 @@ export function PlatformPlansPage() {
                       ))}
                     </div>
                   </fieldset>
+                </div>
+              </div>
+
+              {/* CR-035 Configurable Per-Member & Aggregate Team Limits */}
+              <div
+                className="space-y-4 border-t pt-3"
+                style={{ borderColor: 'var(--hugo-fill-border)' }}
+              >
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="m-0 text-sm font-semibold">Per-Member Limits</h3>
+                    <label className="inline-flex items-center gap-2 text-xs font-medium">
+                      <input
+                        type="checkbox"
+                        data-testid="platform-plan-per-member-enabled"
+                        checked={formState.perMemberEnabled}
+                        onChange={(e) =>
+                          setFormState((prev) => ({
+                            ...prev,
+                            perMemberEnabled: e.target.checked,
+                          }))
+                        }
+                      />
+                      <span>Enable Per-Member Limits</span>
+                    </label>
+                  </div>
+                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                    <label className="flex flex-col gap-1 text-xs font-medium">
+                      <span>Tokens / Member / Mo</span>
+                      <Input
+                        data-testid="platform-plan-per-member-tokens"
+                        disabled={!formState.perMemberEnabled}
+                        value={formState.perMemberMonthlyTokens}
+                        onChange={(e) =>
+                          setFormState((prev) => ({
+                            ...prev,
+                            perMemberMonthlyTokens: e.target.value,
+                          }))
+                        }
+                        style={INPUT_STYLE}
+                      />
+                    </label>
+                    <label className="flex flex-col gap-1 text-xs font-medium">
+                      <span>Max Bots / Member</span>
+                      <Input
+                        data-testid="platform-plan-per-member-bots"
+                        disabled={!formState.perMemberEnabled}
+                        value={formState.perMemberMaxBots}
+                        onChange={(e) =>
+                          setFormState((prev) => ({
+                            ...prev,
+                            perMemberMaxBots: e.target.value,
+                          }))
+                        }
+                        style={INPUT_STYLE}
+                      />
+                    </label>
+                    <label className="flex flex-col gap-1 text-xs font-medium">
+                      <span>Max Companions / Member</span>
+                      <Input
+                        data-testid="platform-plan-per-member-companions"
+                        disabled={!formState.perMemberEnabled}
+                        value={formState.perMemberMaxCompanions}
+                        onChange={(e) =>
+                          setFormState((prev) => ({
+                            ...prev,
+                            perMemberMaxCompanions: e.target.value,
+                          }))
+                        }
+                        style={INPUT_STYLE}
+                      />
+                    </label>
+                    <label className="flex flex-col gap-1 text-xs font-medium">
+                      <span>Runs / Member / Mo</span>
+                      <Input
+                        data-testid="platform-plan-per-member-runs"
+                        disabled={!formState.perMemberEnabled}
+                        value={formState.perMemberMonthlyRuns}
+                        onChange={(e) =>
+                          setFormState((prev) => ({
+                            ...prev,
+                            perMemberMonthlyRuns: e.target.value,
+                          }))
+                        }
+                        style={INPUT_STYLE}
+                      />
+                    </label>
+                    <label className="flex flex-col gap-1 text-xs font-medium">
+                      <span>Spend Cap / Member (USD)</span>
+                      <Input
+                        data-testid="platform-plan-per-member-spend"
+                        disabled={!formState.perMemberEnabled}
+                        value={formState.perMemberMonthlySpendUsd}
+                        onChange={(e) =>
+                          setFormState((prev) => ({
+                            ...prev,
+                            perMemberMonthlySpendUsd: e.target.value,
+                          }))
+                        }
+                        style={INPUT_STYLE}
+                      />
+                    </label>
+                  </div>
+                </div>
+
+                <div className="space-y-2 border-t pt-3" style={{ borderColor: 'var(--hugo-fill-border)' }}>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="m-0 text-sm font-semibold">Aggregate Team Limits</h3>
+                    <label className="inline-flex items-center gap-2 text-xs font-medium">
+                      <input
+                        type="checkbox"
+                        data-testid="platform-plan-team-limits-enabled"
+                        checked={formState.teamLimitsEnabled}
+                        onChange={(e) =>
+                          setFormState((prev) => ({
+                            ...prev,
+                            teamLimitsEnabled: e.target.checked,
+                          }))
+                        }
+                      />
+                      <span>Enable Aggregate Team Limits</span>
+                    </label>
+                  </div>
+                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                    <label className="flex flex-col gap-1 text-xs font-medium">
+                      <span>Team Monthly Tokens</span>
+                      <Input
+                        data-testid="platform-plan-team-tokens"
+                        disabled={!formState.teamLimitsEnabled}
+                        value={formState.teamMonthlyTokens}
+                        onChange={(e) =>
+                          setFormState((prev) => ({
+                            ...prev,
+                            teamMonthlyTokens: e.target.value,
+                          }))
+                        }
+                        style={INPUT_STYLE}
+                      />
+                    </label>
+                    <label className="flex flex-col gap-1 text-xs font-medium">
+                      <span>Team Max Seats</span>
+                      <Input
+                        data-testid="platform-plan-team-seats"
+                        disabled={!formState.teamLimitsEnabled}
+                        value={formState.teamMaxSeats}
+                        onChange={(e) =>
+                          setFormState((prev) => ({
+                            ...prev,
+                            teamMaxSeats: e.target.value,
+                          }))
+                        }
+                        style={INPUT_STYLE}
+                      />
+                    </label>
+                    <label className="flex flex-col gap-1 text-xs font-medium">
+                      <span>Team Max Bots</span>
+                      <Input
+                        data-testid="platform-plan-team-bots"
+                        disabled={!formState.teamLimitsEnabled}
+                        value={formState.teamMaxBots}
+                        onChange={(e) =>
+                          setFormState((prev) => ({
+                            ...prev,
+                            teamMaxBots: e.target.value,
+                          }))
+                        }
+                        style={INPUT_STYLE}
+                      />
+                    </label>
+                    <label className="flex flex-col gap-1 text-xs font-medium">
+                      <span>Team Max Companions</span>
+                      <Input
+                        data-testid="platform-plan-team-companions"
+                        disabled={!formState.teamLimitsEnabled}
+                        value={formState.teamMaxCompanions}
+                        onChange={(e) =>
+                          setFormState((prev) => ({
+                            ...prev,
+                            teamMaxCompanions: e.target.value,
+                          }))
+                        }
+                        style={INPUT_STYLE}
+                      />
+                    </label>
+                    <label className="flex flex-col gap-1 text-xs font-medium">
+                      <span>Max Concurrent Runs</span>
+                      <Input
+                        data-testid="platform-plan-team-concurrent-runs"
+                        disabled={!formState.teamLimitsEnabled}
+                        value={formState.teamMaxConcurrentRuns}
+                        onChange={(e) =>
+                          setFormState((prev) => ({
+                            ...prev,
+                            teamMaxConcurrentRuns: e.target.value,
+                          }))
+                        }
+                        style={INPUT_STYLE}
+                      />
+                    </label>
+                    <label className="flex flex-col gap-1 text-xs font-medium">
+                      <span>Team Monthly Spend (USD)</span>
+                      <Input
+                        data-testid="platform-plan-team-spend"
+                        disabled={!formState.teamLimitsEnabled}
+                        value={formState.teamMonthlySpendUsd}
+                        onChange={(e) =>
+                          setFormState((prev) => ({
+                            ...prev,
+                            teamMonthlySpendUsd: e.target.value,
+                          }))
+                        }
+                        style={INPUT_STYLE}
+                      />
+                    </label>
+                  </div>
                 </div>
               </div>
 

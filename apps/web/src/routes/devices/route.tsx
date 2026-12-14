@@ -55,6 +55,16 @@ function tokenClassLabel(tokenClass: Device['token_class']): string | null {
   }
 }
 
+function formatCentsUsd(cents: number | undefined): string {
+  const dollars = (cents ?? 0) / 100;
+  return new Intl.NumberFormat('en-US', {
+    style: 'currency',
+    currency: 'USD',
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(dollars);
+}
+
 function normalizeUserCode(raw: string): string {
   const cleaned = raw.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
   if (cleaned.length === 8) {
@@ -204,11 +214,41 @@ export function DevicesRoute() {
                 </CardDescription>
               </div>
               <div className="flex flex-wrap items-center gap-2">
+                {typeof device.active_task_count === 'number' && (
+                  <StatusPill
+                    tone={device.active_task_count > 0 ? 'info' : 'idle'}
+                    label={`${device.active_task_count} active ${device.active_task_count === 1 ? 'task' : 'tasks'}`}
+                  />
+                )}
+                {typeof device.current_period_cost_cents === 'number' && (
+                  <StatusPill
+                    tone="idle"
+                    label={`${formatCentsUsd(device.current_period_cost_cents)} this period`}
+                  />
+                )}
                 <StatusPill
                   data-testid="device-status-pill"
                   tone={status.tone}
                   label={status.label}
                 />
+                {device.id && (
+                  <Link
+                    to="/devices/$deviceId"
+                    params={{ deviceId: device.id }}
+                    data-testid={`device-open-${device.id}`}
+                    className="hugo-focus-ring hugo-transition inline-flex items-center border text-xs font-medium"
+                    style={{
+                      borderColor: 'var(--hugo-fill-border-strong)',
+                      backgroundColor: 'var(--hugo-fill-control)',
+                      color: 'var(--hugo-ink-primary)',
+                      borderRadius: 'var(--hugo-radius-md)',
+                      paddingInline: '14px',
+                      paddingBlock: '6px',
+                    }}
+                  >
+                    Inspect details
+                  </Link>
+                )}
                 {!status.revoked && (
                   <PermissionGate require={{ obj: 'device', act: 'admin' }}>
                     <Button
@@ -225,7 +265,59 @@ export function DevicesRoute() {
                 )}
               </div>
             </CardHeader>
-            <CardContent>
+            <CardContent className="space-y-2">
+              {(device.created_by_user_id ||
+                device.created_by_display_name ||
+                device.created_by_email ||
+                device.run_by_user_id ||
+                device.run_by_display_name ||
+                device.run_by_email) && (
+                <div
+                  className="flex flex-wrap items-center gap-x-5 gap-y-1 text-xs"
+                  style={{ color: 'var(--hugo-ink-secondary)' }}
+                >
+                  {(device.created_by_user_id ||
+                    device.created_by_display_name ||
+                    device.created_by_email) && (
+                    <span data-testid={`device-creator-${id}`}>
+                      Created by:{' '}
+                      <strong style={{ color: 'var(--hugo-ink-primary)' }}>
+                        <EntityLabel
+                          id={device.created_by_user_id ?? device.created_by_email ?? ''}
+                          displayName={
+                            device.created_by_display_name || device.created_by_email
+                          }
+                          fallbackLabel="Member"
+                        />
+                      </strong>
+                      {device.created_by_email &&
+                        device.created_by_display_name &&
+                        device.created_by_display_name !== device.created_by_email && (
+                          <span> ({device.created_by_email})</span>
+                        )}
+                    </span>
+                  )}
+                  {(device.run_by_user_id ||
+                    device.run_by_display_name ||
+                    device.run_by_email) && (
+                    <span data-testid={`device-runner-${id}`}>
+                      Run by:{' '}
+                      <strong style={{ color: 'var(--hugo-ink-primary)' }}>
+                        <EntityLabel
+                          id={device.run_by_user_id ?? device.run_by_email ?? ''}
+                          displayName={device.run_by_display_name || device.run_by_email}
+                          fallbackLabel="Member"
+                        />
+                      </strong>
+                      {device.run_by_email &&
+                        device.run_by_display_name &&
+                        device.run_by_display_name !== device.run_by_email && (
+                          <span> ({device.run_by_email})</span>
+                        )}
+                    </span>
+                  )}
+                </div>
+              )}
               <div
                 className="flex flex-wrap items-center gap-4 text-xs"
                 style={{ color: 'var(--hugo-ink-secondary)' }}
@@ -233,7 +325,11 @@ export function DevicesRoute() {
                 {device.last_seen_at && <span>Last seen: {device.last_seen_at}</span>}
                 {device.expires_at && <span>Credential expires: {device.expires_at}</span>}
                 {device.revoked_at && <span>Revoked at: {device.revoked_at}</span>}
-                {device.created_at && <span>Linked: {device.created_at}</span>}
+                {device.created_at && <span>Created: {device.created_at}</span>}
+                {typeof device.latest_pipeline_prompt_version === 'number' &&
+                  device.latest_pipeline_prompt_version > 0 && (
+                    <span>Pipeline &amp; Prompts: v{device.latest_pipeline_prompt_version}</span>
+                  )}
               </div>
             </CardContent>
           </Card>

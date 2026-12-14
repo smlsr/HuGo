@@ -26,6 +26,7 @@ import (
 	storedevices "github.com/hugo-ai/hugo/internal/store/devices"
 	"github.com/hugo-ai/hugo/pkg/ports"
 	"github.com/hugo-ai/hugo/pkg/ports/core/fakes"
+	"gorm.io/gorm"
 )
 
 const (
@@ -55,6 +56,7 @@ type EnforcerResolver func() (Authorizer, *enforcer.Enforcer)
 // `approveDeviceLink`, `getDevice`, `revokeDevice`).
 type HandlerConfig struct {
 	Service              *Service
+	DB                   *gorm.DB
 	Enforcer             *enforcer.Enforcer
 	Authorizer           Authorizer
 	EnforcerResolver     EnforcerResolver
@@ -128,6 +130,7 @@ func (c *startLinkIdemCache) putLocked(k startLinkIdemKey, e startLinkIdemEntry,
 // Handler implements the generated OpenAPI device HTTP endpoints.
 type Handler struct {
 	service          *Service
+	db               *gorm.DB
 	enforcer         *enforcer.Enforcer
 	authorizer       Authorizer
 	enforcerResolver EnforcerResolver
@@ -170,6 +173,7 @@ func NewHandler(cfg HandlerConfig) (*Handler, error) {
 	})
 	return &Handler{
 		service:          cfg.Service,
+		db:               cfg.DB,
 		enforcer:         cfg.Enforcer,
 		authorizer:       cfg.Authorizer,
 		enforcerResolver: cfg.EnforcerResolver,
@@ -183,7 +187,8 @@ func NewHandler(cfg HandlerConfig) (*Handler, error) {
 
 // ListDevices handles `GET /api/v1/devices` (`listDevices`).
 func (h *Handler) ListDevices(w http.ResponseWriter, r *http.Request, _ gen.ListDevicesParams) {
-	if _, _, _, ok := h.authorize(w, r, "listDevices"); !ok {
+	principal, _, _, ok := h.authorize(w, r, "listDevices")
+	if !ok {
 		return
 	}
 	pageParams, err := httpx.ParsePageParams(r)
@@ -202,6 +207,7 @@ func (h *Handler) ListDevices(w http.ResponseWriter, r *http.Request, _ gen.List
 	for _, d := range page.Items {
 		items = append(items, DeviceToGen(d))
 	}
+	h.enrichGenDevices(r.Context(), principal.AccountID, items)
 
 	var resp gen.ListDevices200JSONResponse
 	resp.Body.Items = items
@@ -444,8 +450,10 @@ func (h *Handler) GetDevice(w http.ResponseWriter, r *http.Request, deviceId str
 		return
 	}
 
+	items := []gen.Device{DeviceToGen(dev)}
+	h.enrichGenDevices(r.Context(), principal.AccountID, items)
 	w.Header().Set("Cache-Control", "no-store")
-	_ = httpx.WriteJSON(w, http.StatusOK, DeviceToGen(dev))
+	_ = httpx.WriteJSON(w, http.StatusOK, items[0])
 }
 
 // RevokeDevice handles `POST /api/v1/devices/{deviceId}/revoke` (`revokeDevice`).
@@ -829,6 +837,10 @@ func (s *devicesServer) GetDevice(w http.ResponseWriter, r *http.Request, device
 	s.handler.GetDevice(w, r, deviceId)
 }
 
+func (s *devicesServer) GetDeviceDetails(w http.ResponseWriter, r *http.Request, deviceId string, params gen.GetDeviceDetailsParams) {
+	s.handler.GetDeviceDetails(w, r, deviceId, params)
+}
+
 func (s *devicesServer) RevokeDevice(w http.ResponseWriter, r *http.Request, deviceId string, params gen.RevokeDeviceParams) {
 	s.handler.RevokeDevice(w, r, deviceId, params)
 }
@@ -953,6 +965,7 @@ func WireApp(a *app.App) {
 
 	handler, err := NewHandler(HandlerConfig{
 		Service:          svc,
+		DB:               coreStore.DB(),
 		EnforcerResolver: appEnforcerResolver(a),
 		Auditor:          auditor,
 		IdempotencyRepo:  a.Repos.Idempotency,

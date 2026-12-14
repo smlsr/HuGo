@@ -86,6 +86,26 @@ const (
 
 type explicitDisableCtxKey struct{}
 
+type switchActiveIDPCtxKey struct{}
+
+// WithSwitchActiveIDP marks a context passed to Store.Put so that enabling a
+// provider atomically deactivates any previously active OIDC provider in the
+// same organization (CR-035 single-active-IdP invariant).
+func WithSwitchActiveIDP(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, switchActiveIDPCtxKey{}, true)
+}
+
+func isSwitchActiveIDP(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(switchActiveIDPCtxKey{}).(bool)
+	return v
+}
+
 // WithExplicitDisable marks a context passed to Store.Put when the caller
 // explicitly requested `enabled: false` (for example, PATCH
 // /api/v1/oidc-providers/{id} with `{"enabled": false}`). That clears any
@@ -170,6 +190,11 @@ var ErrNotFound = &multiError{
 // ErrDuplicateEnabledIDP is returned by Store.Put when another enabled record
 // already exists for the same idp slug (HTTP 409 Conflict).
 var ErrDuplicateEnabledIDP = fmt.Errorf("auth/providers: an enabled provider already exists for this idp: %w", ports.ErrConflict)
+
+// ErrSingleActiveIDPConflict is returned by Store.Put when an organization
+// already has a different active OIDC identity provider and the caller did not
+// explicitly request switching the active provider (CR-035, HTTP 409 Conflict).
+var ErrSingleActiveIDPConflict = fmt.Errorf("auth/providers: organization already has an active SSO identity provider: %w", ports.ErrConflict)
 
 // ErrSecretResolution is returned when ResolveSecret cannot resolve a non-empty
 // secret_ref through ports.Secrets. It wraps oidc.ErrProviderUnavailable so
@@ -436,6 +461,10 @@ func (s *Store) Put(ctx context.Context, p provider.Provider) (provider.Provider
 				return mapDBError(err)
 			}
 			if row.Enabled {
+				orgLockKey := "hugo:oidc_providers:active_org:" + row.AccountID
+				if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext(?))", orgLockKey).Error; err != nil {
+					return mapDBError(err)
+				}
 				lockKey := "hugo:oidc_providers:enabled_idp:" + row.IDP
 				if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext(?))", lockKey).Error; err != nil {
 					return mapDBError(err)
@@ -444,15 +473,46 @@ func (s *Store) Put(ctx context.Context, p provider.Provider) (provider.Provider
 		}
 
 		if row.Enabled {
-			var existingIDs []string
-			if err := tx.Table(oidcProvidersTable).
-				Where("idp = ? AND enabled = ? AND id <> ?", row.IDP, true, row.ID).
-				Limit(1).
-				Pluck("id", &existingIDs).Error; err != nil {
-				return mapDBError(err)
-			}
-			if len(existingIDs) > 0 {
-				return ErrDuplicateEnabledIDP
+			if isSwitchActiveIDP(ctx) {
+				// Ensure no other organization owns an enabled provider with the same idp slug.
+				var otherOrgSameIDP []string
+				if err := tx.Table(oidcProvidersTable).
+					Where("idp = ? AND enabled = ? AND id <> ? AND account_id <> ?", row.IDP, true, row.ID, row.AccountID).
+					Limit(1).
+					Pluck("id", &otherOrgSameIDP).Error; err != nil {
+					return mapDBError(err)
+				}
+				if len(otherOrgSameIDP) > 0 {
+					return ErrDuplicateEnabledIDP
+				}
+				// CR-035 single-active-IdP invariant: atomically deactivate prior active provider(s) in this org.
+				if err := tx.Table(oidcProvidersTable).
+					Where("account_id = ? AND enabled = ? AND id <> ?", row.AccountID, true, row.ID).
+					Update("enabled", false).Error; err != nil {
+					return mapDBError(err)
+				}
+			} else {
+				var existingIDs []string
+				if err := tx.Table(oidcProvidersTable).
+					Where("idp = ? AND enabled = ? AND id <> ?", row.IDP, true, row.ID).
+					Limit(1).
+					Pluck("id", &existingIDs).Error; err != nil {
+					return mapDBError(err)
+				}
+				if len(existingIDs) > 0 {
+					return ErrDuplicateEnabledIDP
+				}
+				// CR-035 single-active-IdP invariant: at most one enabled OIDC provider per organization.
+				var otherActiveInOrg []string
+				if err := tx.Table(oidcProvidersTable).
+					Where("account_id = ? AND enabled = ? AND id <> ?", row.AccountID, true, row.ID).
+					Limit(1).
+					Pluck("id", &otherActiveInOrg).Error; err != nil {
+					return mapDBError(err)
+				}
+				if len(otherActiveInOrg) > 0 {
+					return ErrSingleActiveIDPConflict
+				}
 			}
 		} else if !isExplicitDisable(ctx) && isPlatformGoogleProvider(p) {
 			// Preserve a platform-secret revocation pause sentinel across
@@ -494,7 +554,9 @@ func (s *Store) Put(ctx context.Context, p provider.Provider) (provider.Provider
 	})
 	if err != nil {
 		outcome := "provider_put_error"
-		if errors.Is(err, ErrDuplicateEnabledIDP) {
+		if errors.Is(err, ErrSingleActiveIDPConflict) {
+			outcome = "provider_put_single_active_idp_conflict"
+		} else if errors.Is(err, ErrDuplicateEnabledIDP) {
 			outcome = "provider_put_duplicate_enabled_idp"
 		} else if errors.Is(err, ports.ErrConflict) {
 			outcome = "provider_put_conflict"
@@ -509,6 +571,108 @@ func (s *Store) Put(ctx context.Context, p provider.Provider) (provider.Provider
 		slog.Bool("enabled", saved.Enabled),
 	)
 	return saved, nil
+}
+
+// Activate atomically marks the specified OIDC provider active (`enabled = true`)
+// for the caller's organization and deactivates every other previously active
+// provider in the same organization within a single SQL transaction (CR-035).
+func (s *Store) Activate(ctx context.Context, id string) (provider.Provider, []string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return provider.Provider{}, nil, err
+	}
+	acct, err := ports.RequireAccount(ctx)
+	if err != nil {
+		s.logOutcome(ctx, slog.LevelWarn, "", "provider_activate_missing_account")
+		return provider.Provider{}, nil, err
+	}
+	id = strings.TrimRight(strings.TrimSpace(id), " ")
+	if id == "" {
+		return provider.Provider{}, nil, ErrNotFound
+	}
+
+	var activated corestore.OIDCProvider
+	deactivatedIDs := make([]string, 0)
+	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if tx.Dialector.Name() == string(corestore.DialectPostgres) {
+			if err := tx.Exec("SELECT set_config('app.account_id', ?, true)", acct).Error; err != nil {
+				return mapDBError(err)
+			}
+			orgLockKey := "hugo:oidc_providers:active_org:" + acct
+			if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext(?))", orgLockKey).Error; err != nil {
+				return mapDBError(err)
+			}
+		}
+
+		if err := tx.Table(oidcProvidersTable).
+			Where("id = ? AND account_id = ?", id, acct).
+			First(&activated).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrNotFound
+			}
+			return mapDBError(err)
+		}
+
+		if tx.Dialector.Name() == string(corestore.DialectPostgres) {
+			lockKey := "hugo:oidc_providers:enabled_idp:" + activated.IDP
+			if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext(?))", lockKey).Error; err != nil {
+				return mapDBError(err)
+			}
+		}
+
+		// Ensure no other org already owns an enabled provider with the same idp slug.
+		var otherOrgSameIDP []string
+		if err := tx.Table(oidcProvidersTable).
+			Where("idp = ? AND enabled = ? AND id <> ? AND account_id <> ?", activated.IDP, true, activated.ID, acct).
+			Limit(1).
+			Pluck("id", &otherOrgSameIDP).Error; err != nil {
+			return mapDBError(err)
+		}
+		if len(otherOrgSameIDP) > 0 {
+			return ErrDuplicateEnabledIDP
+		}
+
+		var prevActive []string
+		if err := tx.Table(oidcProvidersTable).
+			Where("account_id = ? AND enabled = ? AND id <> ?", acct, true, activated.ID).
+			Order("id ASC").
+			Pluck("id", &prevActive).Error; err != nil {
+			return mapDBError(err)
+		}
+		for _, pid := range prevActive {
+			deactivatedIDs = append(deactivatedIDs, strings.TrimRight(strings.TrimSpace(pid), " "))
+		}
+		if len(prevActive) > 0 {
+			if err := tx.Table(oidcProvidersTable).
+				Where("account_id = ? AND enabled = ? AND id <> ?", acct, true, activated.ID).
+				Update("enabled", false).Error; err != nil {
+				return mapDBError(err)
+			}
+		}
+
+		if !activated.Enabled {
+			if err := tx.Table(oidcProvidersTable).
+				Where("id = ? AND account_id = ?", activated.ID, acct).
+				Update("enabled", true).Error; err != nil {
+				return mapDBError(err)
+			}
+			activated.Enabled = true
+		}
+		return nil
+	})
+	if err != nil {
+		s.logOutcome(ctx, slog.LevelWarn, acct, "provider_activate_error")
+		return provider.Provider{}, nil, err
+	}
+
+	out := rowToProvider(activated)
+	s.logOutcome(ctx, slog.LevelInfo, acct, "provider_activate_ok",
+		slog.String("idp", out.IDP),
+		slog.Int("deactivated_count", len(deactivatedIDs)),
+	)
+	return out, deactivatedIDs, nil
 }
 
 // EnabledByIDP returns the sole enabled provider matching idp, or ErrNotFound
@@ -720,7 +884,7 @@ func (s *Store) ReconcileGoogleOIDC(ctx context.Context, opts GoogleOIDCReconcil
 			if wantReenable {
 				var existingIDs []string
 				if err := tx.Table(oidcProvidersTable).
-					Where("idp = ? AND enabled = ? AND id <> ?", "google", true, row.ID).
+					Where("((idp = ?) OR (account_id = ?)) AND enabled = ? AND id <> ?", "google", row.AccountID, true, row.ID).
 					Limit(1).
 					Pluck("id", &existingIDs).Error; err != nil {
 					return mapDBError(err)

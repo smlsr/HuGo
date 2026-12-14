@@ -1964,6 +1964,96 @@ clickables:
   testid: platform-plan-form-cancel
   expect: closes the Create or Edit Plan form without saving changes
   persona: operator@hugo.test
+- screen: S57
+  route: /devices/$deviceId
+  testid: device-details-back
+  expect: navigates back to `S16` Org Fleet & Bot Servers (`/devices`)
+  persona: owner@acme.test
+- screen: S57
+  route: /devices/$deviceId
+  testid: device-details-refresh
+  expect: re-fetches `getDeviceDetails` for the current Bot Server / node
+  persona: owner@acme.test
+- screen: S57
+  route: /devices/$deviceId
+  testid: device-details-revoke
+  expect: revokes the active device via `revokeDevice` and updates its status pill to `Revoked` (hidden without `device:admin`)
+  persona: owner@acme.test
+- screen: S58
+  route: /admin/platform/pipeline-prompts
+  testid: pipeline-prompts-stage-tab-<stageKey>
+  expect: selects one of the six pipeline stages for editing its prompt template, enabled toggle, and model role
+  persona: operator@hugo.test
+- screen: S58
+  route: /admin/platform/pipeline-prompts
+  testid: pipeline-prompts-stage-enabled
+  expect: enables or disables the selected pipeline stage in the draft configuration
+  persona: operator@hugo.test
+- screen: S58
+  route: /admin/platform/pipeline-prompts
+  testid: pipeline-prompts-publish
+  expect: validates and publishes an immutable monotonically increasing release version (`vN`, SHA-256 digest, release notes, hash-chained audit row) via `publishPlatformPipelinePrompts` (hidden without `platform_pipeline:write`)
+  persona: operator@hugo.test
+- screen: S58
+  route: /admin/platform/pipeline-prompts
+  testid: pipeline-prompts-inspect-<version>
+  expect: loads and displays an immutable historical version via `getPlatformPipelinePromptVersion`
+  persona: operator@hugo.test
+- screen: S58
+  route: /admin/platform/pipeline-prompts
+  testid: pipeline-prompts-restore-<version>
+  expect: restores a historical version into a new monotonically increasing release via `restorePlatformPipelinePromptVersion` (hidden without `platform_pipeline:write`)
+  persona: operator@hugo.test
+- screen: S58
+  route: /admin/platform/pipeline-prompts
+  testid: pipeline-prompts-refresh
+  expect: refreshes the latest release and version history from `listPlatformPipelinePrompts`
+  persona: operator@hugo.test
+- screen: S16
+  route: /devices
+  testid: device-open-<id>
+  expect: navigates to `S57` Bot Server & Fleet Node Details (`/devices/<id>`) showing creator/runner attribution, costs, tasks, graphs, and history
+  persona: owner@acme.test
+- screen: S23
+  route: /portal/billing
+  testid: per-user-budget-enabled
+  expect: enables or disables the Org-wide global Per-User Budget policy (hidden/disabled without `billing:admin`)
+  persona: owner@acme.test
+- screen: S23
+  route: /portal/billing
+  testid: per-user-budget-save
+  expect: saves the Org Per-User Soft (email alert) and Hard (stop usage) budget thresholds via `putPerUserBudget` (hidden without `billing:admin`)
+  persona: owner@acme.test
+- screen: S24
+  route: /portal/plan
+  testid: plan-limits-edit-toggle
+  expect: opens inline configuration for Per-Member Limits and Aggregate Team Limits toggles & caps (hidden without `billing:admin`)
+  persona: owner@acme.test
+- screen: S24
+  route: /portal/plan
+  testid: plan-limits-save
+  expect: saves Per-Member Limits and Aggregate Team Limits configuration via `updateOrgLimits` and refreshes usage charts
+  persona: owner@acme.test
+- screen: S24
+  route: /portal/plan
+  testid: plan-trends-range-<days>
+  expect: switches the multi-day usage & cost trend SVG chart window (`7`, `14`, `30` days) via `getEntitlementUsageTrends`
+  persona: owner@acme.test
+- screen: S26
+  route: /portal/sso
+  testid: sso-activate-<id>
+  expect: atomically activates the selected IdP and deactivates any previously active IdP for the Organization via `activateOidcProvider` (enforcing at most 1 active IdP per Org)
+  persona: owner@acme.test
+- screen: S56
+  route: /admin/platform/plans
+  testid: platform-plan-per-member-enabled
+  expect: enables or disables configurable Per-Member Limits on the plan in the Create/Edit Plan modal
+  persona: operator@hugo.test
+- screen: S56
+  route: /admin/platform/plans
+  testid: platform-plan-team-limits-enabled
+  expect: enables or disables configurable Aggregate Team Limits on the plan in the Create/Edit Plan modal
+  persona: operator@hugo.test
 - screen: S05
   route: /bots/:botId/panel
   testid: bot-handle-edit

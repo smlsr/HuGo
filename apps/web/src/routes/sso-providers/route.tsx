@@ -21,6 +21,7 @@ import {
   SsoProvidersApiError,
   defaultCallbackUri,
   normalizeRedirectUris,
+  useActivateOidcProviderMutation,
   useCreateOidcProviderMutation,
   useOidcProvidersQuery,
   useTestOidcProviderMutation,
@@ -127,6 +128,7 @@ export function SsoProvidersRoute() {
   const providersQuery = useOidcProvidersQuery(permissionsLoaded && canAdmin);
   const createMutation = useCreateOidcProviderMutation();
   const updateMutation = useUpdateOidcProviderMutation();
+  const activateMutation = useActivateOidcProviderMutation();
   const testMutation = useTestOidcProviderMutation();
 
   // Form epoch prevents stale in-flight mutations from clobbering a newer Create/Edit draft.
@@ -136,8 +138,10 @@ export function SsoProvidersRoute() {
   const [showSecretInput, setShowSecretInput] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [testingProviderId, setTestingProviderId] = useState<string | null>(null);
+  const [activatingProviderId, setActivatingProviderId] = useState<string | null>(null);
   const [probeFeedback, setProbeFeedback] = useState<ProbeFeedback | null>(null);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
 
   if (permissionsLoaded && !canAdmin) {
@@ -262,8 +266,40 @@ export function SsoProvidersRoute() {
       );
     } catch (err) {
       if (formEpochRef.current === epochAtSubmit) {
-        setFormError(err instanceof Error ? err.message : 'Could not save OIDC provider.');
+        if (
+          err instanceof SsoProvidersApiError &&
+          (err.status === 409 || err.code === 'single_active_idp_conflict')
+        ) {
+          setFormError(
+            `${err.message} Save this provider as inactive first, then click "Set Active" on its row to atomically switch the organization's single active IdP.`,
+          );
+        } else {
+          setFormError(err instanceof Error ? err.message : 'Could not save OIDC provider.');
+        }
       }
+    }
+  }
+
+  async function handleActivateProvider(provider: OidcProvider) {
+    const providerId = provider.id ?? '';
+    if (!providerId || activatingProviderId !== null) {
+      return;
+    }
+    setActionError(null);
+    setSavedNotice(null);
+    setActivatingProviderId(providerId);
+    try {
+      const result = await activateMutation.mutateAsync({ providerId });
+      const switchedCount = result.deactivated_ids.length;
+      setSavedNotice(
+        switchedCount > 0
+          ? `Activated "${result.provider.idp ?? providerId}" as the single active IdP (automatically deactivated ${switchedCount} previous ${switchedCount === 1 ? 'provider' : 'providers'}).`
+          : `Activated "${result.provider.idp ?? providerId}" as the single active IdP for this organization.`,
+      );
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Could not activate OIDC provider.');
+    } finally {
+      setActivatingProviderId(null);
     }
   }
 
@@ -313,6 +349,7 @@ export function SsoProvidersRoute() {
   }
 
   const isSaving = createMutation.isPending || updateMutation.isPending;
+  const activeProvider = providers.find((p) => Boolean(p.enabled)) ?? null;
 
   const providerListView = (
     <Card>
@@ -320,11 +357,35 @@ export function SsoProvidersRoute() {
         <div>
           <CardTitle>Configured OIDC connections</CardTitle>
           <CardDescription>
-            OIDC only via ssokit. Local Casbin roles remain authoritative; stored secret references are never shown.
+            OIDC only via ssokit. Organizations allow at most one active identity provider at a time; use Set Active to atomically switch providers.
           </CardDescription>
         </div>
       </CardHeader>
       <CardContent>
+        <div
+          data-testid="sso-single-idp-banner"
+          className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs"
+          style={{
+            borderColor: activeProvider
+              ? 'var(--hugo-identity-indigo)'
+              : 'var(--hugo-fill-border)',
+            backgroundColor: activeProvider
+              ? 'var(--hugo-status-info-surface)'
+              : 'var(--hugo-fill-subtle)',
+          }}
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <StatusPill
+              tone={activeProvider ? 'ok' : 'warn'}
+              label={activeProvider ? 'Single Active IdP' : 'No Active IdP'}
+            />
+            <span>
+              {activeProvider
+                ? `Active sign-in provider: "${activeProvider.idp}" (${activeProvider.issuer ?? ''}). Activating another provider will automatically deactivate this one.`
+                : 'No identity provider is currently active for SSO sign-in. Click Set Active on a verified provider below.'}
+            </span>
+          </div>
+        </div>
         <div className="overflow-x-auto">
           <table className="w-full border-collapse text-left text-sm" data-testid="oidc-provider-list">
             <thead>
@@ -348,13 +409,19 @@ export function SsoProvidersRoute() {
                 const pid = provider.id ?? provider.idp ?? '';
                 const uris = normalizeRedirectUris(provider.redirect_uris);
                 const isTestingThis = testingProviderId === pid && testMutation.isPending;
+                const isActivatingThis = activatingProviderId === pid && activateMutation.isPending;
+                const isActive = Boolean(provider.enabled);
                 return (
                   <tr
                     key={pid}
                     data-testid="oidc-provider-row"
                     data-provider-id={pid}
+                    data-provider-active={isActive ? 'true' : 'false'}
                     className="border-b align-top"
-                    style={{ borderColor: 'var(--hugo-fill-border)' }}
+                    style={{
+                      borderColor: 'var(--hugo-fill-border)',
+                      backgroundColor: isActive ? 'var(--hugo-status-ok-surface)' : undefined,
+                    }}
                   >
                     <td className="py-3 pr-4">
                       <div className="font-mono font-medium">{provider.idp ?? '—'}</div>
@@ -378,16 +445,29 @@ export function SsoProvidersRoute() {
                     </td>
                     <td className="py-3 pr-4">
                       <StatusPill
-                        tone={provider.enabled ? 'ok' : 'idle'}
-                        label={provider.enabled ? 'Enabled' : 'Disabled'}
+                        tone={isActive ? 'ok' : 'idle'}
+                        label={isActive ? 'Active IdP' : 'Inactive'}
                       />
                     </td>
                     <td className="py-3 text-right">
-                      <div className="inline-flex items-center justify-end gap-2">
+                      <div className="inline-flex flex-wrap items-center justify-end gap-2">
+                        {!isActive && provider.id && (
+                          <Button
+                            variant="primary"
+                            size="sm"
+                            data-testid={`sso-activate-${provider.id}`}
+                            style={{ paddingInline: '14px' }}
+                            disabled={!online || activatingProviderId !== null}
+                            onClick={() => void handleActivateProvider(provider)}
+                          >
+                            {isActivatingThis ? 'Switching…' : 'Set Active'}
+                          </Button>
+                        )}
                         <Button
                           variant="outline"
                           size="sm"
                           data-testid="oidc-test"
+                          style={{ paddingInline: '14px' }}
                           disabled={!online || testingProviderId !== null}
                           onClick={() => void handleTestProvider(provider)}
                         >
@@ -397,6 +477,7 @@ export function SsoProvidersRoute() {
                           variant="ghost"
                           size="sm"
                           data-testid="oidc-edit"
+                          style={{ paddingInline: '12px' }}
                           disabled={!online}
                           onClick={() => openEditForm(provider)}
                         >
@@ -454,6 +535,23 @@ export function SsoProvidersRoute() {
         >
           <StatusPill tone="ok" label="Saved" />
           <span>{savedNotice}</span>
+        </div>
+      )}
+
+      {actionError && (
+        <div
+          role="alert"
+          data-testid="oidc-action-error"
+          className="flex items-center gap-2 border px-3 py-2 text-sm"
+          style={{
+            borderRadius: 'var(--hugo-radius-md)',
+            borderColor: 'var(--hugo-status-error)',
+            backgroundColor: 'var(--hugo-status-error-surface)',
+            color: 'var(--hugo-status-error)',
+          }}
+        >
+          <StatusPill tone="error" label="Action failed" />
+          <span>{actionError}</span>
         </div>
       )}
 

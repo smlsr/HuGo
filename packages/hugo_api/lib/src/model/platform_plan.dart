@@ -5,7 +5,9 @@
 // ignore_for_file: unused_element
 import 'package:hugo_api/src/model/platform_plan_status.dart';
 import 'package:hugo_api/src/model/platform_plan_billing_interval.dart';
+import 'package:hugo_api/src/model/per_member_limits.dart';
 import 'package:hugo_api/src/model/platform_plan_kind.dart';
+import 'package:hugo_api/src/model/aggregate_team_limits.dart';
 import 'package:hugo_api/src/model/platform_plan_quotas.dart';
 import 'package:copy_with_extension/copy_with_extension.dart';
 import 'package:json_annotation/json_annotation.dart';
@@ -38,6 +40,8 @@ class PlatformPlan {
 
     required  this.priceCents,
 
+     this.priceMonthlyCents,
+
     required  this.currency,
 
     required  this.billingInterval,
@@ -51,6 +55,10 @@ class PlatformPlan {
     required  this.accountCount,
 
     required  this.quotas,
+
+     this.perMemberLimits,
+
+     this.aggregateTeamLimits,
 
      this.createdAt,
 
@@ -147,6 +155,20 @@ class PlatformPlan {
 
 
 
+      /// Monthly subscription price in cents ($$/mo; synchronized with price_cents for monthly plans, CR-035).
+          // minimum: 0
+  @JsonKey(
+    
+    name: r'price_monthly_cents',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final int? priceMonthlyCents;
+
+
+
   @JsonKey(
     
     name: r'currency',
@@ -235,6 +257,30 @@ class PlatformPlan {
 
   @JsonKey(
     
+    name: r'per_member_limits',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final PerMemberLimits? perMemberLimits;
+
+
+
+  @JsonKey(
+    
+    name: r'aggregate_team_limits',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final AggregateTeamLimits? aggregateTeamLimits;
+
+
+
+  @JsonKey(
+    
     name: r'created_at',
     required: false,
     includeIfNull: false,
@@ -281,6 +327,7 @@ class PlatformPlan {
       other.kind == kind &&
       other.tier == tier &&
       other.priceCents == priceCents &&
+      other.priceMonthlyCents == priceMonthlyCents &&
       other.currency == currency &&
       other.billingInterval == billingInterval &&
       other.status == status &&
@@ -288,6 +335,8 @@ class PlatformPlan {
       other.isPublic == isPublic &&
       other.accountCount == accountCount &&
       other.quotas == quotas &&
+      other.perMemberLimits == perMemberLimits &&
+      other.aggregateTeamLimits == aggregateTeamLimits &&
       other.createdAt == createdAt &&
       other.updatedAt == updatedAt &&
       other.auditId == auditId;
@@ -301,6 +350,7 @@ class PlatformPlan {
         kind.hashCode +
         tier.hashCode +
         priceCents.hashCode +
+        priceMonthlyCents.hashCode +
         currency.hashCode +
         billingInterval.hashCode +
         status.hashCode +
@@ -308,6 +358,8 @@ class PlatformPlan {
         isPublic.hashCode +
         accountCount.hashCode +
         quotas.hashCode +
+        perMemberLimits.hashCode +
+        aggregateTeamLimits.hashCode +
         createdAt.hashCode +
         updatedAt.hashCode +
         auditId.hashCode;

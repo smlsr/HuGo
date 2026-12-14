@@ -698,6 +698,26 @@ paths:
     $ref: paths/inference_tiers.yaml#/~1api~1v1~1me~1byok~1models~1{modelId}
   /api/v1/me/available-models:
     $ref: paths/inference_tiers.yaml#/~1api~1v1~1me~1available-models
+  /api/v1/devices/{deviceId}/details:
+    $ref: paths/cr035_fleet_budgets_prompts.yaml#/~1api~1v1~1devices~1{deviceId}~1details
+  /api/v1/billing/per-user-budget:
+    $ref: paths/cr035_fleet_budgets_prompts.yaml#/~1api~1v1~1billing~1per-user-budget
+  /api/v1/entitlements/limits:
+    $ref: paths/cr035_fleet_budgets_prompts.yaml#/~1api~1v1~1entitlements~1limits
+  /api/v1/entitlements/usage-trends:
+    $ref: paths/cr035_fleet_budgets_prompts.yaml#/~1api~1v1~1entitlements~1usage-trends
+  /api/v1/oidc-providers/{providerId}/activate:
+    $ref: paths/cr035_fleet_budgets_prompts.yaml#/~1api~1v1~1oidc-providers~1{providerId}~1activate
+  /api/v1/platform/pipeline-prompts:
+    $ref: paths/cr035_fleet_budgets_prompts.yaml#/~1api~1v1~1platform~1pipeline-prompts
+  /api/v1/platform/pipeline-prompts/publish:
+    $ref: paths/cr035_fleet_budgets_prompts.yaml#/~1api~1v1~1platform~1pipeline-prompts~1publish
+  /api/v1/platform/pipeline-prompts/versions/{version}:
+    $ref: paths/cr035_fleet_budgets_prompts.yaml#/~1api~1v1~1platform~1pipeline-prompts~1versions~1{version}
+  /api/v1/platform/pipeline-prompts/versions/{version}/restore:
+    $ref: paths/cr035_fleet_budgets_prompts.yaml#/~1api~1v1~1platform~1pipeline-prompts~1versions~1{version}~1restore
+  /api/v1/runtime/pipeline-prompts/latest:
+    $ref: paths/cr035_fleet_budgets_prompts.yaml#/~1api~1v1~1runtime~1pipeline-prompts~1latest
 components:
   securitySchemes:
     session:
@@ -1495,6 +1515,9 @@ components:
           description: Optional allowlist of verified email domains.
           items:
             type: string
+        switch_active:
+          type: boolean
+          description: When true and enabled is true, atomically deactivates any currently active OIDC provider for the organization (CR-035 single-active-IdP invariant).
     OidcProviderUpdateRequest:
       type: object
       description: Partial update payload for an existing tenant-scoped OIDC identity provider. Omitted fields retain their stored values; `secret_ref` is write-only and never returned.
@@ -1534,6 +1557,9 @@ components:
           description: Optional allowlist of verified email domains.
           items:
             type: string
+        switch_active:
+          type: boolean
+          description: When true and enabled is true, atomically deactivates any currently active OIDC provider for the organization (CR-035 single-active-IdP invariant).
     OidcProviderTestRequest:
       type: object
       description: Optional probe options payload for `POST /api/v1/oidc-providers/{providerId}:test` (may be empty `{}`).
@@ -2185,6 +2211,40 @@ components:
         reauth_required:
           type: boolean
           description: True when the device credential requires owner re-authorization (F31).
+        created_by_user_id:
+          type: string
+          description: Canonical ULID of the user who created/linked this bot server or companion (CR-035).
+        created_by_display_name:
+          type: string
+          description: Display name of the user who created/linked this bot server or companion (CR-035).
+        created_by_email:
+          type: string
+          format: email
+          description: Account email of the user who created/linked this bot server or companion (CR-035).
+        run_by_user_id:
+          type: string
+          description: Canonical ULID of the user running/operating this bot server or companion (CR-035).
+        run_by_display_name:
+          type: string
+          description: Display name of the user running/operating this bot server or companion (CR-035).
+        run_by_email:
+          type: string
+          format: email
+          description: Account email of the user running/operating this bot server or companion (CR-035).
+        current_period_cost_cents:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Current billing period HUGO Cloud cost in cents attributed to this server/node (CR-035).
+        active_task_count:
+          type: integer
+          minimum: 0
+          description: Count of active tasks running or queued on this server/node (CR-035).
+        latest_pipeline_prompt_version:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Latest platform pipeline & prompts release version available for sync (CR-035).
     DeviceLinkStartResponse:
       type: object
       description: Pending device link handle returned by `POST /api/v1/devices/link/start`.
@@ -6429,6 +6489,18 @@ components:
           description: Organization per-member sub-allocations ordered deterministically by `user_id`.
           items:
             $ref: '#/components/schemas/MemberAllocation'
+        price_monthly_cents:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Monthly plan subscription price in cents ($$/mo, CR-035).
+        currency:
+          type: string
+          description: ISO 4217 currency code for plan pricing (e.g. `usd`).
+        per_member_limits:
+          $ref: '#/components/schemas/PerMemberLimits'
+        aggregate_team_limits:
+          $ref: '#/components/schemas/AggregateTeamLimits'
     AuditEvent:
       type: object
       description: Projection of table `audit_events` (secret and tenant columns never returned).
@@ -7021,6 +7093,11 @@ components:
           type: integer
           format: int64
           minimum: 0
+        price_monthly_cents:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Monthly subscription price in cents ($$/mo; synchronized with price_cents for monthly plans, CR-035).
         currency:
           type: string
           minLength: 3
@@ -7039,6 +7116,10 @@ components:
           description: Live count of accounts currently assigned to this plan.
         quotas:
           $ref: '#/components/schemas/PlatformPlanQuotas'
+        per_member_limits:
+          $ref: '#/components/schemas/PerMemberLimits'
+        aggregate_team_limits:
+          $ref: '#/components/schemas/AggregateTeamLimits'
         created_at:
           type: string
           format: date-time
@@ -7098,6 +7179,11 @@ components:
           type: integer
           format: int64
           minimum: 0
+        price_monthly_cents:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Monthly subscription price in cents ($$/mo, CR-035).
         currency:
           type: string
           minLength: 3
@@ -7112,6 +7198,10 @@ components:
           type: boolean
         quotas:
           $ref: '#/components/schemas/PlatformPlanQuotas'
+        per_member_limits:
+          $ref: '#/components/schemas/PerMemberLimits'
+        aggregate_team_limits:
+          $ref: '#/components/schemas/AggregateTeamLimits'
         reason:
           type: string
           maxLength: 500
@@ -7135,6 +7225,11 @@ components:
           type: integer
           format: int64
           minimum: 0
+        price_monthly_cents:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Monthly subscription price in cents ($$/mo, CR-035).
         currency:
           type: string
           minLength: 3
@@ -7149,6 +7244,10 @@ components:
           type: boolean
         quotas:
           $ref: '#/components/schemas/PlatformPlanQuotas'
+        per_member_limits:
+          $ref: '#/components/schemas/PerMemberLimits'
+        aggregate_team_limits:
+          $ref: '#/components/schemas/AggregateTeamLimits'
         reason:
           type: string
           maxLength: 500
@@ -15699,3 +15798,676 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/TieredSelectableModel'
+    DeviceTaskSummary:
+      type: object
+      description: Active or recent named task executed on a bot server / fleet node (CR-035).
+      required:
+      - id
+      - bot_id
+      - bot_name
+      - task_name
+      - status
+      - started_at
+      - cost_cents
+      - tokens
+      properties:
+        id:
+          type: string
+          description: Run or task ULID.
+        bot_id:
+          type: string
+          description: Bot ULID.
+        bot_name:
+          type: string
+          description: Human-readable bot display name.
+        task_name:
+          type: string
+          description: Human-readable task title.
+        status:
+          type: string
+          enum:
+          - queued
+          - running
+          - waiting_approval
+          - succeeded
+          - failed
+          - cancelled
+        started_at:
+          type: string
+          format: date-time
+        completed_at:
+          type: string
+          format: date-time
+        cost_cents:
+          type: integer
+          format: int64
+          minimum: 0
+        tokens:
+          type: integer
+          format: int64
+          minimum: 0
+        created_by_display_name:
+          type: string
+        created_by_email:
+          type: string
+          format: email
+    DeviceDailyMetricPoint:
+      type: object
+      description: One UTC day of server/node usage, cost, and task activity (CR-035).
+      required:
+      - date
+      - cost_cents
+      - tokens
+      - task_count
+      - error_count
+      properties:
+        date:
+          type: string
+          description: UTC date (`YYYY-MM-DD`).
+        cost_cents:
+          type: integer
+          format: int64
+          minimum: 0
+        tokens:
+          type: integer
+          format: int64
+          minimum: 0
+        task_count:
+          type: integer
+          minimum: 0
+        error_count:
+          type: integer
+          minimum: 0
+    DeviceHistoryEvent:
+      type: object
+      description: Recent task run, heartbeat, or lifecycle timeline event for a bot server / fleet node (CR-035).
+      required:
+      - id
+      - at
+      - kind
+      - title
+      - detail
+      - status
+      properties:
+        id:
+          type: string
+        at:
+          type: string
+          format: date-time
+        kind:
+          type: string
+          enum:
+          - task_run
+          - heartbeat
+          - lifecycle
+          - budget
+        title:
+          type: string
+        detail:
+          type: string
+        actor_name:
+          type: string
+        actor_email:
+          type: string
+          format: email
+        status:
+          type: string
+    DeviceDetailsResponse:
+      type: object
+      description: Rich bot server / fleet node details payload returned by `GET /api/v1/devices/{deviceId}/details` (CR-035).
+      required:
+      - device
+      - current_period_start
+      - current_period_end
+      - current_cost_cents
+      - current_cost_micros
+      - current_tokens
+      - active_task_count
+      - total_task_count
+      - current_tasks
+      - daily_series
+      - history
+      properties:
+        device:
+          $ref: '#/components/schemas/Device'
+        current_period_start:
+          type: string
+          format: date-time
+        current_period_end:
+          type: string
+          format: date-time
+        current_cost_cents:
+          type: integer
+          format: int64
+          minimum: 0
+        current_cost_micros:
+          type: integer
+          format: int64
+          minimum: 0
+        current_tokens:
+          type: integer
+          format: int64
+          minimum: 0
+        active_task_count:
+          type: integer
+          minimum: 0
+        total_task_count:
+          type: integer
+          minimum: 0
+        current_tasks:
+          type: array
+          items:
+            $ref: '#/components/schemas/DeviceTaskSummary'
+        daily_series:
+          type: array
+          items:
+            $ref: '#/components/schemas/DeviceDailyMetricPoint'
+        history:
+          type: array
+          items:
+            $ref: '#/components/schemas/DeviceHistoryEvent'
+    PerUserBudgetConfig:
+      type: object
+      description: Organization-wide per-user monthly budget configuration (soft alert email, hard stop usage; CR-035).
+      required:
+      - enabled
+      - soft_budget_cents
+      - hard_budget_cents
+      - version
+      properties:
+        enabled:
+          type: boolean
+        soft_budget_cents:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Monthly per-member spend threshold in cents that triggers a once-per-period alert email (0 disables soft email alert).
+        hard_budget_cents:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Monthly per-member spend cap in cents that stops metered HUGO Cloud usage for that member (0 disables hard stop).
+        version:
+          type: integer
+          minimum: 0
+        updated_by:
+          type: string
+        updated_at:
+          type: string
+          format: date-time
+    PutPerUserBudgetRequest:
+      type: object
+      description: Request payload for `PUT /api/v1/billing/per-user-budget` (CR-035).
+      required:
+      - enabled
+      - soft_budget_cents
+      - hard_budget_cents
+      properties:
+        enabled:
+          type: boolean
+        soft_budget_cents:
+          type: integer
+          format: int64
+          minimum: 0
+        hard_budget_cents:
+          type: integer
+          format: int64
+          minimum: 0
+        base_version:
+          type: integer
+          minimum: 0
+          description: Optional optimistic concurrency version; returns 409 on mismatch when supplied.
+    PerUserBudgetMemberStatus:
+      type: object
+      description: Current billing period HUGO Cloud spend and budget status for one organization member (CR-035).
+      required:
+      - user_id
+      - display_name
+      - email
+      - role
+      - spend_cents
+      - spend_micros
+      - status
+      - soft_pct
+      - hard_pct
+      properties:
+        user_id:
+          type: string
+        display_name:
+          type: string
+        email:
+          type: string
+          format: email
+        role:
+          type: string
+        spend_cents:
+          type: integer
+          format: int64
+          minimum: 0
+        spend_micros:
+          type: integer
+          format: int64
+          minimum: 0
+        status:
+          type: string
+          enum:
+          - ok
+          - soft_alert_sent
+          - hard_stopped
+        soft_alert_sent_at:
+          type: string
+          format: date-time
+        soft_pct:
+          type: integer
+          minimum: 0
+        hard_pct:
+          type: integer
+          minimum: 0
+    PerUserBudgetResponse:
+      type: object
+      description: Organization per-user budget config and per-member current spend status (CR-035).
+      required:
+      - account_id
+      - period
+      - config
+      - members
+      properties:
+        account_id:
+          type: string
+        period:
+          type: string
+          description: Billing period formatted as `YYYY-MM` (UTC).
+        config:
+          $ref: '#/components/schemas/PerUserBudgetConfig'
+        members:
+          type: array
+          items:
+            $ref: '#/components/schemas/PerUserBudgetMemberStatus'
+    PerMemberLimits:
+      type: object
+      description: Configurable and individually enableable Per-Member resource & usage limits (CR-035).
+      required:
+      - enabled
+      - monthly_tokens_limit
+      - max_bots_per_member
+      - max_companions_per_member
+      - monthly_runs_limit
+      - monthly_spend_cents_limit
+      properties:
+        enabled:
+          type: boolean
+        monthly_tokens_limit:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Monthly token allowance per member (0 means unlimited while enabled).
+        max_bots_per_member:
+          type: integer
+          minimum: 0
+          description: Maximum bots owned/created per member (0 means unlimited while enabled).
+        max_companions_per_member:
+          type: integer
+          minimum: 0
+          description: Maximum companions/bot servers per member (0 means unlimited while enabled).
+        monthly_runs_limit:
+          type: integer
+          minimum: 0
+          description: Monthly metered runs per member (0 means unlimited while enabled).
+        monthly_spend_cents_limit:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Monthly cloud spend cap in cents per member (0 means unlimited while enabled).
+    AggregateTeamLimits:
+      type: object
+      description: Configurable and individually enableable Aggregate Team resource & usage limits across an organization (CR-035).
+      required:
+      - enabled
+      - monthly_tokens_limit
+      - max_seats
+      - max_bots
+      - max_companions
+      - max_concurrent_runs
+      - monthly_spend_cents_limit
+      properties:
+        enabled:
+          type: boolean
+        monthly_tokens_limit:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Aggregate monthly token allowance across the whole organization (0 means unlimited while enabled).
+        max_seats:
+          type: integer
+          minimum: 0
+          description: Aggregate organization member seat cap (0 means unlimited while enabled).
+        max_bots:
+          type: integer
+          minimum: 0
+          description: Aggregate organization bot cap (0 means unlimited while enabled).
+        max_companions:
+          type: integer
+          minimum: 0
+          description: Aggregate organization companion / bot server cap (0 means unlimited while enabled).
+        max_concurrent_runs:
+          type: integer
+          minimum: 0
+          description: Aggregate concurrent active runs cap across the organization (0 means unlimited while enabled).
+        monthly_spend_cents_limit:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Aggregate monthly cloud spend cap in cents across the organization (0 means unlimited while enabled).
+    UpdateOrgLimitsRequest:
+      type: object
+      description: Request payload for `PUT /api/v1/entitlements/limits` to configure org-level Per-Member and Aggregate Team limits (CR-035).
+      properties:
+        reason:
+          type: string
+          maxLength: 500
+        per_member_limits:
+          $ref: '#/components/schemas/PerMemberLimits'
+        aggregate_team_limits:
+          $ref: '#/components/schemas/AggregateTeamLimits'
+    EntitlementUsageTrendPoint:
+      type: object
+      description: One UTC day point in the Team/Org Plan & Limits usage and cost trend chart (CR-035).
+      required:
+      - date
+      - tokens
+      - cost_cents
+      - runs
+      - active_members
+      properties:
+        date:
+          type: string
+        tokens:
+          type: integer
+          format: int64
+          minimum: 0
+        cost_cents:
+          type: integer
+          format: int64
+          minimum: 0
+        runs:
+          type: integer
+          minimum: 0
+        active_members:
+          type: integer
+          minimum: 0
+    EntitlementMemberUsageSummary:
+      type: object
+      description: Current period usage and limit utilization for one member in the organization (CR-035).
+      required:
+      - user_id
+      - display_name
+      - email
+      - role
+      - tokens
+      - cost_cents
+      - runs
+      - bots
+      - companions
+      - token_utilization_pct
+      - spend_utilization_pct
+      properties:
+        user_id:
+          type: string
+        display_name:
+          type: string
+        email:
+          type: string
+          format: email
+        role:
+          type: string
+        tokens:
+          type: integer
+          format: int64
+          minimum: 0
+        cost_cents:
+          type: integer
+          format: int64
+          minimum: 0
+        runs:
+          type: integer
+          minimum: 0
+        bots:
+          type: integer
+          minimum: 0
+        companions:
+          type: integer
+          minimum: 0
+        token_utilization_pct:
+          type: integer
+          minimum: 0
+        spend_utilization_pct:
+          type: integer
+          minimum: 0
+    EntitlementUsageTrendsResponse:
+      type: object
+      description: Multi-day token/cost/run trend series, period-over-period trend deltas, and member utilization breakdown (CR-035).
+      required:
+      - account_id
+      - period
+      - window_days
+      - current_tokens
+      - previous_tokens
+      - tokens_trend_pct
+      - current_cost_cents
+      - previous_cost_cents
+      - cost_trend_pct
+      - current_runs
+      - previous_runs
+      - runs_trend_pct
+      - daily
+      - members
+      properties:
+        account_id:
+          type: string
+        period:
+          type: string
+        window_days:
+          type: integer
+          minimum: 7
+          maximum: 30
+        current_tokens:
+          type: integer
+          format: int64
+          minimum: 0
+        previous_tokens:
+          type: integer
+          format: int64
+          minimum: 0
+        tokens_trend_pct:
+          type: number
+          format: double
+        current_cost_cents:
+          type: integer
+          format: int64
+          minimum: 0
+        previous_cost_cents:
+          type: integer
+          format: int64
+          minimum: 0
+        cost_trend_pct:
+          type: number
+          format: double
+        current_runs:
+          type: integer
+          minimum: 0
+        previous_runs:
+          type: integer
+          minimum: 0
+        runs_trend_pct:
+          type: number
+          format: double
+        daily:
+          type: array
+          items:
+            $ref: '#/components/schemas/EntitlementUsageTrendPoint'
+        members:
+          type: array
+          items:
+            $ref: '#/components/schemas/EntitlementMemberUsageSummary'
+    OidcProviderActivationResult:
+      type: object
+      description: Response payload for `POST /api/v1/oidc-providers/{providerId}/activate` (CR-035 single-active-IdP invariant).
+      required:
+      - provider
+      - deactivated_ids
+      properties:
+        provider:
+          $ref: '#/components/schemas/OidcProvider'
+        deactivated_ids:
+          type: array
+          items:
+            type: string
+          description: ULIDs of previously active OIDC providers atomically deactivated in the same transaction.
+    PipelinePromptStage:
+      type: object
+      description: One stage of the platform-managed multi-stage agent execution pipeline (aligned with CR-018; CR-035).
+      required:
+      - key
+      - title
+      - description
+      - order
+      - enabled
+      - model_role
+      - system_prompt
+      - max_tokens
+      properties:
+        key:
+          type: string
+          description: Stable lowercase stage identifier (e.g. `pre_ai_safety`, `context_assembly`, `core_execution`, `tool_policy`, `compaction`, `reflection`).
+        title:
+          type: string
+        description:
+          type: string
+        order:
+          type: integer
+          minimum: 1
+        enabled:
+          type: boolean
+        model_role:
+          type: string
+          enum:
+          - fast
+          - balanced
+          - frontier
+          - reasoning
+        system_prompt:
+          type: string
+          minLength: 1
+        max_tokens:
+          type: integer
+          minimum: 128
+          maximum: 200000
+    PipelineConfig:
+      type: object
+      description: Global agent execution pipeline knobs distributed to members, companions, and hugod nodes (CR-035).
+      required:
+      - pre_ai_safety_enabled
+      - context_assembly_max_tokens
+      - tool_policy_strict
+      - compaction_trigger_tokens
+      - reflection_enabled
+      - sync_interval_seconds
+      properties:
+        pre_ai_safety_enabled:
+          type: boolean
+        context_assembly_max_tokens:
+          type: integer
+          minimum: 1024
+          maximum: 500000
+        tool_policy_strict:
+          type: boolean
+        compaction_trigger_tokens:
+          type: integer
+          minimum: 1024
+          maximum: 500000
+        reflection_enabled:
+          type: boolean
+        sync_interval_seconds:
+          type: integer
+          minimum: 15
+          maximum: 3600
+    PipelinePromptRelease:
+      type: object
+      description: Immutable monotonically versioned platform pipeline & multi-stage prompts release (CR-035).
+      required:
+      - version
+      - sha256
+      - pipeline_config
+      - stages
+      - release_notes
+      - published_by
+      - published_at
+      properties:
+        version:
+          type: integer
+          format: int64
+          minimum: 1
+        sha256:
+          type: string
+          description: Canonical lowercase hex SHA-256 content digest of `pipeline_config` + `stages`.
+        pipeline_config:
+          $ref: '#/components/schemas/PipelineConfig'
+        stages:
+          type: array
+          items:
+            $ref: '#/components/schemas/PipelinePromptStage'
+        release_notes:
+          type: string
+        published_by:
+          type: string
+        published_by_email:
+          type: string
+          format: email
+        published_by_name:
+          type: string
+        restored_from_version:
+          type: integer
+          format: int64
+          minimum: 1
+        published_at:
+          type: string
+          format: date-time
+    PipelinePromptReleaseListResponse:
+      type: object
+      description: Latest release plus immutable version history returned by `GET /api/v1/platform/pipeline-prompts` (CR-035).
+      required:
+      - latest
+      - versions
+      properties:
+        latest:
+          $ref: '#/components/schemas/PipelinePromptRelease'
+        versions:
+          type: array
+          items:
+            $ref: '#/components/schemas/PipelinePromptRelease'
+    PublishPipelinePromptRequest:
+      type: object
+      description: Request payload for `POST /api/v1/platform/pipeline-prompts/publish` (CR-035).
+      required:
+      - pipeline_config
+      - stages
+      - release_notes
+      properties:
+        pipeline_config:
+          $ref: '#/components/schemas/PipelineConfig'
+        stages:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/PipelinePromptStage'
+        release_notes:
+          type: string
+          minLength: 1
+          maxLength: 1000
+    RestorePipelinePromptRequest:
+      type: object
+      description: Optional release notes payload for `POST /api/v1/platform/pipeline-prompts/versions/{version}/restore` (CR-035).
+      properties:
+        release_notes:
+          type: string
+          maxLength: 1000

@@ -5,8 +5,10 @@
 // ignore_for_file: unused_element
 import 'package:hugo_api/src/model/entitlement_override_entry.dart';
 import 'package:hugo_api/src/model/member_allocation.dart';
+import 'package:hugo_api/src/model/per_member_limits.dart';
 import 'package:hugo_api/src/model/entitlement_limits.dart';
 import 'package:hugo_api/src/model/entitlement_usage.dart';
+import 'package:hugo_api/src/model/aggregate_team_limits.dart';
 import 'package:copy_with_extension/copy_with_extension.dart';
 import 'package:json_annotation/json_annotation.dart';
 
@@ -39,6 +41,14 @@ class Entitlements {
     required  this.overrides,
 
     required  this.memberAllocations,
+
+     this.priceMonthlyCents,
+
+     this.currency,
+
+     this.perMemberLimits,
+
+     this.aggregateTeamLimits,
   });
 
       /// Canonical tenant account ULID.
@@ -142,6 +152,57 @@ class Entitlements {
 
 
 
+      /// Monthly plan subscription price in cents ($$/mo, CR-035).
+          // minimum: 0
+  @JsonKey(
+    
+    name: r'price_monthly_cents',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final int? priceMonthlyCents;
+
+
+
+      /// ISO 4217 currency code for plan pricing (e.g. `usd`).
+  @JsonKey(
+    
+    name: r'currency',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? currency;
+
+
+
+  @JsonKey(
+    
+    name: r'per_member_limits',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final PerMemberLimits? perMemberLimits;
+
+
+
+  @JsonKey(
+    
+    name: r'aggregate_team_limits',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final AggregateTeamLimits? aggregateTeamLimits;
+
+
+
 
 
     @override
@@ -153,7 +214,11 @@ class Entitlements {
       other.planDefaults == planDefaults &&
       other.usage == usage &&
       other.overrides == overrides &&
-      other.memberAllocations == memberAllocations;
+      other.memberAllocations == memberAllocations &&
+      other.priceMonthlyCents == priceMonthlyCents &&
+      other.currency == currency &&
+      other.perMemberLimits == perMemberLimits &&
+      other.aggregateTeamLimits == aggregateTeamLimits;
 
     @override
     int get hashCode =>
@@ -164,7 +229,11 @@ class Entitlements {
         planDefaults.hashCode +
         usage.hashCode +
         overrides.hashCode +
-        memberAllocations.hashCode;
+        memberAllocations.hashCode +
+        priceMonthlyCents.hashCode +
+        currency.hashCode +
+        perMemberLimits.hashCode +
+        aggregateTeamLimits.hashCode;
 
   factory Entitlements.fromJson(Map<String, dynamic> json) => _$EntitlementsFromJson(json);
 

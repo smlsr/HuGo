@@ -29,6 +29,24 @@ abstract class _$DeviceCWProxy {
 
   Device reauthRequired(bool? reauthRequired);
 
+  Device createdByUserId(String? createdByUserId);
+
+  Device createdByDisplayName(String? createdByDisplayName);
+
+  Device createdByEmail(String? createdByEmail);
+
+  Device runByUserId(String? runByUserId);
+
+  Device runByDisplayName(String? runByDisplayName);
+
+  Device runByEmail(String? runByEmail);
+
+  Device currentPeriodCostCents(int? currentPeriodCostCents);
+
+  Device activeTaskCount(int? activeTaskCount);
+
+  Device latestPipelinePromptVersion(int? latestPipelinePromptVersion);
+
   /// This function **does support** nullification of nullable fields. All `null` values passed to `non-nullable` fields will be ignored. You can also use `Device(...).copyWith.fieldName(...)` to override fields one at a time with nullification support.
   ///
   /// Usage
@@ -47,6 +65,15 @@ abstract class _$DeviceCWProxy {
     TokenClass? tokenClass,
     DateTime? expiresAt,
     bool? reauthRequired,
+    String? createdByUserId,
+    String? createdByDisplayName,
+    String? createdByEmail,
+    String? runByUserId,
+    String? runByDisplayName,
+    String? runByEmail,
+    int? currentPeriodCostCents,
+    int? activeTaskCount,
+    int? latestPipelinePromptVersion,
   });
 }
 
@@ -92,6 +119,40 @@ class _$DeviceCWProxyImpl implements _$DeviceCWProxy {
       this(reauthRequired: reauthRequired);
 
   @override
+  Device createdByUserId(String? createdByUserId) =>
+      this(createdByUserId: createdByUserId);
+
+  @override
+  Device createdByDisplayName(String? createdByDisplayName) =>
+      this(createdByDisplayName: createdByDisplayName);
+
+  @override
+  Device createdByEmail(String? createdByEmail) =>
+      this(createdByEmail: createdByEmail);
+
+  @override
+  Device runByUserId(String? runByUserId) => this(runByUserId: runByUserId);
+
+  @override
+  Device runByDisplayName(String? runByDisplayName) =>
+      this(runByDisplayName: runByDisplayName);
+
+  @override
+  Device runByEmail(String? runByEmail) => this(runByEmail: runByEmail);
+
+  @override
+  Device currentPeriodCostCents(int? currentPeriodCostCents) =>
+      this(currentPeriodCostCents: currentPeriodCostCents);
+
+  @override
+  Device activeTaskCount(int? activeTaskCount) =>
+      this(activeTaskCount: activeTaskCount);
+
+  @override
+  Device latestPipelinePromptVersion(int? latestPipelinePromptVersion) =>
+      this(latestPipelinePromptVersion: latestPipelinePromptVersion);
+
+  @override
   /// This function **does support** nullification of nullable fields. All `null` values passed to `non-nullable` fields will be ignored. You can also use `Device(...).copyWith.fieldName(...)` to override fields one at a time with nullification support.
   ///
   /// Usage
@@ -110,6 +171,15 @@ class _$DeviceCWProxyImpl implements _$DeviceCWProxy {
     Object? tokenClass = const $CopyWithPlaceholder(),
     Object? expiresAt = const $CopyWithPlaceholder(),
     Object? reauthRequired = const $CopyWithPlaceholder(),
+    Object? createdByUserId = const $CopyWithPlaceholder(),
+    Object? createdByDisplayName = const $CopyWithPlaceholder(),
+    Object? createdByEmail = const $CopyWithPlaceholder(),
+    Object? runByUserId = const $CopyWithPlaceholder(),
+    Object? runByDisplayName = const $CopyWithPlaceholder(),
+    Object? runByEmail = const $CopyWithPlaceholder(),
+    Object? currentPeriodCostCents = const $CopyWithPlaceholder(),
+    Object? activeTaskCount = const $CopyWithPlaceholder(),
+    Object? latestPipelinePromptVersion = const $CopyWithPlaceholder(),
   }) {
     return Device(
       id: id == const $CopyWithPlaceholder()
@@ -156,6 +226,44 @@ class _$DeviceCWProxyImpl implements _$DeviceCWProxy {
           ? _value.reauthRequired
           // ignore: cast_nullable_to_non_nullable
           : reauthRequired as bool?,
+      createdByUserId: createdByUserId == const $CopyWithPlaceholder()
+          ? _value.createdByUserId
+          // ignore: cast_nullable_to_non_nullable
+          : createdByUserId as String?,
+      createdByDisplayName: createdByDisplayName == const $CopyWithPlaceholder()
+          ? _value.createdByDisplayName
+          // ignore: cast_nullable_to_non_nullable
+          : createdByDisplayName as String?,
+      createdByEmail: createdByEmail == const $CopyWithPlaceholder()
+          ? _value.createdByEmail
+          // ignore: cast_nullable_to_non_nullable
+          : createdByEmail as String?,
+      runByUserId: runByUserId == const $CopyWithPlaceholder()
+          ? _value.runByUserId
+          // ignore: cast_nullable_to_non_nullable
+          : runByUserId as String?,
+      runByDisplayName: runByDisplayName == const $CopyWithPlaceholder()
+          ? _value.runByDisplayName
+          // ignore: cast_nullable_to_non_nullable
+          : runByDisplayName as String?,
+      runByEmail: runByEmail == const $CopyWithPlaceholder()
+          ? _value.runByEmail
+          // ignore: cast_nullable_to_non_nullable
+          : runByEmail as String?,
+      currentPeriodCostCents:
+          currentPeriodCostCents == const $CopyWithPlaceholder()
+          ? _value.currentPeriodCostCents
+          // ignore: cast_nullable_to_non_nullable
+          : currentPeriodCostCents as int?,
+      activeTaskCount: activeTaskCount == const $CopyWithPlaceholder()
+          ? _value.activeTaskCount
+          // ignore: cast_nullable_to_non_nullable
+          : activeTaskCount as int?,
+      latestPipelinePromptVersion:
+          latestPipelinePromptVersion == const $CopyWithPlaceholder()
+          ? _value.latestPipelinePromptVersion
+          // ignore: cast_nullable_to_non_nullable
+          : latestPipelinePromptVersion as int?,
     );
   }
 }
@@ -204,6 +312,33 @@ Device _$DeviceFromJson(Map<String, dynamic> json) => $checkedCreate(
         (v) => v == null ? null : DateTime.parse(v as String),
       ),
       reauthRequired: $checkedConvert('reauth_required', (v) => v as bool?),
+      createdByUserId: $checkedConvert(
+        'created_by_user_id',
+        (v) => v as String?,
+      ),
+      createdByDisplayName: $checkedConvert(
+        'created_by_display_name',
+        (v) => v as String?,
+      ),
+      createdByEmail: $checkedConvert('created_by_email', (v) => v as String?),
+      runByUserId: $checkedConvert('run_by_user_id', (v) => v as String?),
+      runByDisplayName: $checkedConvert(
+        'run_by_display_name',
+        (v) => v as String?,
+      ),
+      runByEmail: $checkedConvert('run_by_email', (v) => v as String?),
+      currentPeriodCostCents: $checkedConvert(
+        'current_period_cost_cents',
+        (v) => (v as num?)?.toInt(),
+      ),
+      activeTaskCount: $checkedConvert(
+        'active_task_count',
+        (v) => (v as num?)?.toInt(),
+      ),
+      latestPipelinePromptVersion: $checkedConvert(
+        'latest_pipeline_prompt_version',
+        (v) => (v as num?)?.toInt(),
+      ),
     );
     return val;
   },
@@ -215,6 +350,15 @@ Device _$DeviceFromJson(Map<String, dynamic> json) => $checkedCreate(
     'tokenClass': 'token_class',
     'expiresAt': 'expires_at',
     'reauthRequired': 'reauth_required',
+    'createdByUserId': 'created_by_user_id',
+    'createdByDisplayName': 'created_by_display_name',
+    'createdByEmail': 'created_by_email',
+    'runByUserId': 'run_by_user_id',
+    'runByDisplayName': 'run_by_display_name',
+    'runByEmail': 'run_by_email',
+    'currentPeriodCostCents': 'current_period_cost_cents',
+    'activeTaskCount': 'active_task_count',
+    'latestPipelinePromptVersion': 'latest_pipeline_prompt_version',
   },
 );
 
@@ -230,6 +374,15 @@ Map<String, dynamic> _$DeviceToJson(Device instance) => <String, dynamic>{
   'token_class': ?_$TokenClassEnumMap[instance.tokenClass],
   'expires_at': ?instance.expiresAt?.toIso8601String(),
   'reauth_required': ?instance.reauthRequired,
+  'created_by_user_id': ?instance.createdByUserId,
+  'created_by_display_name': ?instance.createdByDisplayName,
+  'created_by_email': ?instance.createdByEmail,
+  'run_by_user_id': ?instance.runByUserId,
+  'run_by_display_name': ?instance.runByDisplayName,
+  'run_by_email': ?instance.runByEmail,
+  'current_period_cost_cents': ?instance.currentPeriodCostCents,
+  'active_task_count': ?instance.activeTaskCount,
+  'latest_pipeline_prompt_version': ?instance.latestPipelinePromptVersion,
 };
 
 const _$NotificationEndpointKindEnumMap = {

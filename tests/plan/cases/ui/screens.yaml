@@ -279,3 +279,13 @@ screens:
   title: Platform Plans
   clients: W
   ready: root test id visible and no error state
+- id: S57
+  route: /devices/$deviceId
+  title: Bot Server & Fleet Node Details
+  clients: W
+  ready: root test id visible and no error state
+- id: S58
+  route: /admin/platform/pipeline-prompts
+  title: Platform Pipeline & Prompts
+  clients: W
+  ready: root test id visible and no error state

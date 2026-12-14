@@ -71,6 +71,7 @@ type Config struct {
 	AuditRecorder   enforcer.AuditRecorder
 	Bus             ports.Bus
 	BudgetSink      ports.BudgetEventSink
+	Mail            ports.Mail
 	Instruments     *telemetry.Instruments
 	Logger          *slog.Logger
 	Clock           ports.Clock
@@ -93,6 +94,7 @@ type Handler struct {
 	auditRecorder   enforcer.AuditRecorder
 	bus             ports.Bus
 	budgetSink      ports.BudgetEventSink
+	mail            ports.Mail
 	instruments     *telemetry.Instruments
 	logger          *slog.Logger
 	clock           ports.Clock
@@ -150,11 +152,16 @@ func New(cfg Config) (*Handler, error) {
 		if budgetEventSink != nil {
 			meterOpts = append(meterOpts, meter.WithBudgetEvents(budgetEventSink, nil))
 		}
+		if cfg.Mail != nil {
+			meterOpts = append(meterOpts, meter.WithMail(cfg.Mail))
+		}
 		var err error
 		m, err = meter.New(cfg.Store, meterOpts...)
 		if err != nil {
 			return nil, fmt.Errorf("billing: init meter: %w", err)
 		}
+	} else if cfg.Mail != nil && m.PerUserBudgets() != nil {
+		m.PerUserBudgets().SetMail(cfg.Mail)
 	}
 
 	usageMeter := cfg.UsageMeter
@@ -191,6 +198,7 @@ func New(cfg Config) (*Handler, error) {
 		auditRecorder:   cfg.AuditRecorder,
 		bus:             cfg.Bus,
 		budgetSink:      cfg.BudgetSink,
+		mail:            cfg.Mail,
 		instruments:     cfg.Instruments,
 		logger:          logger,
 		clock:           clk,
@@ -248,6 +256,14 @@ func (s *serverWrapper) GetBillingBudget(w http.ResponseWriter, r *http.Request,
 
 func (s *serverWrapper) PutBillingBudget(w http.ResponseWriter, r *http.Request, params gen.PutBillingBudgetParams) {
 	s.handler.PutBillingBudget(w, r, params)
+}
+
+func (s *serverWrapper) GetPerUserBudget(w http.ResponseWriter, r *http.Request) {
+	s.handler.GetPerUserBudget(w, r)
+}
+
+func (s *serverWrapper) PutPerUserBudget(w http.ResponseWriter, r *http.Request, params gen.PutPerUserBudgetParams) {
+	s.handler.PutPerUserBudget(w, r, params)
 }
 
 func (s *serverWrapper) ListPriceList(w http.ResponseWriter, r *http.Request, params gen.ListPriceListParams) {
@@ -427,6 +443,15 @@ func WireApp(a *app.App) {
 		return
 	}
 
+	var mailProvider ports.Mail
+	if a.Repos != nil {
+		if raw, ok := a.Repos.Lookup("mail.provider"); ok {
+			if mp, ok := raw.(ports.Mail); ok && mp != nil {
+				mailProvider = mp
+			}
+		}
+	}
+
 	if a.Config.Role == app.RoleAPI {
 		h, err := New(Config{
 			Store:           billStore,
@@ -437,6 +462,7 @@ func WireApp(a *app.App) {
 			Enforcer:        enf,
 			AuditRecorder:   auditRec,
 			Bus:             a.Bus,
+			Mail:            mailProvider,
 			Instruments:     inst,
 			Logger:          a.Logger,
 			Clock:           a.Clock,

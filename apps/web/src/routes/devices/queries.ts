@@ -3,6 +3,10 @@ import type { ApiClient, components } from '@hugo/api-client-ts';
 import { createIdempotencyKey, useApiClient } from '../../app/api';
 
 export type Device = components['schemas']['Device'];
+export type DeviceDetailsResponse = components['schemas']['DeviceDetailsResponse'];
+export type DeviceTaskSummary = components['schemas']['DeviceTaskSummary'];
+export type DeviceDailyMetricPoint = components['schemas']['DeviceDailyMetricPoint'];
+export type DeviceHistoryEvent = components['schemas']['DeviceHistoryEvent'];
 export type DeviceLinkApproveRequest = components['schemas']['DeviceLinkApproveRequest'];
 export type DeviceLinkApproveResponse = components['schemas']['DeviceLinkApproveResponse'];
 export type ReauthRequest = components['schemas']['ReauthRequest'];
@@ -37,6 +41,38 @@ function toApiError(status: number, errorBody: unknown, fallback: string): Devic
 
 export const DEVICES_QUERY_KEY = ['devices', 'list'] as const;
 export const REAUTH_REQUESTS_QUERY_KEY = ['devices', 'reauth-requests'] as const;
+
+export function deviceDetailsQueryKey(deviceId: string, days: number) {
+  return ['devices', 'details', deviceId, days] as const;
+}
+
+export async function fetchDeviceDetails(
+  client: ApiClient,
+  deviceId: string,
+  days = 14,
+  signal?: AbortSignal,
+): Promise<DeviceDetailsResponse> {
+  const { data, error, response } = await client.GET('/api/v1/devices/{deviceId}/details', {
+    params: {
+      path: { deviceId },
+      query: { days },
+    },
+    signal,
+  });
+  if (response.status !== 200 || !data) {
+    throw toApiError(response.status, error, 'Failed to load device details');
+  }
+  return data;
+}
+
+export function useDeviceDetailsQuery(deviceId: string, days = 14, enabled = true) {
+  const client = useApiClient();
+  return useQuery<DeviceDetailsResponse, DeviceApiError>({
+    queryKey: deviceDetailsQueryKey(deviceId, days),
+    queryFn: ({ signal }) => fetchDeviceDetails(client, deviceId, days, signal),
+    enabled: enabled && deviceId.trim() !== '',
+  });
+}
 
 export async function fetchDevices(client: ApiClient, signal?: AbortSignal): Promise<Device[]> {
   const all: Device[] = [];
@@ -153,6 +189,9 @@ export function useRevokeDeviceMutation() {
         (prev ?? []).map((item) => (item.id === revoked.id ? revoked : item)),
       );
       void queryClient.invalidateQueries({ queryKey: DEVICES_QUERY_KEY });
+      if (revoked.id) {
+        void queryClient.invalidateQueries({ queryKey: ['devices', 'details', revoked.id] });
+      }
     },
   });
 }

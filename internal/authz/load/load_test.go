@@ -289,8 +289,8 @@ func TestAC1_LoadPolicyTwiceIdempotentAndMatchesMatrix(t *testing.T) {
 			expectedAllowCount++
 		}
 	}
-	if pairCount != 136 || expectedAllowCount != 401 {
-		t.Fatalf("unexpected AUTH-TENANCY matrix totals: pairs=%d allowCells=%d, want pairs=136 allowCells=401", pairCount, expectedAllowCount)
+	if pairCount != 138 || expectedAllowCount != 403 {
+		t.Fatalf("unexpected AUTH-TENANCY matrix totals: pairs=%d allowCells=%d, want pairs=138 allowCells=403", pairCount, expectedAllowCount)
 	}
 
 	// 2. Verify SQLite via raw *sql.DB (migration / seed path) and via GORM core.Store.

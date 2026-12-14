@@ -119,6 +119,16 @@ type OrgAccessEvaluator interface {
 	EvaluateOrgInferenceAccess(ctx context.Context, accountID, modelRef string, aliases []string) error
 }
 
+// MeteredLimitChecker enforces CR-035 enabled per-member and aggregate team
+// monthly token/spend limits on Cloud Bifrost HUGO Inference requests.
+type MeteredLimitChecker interface {
+	CheckMeteredUsageLimits(ctx context.Context, accountID, userID string, projectedTokens, projectedSpendCents int64) error
+}
+
+type perUserBudgetChecker interface {
+	CheckPerUserBudget(ctx context.Context, userID string, estimatedCloudMicros int64, hostedBy ports.HostedBy) (meter.PerUserBudgetCheckResult, error)
+}
+
 // AccountForwarder executes an inference request for an account using its
 // Bifrost virtual key. *upstream.VirtualKeyManager implements this interface.
 type AccountForwarder interface {
@@ -161,6 +171,8 @@ type Config struct {
 	DisconnectDrainTimeout time.Duration
 	OrgAccess              OrgAccessEvaluator
 	OrgAccessLookup        func() OrgAccessEvaluator
+	LimitChecker           MeteredLimitChecker
+	LimitCheckerLookup     func() MeteredLimitChecker
 }
 
 // Handler serves /api/v1/inference/models, /chat/completions, /responses, and
@@ -187,6 +199,8 @@ type Handler struct {
 	disconnectDrainTimeout time.Duration
 	orgAccess              OrgAccessEvaluator
 	orgAccessLookup        func() OrgAccessEvaluator
+	limitChecker           MeteredLimitChecker
+	limitCheckerLookup     func() MeteredLimitChecker
 }
 
 // New constructs a validated inference proxy Handler.
@@ -268,6 +282,8 @@ func New(cfg Config) (*Handler, error) {
 		disconnectDrainTimeout: drainTimeout,
 		orgAccess:              cfg.OrgAccess,
 		orgAccessLookup:        cfg.OrgAccessLookup,
+		limitChecker:           cfg.LimitChecker,
+		limitCheckerLookup:     cfg.LimitCheckerLookup,
 	}, nil
 }
 
@@ -280,6 +296,19 @@ func (h *Handler) resolveOrgAccess() OrgAccessEvaluator {
 	}
 	if h.orgAccessLookup != nil {
 		return h.orgAccessLookup()
+	}
+	return nil
+}
+
+func (h *Handler) resolveLimitChecker() MeteredLimitChecker {
+	if h == nil {
+		return nil
+	}
+	if h.limitChecker != nil {
+		return h.limitChecker
+	}
+	if h.limitCheckerLookup != nil {
+		return h.limitCheckerLookup()
 	}
 	return nil
 }
@@ -468,6 +497,14 @@ func WireApp(a *app.App) {
 			if raw, ok := repos.Lookup("inferencetiers.store"); ok {
 				if eval, ok := raw.(OrgAccessEvaluator); ok && eval != nil {
 					return eval
+				}
+			}
+			return nil
+		}
+		cfg.LimitCheckerLookup = func() MeteredLimitChecker {
+			if raw, ok := repos.Lookup("entitlements.service"); ok {
+				if lim, ok := raw.(MeteredLimitChecker); ok && lim != nil {
+					return lim
 				}
 			}
 			return nil
@@ -894,6 +931,29 @@ func (h *Handler) proxyEndpoint(w http.ResponseWriter, r *http.Request, spec end
 			}
 			httpx.FromError(w, r, err)
 			return
+		}
+		callerUID := strings.TrimSpace(principal.UserID)
+		if callerUID == "" && strings.HasPrefix(strings.TrimSpace(principal.Subject), "user:") {
+			callerUID = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(principal.Subject), "user:"))
+		}
+		if pub, ok := h.meter.(perUserBudgetChecker); ok && callerUID != "" {
+			if _, pubErr := pub.CheckPerUserBudget(acctCtx, callerUID, reserveMicros, ports.HostedByHugoCloud); pubErr != nil {
+				if errors.Is(pubErr, meter.ErrPerUserBudgetExceeded) {
+					h.logEvent(acctCtx, slog.LevelWarn, acctID, attr.botID, attr.runID, attr.selectionID, resolved.LogicalModel, "", "per_user_budget_exceeded", 0)
+					httpx.ErrorContext(w, acctCtx, http.StatusPaymentRequired, "per_user_budget_exceeded", errors.New("per-user hard budget exceeded"))
+					return
+				}
+				httpx.FromError(w, r, pubErr)
+				return
+			}
+		}
+		if lim := h.resolveLimitChecker(); lim != nil {
+			reserveCents := (reserveMicros + 9999) / 10000
+			if limErr := lim.CheckMeteredUsageLimits(acctCtx, acctID, callerUID, 0, reserveCents); limErr != nil {
+				h.logEvent(acctCtx, slog.LevelWarn, acctID, attr.botID, attr.runID, attr.selectionID, resolved.LogicalModel, "", "plan_limit_exceeded", 0)
+				httpx.ErrorContext(w, acctCtx, http.StatusPaymentRequired, "plan_limit_exceeded", limErr)
+				return
+			}
 		}
 	}
 

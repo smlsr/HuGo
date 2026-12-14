@@ -442,8 +442,15 @@ func (s *Store) ReconcileCloudGoogleProvider(
 			// intentional `enabled = false` is permanently respected even across
 			// subsequent secret_ref or client_id rotations.
 			if unactivatedSeedRow && canEnable && !row.Enabled && enabledCount == 0 {
-				updates["enabled"] = true
-				enabledCount++
+				var otherActiveCount int64
+				_ = s.db.WithContext(ctx).
+					Table("oidc_providers").
+					Where("account_id = ? AND enabled = ? AND id <> ?", row.AccountID, true, row.ID).
+					Count(&otherActiveCount).Error
+				if otherActiveCount == 0 {
+					updates["enabled"] = true
+					enabledCount++
+				}
 			}
 		}
 		if len(updates) == 0 {

@@ -414,6 +414,26 @@ var sqliteMeterTablesAndIndexesDDL = []string{
 )`,
 	`CREATE INDEX IF NOT EXISTS idx_usage_budgets_account ON usage_budgets (account_id)`,
 	`CREATE UNIQUE INDEX IF NOT EXISTS uq_usage_budgets_account_bot ON usage_budgets (account_id, COALESCE(bot_id, ''))`,
+	`CREATE TABLE IF NOT EXISTS org_per_user_budgets (
+  account_id TEXT NOT NULL PRIMARY KEY,
+  enabled BOOLEAN NOT NULL DEFAULT 0,
+  soft_budget_cents INTEGER NOT NULL DEFAULT 0 CHECK (soft_budget_cents >= 0),
+  hard_budget_cents INTEGER NOT NULL DEFAULT 0 CHECK (hard_budget_cents >= 0),
+  version INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
+  updated_by TEXT NOT NULL DEFAULT '',
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+)`,
+	`CREATE TABLE IF NOT EXISTS per_user_budget_alerts (
+  account_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  period TEXT NOT NULL,
+  spend_cents INTEGER NOT NULL DEFAULT 0 CHECK (spend_cents >= 0),
+  soft_budget_cents INTEGER NOT NULL DEFAULT 0 CHECK (soft_budget_cents >= 0),
+  recipient_email TEXT NOT NULL DEFAULT '',
+  sent_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (account_id, user_id, period)
+)`,
+	`CREATE INDEX IF NOT EXISTS idx_per_user_budget_alerts_period ON per_user_budget_alerts (account_id, period)`,
 }
 
 func ensureSQLiteColumns(ctx context.Context, db *gorm.DB, table string, specs []sqliteColSpec) error {

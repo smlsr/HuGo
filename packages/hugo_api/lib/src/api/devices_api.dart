@@ -10,6 +10,7 @@ import 'package:hugo_api/src/deserialize.dart';
 import 'package:dio/dio.dart';
 
 import 'package:hugo_api/src/model/device.dart';
+import 'package:hugo_api/src/model/device_details_response.dart';
 import 'package:hugo_api/src/model/device_link_approve_request.dart';
 import 'package:hugo_api/src/model/device_link_approve_response.dart';
 import 'package:hugo_api/src/model/device_link_poll_response.dart';
@@ -198,6 +199,95 @@ _responseData = rawData == null ? null : deserialize<Device, Device>(rawData, 'D
     }
 
     return Response<Device>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
+  /// Get bot server / fleet node details
+  /// Returns rich operational details for a linked bot server, desktop host, or companion owned by the caller&#39;s active tenant account, including creator and runner attribution (display name and account email), current billing period costs, active and recent tasks, multi-day usage/cost chart points, and recent lifecycle/heartbeat/task history (CR-035).  - Enforced by Casbin (&#x60;x-authz: {obj: device, act: read}&#x60;) in domain &#x60;acct:&lt;account_id&gt;&#x60;. - Addressing another tenant&#39;s device returns &#x60;404 not_found&#x60; with a refusal audit row. 
+  ///
+  /// Parameters:
+  /// * [deviceId] - Canonical device ULID.
+  /// * [days] - Number of trailing UTC days to include in `daily_series` (default 14, range 7..30).
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [DeviceDetailsResponse] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<DeviceDetailsResponse>> getDeviceDetails({ 
+    required String deviceId,
+    int? days = 14,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/devices/{deviceId}/details'.replaceAll('{' r'deviceId' '}', Uri.encodeComponent(deviceId.toString()),);
+    final _options = Options(
+      method: r'GET',
+      headers: <String, dynamic>{
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      validateStatus: validateStatus,
+    );
+
+    final _queryParameters = <String, dynamic>{
+      if (days != null) r'days': days,
+    };
+
+    final _response = await _dio.request<Object>(
+      _path,
+      options: _options,
+      queryParameters: _queryParameters,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    DeviceDetailsResponse? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<DeviceDetailsResponse, DeviceDetailsResponse>(rawData, 'DeviceDetailsResponse', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<DeviceDetailsResponse>(
       data: _responseData,
       headers: _response.headers,
       isRedirect: _response.isRedirect,

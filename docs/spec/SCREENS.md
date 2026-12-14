@@ -979,6 +979,49 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | `platform-plan-form-submit` | validates and saves the Create or Edit Plan form via `createPlatformPlan` or `updatePlatformPlan` and refreshes the plan catalog |
 | `platform-plan-form-cancel` | closes the Create or Edit Plan form without saving changes |
 
+## S57 Bot Server & Fleet Node Details (`CR-035`)
+
+- Route: `/devices/$deviceId` · Clients: W · Tickets: CR-035
+- Job: Inspect a single Org Fleet Bot Server / node / companion opened by clicking any row on `S16` (`/devices`), showing human-readable display name (`<EntityLabel />` hover/click ID toggle), status pill, who created and runs it (display name and account email), when created (`created_at`), current billing period cost (`$X.XX`), active and recent named tasks with status pills, inline SVG daily cost and token/task activity charts, and recent runs/heartbeats/lifecycle history.
+- Binds to: `getDeviceDetails`, `revokeDevice`, `getMyPermissions`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `device-details-back` | navigates back to `S16` Org Fleet & Bot Servers (`/devices`) |
+| `device-details-refresh` | re-fetches `getDeviceDetails` for the current Bot Server / node |
+| `device-details-revoke` | revokes the active device via `revokeDevice` and updates its status pill to `Revoked` (hidden without `device:admin`) |
+
+## S58 Platform Pipeline & Prompts (`CR-035`)
+
+- Route: `/admin/platform/pipeline-prompts` (alias `/platform/pipeline-prompts`) · Clients: W · Tickets: CR-035
+- Job: View, edit, version, publish, inspect, and restore the Platform-wide multi-stage agent execution pipeline configuration and prompt templates (Pre-AI Safety & Routing, Context Assembly, Core Execution System Prompt, Tool-Use & Action Policy, Compaction, and Reflection) distributed automatically to members, companions, and `hugod` nodes via `getLatestRuntimePipelinePrompts`.
+- Binds to: `listPlatformPipelinePrompts`, `publishPlatformPipelinePrompts`, `getPlatformPipelinePromptVersion`, `restorePlatformPipelinePromptVersion`, `getMyPermissions`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `pipeline-prompts-stage-tab-<stageKey>` | selects one of the six pipeline stages for editing its prompt template, enabled toggle, and model role |
+| `pipeline-prompts-stage-enabled` | enables or disables the selected pipeline stage in the draft configuration |
+| `pipeline-prompts-publish` | validates and publishes an immutable monotonically increasing release version (`vN`, SHA-256 digest, release notes, hash-chained audit row) via `publishPlatformPipelinePrompts` (hidden without `platform_pipeline:write`) |
+| `pipeline-prompts-inspect-<version>` | loads and displays an immutable historical version via `getPlatformPipelinePromptVersion` |
+| `pipeline-prompts-restore-<version>` | restores a historical version into a new monotonically increasing release via `restorePlatformPipelinePromptVersion` (hidden without `platform_pipeline:write`) |
+| `pipeline-prompts-refresh` | refreshes the latest release and version history from `listPlatformPipelinePrompts` |
+
+## Additive Clickables on Existing Screens (`CR-035`)
+
+| Screen | Clickable (test id) | Result |
+| --- | --- | --- |
+| `S16` Org Fleet & Bot Servers | `device-open-<id>` | navigates to `S57` Bot Server & Fleet Node Details (`/devices/<id>`) showing creator/runner attribution, costs, tasks, graphs, and history |
+| `S23` Org Billing & Budgets | `per-user-budget-enabled` | enables or disables the Org-wide global Per-User Budget policy (hidden/disabled without `billing:admin`) |
+| `S23` Org Billing & Budgets | `per-user-budget-save` | saves the Org Per-User Soft (email alert) and Hard (stop usage) budget thresholds via `putPerUserBudget` (hidden without `billing:admin`) |
+| `S24` Team / Org Plan & Limits | `plan-limits-edit-toggle` | opens inline configuration for Per-Member Limits and Aggregate Team Limits toggles & caps (hidden without `billing:admin`) |
+| `S24` Team / Org Plan & Limits | `plan-limits-save` | saves Per-Member Limits and Aggregate Team Limits configuration via `updateOrgLimits` and refreshes usage charts |
+| `S24` Team / Org Plan & Limits | `plan-trends-range-<days>` | switches the multi-day usage & cost trend SVG chart window (`7`, `14`, `30` days) via `getEntitlementUsageTrends` |
+| `S26` Team / Org SSO | `sso-activate-<id>` | atomically activates the selected IdP and deactivates any previously active IdP for the Organization via `activateOidcProvider` (enforcing at most 1 active IdP per Org) |
+| `S56` Platform Plans | `platform-plan-per-member-enabled` | enables or disables configurable Per-Member Limits on the plan in the Create/Edit Plan modal |
+| `S56` Platform Plans | `platform-plan-team-limits-enabled` | enables or disables configurable Aggregate Team Limits on the plan in the Create/Edit Plan modal |
+
 ## Additive Clickables on Existing Screens (`CR-018`)
 
 | Screen | Clickable (test id) | Result |

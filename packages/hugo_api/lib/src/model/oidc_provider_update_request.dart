@@ -40,6 +40,8 @@ class OidcProviderUpdateRequest {
      this.jitDefaultPlanId,
 
      this.allowedDomains,
+
+     this.switchActive,
   });
 
       /// Short lowercase provider slug (`^[a-z][a-z0-9-]{0,31}$`).
@@ -171,6 +173,19 @@ class OidcProviderUpdateRequest {
 
 
 
+      /// When true and enabled is true, atomically deactivates any currently active OIDC provider for the organization (CR-035 single-active-IdP invariant).
+  @JsonKey(
+    
+    name: r'switch_active',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final bool? switchActive;
+
+
+
 
 
     @override
@@ -184,7 +199,8 @@ class OidcProviderUpdateRequest {
       other.providerPreset == providerPreset &&
       other.jitProvision == jitProvision &&
       other.jitDefaultPlanId == jitDefaultPlanId &&
-      other.allowedDomains == allowedDomains;
+      other.allowedDomains == allowedDomains &&
+      other.switchActive == switchActive;
 
     @override
     int get hashCode =>
@@ -197,7 +213,8 @@ class OidcProviderUpdateRequest {
         providerPreset.hashCode +
         jitProvision.hashCode +
         jitDefaultPlanId.hashCode +
-        allowedDomains.hashCode;
+        allowedDomains.hashCode +
+        switchActive.hashCode;
 
   factory OidcProviderUpdateRequest.fromJson(Map<String, dynamic> json) => _$OidcProviderUpdateRequestFromJson(json);
 
