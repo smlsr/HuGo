@@ -343,8 +343,9 @@ var sqliteCloudOnlyTablesDDL = []string{
 }
 
 // MigrateSQLiteCloudTables idempotently creates the four cloud-only 0002 tables
-// (device_links, device_events, bot_leases, blobs) in a SQLite database after
-// db.BotMigrations() (0001_bot.sql) has created devices and commands.
+// (device_links, device_events, bot_leases, blobs) and CR-035 device attribution
+// columns in a SQLite database after db.BotMigrations() (0001_bot.sql) has
+// created devices and commands.
 func MigrateSQLiteCloudTables(ctx context.Context, sqlDB *sql.DB) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -357,5 +358,47 @@ func MigrateSQLiteCloudTables(ctx context.Context, sqlDB *sql.DB) error {
 			return fmt.Errorf("devices: sqlite cloud table ddl: %w", err)
 		}
 	}
+	if err := ensureSQLiteDeviceAttributionColumns(ctx, sqlDB); err != nil {
+		return err
+	}
+	return nil
+}
+
+func ensureSQLiteDeviceAttributionColumns(ctx context.Context, sqlDB *sql.DB) error {
+	if sqlDB == nil {
+		return nil
+	}
+	rows, err := sqlDB.QueryContext(ctx, `PRAGMA table_info(devices)`)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = rows.Close() }()
+	have := make(map[string]bool)
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull int
+		var dflt sql.NullString
+		var pk int
+		if scanErr := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); scanErr != nil {
+			return nil
+		}
+		have[strings.ToLower(strings.TrimSpace(name))] = true
+	}
+	if len(have) == 0 {
+		return nil
+	}
+	if !have["created_by_user_id"] {
+		if _, err := sqlDB.ExecContext(ctx, `ALTER TABLE devices ADD COLUMN created_by_user_id TEXT`); err != nil {
+			return fmt.Errorf("devices: add sqlite created_by_user_id: %w", err)
+		}
+	}
+	if !have["run_by_user_id"] {
+		if _, err := sqlDB.ExecContext(ctx, `ALTER TABLE devices ADD COLUMN run_by_user_id TEXT`); err != nil {
+			return fmt.Errorf("devices: add sqlite run_by_user_id: %w", err)
+		}
+	}
+	_, _ = sqlDB.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_devices_created_by ON devices (account_id, created_by_user_id)`)
+	_, _ = sqlDB.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_devices_run_by ON devices (account_id, run_by_user_id)`)
 	return nil
 }

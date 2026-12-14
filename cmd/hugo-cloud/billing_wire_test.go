@@ -11,6 +11,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/billing/meter"
 	runsapi "github.com/hugo-ai/hugo/internal/cloud/api/runs"
 	"github.com/hugo-ai/hugo/internal/cloud/app"
+	"github.com/hugo-ai/hugo/internal/cloud/entitlements"
 	inferbilling "github.com/hugo-ai/hugo/internal/cloud/inference/billing"
 	inferproxy "github.com/hugo-ai/hugo/internal/cloud/inference/proxy"
 	"github.com/hugo-ai/hugo/internal/cloud/inference/upstream"
@@ -19,6 +20,9 @@ import (
 	"github.com/hugo-ai/hugo/pkg/ports"
 	corefakes "github.com/hugo-ai/hugo/pkg/ports/core/fakes"
 )
+
+// Compile-time guarantee that *entitlements.Service satisfies the proxy's CR-035 metered limit checker.
+var _ inferproxy.MeteredLimitChecker = (*entitlements.Service)(nil)
 
 type wireTestClock struct {
 	now time.Time

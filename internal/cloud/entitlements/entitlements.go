@@ -113,13 +113,17 @@ type MemberAllocation struct {
 // ResolvedEntitlements contains an account's plan defaults, active overrides,
 // parsed member sub-allocations, and merged effective Entitlements.
 type ResolvedEntitlements struct {
-	AccountID         string
-	PlanID            string
-	PlanName          string
-	PlanDefaults      Entitlements
-	Effective         Entitlements
-	Overrides         []computers.EntitlementOverride
-	MemberAllocations []MemberAllocation
+	AccountID           string
+	PlanID              string
+	PlanName            string
+	PriceMonthlyCents   int64
+	Currency            string
+	PlanDefaults        Entitlements
+	Effective           Entitlements
+	Overrides           []computers.EntitlementOverride
+	MemberAllocations   []MemberAllocation
+	PerMemberLimits     PerMemberLimits
+	AggregateTeamLimits AggregateTeamLimits
 }
 
 // Usage reports an account's current consumption against its resolved limits.
@@ -308,6 +312,7 @@ type Config struct {
 	Tx          ports.Tx
 	Locker      AccountMutationLocker
 	Auditor     AuditWriter
+	DB          *gorm.DB
 	Clock       ports.Clock
 	Logger      *slog.Logger
 	Instruments *telemetry.Instruments
@@ -362,6 +367,7 @@ type Service struct {
 	tx          ports.Tx
 	locker      AccountMutationLocker
 	auditor     AuditWriter
+	db          *gorm.DB
 	clock       ports.Clock
 	logger      *slog.Logger
 	instruments *telemetry.Instruments
@@ -402,6 +408,7 @@ func NewService(cfg Config) (*Service, error) {
 		tx:          cfg.Tx,
 		locker:      cfg.Locker,
 		auditor:     cfg.Auditor,
+		db:          cfg.DB,
 		clock:       clk,
 		logger:      logger,
 		instruments: cfg.Instruments,
@@ -488,15 +495,27 @@ func (s *Service) ResolveDetailed(ctx context.Context, accountID string) (Resolv
 		return ResolvedEntitlements{}, err
 	}
 
+	priceMonthlyCents, currency := ParsePlanPricing(plan.Entitlements)
+	basePM, baseAT := ParsePlanLimitsCR035(plan.Entitlements, defaults)
+	effPM, effAT, err := applyCR035Overrides(basePM, baseAT, overrides)
+	if err != nil {
+		s.log(ctx, acct.ID, "", "", "resolve_cr035_overrides_invalid")
+		return ResolvedEntitlements{}, err
+	}
+
 	s.log(ctx, acct.ID, "", "", "resolved")
 	return ResolvedEntitlements{
-		AccountID:         acct.ID,
-		PlanID:            plan.ID,
-		PlanName:          plan.Name,
-		PlanDefaults:      defaults,
-		Effective:         effective,
-		Overrides:         overrides,
-		MemberAllocations: allocs,
+		AccountID:           acct.ID,
+		PlanID:              plan.ID,
+		PlanName:            plan.Name,
+		PriceMonthlyCents:   priceMonthlyCents,
+		Currency:            currency,
+		PlanDefaults:        defaults,
+		Effective:           effective,
+		Overrides:           overrides,
+		MemberAllocations:   allocs,
+		PerMemberLimits:     effPM,
+		AggregateTeamLimits: effAT,
 	}, nil
 }
 
@@ -942,6 +961,41 @@ func (s *Service) CheckCreateCompanion(ctx context.Context, accountID string, re
 		}
 	}
 
+	if resolved.AggregateTeamLimits.Enabled && resolved.AggregateTeamLimits.MaxCompanions > 0 && usage.Companions >= resolved.AggregateTeamLimits.MaxCompanions {
+		s.log(ctx, resolved.AccountID, "", "", CodeCompanionLimit)
+		return &LimitError{
+			Code:    CodeCompanionLimit,
+			Limit:   resolved.AggregateTeamLimits.MaxCompanions,
+			Used:    usage.Companions,
+			Upgrade: true,
+			Scope:   ScopeAccount,
+			Detail:  fmt.Sprintf("aggregate team companion limit reached (%d/%d)", usage.Companions, resolved.AggregateTeamLimits.MaxCompanions),
+		}
+	}
+
+	if resolved.PerMemberLimits.Enabled && resolved.PerMemberLimits.MaxCompanionsPerMember > 0 && strings.TrimSpace(req.MemberUserID) != "" {
+		memberUsed, mErr := s.resolveMemberCount(ctx, resolved.AccountID, req.MemberUserID, req.MemberCompanionsUsed, func(acctCtx context.Context, uid string) (int, error) {
+			if s.memberUsage == nil {
+				return 0, nil
+			}
+			return s.memberUsage.CountMemberCompanions(acctCtx, uid)
+		})
+		if mErr != nil {
+			return mErr
+		}
+		if memberUsed >= resolved.PerMemberLimits.MaxCompanionsPerMember {
+			s.log(ctx, resolved.AccountID, "", "", CodeCompanionLimit)
+			return &LimitError{
+				Code:    CodeCompanionLimit,
+				Limit:   resolved.PerMemberLimits.MaxCompanionsPerMember,
+				Used:    memberUsed,
+				Upgrade: false,
+				Scope:   ScopeMember,
+				Detail:  fmt.Sprintf("per-member companion limit reached (%d/%d)", memberUsed, resolved.PerMemberLimits.MaxCompanionsPerMember),
+			}
+		}
+	}
+
 	if alloc, ok := findMemberAllocation(resolved.MemberAllocations, req.MemberUserID); ok && alloc.MaxCompanions != nil {
 		capVal := min(*alloc.MaxCompanions, limits.MaxCompanions)
 		memberUsed, mErr := s.resolveMemberCount(ctx, resolved.AccountID, req.MemberUserID, req.MemberCompanionsUsed, func(acctCtx context.Context, uid string) (int, error) {
@@ -1011,6 +1065,41 @@ func (s *Service) CheckCreateBot(ctx context.Context, accountID string, opts ...
 			Upgrade: true,
 			Scope:   ScopeAccount,
 			Detail:  fmt.Sprintf("account bot limit reached (%d/%d)", used, limits.MaxBots),
+		}
+	}
+
+	if resolved.AggregateTeamLimits.Enabled && resolved.AggregateTeamLimits.MaxBots > 0 && used >= resolved.AggregateTeamLimits.MaxBots {
+		s.log(ctx, resolved.AccountID, "", "", CodeBotLimit)
+		return &LimitError{
+			Code:    CodeBotLimit,
+			Limit:   resolved.AggregateTeamLimits.MaxBots,
+			Used:    used,
+			Upgrade: true,
+			Scope:   ScopeAccount,
+			Detail:  fmt.Sprintf("aggregate team bot limit reached (%d/%d)", used, resolved.AggregateTeamLimits.MaxBots),
+		}
+	}
+
+	if resolved.PerMemberLimits.Enabled && resolved.PerMemberLimits.MaxBotsPerMember > 0 && strings.TrimSpace(req.MemberUserID) != "" {
+		memberUsed, mErr := s.resolveMemberCount(ctx, resolved.AccountID, req.MemberUserID, req.MemberBotsUsed, func(scopedCtx context.Context, uid string) (int, error) {
+			if s.memberUsage == nil {
+				return 0, nil
+			}
+			return s.memberUsage.CountMemberBots(scopedCtx, uid)
+		})
+		if mErr != nil {
+			return mErr
+		}
+		if memberUsed >= resolved.PerMemberLimits.MaxBotsPerMember {
+			s.log(ctx, resolved.AccountID, "", "", CodeBotLimit)
+			return &LimitError{
+				Code:    CodeBotLimit,
+				Limit:   resolved.PerMemberLimits.MaxBotsPerMember,
+				Used:    memberUsed,
+				Upgrade: false,
+				Scope:   ScopeMember,
+				Detail:  fmt.Sprintf("per-member bot limit reached (%d/%d)", memberUsed, resolved.PerMemberLimits.MaxBotsPerMember),
+			}
 		}
 	}
 
@@ -1516,6 +1605,14 @@ func applyOverrides(defaults Entitlements, overrides []computers.EntitlementOver
 			for _, item := range list {
 				allocMap[item.UserID] = item
 			}
+		case KeyPerMemberLimits:
+			if _, err := decodePerMemberLimits(ov.Value); err != nil {
+				return Entitlements{}, nil, err
+			}
+		case KeyAggregateTeamLimits:
+			if _, err := decodeAggregateTeamLimits(ov.Value); err != nil {
+				return Entitlements{}, nil, err
+			}
 		default:
 			return Entitlements{}, nil, fmt.Errorf("unknown entitlement override key %q: %w", key, ports.ErrInvalidInput)
 		}
@@ -1560,7 +1657,7 @@ func normalizeOverrideKey(raw string) (string, error) {
 	switch key {
 	case KeyMaxBots, KeyMaxCompanions, KeyMaxAlwaysOn, KeyAllowedSizes,
 		KeyAllowedProviders, KeyComputerHoursPerMo, KeyMaxRoutinesPerBot,
-		KeyInferenceCreditUSD, KeyMemberAllocations:
+		KeyInferenceCreditUSD, KeyMemberAllocations, KeyPerMemberLimits, KeyAggregateTeamLimits:
 		return key, nil
 	default:
 		return "", fmt.Errorf("unknown entitlement override key %q", key)
@@ -1608,6 +1705,20 @@ func validateAndEncodeOverride(key string, val any) (computers.JSON, error) {
 			return nil, decErr
 		}
 		return validateAndEncodeMemberAllocations(list)
+	case key == KeyPerMemberLimits:
+		pm, decErr := decodePerMemberLimits(raw)
+		if decErr != nil {
+			return nil, decErr
+		}
+		out, _ := json.Marshal(pm)
+		return computers.JSON(out), nil
+	case key == KeyAggregateTeamLimits:
+		at, decErr := decodeAggregateTeamLimits(raw)
+		if decErr != nil {
+			return nil, decErr
+		}
+		out, _ := json.Marshal(at)
+		return computers.JSON(out), nil
 	case strings.HasPrefix(key, KeyMemberAllocationPrefix):
 		uid := strings.TrimPrefix(key, KeyMemberAllocationPrefix)
 		item, decErr := decodeSingleMemberAllocation(uid, raw)
@@ -1928,12 +2039,19 @@ func toGenEntitlements(resolved ResolvedEntitlements, usage Usage) gen.Entitleme
 			ComputerHoursPerMo: cloneIntPtr(a.ComputerHoursPerMo),
 		})
 	}
+	priceMonthly := resolved.PriceMonthlyCents
+	currency := resolved.Currency
+	if strings.TrimSpace(currency) == "" {
+		currency = "usd"
+	}
 	return gen.Entitlements{
-		AccountId:    resolved.AccountID,
-		PlanId:       resolved.PlanID,
-		PlanName:     resolved.PlanName,
-		Limits:       toGenEntitlementLimits(resolved.Effective),
-		PlanDefaults: toGenEntitlementLimits(resolved.PlanDefaults),
+		AccountId:         resolved.AccountID,
+		PlanId:            resolved.PlanID,
+		PlanName:          resolved.PlanName,
+		PriceMonthlyCents: &priceMonthly,
+		Currency:          &currency,
+		Limits:            toGenEntitlementLimits(resolved.Effective),
+		PlanDefaults:      toGenEntitlementLimits(resolved.PlanDefaults),
 		Usage: gen.EntitlementUsage{
 			Bots:                   usage.Bots,
 			Companions:             usage.Companions,
@@ -1945,8 +2063,10 @@ func toGenEntitlements(resolved ResolvedEntitlements, usage Usage) gen.Entitleme
 			RoutinesMaxPerBot:      usage.RoutinesMaxPerBot,
 			InferenceCreditUsedUsd: usage.InferenceCreditUsedUSD,
 		},
-		Overrides:         ovEntries,
-		MemberAllocations: allocEntries,
+		Overrides:           ovEntries,
+		MemberAllocations:   allocEntries,
+		PerMemberLimits:     toGenPerMemberLimits(resolved.PerMemberLimits),
+		AggregateTeamLimits: toGenAggregateTeamLimits(resolved.AggregateTeamLimits),
 	}
 }
 

@@ -531,6 +531,7 @@ func WireApp(a *app.App) {
 		Tx:          compStore,
 		Locker:      usageQueries,
 		Auditor:     overrideAuditor,
+		DB:          coreStore.DB(),
 		Clock:       a.Clock,
 		Logger:      a.Logger,
 		Instruments: inst,

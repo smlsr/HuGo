@@ -57,6 +57,7 @@ export const PLATFORM_ADMIN_ELIGIBILITY_PERMS: readonly PermissionCheck[] = [
   { obj: 'platform_org', act: 'read' },
   { obj: 'platform_audit', act: 'read' },
   { obj: 'platform_plan', act: 'read' },
+  { obj: 'platform_pipeline', act: 'read' },
   { obj: 'platform_secret', act: 'read' },
   { obj: 'platform_otel', act: 'read' },
   { obj: 'platform_bifrost', act: 'read' },
@@ -217,6 +218,15 @@ export const MODE_NAV_ITEMS: Readonly<Record<WorkspaceMode, readonly ModeNavItem
       testId: 'nav-platform-bifrost',
       mode: 'platform-admin',
       requiredPermissions: [{ obj: 'platform_bifrost', act: 'read' }],
+    },
+    {
+      id: 'platform-pipeline-prompts',
+      screenId: 'S60',
+      label: 'Pipeline & Prompts',
+      to: '/admin/platform/pipeline-prompts',
+      testId: 'nav-platform-pipeline-prompts',
+      mode: 'platform-admin',
+      requiredPermissions: [{ obj: 'platform_pipeline', act: 'read' }],
     },
     {
       id: 'platform-health',
@@ -763,6 +773,7 @@ export function inferModeForPath(
   // owns them, and transition out of Platform Admin (which does not include them).
   if (
     clean === '/devices' ||
+    clean.startsWith('/devices/') ||
     clean === '/integrations' ||
     clean === '/models/profiles' ||
     clean === '/model-profiles'

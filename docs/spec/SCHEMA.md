@@ -404,3 +404,15 @@ Expand-only cloud Postgres 17 migration (`db/migrations/0031_platform_admin_gove
 | `team_inference_policies` | `cloud_inference_enabled` bool nn default `true` (Org-level HuGo Cloud Inference master toggle, constrained by plan entitlement); `allow_personal_byok` bool nn default `true` (controls whether Org members may configure/use Personal BYOK provider tokens); `enabled_models_restricted` bool nn default `true` (`false` when created purely by Platform Admin Org governance defaults prior to an explicit Org Admin allowlist save so Cloud Inference models are not inadvertently blocked) |
 | `plans` | `cloud_inference_models` jsonb nullable default `NULL` (`NULL` = unconstrained legacy plan; JSON array = explicit HuGo Cloud Inference model allowlist, backfilled and kept synchronized with `plans.entitlements->'cloud_inference_models'` via `BEFORE INSERT OR UPDATE` trigger `trg_plans_sync_cloud_inference_models`) |
 
+### 0032_fleet_budgets_limits_sso_prompts (bot `0013_device_attribution`; `CR-035`, implemented)
+
+Expand-only cloud Postgres 17 migration (`db/migrations/0032_fleet_budgets_limits_sso_prompts.sql`) and bot SQLite mirror (`db/migrations/bot/0013_device_attribution.sql`) with tenant RLS on `account_id` and matching pure-Go SQLite mirrors across `internal/store/devices`, `internal/billing/meter`, `internal/store/core`, and `internal/store/pipelineprompts`.
+
+| Table | Scope | Columns / Constraints |
+| --- | --- | --- |
+| `devices` (additive `ALTER`) | tenant | `created_by_user_id` char(26) nullable fk=users(id) on delete set null, `run_by_user_id` char(26) nullable fk=users(id) on delete set null; indexes `idx_devices_created_by`, `idx_devices_run_by` |
+| `org_per_user_budgets` | tenant | `account_id` char(26) pk/fk=accounts(id) on delete cascade, `enabled` bool nn default `false`, `soft_budget_cents` bigint nn default `0` (`>= 0`), `hard_budget_cents` bigint nn default `0` (`>= 0`), `version` bigint nn default `1`, `updated_by` char(26), `updated_at` ts nn |
+| `per_user_budget_alerts` | tenant | `account_id` char(26) nn/fk=accounts(id) on delete cascade, `user_id` char(26) nn/fk=users(id) on delete cascade, `period` text nn (`YYYY-MM`), `spend_cents` bigint nn default `0`, `soft_budget_cents` bigint nn default `0`, `recipient_email` text nn default `''`, `sent_at` ts nn; `PRIMARY KEY (account_id, user_id, period)` |
+| `oidc_providers` (index) | tenant | Normalizes any duplicate `enabled = true` rows per `account_id` and adds partial unique index `uq_oidc_providers_one_active_per_account ON oidc_providers (account_id) WHERE enabled = true` enforcing at most 1 active IdP per Organization |
+| `platform_pipeline_prompt_releases` | platform | `version` bigint pk (monotonically increasing `1, 2, ...`), `sha256` text nn, `pipeline_config` jsonb nn default `'{}'`, `stages` jsonb nn default `'[]'`, `release_notes` text nn default `''`, `published_by` char(26) nn, `published_by_email` text nn default `''`, `published_by_name` text nn default `''`, `restored_from_version` bigint nullable, `published_at` ts nn |
+

@@ -5,6 +5,10 @@ import { createIdempotencyKey } from '../../app/api';
 export type RunUsageItem = components['schemas']['RunUsageItem'];
 export type UsageTokenCounts = components['schemas']['UsageTokenCounts'];
 export type PriceListEntry = components['schemas']['PriceListEntry'];
+export type PerUserBudgetConfig = components['schemas']['PerUserBudgetConfig'];
+export type PerUserBudgetMemberStatus = components['schemas']['PerUserBudgetMemberStatus'];
+export type PerUserBudgetResponse = components['schemas']['PerUserBudgetResponse'];
+export type PutPerUserBudgetRequest = components['schemas']['PutPerUserBudgetRequest'];
 
 // Local TypeScript interfaces mirroring the INFER-CREDITS OpenAPI contract so
 // packages/api-client-ts/src/schema.gen.ts stays 100% in sync with origin/main
@@ -477,6 +481,7 @@ export function mergeRawCsvChunks(chunks: readonly string[]): { body: string; ro
 
 export const BILLING_BALANCE_KEY = ['billing', 'balance'] as const;
 export const BILLING_BUDGET_KEY = ['billing', 'budget'] as const;
+export const BILLING_PER_USER_BUDGET_KEY = ['billing', 'per-user-budget'] as const;
 export const BILLING_INVOICES_KEY = ['billing', 'invoices'] as const;
 export const BILLING_PRICELIST_KEY = ['billing', 'price-list'] as const;
 
@@ -659,6 +664,52 @@ export async function saveBillingBudget(
           : response.status === 409
             ? 'Budget was updated concurrently; refreshed latest version (HTTP 409).'
             : `Failed to save monthly spend budget (HTTP ${response.status}).`,
+      ),
+      response.status,
+    );
+  }
+  return data;
+}
+
+export async function fetchPerUserBudget(
+  api: ApiClient,
+  signal?: AbortSignal,
+): Promise<PerUserBudgetResponse | null> {
+  const { data, error, response } = await api.GET('/api/v1/billing/per-user-budget', { signal });
+  if (response.status === 404) return null;
+  if (error || !response.ok) {
+    throw new BillingApiError(
+      extractBillingError(
+        error,
+        response.status === 403
+          ? 'You do not have permission to view per-user budgets (HTTP 403).'
+          : `Failed to load per-user budget (HTTP ${response.status}).`,
+      ),
+      response.status,
+    );
+  }
+  return data ?? null;
+}
+
+export async function savePerUserBudget(
+  api: ApiClient,
+  payload: PutPerUserBudgetRequest,
+): Promise<PerUserBudgetResponse> {
+  const { data, error, response } = await api.PUT('/api/v1/billing/per-user-budget', {
+    params: {
+      header: { 'Idempotency-Key': createIdempotencyKey('per-user-budget') },
+    },
+    body: payload,
+  });
+  if (error || !response.ok || !data) {
+    throw new BillingApiError(
+      extractBillingError(
+        error,
+        response.status === 403
+          ? 'Permission denied updating per-user budget (HTTP 403).'
+          : response.status === 409
+            ? 'Per-user budget was updated concurrently; refresh and retry (HTTP 409).'
+            : `Failed to save per-user budget (HTTP ${response.status}).`,
       ),
       response.status,
     );

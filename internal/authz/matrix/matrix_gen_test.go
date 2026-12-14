@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	generatedMatrixPairCount = 136
+	generatedMatrixPairCount = 138
 	generatedMatrixRoleCount = 6
 )
 
@@ -113,6 +113,8 @@ var generatedMatrixCells = []Cell{
 	{Role: "owner", Obj: "platform_otel", Act: "admin", Allow: false},
 	{Role: "owner", Obj: "platform_otel", Act: "read", Allow: false},
 	{Role: "owner", Obj: "platform_otel", Act: "write", Allow: false},
+	{Role: "owner", Obj: "platform_pipeline", Act: "read", Allow: false},
+	{Role: "owner", Obj: "platform_pipeline", Act: "write", Allow: false},
 	{Role: "owner", Obj: "platform_plan", Act: "read", Allow: false},
 	{Role: "owner", Obj: "platform_plan", Act: "write", Allow: false},
 	{Role: "owner", Obj: "platform_secret", Act: "admin", Allow: false},
@@ -249,6 +251,8 @@ var generatedMatrixCells = []Cell{
 	{Role: "admin", Obj: "platform_otel", Act: "admin", Allow: false},
 	{Role: "admin", Obj: "platform_otel", Act: "read", Allow: false},
 	{Role: "admin", Obj: "platform_otel", Act: "write", Allow: false},
+	{Role: "admin", Obj: "platform_pipeline", Act: "read", Allow: false},
+	{Role: "admin", Obj: "platform_pipeline", Act: "write", Allow: false},
 	{Role: "admin", Obj: "platform_plan", Act: "read", Allow: false},
 	{Role: "admin", Obj: "platform_plan", Act: "write", Allow: false},
 	{Role: "admin", Obj: "platform_secret", Act: "admin", Allow: false},
@@ -385,6 +389,8 @@ var generatedMatrixCells = []Cell{
 	{Role: "member", Obj: "platform_otel", Act: "admin", Allow: false},
 	{Role: "member", Obj: "platform_otel", Act: "read", Allow: false},
 	{Role: "member", Obj: "platform_otel", Act: "write", Allow: false},
+	{Role: "member", Obj: "platform_pipeline", Act: "read", Allow: false},
+	{Role: "member", Obj: "platform_pipeline", Act: "write", Allow: false},
 	{Role: "member", Obj: "platform_plan", Act: "read", Allow: false},
 	{Role: "member", Obj: "platform_plan", Act: "write", Allow: false},
 	{Role: "member", Obj: "platform_secret", Act: "admin", Allow: false},
@@ -521,6 +527,8 @@ var generatedMatrixCells = []Cell{
 	{Role: "viewer", Obj: "platform_otel", Act: "admin", Allow: false},
 	{Role: "viewer", Obj: "platform_otel", Act: "read", Allow: false},
 	{Role: "viewer", Obj: "platform_otel", Act: "write", Allow: false},
+	{Role: "viewer", Obj: "platform_pipeline", Act: "read", Allow: false},
+	{Role: "viewer", Obj: "platform_pipeline", Act: "write", Allow: false},
 	{Role: "viewer", Obj: "platform_plan", Act: "read", Allow: false},
 	{Role: "viewer", Obj: "platform_plan", Act: "write", Allow: false},
 	{Role: "viewer", Obj: "platform_secret", Act: "admin", Allow: false},
@@ -657,6 +665,8 @@ var generatedMatrixCells = []Cell{
 	{Role: "approver", Obj: "platform_otel", Act: "admin", Allow: false},
 	{Role: "approver", Obj: "platform_otel", Act: "read", Allow: false},
 	{Role: "approver", Obj: "platform_otel", Act: "write", Allow: false},
+	{Role: "approver", Obj: "platform_pipeline", Act: "read", Allow: false},
+	{Role: "approver", Obj: "platform_pipeline", Act: "write", Allow: false},
 	{Role: "approver", Obj: "platform_plan", Act: "read", Allow: false},
 	{Role: "approver", Obj: "platform_plan", Act: "write", Allow: false},
 	{Role: "approver", Obj: "platform_secret", Act: "admin", Allow: false},
@@ -793,6 +803,8 @@ var generatedMatrixCells = []Cell{
 	{Role: "operator", Obj: "platform_otel", Act: "admin", Allow: true},
 	{Role: "operator", Obj: "platform_otel", Act: "read", Allow: true},
 	{Role: "operator", Obj: "platform_otel", Act: "write", Allow: true},
+	{Role: "operator", Obj: "platform_pipeline", Act: "read", Allow: true},
+	{Role: "operator", Obj: "platform_pipeline", Act: "write", Allow: true},
 	{Role: "operator", Obj: "platform_plan", Act: "read", Allow: true},
 	{Role: "operator", Obj: "platform_plan", Act: "write", Allow: true},
 	{Role: "operator", Obj: "platform_secret", Act: "admin", Allow: true},

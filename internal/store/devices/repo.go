@@ -533,8 +533,17 @@ func (r *DeviceRepo) Put(ctx context.Context, item Device) error {
 	item.normalize()
 
 	res := r.store.dbFor(ctx).Clauses(clause.OnConflict{
-		Columns:   []clause.Column{{Name: "id"}},
-		DoUpdates: clause.AssignmentColumns([]string{"name", "kind", "public_key", "version", "last_seen_at", "revoked_at"}),
+		Columns: []clause.Column{{Name: "id"}},
+		DoUpdates: clause.Assignments(map[string]any{
+			"name":               clause.Expr{SQL: "EXCLUDED.name"},
+			"kind":               clause.Expr{SQL: "EXCLUDED.kind"},
+			"public_key":         clause.Expr{SQL: "EXCLUDED.public_key"},
+			"version":            clause.Expr{SQL: "EXCLUDED.version"},
+			"last_seen_at":       clause.Expr{SQL: "EXCLUDED.last_seen_at"},
+			"revoked_at":         clause.Expr{SQL: "EXCLUDED.revoked_at"},
+			"created_by_user_id": clause.Expr{SQL: "COALESCE(EXCLUDED.created_by_user_id, devices.created_by_user_id)"},
+			"run_by_user_id":     clause.Expr{SQL: "COALESCE(EXCLUDED.run_by_user_id, devices.run_by_user_id)"},
+		}),
 		Where: clause.Where{
 			Exprs: []clause.Expression{
 				clause.Expr{SQL: "devices.account_id = EXCLUDED.account_id"},

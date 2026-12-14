@@ -121,11 +121,13 @@ Class | Method | HTTP request | Description
 [*BillingApi*](doc/BillingApi.md) | [**exportUsage**](doc/BillingApi.md#exportusage) | **GET** /api/v1/billing/usage/export | Export usage ledger (CSV or JSON)
 [*BillingApi*](doc/BillingApi.md) | [**getBalance**](doc/BillingApi.md#getbalance) | **GET** /api/v1/billing/balance | Get balance
 [*BillingApi*](doc/BillingApi.md) | [**getBillingBudget**](doc/BillingApi.md#getbillingbudget) | **GET** /api/v1/billing/budget | Get monthly HUGO Cloud spend budget
+[*BillingApi*](doc/BillingApi.md) | [**getPerUserBudget**](doc/BillingApi.md#getperuserbudget) | **GET** /api/v1/billing/per-user-budget | Get organization per-user budget and member spend status
 [*BillingApi*](doc/BillingApi.md) | [**getUsageSummary**](doc/BillingApi.md#getusagesummary) | **GET** /api/v1/billing/usage/summary | Grouped usage and cost summary
 [*BillingApi*](doc/BillingApi.md) | [**listInvoices**](doc/BillingApi.md#listinvoices) | **GET** /api/v1/billing/invoices | List invoices
 [*BillingApi*](doc/BillingApi.md) | [**listPriceList**](doc/BillingApi.md#listpricelist) | **GET** /api/v1/billing/price-list | List effective HUGO Cloud rate card
 [*BillingApi*](doc/BillingApi.md) | [**listUsage**](doc/BillingApi.md#listusage) | **GET** /api/v1/billing/usage | List usage
 [*BillingApi*](doc/BillingApi.md) | [**putBillingBudget**](doc/BillingApi.md#putbillingbudget) | **PUT** /api/v1/billing/budget | Create or update monthly HUGO Cloud spend budget
+[*BillingApi*](doc/BillingApi.md) | [**putPerUserBudget**](doc/BillingApi.md#putperuserbudget) | **PUT** /api/v1/billing/per-user-budget | Update organization per-user soft and hard monthly budget
 [*BillingApi*](doc/BillingApi.md) | [**receiveBillingWebhook**](doc/BillingApi.md#receivebillingwebhook) | **POST** /api/v1/billing/webhook | Receive billing webhook
 [*BlobsApi*](doc/BlobsApi.md) | [**createBlobUpload**](doc/BlobsApi.md#createblobupload) | **POST** /api/v1/blobs/uploads | Create blob upload
 [*BlobsApi*](doc/BlobsApi.md) | [**getBlob**](doc/BlobsApi.md#getblob) | **GET** /api/v1/blobs/{sha} | Get blob
@@ -209,6 +211,7 @@ Class | Method | HTTP request | Description
 [*CredentialsApi*](doc/CredentialsApi.md) | [**updateCredential**](doc/CredentialsApi.md#updatecredential) | **PATCH** /api/v1/credentials/{credentialId} | Update credential metadata
 [*DevicesApi*](doc/DevicesApi.md) | [**approveDeviceLink**](doc/DevicesApi.md#approvedevicelink) | **POST** /api/v1/devices/link/approve | Approve device link
 [*DevicesApi*](doc/DevicesApi.md) | [**getDevice**](doc/DevicesApi.md#getdevice) | **GET** /api/v1/devices/{deviceId} | Get device
+[*DevicesApi*](doc/DevicesApi.md) | [**getDeviceDetails**](doc/DevicesApi.md#getdevicedetails) | **GET** /api/v1/devices/{deviceId}/details | Get bot server / fleet node details
 [*DevicesApi*](doc/DevicesApi.md) | [**listDevices**](doc/DevicesApi.md#listdevices) | **GET** /api/v1/devices | List devices
 [*DevicesApi*](doc/DevicesApi.md) | [**pollDeviceLink**](doc/DevicesApi.md#polldevicelink) | **POST** /api/v1/devices/link/poll | Poll device link
 [*DevicesApi*](doc/DevicesApi.md) | [**revokeDevice**](doc/DevicesApi.md#revokedevice) | **POST** /api/v1/devices/{deviceId}/revoke | Revoke device
@@ -224,8 +227,10 @@ Class | Method | HTTP request | Description
 [*DmsApi*](doc/DmsApi.md) | [**putBotPeerPolicy**](doc/DmsApi.md#putbotpeerpolicy) | **PUT** /api/v1/bots/{botId}/peer-policy | Set a bot&#39;s inbound peer communication policy
 [*DmsApi*](doc/DmsApi.md) | [**revokePeerGrant**](doc/DmsApi.md#revokepeergrant) | **DELETE** /api/v1/bots/{botId}/peer-grants/{grantId} | Revoke a standing peer grant
 [*DmsApi*](doc/DmsApi.md) | [**sendDirectMessage**](doc/DmsApi.md#senddirectmessage) | **POST** /api/v1/dms/{dmId}/messages | Send a message in a DM
+[*EntitlementsApi*](doc/EntitlementsApi.md) | [**getEntitlementUsageTrends**](doc/EntitlementsApi.md#getentitlementusagetrends) | **GET** /api/v1/entitlements/usage-trends | Get organization usage charts, member breakdown, and period trends
 [*EntitlementsApi*](doc/EntitlementsApi.md) | [**getEntitlements**](doc/EntitlementsApi.md#getentitlements) | **GET** /api/v1/entitlements | Get entitlements
 [*EntitlementsApi*](doc/EntitlementsApi.md) | [**putEntitlementOverrides**](doc/EntitlementsApi.md#putentitlementoverrides) | **PUT** /api/v1/admin/accounts/{accountId}/entitlement-overrides | Put entitlement overrides
+[*EntitlementsApi*](doc/EntitlementsApi.md) | [**updateOrgLimits**](doc/EntitlementsApi.md#updateorglimits) | **PUT** /api/v1/entitlements/limits | Configure org per-member and aggregate team limits
 [*EventsApi*](doc/EventsApi.md) | [**openEventStream**](doc/EventsApi.md#openeventstream) | **GET** /api/v1/events | Open event stream
 [*HealthApi*](doc/HealthApi.md) | [**getFleetHealth**](doc/HealthApi.md#getfleethealth) | **GET** /api/v1/healthz | Get fleet health
 [*HooksApi*](doc/HooksApi.md) | [**getRoutineWebhook**](doc/HooksApi.md#getroutinewebhook) | **GET** /api/v1/routines/{routineId}/webhook | Get routine webhook
@@ -321,6 +326,7 @@ Class | Method | HTTP request | Description
 [*NotificationsApi*](doc/NotificationsApi.md) | [**listNotifications**](doc/NotificationsApi.md#listnotifications) | **GET** /api/v1/notifications | List notifications for caller in active account
 [*NotificationsApi*](doc/NotificationsApi.md) | [**markNotificationRead**](doc/NotificationsApi.md#marknotificationread) | **POST** /api/v1/notifications/{notificationId}/read | Mark notification read
 [*NotificationsApi*](doc/NotificationsApi.md) | [**sendNotification**](doc/NotificationsApi.md#sendnotification) | **POST** /api/v1/notifications/send | Send universal notification (account-wide or device-specific)
+[*OidcApi*](doc/OidcApi.md) | [**activateOidcProvider**](doc/OidcApi.md#activateoidcprovider) | **POST** /api/v1/oidc-providers/{providerId}/activate | Set one OIDC identity provider as the sole active IdP for the org
 [*OidcApi*](doc/OidcApi.md) | [**createOidcProvider**](doc/OidcApi.md#createoidcprovider) | **POST** /api/v1/oidc-providers | Create oidc provider
 [*OidcApi*](doc/OidcApi.md) | [**listOidcProviders**](doc/OidcApi.md#listoidcproviders) | **GET** /api/v1/oidc-providers | List oidc providers
 [*OidcApi*](doc/OidcApi.md) | [**testOidcProvider**](doc/OidcApi.md#testoidcprovider) | **POST** /api/v1/oidc-providers/{providerId}:test | Test oidc provider
@@ -340,6 +346,7 @@ Class | Method | HTTP request | Description
 [*PlatformApi*](doc/PlatformApi.md) | [**getPlatformMaintenance**](doc/PlatformApi.md#getplatformmaintenance) | **GET** /api/v1/platform/maintenance | Get Platform maintenance state
 [*PlatformApi*](doc/PlatformApi.md) | [**getPlatformOtelConfig**](doc/PlatformApi.md#getplatformotelconfig) | **GET** /api/v1/platform/otel/config | Get Platform OTel Collector config
 [*PlatformApi*](doc/PlatformApi.md) | [**getPlatformOtelStatus**](doc/PlatformApi.md#getplatformotelstatus) | **GET** /api/v1/platform/otel/status | Get Platform OTel Collector status
+[*PlatformApi*](doc/PlatformApi.md) | [**getPlatformPipelinePromptVersion**](doc/PlatformApi.md#getplatformpipelinepromptversion) | **GET** /api/v1/platform/pipeline-prompts/versions/{version} | Inspect a specific immutable platform pipeline &amp; prompts version
 [*PlatformApi*](doc/PlatformApi.md) | [**getPrivateOpenAPIJSON**](doc/PlatformApi.md#getprivateopenapijson) | **GET** /api/v1/openapi.json | Get full private and external OpenAPI 3.1 specification (JSON)
 [*PlatformApi*](doc/PlatformApi.md) | [**getPrivateOpenAPIYAML**](doc/PlatformApi.md#getprivateopenapiyaml) | **GET** /api/v1/openapi.yaml | Get full private and external OpenAPI 3.1 specification (YAML)
 [*PlatformApi*](doc/PlatformApi.md) | [**listPlans**](doc/PlatformApi.md#listplans) | **GET** /api/v1/admin/plans | List plans
@@ -348,11 +355,13 @@ Class | Method | HTTP request | Description
 [*PlatformApi*](doc/PlatformApi.md) | [**listPlatformBifrostModels**](doc/PlatformApi.md#listplatformbifrostmodels) | **GET** /api/v1/platform/bifrost/models | List upstream models and their Cloud Bifrost Router enablement state (Platform Admin)
 [*PlatformApi*](doc/PlatformApi.md) | [**listPlatformBifrostProviders**](doc/PlatformApi.md#listplatformbifrostproviders) | **GET** /api/v1/platform/bifrost/providers | List Platform Bifrost provider pools
 [*PlatformApi*](doc/PlatformApi.md) | [**listPlatformOrgs**](doc/PlatformApi.md#listplatformorgs) | **GET** /api/v1/platform/orgs | List Teams/Orgs and Personal Workspaces (Platform Admin)
+[*PlatformApi*](doc/PlatformApi.md) | [**listPlatformPipelinePrompts**](doc/PlatformApi.md#listplatformpipelineprompts) | **GET** /api/v1/platform/pipeline-prompts | List platform pipeline &amp; prompt releases
 [*PlatformApi*](doc/PlatformApi.md) | [**listPlatformPlans**](doc/PlatformApi.md#listplatformplans) | **GET** /api/v1/platform/plans | List Platform subscription plans
 [*PlatformApi*](doc/PlatformApi.md) | [**listPlatformPromptOverrides**](doc/PlatformApi.md#listplatformpromptoverrides) | **GET** /api/v1/platform/prompt-overrides | List platform prompt overrides
 [*PlatformApi*](doc/PlatformApi.md) | [**listPlatformSecrets**](doc/PlatformApi.md#listplatformsecrets) | **GET** /api/v1/platform/secrets | List Platform secret metadata
 [*PlatformApi*](doc/PlatformApi.md) | [**listPlatformTokenPolicies**](doc/PlatformApi.md#listplatformtokenpolicies) | **GET** /api/v1/platform/token-policies | List platform token TTL defaults and hard bounds
 [*PlatformApi*](doc/PlatformApi.md) | [**listPlatformUsers**](doc/PlatformApi.md#listplatformusers) | **GET** /api/v1/platform/users | List all users with individual vs Org member classification (Platform Admin)
+[*PlatformApi*](doc/PlatformApi.md) | [**publishPlatformPipelinePrompts**](doc/PlatformApi.md#publishplatformpipelineprompts) | **POST** /api/v1/platform/pipeline-prompts/publish | Publish new immutable platform pipeline &amp; prompts release
 [*PlatformApi*](doc/PlatformApi.md) | [**putClientVersionPolicy**](doc/PlatformApi.md#putclientversionpolicy) | **PUT** /api/v1/admin/client-version-policies/{platform} | Put client version policy
 [*PlatformApi*](doc/PlatformApi.md) | [**putKnownDirectoryEntry**](doc/PlatformApi.md#putknowndirectoryentry) | **PUT** /api/v1/admin/integrations/directory/{entryId} | Put known connector directory entry
 [*PlatformApi*](doc/PlatformApi.md) | [**putPlan**](doc/PlatformApi.md#putplan) | **PUT** /api/v1/admin/plans/{planId} | Put plan
@@ -369,6 +378,7 @@ Class | Method | HTTP request | Description
 [*PlatformApi*](doc/PlatformApi.md) | [**removePlatformAdmin**](doc/PlatformApi.md#removeplatformadmin) | **DELETE** /api/v1/platform/admins/{adminId} | Remove a Platform Admin
 [*PlatformApi*](doc/PlatformApi.md) | [**restartPlatformBifrost**](doc/PlatformApi.md#restartplatformbifrost) | **POST** /api/v1/platform/bifrost/restart | Restart Platform Bifrost
 [*PlatformApi*](doc/PlatformApi.md) | [**restartPlatformOtel**](doc/PlatformApi.md#restartplatformotel) | **POST** /api/v1/platform/otel/restart | Restart Platform OTel Collector
+[*PlatformApi*](doc/PlatformApi.md) | [**restorePlatformPipelinePromptVersion**](doc/PlatformApi.md#restoreplatformpipelinepromptversion) | **POST** /api/v1/platform/pipeline-prompts/versions/{version}/restore | Restore an earlier pipeline &amp; prompts release as a new immutable version
 [*PlatformApi*](doc/PlatformApi.md) | [**revokePlatformBifrostProviderSecret**](doc/PlatformApi.md#revokeplatformbifrostprovidersecret) | **POST** /api/v1/platform/bifrost/providers/{providerId}/revoke | Revoke Platform Bifrost provider secret ref
 [*PlatformApi*](doc/PlatformApi.md) | [**revokePlatformSecret**](doc/PlatformApi.md#revokeplatformsecret) | **POST** /api/v1/platform/secrets/{secretId}/revoke | Revoke a Platform secret
 [*PlatformApi*](doc/PlatformApi.md) | [**rotatePlatformSecret**](doc/PlatformApi.md#rotateplatformsecret) | **POST** /api/v1/platform/secrets/{secretId}/rotate | Rotate a Platform secret
@@ -391,6 +401,7 @@ Class | Method | HTTP request | Description
 [*PromptsApi*](doc/PromptsApi.md) | [**archivePromptOverride**](doc/PromptsApi.md#archivepromptoverride) | **DELETE** /api/v1/prompt-overrides/{overrideId} | Archive a prompt override
 [*PromptsApi*](doc/PromptsApi.md) | [**createPromptOverride**](doc/PromptsApi.md#createpromptoverride) | **POST** /api/v1/prompt-overrides | Create a draft prompt override
 [*PromptsApi*](doc/PromptsApi.md) | [**getEffectivePromptSlot**](doc/PromptsApi.md#geteffectivepromptslot) | **GET** /api/v1/prompt-slots/{slotId}/effective | Get the resolved override chain of a slot
+[*PromptsApi*](doc/PromptsApi.md) | [**getLatestRuntimePipelinePrompts**](doc/PromptsApi.md#getlatestruntimepipelineprompts) | **GET** /api/v1/runtime/pipeline-prompts/latest | Fetch latest versioned platform pipeline &amp; prompts for member/node/companion sync
 [*PromptsApi*](doc/PromptsApi.md) | [**getPromptOverride**](doc/PromptsApi.md#getpromptoverride) | **GET** /api/v1/prompt-overrides/{overrideId} | Get a prompt override
 [*PromptsApi*](doc/PromptsApi.md) | [**getRunPromptPack**](doc/PromptsApi.md#getrunpromptpack) | **GET** /api/v1/runs/{runId}/prompt-pack | Get the prompt pack a run used
 [*PromptsApi*](doc/PromptsApi.md) | [**listPromptOverrideRevisions**](doc/PromptsApi.md#listpromptoverriderevisions) | **GET** /api/v1/prompt-overrides/{overrideId}/revisions | List prompt override revisions
@@ -501,6 +512,7 @@ Class | Method | HTTP request | Description
  - [AddressKind](doc/AddressKind.md)
  - [AddressResolution](doc/AddressResolution.md)
  - [AgentEndpoint](doc/AgentEndpoint.md)
+ - [AggregateTeamLimits](doc/AggregateTeamLimits.md)
  - [ApiKey](doc/ApiKey.md)
  - [ApiKeyCreated](doc/ApiKeyCreated.md)
  - [ApiKeyList](doc/ApiKeyList.md)
@@ -642,10 +654,14 @@ Class | Method | HTTP request | Description
  - [CredentialScope](doc/CredentialScope.md)
  - [DeliveryTarget](doc/DeliveryTarget.md)
  - [Device](doc/Device.md)
+ - [DeviceDailyMetricPoint](doc/DeviceDailyMetricPoint.md)
+ - [DeviceDetailsResponse](doc/DeviceDetailsResponse.md)
+ - [DeviceHistoryEvent](doc/DeviceHistoryEvent.md)
  - [DeviceLinkApproveRequest](doc/DeviceLinkApproveRequest.md)
  - [DeviceLinkApproveResponse](doc/DeviceLinkApproveResponse.md)
  - [DeviceLinkPollResponse](doc/DeviceLinkPollResponse.md)
  - [DeviceLinkStartResponse](doc/DeviceLinkStartResponse.md)
+ - [DeviceTaskSummary](doc/DeviceTaskSummary.md)
  - [DirectMessage](doc/DirectMessage.md)
  - [DirectMessageCloseRequest](doc/DirectMessageCloseRequest.md)
  - [DirectMessageEntry](doc/DirectMessageEntry.md)
@@ -661,8 +677,11 @@ Class | Method | HTTP request | Description
  - [DiscoveredIntegration](doc/DiscoveredIntegration.md)
  - [EffectiveModelPolicy](doc/EffectiveModelPolicy.md)
  - [EntitlementLimits](doc/EntitlementLimits.md)
+ - [EntitlementMemberUsageSummary](doc/EntitlementMemberUsageSummary.md)
  - [EntitlementOverrideEntry](doc/EntitlementOverrideEntry.md)
  - [EntitlementUsage](doc/EntitlementUsage.md)
+ - [EntitlementUsageTrendPoint](doc/EntitlementUsageTrendPoint.md)
+ - [EntitlementUsageTrendsResponse](doc/EntitlementUsageTrendsResponse.md)
  - [Entitlements](doc/Entitlements.md)
  - [Event](doc/Event.md)
  - [EventStreamErrorFrame](doc/EventStreamErrorFrame.md)
@@ -775,6 +794,7 @@ Class | Method | HTTP request | Description
  - [NotificationPriority](doc/NotificationPriority.md)
  - [NotificationScope](doc/NotificationScope.md)
  - [OidcProvider](doc/OidcProvider.md)
+ - [OidcProviderActivationResult](doc/OidcProviderActivationResult.md)
  - [OidcProviderCreateRequest](doc/OidcProviderCreateRequest.md)
  - [OidcProviderList](doc/OidcProviderList.md)
  - [OidcProviderPreset](doc/OidcProviderPreset.md)
@@ -793,9 +813,17 @@ Class | Method | HTTP request | Description
  - [PeerRequestDecisionRequest](doc/PeerRequestDecisionRequest.md)
  - [PeerRequestList](doc/PeerRequestList.md)
  - [PeerRequestStatus](doc/PeerRequestStatus.md)
+ - [PerMemberLimits](doc/PerMemberLimits.md)
+ - [PerUserBudgetConfig](doc/PerUserBudgetConfig.md)
+ - [PerUserBudgetMemberStatus](doc/PerUserBudgetMemberStatus.md)
+ - [PerUserBudgetResponse](doc/PerUserBudgetResponse.md)
  - [PermissionPair](doc/PermissionPair.md)
  - [PinStorageObjectRequest](doc/PinStorageObjectRequest.md)
+ - [PipelineConfig](doc/PipelineConfig.md)
  - [PipelineOutcome](doc/PipelineOutcome.md)
+ - [PipelinePromptRelease](doc/PipelinePromptRelease.md)
+ - [PipelinePromptReleaseListResponse](doc/PipelinePromptReleaseListResponse.md)
+ - [PipelinePromptStage](doc/PipelinePromptStage.md)
  - [PipelineStageTrace](doc/PipelineStageTrace.md)
  - [Plan](doc/Plan.md)
  - [PlatformAdminListResponse](doc/PlatformAdminListResponse.md)
@@ -894,6 +922,7 @@ Class | Method | HTTP request | Description
  - [PublicServiceHealthStatus](doc/PublicServiceHealthStatus.md)
  - [PublicServiceParity](doc/PublicServiceParity.md)
  - [PublicServiceStatus](doc/PublicServiceStatus.md)
+ - [PublishPipelinePromptRequest](doc/PublishPipelinePromptRequest.md)
  - [PublisherKeyInfo](doc/PublisherKeyInfo.md)
  - [PushToken](doc/PushToken.md)
  - [PutAccountModelPolicyRequest](doc/PutAccountModelPolicyRequest.md)
@@ -905,6 +934,7 @@ Class | Method | HTTP request | Description
  - [PutIntegrationDomainPolicyRequest](doc/PutIntegrationDomainPolicyRequest.md)
  - [PutKnowledgeEntryRequest](doc/PutKnowledgeEntryRequest.md)
  - [PutKnownDirectoryEntryRequest](doc/PutKnownDirectoryEntryRequest.md)
+ - [PutPerUserBudgetRequest](doc/PutPerUserBudgetRequest.md)
  - [PutPlanRequest](doc/PutPlanRequest.md)
  - [PutPlatformBifrostModelsRequest](doc/PutPlatformBifrostModelsRequest.md)
  - [PutPlatformBifrostProviderSecretRequest](doc/PutPlatformBifrostProviderSecretRequest.md)
@@ -939,6 +969,7 @@ Class | Method | HTTP request | Description
  - [ResearchSourceKind](doc/ResearchSourceKind.md)
  - [ResearchStatus](doc/ResearchStatus.md)
  - [RestartComputerBrowserRequest](doc/RestartComputerBrowserRequest.md)
+ - [RestorePipelinePromptRequest](doc/RestorePipelinePromptRequest.md)
  - [RevokePlatformSecretRequest](doc/RevokePlatformSecretRequest.md)
  - [RotateByokKeyRequest](doc/RotateByokKeyRequest.md)
  - [RotateCredentialRequest](doc/RotateCredentialRequest.md)
@@ -1054,6 +1085,7 @@ Class | Method | HTTP request | Description
  - [UpdateBrowserBackendRequest](doc/UpdateBrowserBackendRequest.md)
  - [UpdateCredentialRequest](doc/UpdateCredentialRequest.md)
  - [UpdateModelProfileRequest](doc/UpdateModelProfileRequest.md)
+ - [UpdateOrgLimitsRequest](doc/UpdateOrgLimitsRequest.md)
  - [UpdatePlatformAdminRequest](doc/UpdatePlatformAdminRequest.md)
  - [UpdatePlatformPlanRequest](doc/UpdatePlatformPlanRequest.md)
  - [UpdateUserByokModelRequest](doc/UpdateUserByokModelRequest.md)

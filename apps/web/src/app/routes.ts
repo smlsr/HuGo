@@ -58,7 +58,9 @@ export type ScreenId =
   | 'S55'
   | 'S56'
   | 'S57'
-  | 'S58';
+  | 'S58'
+  | 'S59'
+  | 'S60';
 
 export type ShellTheme = 'dark' | 'light' | 'high-contrast';
 
@@ -782,5 +784,21 @@ export const WEB_SCREEN_ROUTES: readonly ScreenRouteDefinition[] = [
     description: 'Manage platform upstream LLM provider keys, Google Gemini backend mode, and the upstream model catalog.',
     testId: 'screen-platform-models',
     requiredPermissions: [{ obj: 'platform_bifrost', act: 'read' }],
+  },
+  {
+    id: 'S59',
+    path: '/devices/$deviceId',
+    title: 'Bot Server & Fleet Node Details',
+    description: 'Inspect attribution, current period cost, active tasks, daily usage graphs, and history for a bot server or fleet node.',
+    testId: 'screen-device-details',
+    requiredPermissions: [{ obj: 'device', act: 'read' }],
+  },
+  {
+    id: 'S60',
+    path: '/admin/platform/pipeline-prompts',
+    title: 'Platform Pipeline & Prompts',
+    description: 'Manage versioned platform-wide multi-stage agent pipeline configuration and prompt templates.',
+    testId: 'screen-platform-pipeline-prompts',
+    requiredPermissions: [{ obj: 'platform_pipeline', act: 'read' }],
   },
 ] as const;

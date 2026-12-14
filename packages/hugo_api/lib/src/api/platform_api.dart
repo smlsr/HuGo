@@ -17,6 +17,8 @@ import 'package:hugo_api/src/model/create_platform_secret_request.dart';
 import 'package:hugo_api/src/model/fleet_report.dart';
 import 'package:hugo_api/src/model/known_directory_entry.dart';
 import 'package:hugo_api/src/model/list_plans200_response.dart';
+import 'package:hugo_api/src/model/pipeline_prompt_release.dart';
+import 'package:hugo_api/src/model/pipeline_prompt_release_list_response.dart';
 import 'package:hugo_api/src/model/plan.dart';
 import 'package:hugo_api/src/model/platform_admin_list_response.dart';
 import 'package:hugo_api/src/model/platform_admin_record.dart';
@@ -54,6 +56,7 @@ import 'package:hugo_api/src/model/prompt_override.dart';
 import 'package:hugo_api/src/model/prompt_override_list.dart';
 import 'package:hugo_api/src/model/prompt_override_status.dart';
 import 'package:hugo_api/src/model/prompt_override_update_request.dart';
+import 'package:hugo_api/src/model/publish_pipeline_prompt_request.dart';
 import 'package:hugo_api/src/model/put_client_version_policy_request.dart';
 import 'package:hugo_api/src/model/put_known_directory_entry_request.dart';
 import 'package:hugo_api/src/model/put_plan_request.dart';
@@ -61,6 +64,7 @@ import 'package:hugo_api/src/model/put_platform_bifrost_models_request.dart';
 import 'package:hugo_api/src/model/put_platform_bifrost_provider_secret_request.dart';
 import 'package:hugo_api/src/model/put_platform_maintenance_request.dart';
 import 'package:hugo_api/src/model/put_price_list_entry_request.dart';
+import 'package:hugo_api/src/model/restore_pipeline_prompt_request.dart';
 import 'package:hugo_api/src/model/revoke_platform_secret_request.dart';
 import 'package:hugo_api/src/model/rotate_platform_secret_request.dart';
 import 'package:hugo_api/src/model/token_class.dart';
@@ -1456,6 +1460,88 @@ _responseData = rawData == null ? null : deserialize<PlatformOtelStatus, Platfor
     );
   }
 
+  /// Inspect a specific immutable platform pipeline &amp; prompts version
+  /// Returns one historical or current immutable pipeline &amp; prompts release by numeric version identifier (CR-035).  - Enforced by Casbin (&#x60;x-authz: {obj: platform_pipeline, act: read}&#x60;) in platform domain &#x60;*&#x60;. 
+  ///
+  /// Parameters:
+  /// * [version] - Positive integer release version.
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [PipelinePromptRelease] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<PipelinePromptRelease>> getPlatformPipelinePromptVersion({ 
+    required int version,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/platform/pipeline-prompts/versions/{version}'.replaceAll('{' r'version' '}', Uri.encodeComponent(version.toString()),);
+    final _options = Options(
+      method: r'GET',
+      headers: <String, dynamic>{
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      validateStatus: validateStatus,
+    );
+
+    final _response = await _dio.request<Object>(
+      _path,
+      options: _options,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    PipelinePromptRelease? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<PipelinePromptRelease, PipelinePromptRelease>(rawData, 'PipelinePromptRelease', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<PipelinePromptRelease>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
   /// Get full private and external OpenAPI 3.1 specification (JSON)
   /// Returns the complete bundled OpenAPI 3.1 JSON document covering 100% of private, internal, daemon, platform-admin, and external operations, schemas, headers, and &#x60;x-authz&#x60; / &#x60;x-status&#x60; extensions. Requires Casbin &#x60;platform:read&#x60; authorization. 
   ///
@@ -2166,6 +2252,86 @@ _responseData = rawData == null ? null : deserialize<PlatformOrgList, PlatformOr
     );
   }
 
+  /// List platform pipeline &amp; prompt releases
+  /// Returns the latest active versioned platform agent execution pipeline and multi-stage prompt templates together with immutable version history ordered newest first (CR-035).  - Enforced by Casbin (&#x60;x-authz: {obj: platform_pipeline, act: read}&#x60;) in platform domain &#x60;*&#x60;. 
+  ///
+  /// Parameters:
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [PipelinePromptReleaseListResponse] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<PipelinePromptReleaseListResponse>> listPlatformPipelinePrompts({ 
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/platform/pipeline-prompts';
+    final _options = Options(
+      method: r'GET',
+      headers: <String, dynamic>{
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      validateStatus: validateStatus,
+    );
+
+    final _response = await _dio.request<Object>(
+      _path,
+      options: _options,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    PipelinePromptReleaseListResponse? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<PipelinePromptReleaseListResponse, PipelinePromptReleaseListResponse>(rawData, 'PipelinePromptReleaseListResponse', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<PipelinePromptReleaseListResponse>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
   /// List Platform subscription plans
   /// Returns all global subscription plans (active and archived) with live assigned &#x60;account_count&#x60;, pricing, quotas/limits, HuGo Inference eligibility, and default/public flags (&#x60;CR-033&#x60;).  - Enforced strictly by Casbin (&#x60;x-authz: {obj: platform_plan, act: read}&#x60;). - Non-Platform-Admin callers receive &#x60;403 forbidden&#x60;. 
   ///
@@ -2622,6 +2788,110 @@ _responseData = rawData == null ? null : deserialize<PlatformUserList, PlatformU
     }
 
     return Response<PlatformUserList>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
+  /// Publish new immutable platform pipeline &amp; prompts release
+  /// Publishes a new immutable, monotonically versioned platform agent pipeline configuration and multi-stage prompt template set (&#x60;version &#x3D; N+1&#x60;), computes its canonical SHA-256 content digest, writes a hash-chained &#x60;platform_admin_audit&#x60; record, and makes it immediately available to members, companions, and &#x60;hugod&#x60; nodes via &#x60;/api/v1/runtime/pipeline-prompts/latest&#x60; (CR-035).  - Enforced by Casbin (&#x60;x-authz: {obj: platform_pipeline, act: write}&#x60;) in platform domain &#x60;*&#x60;. 
+  ///
+  /// Parameters:
+  /// * [publishPipelinePromptRequest] 
+  /// * [idempotencyKey] 
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [PipelinePromptRelease] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<PipelinePromptRelease>> publishPlatformPipelinePrompts({ 
+    required PublishPipelinePromptRequest publishPipelinePromptRequest,
+    String? idempotencyKey,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/platform/pipeline-prompts/publish';
+    final _options = Options(
+      method: r'POST',
+      headers: <String, dynamic>{
+        if (idempotencyKey != null) r'Idempotency-Key': idempotencyKey,
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      contentType: 'application/json',
+      validateStatus: validateStatus,
+    );
+
+    dynamic _bodyData;
+
+    try {
+      _bodyData = jsonEncode(publishPipelinePromptRequest);
+
+    } catch(error, stackTrace) {
+      throw DioException(
+         requestOptions: _options.compose(
+          _dio.options,
+          _path,
+        ),
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    final _response = await _dio.request<Object>(
+      _path,
+      data: _bodyData,
+      options: _options,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    PipelinePromptRelease? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<PipelinePromptRelease, PipelinePromptRelease>(rawData, 'PipelinePromptRelease', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<PipelinePromptRelease>(
       data: _responseData,
       headers: _response.headers,
       isRedirect: _response.isRedirect,
@@ -4195,6 +4465,112 @@ _responseData = rawData == null ? null : deserialize<PlatformOtelStatus, Platfor
     }
 
     return Response<PlatformOtelStatus>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
+  /// Restore an earlier pipeline &amp; prompts release as a new immutable version
+  /// Publishes a new immutable release (&#x60;version &#x3D; latest + 1&#x60;) whose &#x60;pipeline_config&#x60; and &#x60;stages&#x60; copy the specified earlier version, recording &#x60;restored_from_version&#x60; and a &#x60;platform_admin_audit&#x60; entry (CR-035).  - Enforced by Casbin (&#x60;x-authz: {obj: platform_pipeline, act: write}&#x60;) in platform domain &#x60;*&#x60;. 
+  ///
+  /// Parameters:
+  /// * [version] - Historical release version to restore.
+  /// * [idempotencyKey] 
+  /// * [restorePipelinePromptRequest] 
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [PipelinePromptRelease] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<PipelinePromptRelease>> restorePlatformPipelinePromptVersion({ 
+    required int version,
+    String? idempotencyKey,
+    RestorePipelinePromptRequest? restorePipelinePromptRequest,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/platform/pipeline-prompts/versions/{version}/restore'.replaceAll('{' r'version' '}', Uri.encodeComponent(version.toString()),);
+    final _options = Options(
+      method: r'POST',
+      headers: <String, dynamic>{
+        if (idempotencyKey != null) r'Idempotency-Key': idempotencyKey,
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      contentType: 'application/json',
+      validateStatus: validateStatus,
+    );
+
+    dynamic _bodyData;
+
+    try {
+      _bodyData = jsonEncode(restorePipelinePromptRequest);
+
+    } catch(error, stackTrace) {
+      throw DioException(
+         requestOptions: _options.compose(
+          _dio.options,
+          _path,
+        ),
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    final _response = await _dio.request<Object>(
+      _path,
+      data: _bodyData,
+      options: _options,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    PipelinePromptRelease? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<PipelinePromptRelease, PipelinePromptRelease>(rawData, 'PipelinePromptRelease', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<PipelinePromptRelease>(
       data: _responseData,
       headers: _response.headers,
       isRedirect: _response.isRedirect,

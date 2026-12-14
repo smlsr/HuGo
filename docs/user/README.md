@@ -355,11 +355,11 @@ echo "Current build version: $(make version)"
 - **Screenshot (current build):** `verification/screenshots/s55-personal-byok-models-<hash>.png` (indexed in `verification/report.html`)
 - **What you can do:** Browse all three tiers of models available to your bots (`available-tier-hugo`, `available-tier-team`, `available-tier-personal`), vault write-only personal BYOK provider keys isolated to your `(account_id, user_id)` (`my-byok-key-provider`, `my-byok-key-label`, `my-byok-key-secret`, `my-byok-key-submit`, `my-byok-key-revoke-*`), and register, enable/disable, or delete custom personal models (`my-byok-model-key`, `my-byok-model-name`, `my-byok-model-display`, `my-byok-model-submit`, `my-byok-model-toggle-*`, `my-byok-model-delete-*`). When your Organization disables Personal BYOK (`allow_personal_byok = false`), an explicit policy banner explains the restriction and disables new Personal BYOK mutations while preserving revoke/delete cleanup. Personal BYOK traffic routes directly to the upstream provider and never enters Cloud Bifrost.
 
-### S56 Platform Plans (`CR-033`, updated `CR-034`)
+### S56 Platform Plans (`CR-033`, `CR-034`, `CR-035`)
 
 - **Route:** `/admin/platform/plans` (alias `/platform/plans`) · **Clients:** Web (`W`, Platform Admins)
 - **Screenshot (current build):** `verification/screenshots/s56-platform-plans-<hash>.png` (indexed in `verification/report.html`)
-- **What you can do:** Inspect all active and archived subscription plans in a spacious 4-column responsive quota grid with human-readable display names, assigned account counts, pricing, quotas (bots, seats, companions, always-on, computer hours, routines/bot, monthly token and spend limits, storage, HuGo Inference eligibility), included Cloud Inference Models pills, and status pills (`Active`, `Default`, `Archived`); create new plans (`platform-plans-create`, `platform-plan-form-submit`), edit existing plan pricing/quotas/default flags and per-plan Cloud Inference model allowlists (`platform-plan-edit-<id>`, `platform-plan-model-toggle-<modelId>`, `platform-plan-models-select-all`, `platform-plan-models-clear-all`), and archive or reactivate plans without deleting referenced plans (`platform-plan-toggle-status-<id>`).
+- **What you can do:** Inspect all active and archived subscription plans in a spacious 4-column responsive quota grid with human-readable display names, assigned account counts, explicit Monthly Price (`$$/mo`, `price_monthly_cents`), quotas (bots, seats, companions, always-on, computer hours, routines/bot, monthly token and spend limits, storage, HuGo Inference eligibility), included Cloud Inference Models pills, toggleable Per-Member Limits (`platform-plan-per-member-enabled`) and Aggregate Team Limits (`platform-plan-team-limits-enabled`), and status pills (`Active`, `Default`, `Archived`); create new plans (`platform-plans-create`, `platform-plan-form-submit`), edit existing plan pricing/quotas/limits/default flags and per-plan Cloud Inference model allowlists (`platform-plan-edit-<id>`, `platform-plan-model-toggle-<modelId>`, `platform-plan-models-select-all`, `platform-plan-models-clear-all`), and archive or reactivate plans without deleting referenced plans (`platform-plan-toggle-status-<id>`).
 
 ### S57 Manage Users (`CR-034`)
 
@@ -372,6 +372,18 @@ echo "Current build version: $(make version)"
 - **Route:** `/admin/platform/models` (alias `/platform/models`) · **Clients:** Web (`W`, Platform Admins)
 - **Screenshot (current build):** `verification/screenshots/s58-platform-models-<hash>.png` (indexed in `verification/report.html`)
 - **What you can do:** Manage platform-owned upstream provider API keys (`openai`, `anthropic`, `xai`, `google_ai_studio`, `google_vertex` ADC), switch the Gemini backend mode (`models-google-mode-pick`), rotate write-only upstream provider secrets (`models-provider-secret-rotate`), run live provider connectivity probes (`models-provider-test`), and browse the complete HuGo Cloud Inference model catalog (`models-catalog-search`) alongside live Cloud Bifrost Router enablement status (configured on `S43` **Bifrost Manager** at `/admin/platform/bifrost`).
+
+### S59 Bot Server & Fleet Node Details (`CR-035`)
+
+- **Route:** `/devices/:deviceId` · **Clients:** Web (`W`)
+- **Screenshot (current build):** `verification/screenshots/s59-device-details-<hash>.png` (indexed in `verification/report.html`)
+- **What you can do:** Click any Bot Server / Fleet node row (`device-open-<id>`) on `S16` Org Fleet & Bot Servers (`/devices`) to inspect who created and runs the server (display name and account email), when it was created, current billing period cost (`$X.XX`), active and recent named tasks with status pills, inline SVG daily cost and token/task activity graphs, and recent runs, heartbeats, and lifecycle history (`device-details-back`, `device-details-refresh`, `device-details-revoke`).
+
+### S60 Platform Pipeline & Prompts (`CR-035`)
+
+- **Route:** `/admin/platform/pipeline-prompts` (alias `/platform/pipeline-prompts`) · **Clients:** Web (`W`, Platform Admins)
+- **Screenshot (current build):** `verification/screenshots/s60-platform-pipeline-prompts-<hash>.png` (indexed in `verification/report.html`)
+- **What you can do:** View, edit, version, and publish the Platform-wide 6-stage agent pipeline configuration and prompt templates (Pre-AI Safety & Routing, Context Assembly, Core Execution System Prompt, Tool-Use & Action Policy, Compaction, and Reflection) (`pipeline-prompts-stage-tab-<stageKey>`, `pipeline-prompts-stage-enabled`, `pipeline-prompts-publish`), inspect historical immutable versions (`pipeline-prompts-inspect-<version>`), and restore any prior version into a new monotonically increasing release (`pipeline-prompts-restore-<version>`) that automatically syncs to members, companions, and `hugod` nodes.
 
 ### Global Version Footer & About Surface
 

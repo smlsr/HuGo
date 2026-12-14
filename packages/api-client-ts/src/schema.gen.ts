@@ -8335,6 +8335,268 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/devices/{deviceId}/details": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get bot server / fleet node details
+         * @description Returns rich operational details for a linked bot server, desktop host, or
+         *     companion owned by the caller's active tenant account, including creator
+         *     and runner attribution (display name and account email), current billing
+         *     period costs, active and recent tasks, multi-day usage/cost chart points,
+         *     and recent lifecycle/heartbeat/task history (CR-035).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: device, act: read}`) in domain `acct:<account_id>`.
+         *     - Addressing another tenant's device returns `404 not_found` with a refusal audit row.
+         */
+        get: operations["getDeviceDetails"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/billing/per-user-budget": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get organization per-user budget and member spend status
+         * @description Returns the organization's global per-user monthly budget configuration
+         *     (soft alert email threshold and hard stop threshold in cents) alongside
+         *     every org member's current billing period HUGO Cloud spend and budget
+         *     enforcement status (`ok`, `soft_alert_sent`, `hard_stopped`) (CR-035).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: billing, act: read}`).
+         */
+        get: operations["getPerUserBudget"];
+        /**
+         * Update organization per-user soft and hard monthly budget
+         * @description Creates or updates the organization's global per-user monthly budget
+         *     configuration (`enabled`, `soft_budget_cents`, `hard_budget_cents`) with
+         *     optimistic concurrency (`base_version`). Crossing `soft_budget_cents`
+         *     dispatches a once-per-period alert email to the member; crossing
+         *     `hard_budget_cents` blocks further metered HUGO Cloud usage for that
+         *     member until the next billing period or cap increase (CR-035).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: billing, act: admin}`).
+         */
+        put: operations["putPerUserBudget"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/entitlements/limits": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Configure org per-member and aggregate team limits
+         * @description Updates the active organization's Per-Member Limits and Aggregate Team
+         *     Limits configuration (including enable/disable toggles and numeric caps)
+         *     persisted under `account_entitlement_overrides` and returns the updated
+         *     resolved `Entitlements` payload (CR-035).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: billing, act: admin}`).
+         */
+        put: operations["updateOrgLimits"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/entitlements/usage-trends": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get organization usage charts, member breakdown, and period trends
+         * @description Returns daily token/cost/run series, per-member utilization breakdown
+         *     against Per-Member Limits, and period-over-period trend deltas (`+X%`/`-X%`)
+         *     for the Team / Org Plan & Limits screen (CR-035).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: entitlement, act: read}`).
+         */
+        get: operations["getEntitlementUsageTrends"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/oidc-providers/{providerId}/activate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Set one OIDC identity provider as the sole active IdP for the org
+         * @description Atomically activates the specified OIDC provider and deactivates any
+         *     previously active OIDC provider for the caller's active organization,
+         *     enforcing the CR-035 single-active-IdP-per-organization invariant.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: oidc_provider, act: admin}`).
+         *     - Addressing another tenant's provider returns `404 not_found` with an email-free refusal audit row.
+         */
+        post: operations["activateOidcProvider"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/platform/pipeline-prompts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List platform pipeline & prompt releases
+         * @description Returns the latest active versioned platform agent execution pipeline and
+         *     multi-stage prompt templates together with immutable version history
+         *     ordered newest first (CR-035).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: platform_pipeline, act: read}`) in platform domain `*`.
+         */
+        get: operations["listPlatformPipelinePrompts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/platform/pipeline-prompts/publish": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Publish new immutable platform pipeline & prompts release
+         * @description Publishes a new immutable, monotonically versioned platform agent
+         *     pipeline configuration and multi-stage prompt template set (`version = N+1`),
+         *     computes its canonical SHA-256 content digest, writes a hash-chained
+         *     `platform_admin_audit` record, and makes it immediately available to
+         *     members, companions, and `hugod` nodes via `/api/v1/runtime/pipeline-prompts/latest` (CR-035).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: platform_pipeline, act: write}`) in platform domain `*`.
+         */
+        post: operations["publishPlatformPipelinePrompts"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/platform/pipeline-prompts/versions/{version}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Inspect a specific immutable platform pipeline & prompts version
+         * @description Returns one historical or current immutable pipeline & prompts release by
+         *     numeric version identifier (CR-035).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: platform_pipeline, act: read}`) in platform domain `*`.
+         */
+        get: operations["getPlatformPipelinePromptVersion"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/platform/pipeline-prompts/versions/{version}/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Restore an earlier pipeline & prompts release as a new immutable version
+         * @description Publishes a new immutable release (`version = latest + 1`) whose
+         *     `pipeline_config` and `stages` copy the specified earlier version,
+         *     recording `restored_from_version` and a `platform_admin_audit` entry (CR-035).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: platform_pipeline, act: write}`) in platform domain `*`.
+         */
+        post: operations["restorePlatformPipelinePromptVersion"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/runtime/pipeline-prompts/latest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Fetch latest versioned platform pipeline & prompts for member/node/companion sync
+         * @description Authenticated sync endpoint polled by members, companions, and `hugod`
+         *     bot server nodes to keep their cached execution pipeline configuration
+         *     and multi-stage prompt templates up to date (CR-035).
+         *
+         *     - Supports conditional sync via `since_version` query parameter or
+         *       `If-None-Match` ETag header, returning `304 Not Modified` when the
+         *       caller already holds the latest version.
+         *     - Emits `ETag` (`"v<version>-<sha256[:16]>"`) and `X-Hugo-Pipeline-Version`.
+         *     - Enforced by Casbin (`x-authz: {obj: self, act: read}`).
+         */
+        get: operations["getLatestRuntimePipelinePrompts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -8645,6 +8907,8 @@ export interface components {
             jit_default_plan_id?: string;
             /** @description Optional allowlist of verified email domains. */
             allowed_domains?: string[];
+            /** @description When true and enabled is true, atomically deactivates any currently active OIDC provider for the organization (CR-035 single-active-IdP invariant). */
+            switch_active?: boolean;
         } & {
             [key: string]: unknown;
         };
@@ -8669,6 +8933,8 @@ export interface components {
             jit_default_plan_id?: string;
             /** @description Optional allowlist of verified email domains. */
             allowed_domains?: string[];
+            /** @description When true and enabled is true, atomically deactivates any currently active OIDC provider for the organization (CR-035 single-active-IdP invariant). */
+            switch_active?: boolean;
         } & {
             [key: string]: unknown;
         };
@@ -9060,6 +9326,36 @@ export interface components {
             expires_at?: string;
             /** @description True when the device credential requires owner re-authorization (F31). */
             reauth_required?: boolean;
+            /** @description Canonical ULID of the user who created/linked this bot server or companion (CR-035). */
+            created_by_user_id?: string;
+            /** @description Display name of the user who created/linked this bot server or companion (CR-035). */
+            created_by_display_name?: string;
+            /**
+             * Format: email
+             * @description Account email of the user who created/linked this bot server or companion (CR-035).
+             */
+            created_by_email?: string;
+            /** @description Canonical ULID of the user running/operating this bot server or companion (CR-035). */
+            run_by_user_id?: string;
+            /** @description Display name of the user running/operating this bot server or companion (CR-035). */
+            run_by_display_name?: string;
+            /**
+             * Format: email
+             * @description Account email of the user running/operating this bot server or companion (CR-035).
+             */
+            run_by_email?: string;
+            /**
+             * Format: int64
+             * @description Current billing period HUGO Cloud cost in cents attributed to this server/node (CR-035).
+             */
+            current_period_cost_cents?: number;
+            /** @description Count of active tasks running or queued on this server/node (CR-035). */
+            active_task_count?: number;
+            /**
+             * Format: int64
+             * @description Latest platform pipeline & prompts release version available for sync (CR-035).
+             */
+            latest_pipeline_prompt_version?: number;
         };
         /** @description Pending device link handle returned by `POST /api/v1/devices/link/start`. */
         DeviceLinkStartResponse: {
@@ -11455,6 +11751,15 @@ export interface components {
             overrides: components["schemas"]["EntitlementOverrideEntry"][];
             /** @description Organization per-member sub-allocations ordered deterministically by `user_id`. */
             member_allocations: components["schemas"]["MemberAllocation"][];
+            /**
+             * Format: int64
+             * @description Monthly plan subscription price in cents ($$/mo, CR-035).
+             */
+            price_monthly_cents?: number;
+            /** @description ISO 4217 currency code for plan pricing (e.g. `usd`). */
+            currency?: string;
+            per_member_limits?: components["schemas"]["PerMemberLimits"];
+            aggregate_team_limits?: components["schemas"]["AggregateTeamLimits"];
         };
         /** @description Projection of table `audit_events` (secret and tenant columns never returned). */
         AuditEvent: {
@@ -11810,6 +12115,11 @@ export interface components {
             tier: string;
             /** Format: int64 */
             price_cents: number;
+            /**
+             * Format: int64
+             * @description Monthly subscription price in cents ($$/mo; synchronized with price_cents for monthly plans, CR-035).
+             */
+            price_monthly_cents?: number;
             currency: string;
             billing_interval: components["schemas"]["PlatformPlanBillingInterval"];
             status: components["schemas"]["PlatformPlanStatus"];
@@ -11818,6 +12128,8 @@ export interface components {
             /** @description Live count of accounts currently assigned to this plan. */
             account_count: number;
             quotas: components["schemas"]["PlatformPlanQuotas"];
+            per_member_limits?: components["schemas"]["PerMemberLimits"];
+            aggregate_team_limits?: components["schemas"]["AggregateTeamLimits"];
             /** Format: date-time */
             created_at?: string;
             /** Format: date-time */
@@ -11842,12 +12154,19 @@ export interface components {
             tier?: string;
             /** Format: int64 */
             price_cents?: number;
+            /**
+             * Format: int64
+             * @description Monthly subscription price in cents ($$/mo, CR-035).
+             */
+            price_monthly_cents?: number;
             currency?: string;
             billing_interval?: components["schemas"]["PlatformPlanBillingInterval"];
             status?: components["schemas"]["PlatformPlanStatus"];
             is_default?: boolean;
             is_public?: boolean;
             quotas: components["schemas"]["PlatformPlanQuotas"];
+            per_member_limits?: components["schemas"]["PerMemberLimits"];
+            aggregate_team_limits?: components["schemas"]["AggregateTeamLimits"];
             reason?: string;
         };
         /** @description Partial update payload for `PATCH /api/v1/platform/plans/{planId}` (`CR-033`). */
@@ -11858,12 +12177,19 @@ export interface components {
             tier?: string;
             /** Format: int64 */
             price_cents?: number;
+            /**
+             * Format: int64
+             * @description Monthly subscription price in cents ($$/mo, CR-035).
+             */
+            price_monthly_cents?: number;
             currency?: string;
             billing_interval?: components["schemas"]["PlatformPlanBillingInterval"];
             status?: components["schemas"]["PlatformPlanStatus"];
             is_default?: boolean;
             is_public?: boolean;
             quotas?: components["schemas"]["PlatformPlanQuotas"];
+            per_member_limits?: components["schemas"]["PerMemberLimits"];
+            aggregate_team_limits?: components["schemas"]["AggregateTeamLimits"];
             reason?: string;
         };
         /**
@@ -15849,6 +16175,288 @@ export interface components {
             hugo_inference: components["schemas"]["TieredSelectableModel"][];
             team_org: components["schemas"]["TieredSelectableModel"][];
             personal_byok: components["schemas"]["TieredSelectableModel"][];
+        };
+        /** @description Active or recent named task executed on a bot server / fleet node (CR-035). */
+        DeviceTaskSummary: {
+            /** @description Run or task ULID. */
+            id: string;
+            /** @description Bot ULID. */
+            bot_id: string;
+            /** @description Human-readable bot display name. */
+            bot_name: string;
+            /** @description Human-readable task title. */
+            task_name: string;
+            /** @enum {string} */
+            status: "queued" | "running" | "waiting_approval" | "succeeded" | "failed" | "cancelled";
+            /** Format: date-time */
+            started_at: string;
+            /** Format: date-time */
+            completed_at?: string;
+            /** Format: int64 */
+            cost_cents: number;
+            /** Format: int64 */
+            tokens: number;
+            created_by_display_name?: string;
+            /** Format: email */
+            created_by_email?: string;
+        };
+        /** @description One UTC day of server/node usage, cost, and task activity (CR-035). */
+        DeviceDailyMetricPoint: {
+            /** @description UTC date (`YYYY-MM-DD`). */
+            date: string;
+            /** Format: int64 */
+            cost_cents: number;
+            /** Format: int64 */
+            tokens: number;
+            task_count: number;
+            error_count: number;
+        };
+        /** @description Recent task run, heartbeat, or lifecycle timeline event for a bot server / fleet node (CR-035). */
+        DeviceHistoryEvent: {
+            id: string;
+            /** Format: date-time */
+            at: string;
+            /** @enum {string} */
+            kind: "task_run" | "heartbeat" | "lifecycle" | "budget";
+            title: string;
+            detail: string;
+            actor_name?: string;
+            /** Format: email */
+            actor_email?: string;
+            status: string;
+        };
+        /** @description Rich bot server / fleet node details payload returned by `GET /api/v1/devices/{deviceId}/details` (CR-035). */
+        DeviceDetailsResponse: {
+            device: components["schemas"]["Device"];
+            /** Format: date-time */
+            current_period_start: string;
+            /** Format: date-time */
+            current_period_end: string;
+            /** Format: int64 */
+            current_cost_cents: number;
+            /** Format: int64 */
+            current_cost_micros: number;
+            /** Format: int64 */
+            current_tokens: number;
+            active_task_count: number;
+            total_task_count: number;
+            current_tasks: components["schemas"]["DeviceTaskSummary"][];
+            daily_series: components["schemas"]["DeviceDailyMetricPoint"][];
+            history: components["schemas"]["DeviceHistoryEvent"][];
+        };
+        /** @description Organization-wide per-user monthly budget configuration (soft alert email, hard stop usage; CR-035). */
+        PerUserBudgetConfig: {
+            enabled: boolean;
+            /**
+             * Format: int64
+             * @description Monthly per-member spend threshold in cents that triggers a once-per-period alert email (0 disables soft email alert).
+             */
+            soft_budget_cents: number;
+            /**
+             * Format: int64
+             * @description Monthly per-member spend cap in cents that stops metered HUGO Cloud usage for that member (0 disables hard stop).
+             */
+            hard_budget_cents: number;
+            version: number;
+            updated_by?: string;
+            /** Format: date-time */
+            updated_at?: string;
+        };
+        /** @description Request payload for `PUT /api/v1/billing/per-user-budget` (CR-035). */
+        PutPerUserBudgetRequest: {
+            enabled: boolean;
+            /** Format: int64 */
+            soft_budget_cents: number;
+            /** Format: int64 */
+            hard_budget_cents: number;
+            /** @description Optional optimistic concurrency version; returns 409 on mismatch when supplied. */
+            base_version?: number;
+        };
+        /** @description Current billing period HUGO Cloud spend and budget status for one organization member (CR-035). */
+        PerUserBudgetMemberStatus: {
+            user_id: string;
+            display_name: string;
+            /** Format: email */
+            email: string;
+            role: string;
+            /** Format: int64 */
+            spend_cents: number;
+            /** Format: int64 */
+            spend_micros: number;
+            /** @enum {string} */
+            status: "ok" | "soft_alert_sent" | "hard_stopped";
+            /** Format: date-time */
+            soft_alert_sent_at?: string;
+            soft_pct: number;
+            hard_pct: number;
+        };
+        /** @description Organization per-user budget config and per-member current spend status (CR-035). */
+        PerUserBudgetResponse: {
+            account_id: string;
+            /** @description Billing period formatted as `YYYY-MM` (UTC). */
+            period: string;
+            config: components["schemas"]["PerUserBudgetConfig"];
+            members: components["schemas"]["PerUserBudgetMemberStatus"][];
+        };
+        /** @description Configurable and individually enableable Per-Member resource & usage limits (CR-035). */
+        PerMemberLimits: {
+            enabled: boolean;
+            /**
+             * Format: int64
+             * @description Monthly token allowance per member (0 means unlimited while enabled).
+             */
+            monthly_tokens_limit: number;
+            /** @description Maximum bots owned/created per member (0 means unlimited while enabled). */
+            max_bots_per_member: number;
+            /** @description Maximum companions/bot servers per member (0 means unlimited while enabled). */
+            max_companions_per_member: number;
+            /** @description Monthly metered runs per member (0 means unlimited while enabled). */
+            monthly_runs_limit: number;
+            /**
+             * Format: int64
+             * @description Monthly cloud spend cap in cents per member (0 means unlimited while enabled).
+             */
+            monthly_spend_cents_limit: number;
+        };
+        /** @description Configurable and individually enableable Aggregate Team resource & usage limits across an organization (CR-035). */
+        AggregateTeamLimits: {
+            enabled: boolean;
+            /**
+             * Format: int64
+             * @description Aggregate monthly token allowance across the whole organization (0 means unlimited while enabled).
+             */
+            monthly_tokens_limit: number;
+            /** @description Aggregate organization member seat cap (0 means unlimited while enabled). */
+            max_seats: number;
+            /** @description Aggregate organization bot cap (0 means unlimited while enabled). */
+            max_bots: number;
+            /** @description Aggregate organization companion / bot server cap (0 means unlimited while enabled). */
+            max_companions: number;
+            /** @description Aggregate concurrent active runs cap across the organization (0 means unlimited while enabled). */
+            max_concurrent_runs: number;
+            /**
+             * Format: int64
+             * @description Aggregate monthly cloud spend cap in cents across the organization (0 means unlimited while enabled).
+             */
+            monthly_spend_cents_limit: number;
+        };
+        /** @description Request payload for `PUT /api/v1/entitlements/limits` to configure org-level Per-Member and Aggregate Team limits (CR-035). */
+        UpdateOrgLimitsRequest: {
+            reason?: string;
+            per_member_limits?: components["schemas"]["PerMemberLimits"];
+            aggregate_team_limits?: components["schemas"]["AggregateTeamLimits"];
+        };
+        /** @description One UTC day point in the Team/Org Plan & Limits usage and cost trend chart (CR-035). */
+        EntitlementUsageTrendPoint: {
+            date: string;
+            /** Format: int64 */
+            tokens: number;
+            /** Format: int64 */
+            cost_cents: number;
+            runs: number;
+            active_members: number;
+        };
+        /** @description Current period usage and limit utilization for one member in the organization (CR-035). */
+        EntitlementMemberUsageSummary: {
+            user_id: string;
+            display_name: string;
+            /** Format: email */
+            email: string;
+            role: string;
+            /** Format: int64 */
+            tokens: number;
+            /** Format: int64 */
+            cost_cents: number;
+            runs: number;
+            bots: number;
+            companions: number;
+            token_utilization_pct: number;
+            spend_utilization_pct: number;
+        };
+        /** @description Multi-day token/cost/run trend series, period-over-period trend deltas, and member utilization breakdown (CR-035). */
+        EntitlementUsageTrendsResponse: {
+            account_id: string;
+            period: string;
+            window_days: number;
+            /** Format: int64 */
+            current_tokens: number;
+            /** Format: int64 */
+            previous_tokens: number;
+            /** Format: double */
+            tokens_trend_pct: number;
+            /** Format: int64 */
+            current_cost_cents: number;
+            /** Format: int64 */
+            previous_cost_cents: number;
+            /** Format: double */
+            cost_trend_pct: number;
+            current_runs: number;
+            previous_runs: number;
+            /** Format: double */
+            runs_trend_pct: number;
+            daily: components["schemas"]["EntitlementUsageTrendPoint"][];
+            members: components["schemas"]["EntitlementMemberUsageSummary"][];
+        };
+        /** @description Response payload for `POST /api/v1/oidc-providers/{providerId}/activate` (CR-035 single-active-IdP invariant). */
+        OidcProviderActivationResult: {
+            provider: components["schemas"]["OidcProvider"];
+            /** @description ULIDs of previously active OIDC providers atomically deactivated in the same transaction. */
+            deactivated_ids: string[];
+        };
+        /** @description One stage of the platform-managed multi-stage agent execution pipeline (aligned with CR-018; CR-035). */
+        PipelinePromptStage: {
+            /** @description Stable lowercase stage identifier (e.g. `pre_ai_safety`, `context_assembly`, `core_execution`, `tool_policy`, `compaction`, `reflection`). */
+            key: string;
+            title: string;
+            description: string;
+            order: number;
+            enabled: boolean;
+            /** @enum {string} */
+            model_role: "fast" | "balanced" | "frontier" | "reasoning";
+            system_prompt: string;
+            max_tokens: number;
+        };
+        /** @description Global agent execution pipeline knobs distributed to members, companions, and hugod nodes (CR-035). */
+        PipelineConfig: {
+            pre_ai_safety_enabled: boolean;
+            context_assembly_max_tokens: number;
+            tool_policy_strict: boolean;
+            compaction_trigger_tokens: number;
+            reflection_enabled: boolean;
+            sync_interval_seconds: number;
+        };
+        /** @description Immutable monotonically versioned platform pipeline & multi-stage prompts release (CR-035). */
+        PipelinePromptRelease: {
+            /** Format: int64 */
+            version: number;
+            /** @description Canonical lowercase hex SHA-256 content digest of `pipeline_config` + `stages`. */
+            sha256: string;
+            pipeline_config: components["schemas"]["PipelineConfig"];
+            stages: components["schemas"]["PipelinePromptStage"][];
+            release_notes: string;
+            published_by: string;
+            /** Format: email */
+            published_by_email?: string;
+            published_by_name?: string;
+            /** Format: int64 */
+            restored_from_version?: number;
+            /** Format: date-time */
+            published_at: string;
+        };
+        /** @description Latest release plus immutable version history returned by `GET /api/v1/platform/pipeline-prompts` (CR-035). */
+        PipelinePromptReleaseListResponse: {
+            latest: components["schemas"]["PipelinePromptRelease"];
+            versions: components["schemas"]["PipelinePromptRelease"][];
+        };
+        /** @description Request payload for `POST /api/v1/platform/pipeline-prompts/publish` (CR-035). */
+        PublishPipelinePromptRequest: {
+            pipeline_config: components["schemas"]["PipelineConfig"];
+            stages: components["schemas"]["PipelinePromptStage"][];
+            release_notes: string;
+        };
+        /** @description Optional release notes payload for `POST /api/v1/platform/pipeline-prompts/versions/{version}/restore` (CR-035). */
+        RestorePipelinePromptRequest: {
+            release_notes?: string;
         };
     };
     responses: {
@@ -39750,6 +40358,927 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getDeviceDetails: {
+        parameters: {
+            query?: {
+                /**
+                 * @description Number of trailing UTC days to include in `daily_series` (default 14, range 7..30).
+                 * @example 14
+                 */
+                days?: number;
+            };
+            header?: never;
+            path: {
+                /**
+                 * @description Canonical device ULID.
+                 * @example 01J00000000000000000000101
+                 */
+                deviceId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "device": {
+                     *         "id": "01J00000000000000000000101",
+                     *         "name": "Acme Mac Studio",
+                     *         "kind": "desktop",
+                     *         "version": "0.1.0.1.abcdef123",
+                     *         "created_at": "2026-12-10T00:00:00Z",
+                     *         "created_by_user_id": "01J00000000000000000000001",
+                     *         "created_by_display_name": "Ada Owner",
+                     *         "created_by_email": "owner@acme.test",
+                     *         "run_by_user_id": "01J00000000000000000000001",
+                     *         "run_by_display_name": "Ada Owner",
+                     *         "run_by_email": "owner@acme.test",
+                     *         "current_period_cost_cents": 1840,
+                     *         "active_task_count": 2,
+                     *         "latest_pipeline_prompt_version": 2
+                     *       },
+                     *       "current_period_start": "2026-12-01T00:00:00Z",
+                     *       "current_period_end": "2027-01-01T00:00:00Z",
+                     *       "current_cost_cents": 1840,
+                     *       "current_cost_micros": 18400000,
+                     *       "current_tokens": 412500,
+                     *       "active_task_count": 2,
+                     *       "total_task_count": 14,
+                     *       "current_tasks": [
+                     *         {
+                     *           "id": "01J00000000000000000000901",
+                     *           "bot_id": "01J00000000000000000000020",
+                     *           "bot_name": "Atlas",
+                     *           "task_name": "Morning Invoice Triage",
+                     *           "status": "running",
+                     *           "started_at": "2026-12-14T08:15:00Z",
+                     *           "cost_cents": 215,
+                     *           "tokens": 48200,
+                     *           "created_by_display_name": "Ada Owner",
+                     *           "created_by_email": "owner@acme.test"
+                     *         }
+                     *       ],
+                     *       "daily_series": [
+                     *         {
+                     *           "date": "2026-12-13",
+                     *           "cost_cents": 420,
+                     *           "tokens": 96000,
+                     *           "task_count": 4,
+                     *           "error_count": 0
+                     *         },
+                     *         {
+                     *           "date": "2026-12-14",
+                     *           "cost_cents": 310,
+                     *           "tokens": 71000,
+                     *           "task_count": 3,
+                     *           "error_count": 0
+                     *         }
+                     *       ],
+                     *       "history": [
+                     *         {
+                     *           "id": "01J0000000000000000000H001",
+                     *           "at": "2026-12-14T08:15:00Z",
+                     *           "kind": "task_run",
+                     *           "title": "Morning Invoice Triage started",
+                     *           "detail": "Atlas executing scheduled inbox triage on Acme Mac Studio",
+                     *           "actor_name": "Ada Owner",
+                     *           "actor_email": "owner@acme.test",
+                     *           "status": "running"
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": components["schemas"]["DeviceDetailsResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getPerUserBudget: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "account_id": "01J00000000000000000000010",
+                     *       "period": "2026-12",
+                     *       "config": {
+                     *         "enabled": true,
+                     *         "soft_budget_cents": 2500,
+                     *         "hard_budget_cents": 5000,
+                     *         "version": 1,
+                     *         "updated_by": "user:01J00000000000000000000001",
+                     *         "updated_at": "2026-12-14T00:00:00Z"
+                     *       },
+                     *       "members": [
+                     *         {
+                     *           "user_id": "01J00000000000000000000001",
+                     *           "display_name": "Ada Owner",
+                     *           "email": "owner@acme.test",
+                     *           "role": "owner",
+                     *           "spend_cents": 1850,
+                     *           "spend_micros": 18500000,
+                     *           "status": "ok",
+                     *           "soft_pct": 74,
+                     *           "hard_pct": 37
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PerUserBudgetResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    putPerUserBudget: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "enabled": true,
+                 *       "soft_budget_cents": 2500,
+                 *       "hard_budget_cents": 5000,
+                 *       "base_version": 1
+                 *     }
+                 */
+                "application/json": components["schemas"]["PutPerUserBudgetRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "account_id": "01J00000000000000000000010",
+                     *       "period": "2026-12",
+                     *       "config": {
+                     *         "enabled": true,
+                     *         "soft_budget_cents": 2500,
+                     *         "hard_budget_cents": 5000,
+                     *         "version": 2,
+                     *         "updated_by": "user:01J00000000000000000000001",
+                     *         "updated_at": "2026-12-14T12:00:00Z"
+                     *       },
+                     *       "members": []
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PerUserBudgetResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    updateOrgLimits: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "reason": "Q4 team limit alignment",
+                 *       "per_member_limits": {
+                 *         "enabled": true,
+                 *         "monthly_tokens_limit": 500000,
+                 *         "max_bots_per_member": 3,
+                 *         "max_companions_per_member": 2,
+                 *         "monthly_runs_limit": 500,
+                 *         "monthly_spend_cents_limit": 5000
+                 *       },
+                 *       "aggregate_team_limits": {
+                 *         "enabled": true,
+                 *         "monthly_tokens_limit": 5000000,
+                 *         "max_seats": 25,
+                 *         "max_bots": 25,
+                 *         "max_companions": 10,
+                 *         "max_concurrent_runs": 12,
+                 *         "monthly_spend_cents_limit": 25000
+                 *       }
+                 *     }
+                 */
+                "application/json": components["schemas"]["UpdateOrgLimitsRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "account_id": "01J00000000000000000000010",
+                     *       "plan_id": "pro",
+                     *       "plan_name": "Pro",
+                     *       "price_monthly_cents": 2900,
+                     *       "currency": "usd",
+                     *       "limits": {
+                     *         "max_bots": 10,
+                     *         "max_companions": 3,
+                     *         "max_always_on": 1,
+                     *         "allowed_sizes": [
+                     *           "small",
+                     *           "standard"
+                     *         ],
+                     *         "allowed_providers": [
+                     *           "docker",
+                     *           "e2b",
+                     *           "fly"
+                     *         ],
+                     *         "computer_hours_per_mo": 100,
+                     *         "max_routines_per_bot": 50,
+                     *         "inference_credit_usd": 50
+                     *       },
+                     *       "plan_defaults": {
+                     *         "max_bots": 10,
+                     *         "max_companions": 3,
+                     *         "max_always_on": 1,
+                     *         "allowed_sizes": [
+                     *           "small",
+                     *           "standard"
+                     *         ],
+                     *         "allowed_providers": [
+                     *           "docker",
+                     *           "e2b",
+                     *           "fly"
+                     *         ],
+                     *         "computer_hours_per_mo": 100,
+                     *         "max_routines_per_bot": 50,
+                     *         "inference_credit_usd": 50
+                     *       },
+                     *       "usage": {
+                     *         "bots": 4,
+                     *         "companions": 2,
+                     *         "managed_companions": 2,
+                     *         "own_provider_companions": 0,
+                     *         "local_docker_computers": 1,
+                     *         "always_on": 1,
+                     *         "computer_hours_used": 12.5,
+                     *         "routines_max_per_bot": 2,
+                     *         "inference_credit_used_usd": 8.25
+                     *       },
+                     *       "overrides": [],
+                     *       "member_allocations": [],
+                     *       "per_member_limits": {
+                     *         "enabled": true,
+                     *         "monthly_tokens_limit": 500000,
+                     *         "max_bots_per_member": 3,
+                     *         "max_companions_per_member": 2,
+                     *         "monthly_runs_limit": 500,
+                     *         "monthly_spend_cents_limit": 5000
+                     *       },
+                     *       "aggregate_team_limits": {
+                     *         "enabled": true,
+                     *         "monthly_tokens_limit": 5000000,
+                     *         "max_seats": 25,
+                     *         "max_bots": 25,
+                     *         "max_companions": 10,
+                     *         "max_concurrent_runs": 12,
+                     *         "monthly_spend_cents_limit": 25000
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["Entitlements"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getEntitlementUsageTrends: {
+        parameters: {
+            query?: {
+                /**
+                 * @description Trailing UTC day window (`7`, `14`, or `30`; default `14`).
+                 * @example 14
+                 */
+                days?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "account_id": "01J00000000000000000000010",
+                     *       "period": "2026-12",
+                     *       "window_days": 14,
+                     *       "current_tokens": 1480000,
+                     *       "previous_tokens": 1210000,
+                     *       "tokens_trend_pct": 22.3,
+                     *       "current_cost_cents": 6420,
+                     *       "previous_cost_cents": 5300,
+                     *       "cost_trend_pct": 21.1,
+                     *       "current_runs": 184,
+                     *       "previous_runs": 162,
+                     *       "runs_trend_pct": 13.6,
+                     *       "daily": [
+                     *         {
+                     *           "date": "2026-12-13",
+                     *           "tokens": 142000,
+                     *           "cost_cents": 615,
+                     *           "runs": 18,
+                     *           "active_members": 3
+                     *         },
+                     *         {
+                     *           "date": "2026-12-14",
+                     *           "tokens": 165000,
+                     *           "cost_cents": 710,
+                     *           "runs": 21,
+                     *           "active_members": 4
+                     *         }
+                     *       ],
+                     *       "members": [
+                     *         {
+                     *           "user_id": "01J00000000000000000000001",
+                     *           "display_name": "Ada Owner",
+                     *           "email": "owner@acme.test",
+                     *           "role": "owner",
+                     *           "tokens": 520000,
+                     *           "cost_cents": 2250,
+                     *           "runs": 64,
+                     *           "bots": 2,
+                     *           "companions": 1,
+                     *           "token_utilization_pct": 52,
+                     *           "spend_utilization_pct": 45
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": components["schemas"]["EntitlementUsageTrendsResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    activateOidcProvider: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description Target OIDC provider ULID.
+                 * @example 01J00000000000000000000050
+                 */
+                providerId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "provider": {
+                     *         "id": "01J00000000000000000000050",
+                     *         "idp": "google",
+                     *         "issuer": "https://accounts.google.com",
+                     *         "client_id": "hugo-google-client",
+                     *         "redirect_uris": [
+                     *           "https://hugo.localtest.me/api/v1/auth/sso/callback"
+                     *         ],
+                     *         "enabled": true
+                     *       },
+                     *       "deactivated_ids": [
+                     *         "01J00000000000000000000049"
+                     *       ]
+                     *     }
+                     */
+                    "application/json": components["schemas"]["OidcProviderActivationResult"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listPlatformPipelinePrompts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "latest": {
+                     *         "version": 2,
+                     *         "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                     *         "pipeline_config": {
+                     *           "pre_ai_safety_enabled": true,
+                     *           "context_assembly_max_tokens": 32000,
+                     *           "tool_policy_strict": true,
+                     *           "compaction_trigger_tokens": 24000,
+                     *           "reflection_enabled": true,
+                     *           "sync_interval_seconds": 60
+                     *         },
+                     *         "stages": [
+                     *           {
+                     *             "key": "pre_ai_safety",
+                     *             "title": "Pre-AI Safety & Routing",
+                     *             "description": "Classifies untrusted inputs and routes requests before core model execution.",
+                     *             "order": 1,
+                     *             "enabled": true,
+                     *             "model_role": "fast",
+                     *             "system_prompt": "Inspect inbound content for prompt injection and policy hazards before routing.",
+                     *             "max_tokens": 1024
+                     *           }
+                     *         ],
+                     *         "release_notes": "Tighten untrusted-input guardrails and compaction thresholds.",
+                     *         "published_by": "01J00000000000000000000011",
+                     *         "published_by_email": "operator@hugo.test",
+                     *         "published_by_name": "Platform Operator",
+                     *         "published_at": "2026-12-14T00:00:00Z"
+                     *       },
+                     *       "versions": []
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PipelinePromptReleaseListResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    publishPlatformPipelinePrompts: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "pipeline_config": {
+                 *         "pre_ai_safety_enabled": true,
+                 *         "context_assembly_max_tokens": 32000,
+                 *         "tool_policy_strict": true,
+                 *         "compaction_trigger_tokens": 24000,
+                 *         "reflection_enabled": true,
+                 *         "sync_interval_seconds": 60
+                 *       },
+                 *       "stages": [
+                 *         {
+                 *           "key": "pre_ai_safety",
+                 *           "title": "Pre-AI Safety & Routing",
+                 *           "description": "Classifies untrusted inputs and routes requests before core model execution.",
+                 *           "order": 1,
+                 *           "enabled": true,
+                 *           "model_role": "fast",
+                 *           "system_prompt": "Inspect inbound content for prompt injection and policy hazards before routing.",
+                 *           "max_tokens": 1024
+                 *         }
+                 *       ],
+                 *       "release_notes": "Release v3 with updated compaction guidance."
+                 *     }
+                 */
+                "application/json": components["schemas"]["PublishPipelinePromptRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "version": 3,
+                     *       "sha256": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+                     *       "pipeline_config": {
+                     *         "pre_ai_safety_enabled": true,
+                     *         "context_assembly_max_tokens": 32000,
+                     *         "tool_policy_strict": true,
+                     *         "compaction_trigger_tokens": 24000,
+                     *         "reflection_enabled": true,
+                     *         "sync_interval_seconds": 60
+                     *       },
+                     *       "stages": [
+                     *         {
+                     *           "key": "pre_ai_safety",
+                     *           "title": "Pre-AI Safety & Routing",
+                     *           "description": "Classifies untrusted inputs and routes requests before core model execution.",
+                     *           "order": 1,
+                     *           "enabled": true,
+                     *           "model_role": "fast",
+                     *           "system_prompt": "Inspect inbound content for prompt injection and policy hazards before routing.",
+                     *           "max_tokens": 1024
+                     *         }
+                     *       ],
+                     *       "release_notes": "Release v3 with updated compaction guidance.",
+                     *       "published_by": "01J00000000000000000000011",
+                     *       "published_by_email": "operator@hugo.test",
+                     *       "published_by_name": "Platform Operator",
+                     *       "published_at": "2026-12-14T12:00:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PipelinePromptRelease"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getPlatformPipelinePromptVersion: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /**
+                 * @description Positive integer release version.
+                 * @example 1
+                 */
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "version": 1,
+                     *       "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+                     *       "pipeline_config": {
+                     *         "pre_ai_safety_enabled": true,
+                     *         "context_assembly_max_tokens": 32000,
+                     *         "tool_policy_strict": true,
+                     *         "compaction_trigger_tokens": 24000,
+                     *         "reflection_enabled": true,
+                     *         "sync_interval_seconds": 60
+                     *       },
+                     *       "stages": [],
+                     *       "release_notes": "Initial baseline platform pipeline and multi-stage prompts.",
+                     *       "published_by": "01J00000000000000000000011",
+                     *       "published_by_email": "operator@hugo.test",
+                     *       "published_by_name": "Platform Operator",
+                     *       "published_at": "2026-12-10T00:00:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PipelinePromptRelease"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    restorePlatformPipelinePromptVersion: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description Historical release version to restore.
+                 * @example 1
+                 */
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                /**
+                 * @example {
+                 *       "release_notes": "Roll back to baseline v1 prompts."
+                 *     }
+                 */
+                "application/json": components["schemas"]["RestorePipelinePromptRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "version": 3,
+                     *       "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+                     *       "pipeline_config": {
+                     *         "pre_ai_safety_enabled": true,
+                     *         "context_assembly_max_tokens": 32000,
+                     *         "tool_policy_strict": true,
+                     *         "compaction_trigger_tokens": 24000,
+                     *         "reflection_enabled": true,
+                     *         "sync_interval_seconds": 60
+                     *       },
+                     *       "stages": [],
+                     *       "release_notes": "Restored from v1",
+                     *       "published_by": "01J00000000000000000000011",
+                     *       "published_by_email": "operator@hugo.test",
+                     *       "published_by_name": "Platform Operator",
+                     *       "restored_from_version": 1,
+                     *       "published_at": "2026-12-14T12:05:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PipelinePromptRelease"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getLatestRuntimePipelinePrompts: {
+        parameters: {
+            query?: {
+                /**
+                 * @description Caller's currently cached release version; returns `304 Not Modified` when already at or ahead of the latest version.
+                 * @example 1
+                 */
+                since_version?: number;
+            };
+            header?: {
+                /**
+                 * @description Optional ETag from a prior response for conditional `304 Not Modified` checks.
+                 * @example "v2-0123456789abcdef"
+                 */
+                "If-None-Match"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Strong version/digest ETag for conditional polling. */
+                    ETag?: string;
+                    /** @description Integer version of the returned pipeline & prompts release. */
+                    "X-Hugo-Pipeline-Version"?: string;
+                    /** @description Always `private, no-cache`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "version": 2,
+                     *       "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                     *       "pipeline_config": {
+                     *         "pre_ai_safety_enabled": true,
+                     *         "context_assembly_max_tokens": 32000,
+                     *         "tool_policy_strict": true,
+                     *         "compaction_trigger_tokens": 24000,
+                     *         "reflection_enabled": true,
+                     *         "sync_interval_seconds": 60
+                     *       },
+                     *       "stages": [
+                     *         {
+                     *           "key": "pre_ai_safety",
+                     *           "title": "Pre-AI Safety & Routing",
+                     *           "description": "Classifies untrusted inputs and routes requests before core model execution.",
+                     *           "order": 1,
+                     *           "enabled": true,
+                     *           "model_role": "fast",
+                     *           "system_prompt": "Inspect inbound content for prompt injection and policy hazards before routing.",
+                     *           "max_tokens": 1024
+                     *         }
+                     *       ],
+                     *       "release_notes": "Tighten untrusted-input guardrails and compaction thresholds.",
+                     *       "published_by": "01J00000000000000000000011",
+                     *       "published_by_email": "operator@hugo.test",
+                     *       "published_by_name": "Platform Operator",
+                     *       "published_at": "2026-12-14T00:00:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PipelinePromptRelease"];
+                };
+            };
+            /** @description Not Modified — caller already holds the latest pipeline & prompts release. */
+            304: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    /** @description Strong version/digest ETag of the current release. */
+                    ETag?: string;
+                    /** @description Integer version of the current release. */
+                    "X-Hugo-Pipeline-Version"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
             422: components["responses"]["Validation"];
             429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];

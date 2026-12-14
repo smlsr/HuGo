@@ -21,6 +21,8 @@ abstract class _$PlatformPlanCWProxy {
 
   PlatformPlan priceCents(int priceCents);
 
+  PlatformPlan priceMonthlyCents(int? priceMonthlyCents);
+
   PlatformPlan currency(String currency);
 
   PlatformPlan billingInterval(PlatformPlanBillingInterval billingInterval);
@@ -34,6 +36,10 @@ abstract class _$PlatformPlanCWProxy {
   PlatformPlan accountCount(int accountCount);
 
   PlatformPlan quotas(PlatformPlanQuotas quotas);
+
+  PlatformPlan perMemberLimits(PerMemberLimits? perMemberLimits);
+
+  PlatformPlan aggregateTeamLimits(AggregateTeamLimits? aggregateTeamLimits);
 
   PlatformPlan createdAt(DateTime? createdAt);
 
@@ -55,6 +61,7 @@ abstract class _$PlatformPlanCWProxy {
     PlatformPlanKind kind,
     String tier,
     int priceCents,
+    int? priceMonthlyCents,
     String currency,
     PlatformPlanBillingInterval billingInterval,
     PlatformPlanStatus status,
@@ -62,6 +69,8 @@ abstract class _$PlatformPlanCWProxy {
     bool isPublic,
     int accountCount,
     PlatformPlanQuotas quotas,
+    PerMemberLimits? perMemberLimits,
+    AggregateTeamLimits? aggregateTeamLimits,
     DateTime? createdAt,
     DateTime? updatedAt,
     String? auditId,
@@ -98,6 +107,10 @@ class _$PlatformPlanCWProxyImpl implements _$PlatformPlanCWProxy {
   PlatformPlan priceCents(int priceCents) => this(priceCents: priceCents);
 
   @override
+  PlatformPlan priceMonthlyCents(int? priceMonthlyCents) =>
+      this(priceMonthlyCents: priceMonthlyCents);
+
+  @override
   PlatformPlan currency(String currency) => this(currency: currency);
 
   @override
@@ -119,6 +132,14 @@ class _$PlatformPlanCWProxyImpl implements _$PlatformPlanCWProxy {
 
   @override
   PlatformPlan quotas(PlatformPlanQuotas quotas) => this(quotas: quotas);
+
+  @override
+  PlatformPlan perMemberLimits(PerMemberLimits? perMemberLimits) =>
+      this(perMemberLimits: perMemberLimits);
+
+  @override
+  PlatformPlan aggregateTeamLimits(AggregateTeamLimits? aggregateTeamLimits) =>
+      this(aggregateTeamLimits: aggregateTeamLimits);
 
   @override
   PlatformPlan createdAt(DateTime? createdAt) => this(createdAt: createdAt);
@@ -144,6 +165,7 @@ class _$PlatformPlanCWProxyImpl implements _$PlatformPlanCWProxy {
     Object? kind = const $CopyWithPlaceholder(),
     Object? tier = const $CopyWithPlaceholder(),
     Object? priceCents = const $CopyWithPlaceholder(),
+    Object? priceMonthlyCents = const $CopyWithPlaceholder(),
     Object? currency = const $CopyWithPlaceholder(),
     Object? billingInterval = const $CopyWithPlaceholder(),
     Object? status = const $CopyWithPlaceholder(),
@@ -151,6 +173,8 @@ class _$PlatformPlanCWProxyImpl implements _$PlatformPlanCWProxy {
     Object? isPublic = const $CopyWithPlaceholder(),
     Object? accountCount = const $CopyWithPlaceholder(),
     Object? quotas = const $CopyWithPlaceholder(),
+    Object? perMemberLimits = const $CopyWithPlaceholder(),
+    Object? aggregateTeamLimits = const $CopyWithPlaceholder(),
     Object? createdAt = const $CopyWithPlaceholder(),
     Object? updatedAt = const $CopyWithPlaceholder(),
     Object? auditId = const $CopyWithPlaceholder(),
@@ -184,6 +208,10 @@ class _$PlatformPlanCWProxyImpl implements _$PlatformPlanCWProxy {
           ? _value.priceCents
           // ignore: cast_nullable_to_non_nullable
           : priceCents as int,
+      priceMonthlyCents: priceMonthlyCents == const $CopyWithPlaceholder()
+          ? _value.priceMonthlyCents
+          // ignore: cast_nullable_to_non_nullable
+          : priceMonthlyCents as int?,
       currency: currency == const $CopyWithPlaceholder()
           ? _value.currency
           // ignore: cast_nullable_to_non_nullable
@@ -212,6 +240,14 @@ class _$PlatformPlanCWProxyImpl implements _$PlatformPlanCWProxy {
           ? _value.quotas
           // ignore: cast_nullable_to_non_nullable
           : quotas as PlatformPlanQuotas,
+      perMemberLimits: perMemberLimits == const $CopyWithPlaceholder()
+          ? _value.perMemberLimits
+          // ignore: cast_nullable_to_non_nullable
+          : perMemberLimits as PerMemberLimits?,
+      aggregateTeamLimits: aggregateTeamLimits == const $CopyWithPlaceholder()
+          ? _value.aggregateTeamLimits
+          // ignore: cast_nullable_to_non_nullable
+          : aggregateTeamLimits as AggregateTeamLimits?,
       createdAt: createdAt == const $CopyWithPlaceholder()
           ? _value.createdAt
           // ignore: cast_nullable_to_non_nullable
@@ -272,6 +308,10 @@ PlatformPlan _$PlatformPlanFromJson(Map<String, dynamic> json) =>
           ),
           tier: $checkedConvert('tier', (v) => v as String),
           priceCents: $checkedConvert('price_cents', (v) => (v as num).toInt()),
+          priceMonthlyCents: $checkedConvert(
+            'price_monthly_cents',
+            (v) => (v as num?)?.toInt(),
+          ),
           currency: $checkedConvert('currency', (v) => v as String),
           billingInterval: $checkedConvert(
             'billing_interval',
@@ -291,6 +331,18 @@ PlatformPlan _$PlatformPlanFromJson(Map<String, dynamic> json) =>
             'quotas',
             (v) => PlatformPlanQuotas.fromJson(v as Map<String, dynamic>),
           ),
+          perMemberLimits: $checkedConvert(
+            'per_member_limits',
+            (v) => v == null
+                ? null
+                : PerMemberLimits.fromJson(v as Map<String, dynamic>),
+          ),
+          aggregateTeamLimits: $checkedConvert(
+            'aggregate_team_limits',
+            (v) => v == null
+                ? null
+                : AggregateTeamLimits.fromJson(v as Map<String, dynamic>),
+          ),
           createdAt: $checkedConvert(
             'created_at',
             (v) => v == null ? null : DateTime.parse(v as String),
@@ -306,10 +358,13 @@ PlatformPlan _$PlatformPlanFromJson(Map<String, dynamic> json) =>
       fieldKeyMap: const {
         'displayName': 'display_name',
         'priceCents': 'price_cents',
+        'priceMonthlyCents': 'price_monthly_cents',
         'billingInterval': 'billing_interval',
         'isDefault': 'is_default',
         'isPublic': 'is_public',
         'accountCount': 'account_count',
+        'perMemberLimits': 'per_member_limits',
+        'aggregateTeamLimits': 'aggregate_team_limits',
         'createdAt': 'created_at',
         'updatedAt': 'updated_at',
         'auditId': 'audit_id',
@@ -325,6 +380,7 @@ Map<String, dynamic> _$PlatformPlanToJson(PlatformPlan instance) =>
       'kind': _$PlatformPlanKindEnumMap[instance.kind]!,
       'tier': instance.tier,
       'price_cents': instance.priceCents,
+      'price_monthly_cents': ?instance.priceMonthlyCents,
       'currency': instance.currency,
       'billing_interval':
           _$PlatformPlanBillingIntervalEnumMap[instance.billingInterval]!,
@@ -333,6 +389,8 @@ Map<String, dynamic> _$PlatformPlanToJson(PlatformPlan instance) =>
       'is_public': instance.isPublic,
       'account_count': instance.accountCount,
       'quotas': instance.quotas.toJson(),
+      'per_member_limits': ?instance.perMemberLimits?.toJson(),
+      'aggregate_team_limits': ?instance.aggregateTeamLimits?.toJson(),
       'created_at': ?instance.createdAt?.toIso8601String(),
       'updated_at': ?instance.updatedAt?.toIso8601String(),
       'audit_id': ?instance.auditId,

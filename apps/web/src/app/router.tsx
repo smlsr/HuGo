@@ -82,6 +82,7 @@ import { CreateBotRoute } from '../routes/create-bot';
 import { CredentialsPage } from '../routes/credentials';
 import { DeviceLinkRoute } from '../routes/device-link/route';
 import { DevicesRoute } from '../routes/devices/route';
+import { DeviceDetailsRoute } from '../routes/devices/details';
 import { HealthRoute } from '../routes/health';
 import { IntegrationsScreen } from '../routes/integrations/route';
 import { KnowledgePage } from '../routes/knowledge';
@@ -105,6 +106,7 @@ import {
   PlatformModelsKeysPage,
   PlatformOrgsPage,
   PlatformOtelPage,
+  PlatformPipelinePromptsPage,
   PlatformPlansPage,
   PlatformSecretsPage,
   PlatformUsersPage,
@@ -187,6 +189,7 @@ const DEDICATED_CAPABILITY_SCREEN_IDS = new Set<ScreenId>([
   'S56',
   'S57',
   'S58',
+  'S60',
 ]);
 
 const THEME_ORDER: readonly ShellTheme[] = ['dark', 'light', 'high-contrast'] as const;
@@ -516,6 +519,8 @@ function DefaultProtectedScreen({
       return <CompanionsRoute />;
     case 'S16':
       return <DevicesRoute />;
+    case 'S59':
+      return <DeviceDetailsRoute deviceId={params.deviceId!} />;
     case 'S18':
       return <MemoryRoute />;
     case 'S19':
@@ -1799,6 +1804,24 @@ export function createAppRouter({
     },
   });
 
+  const platformPipelinePromptsRoute = createRoute({
+    getParentRoute: () => protectedLayoutRoute,
+    path: '/admin/platform/pipeline-prompts',
+    component: () => {
+      const Custom = screens?.S60;
+      return Custom ? <Custom /> : <PlatformPipelinePromptsPage />;
+    },
+  });
+
+  const platformPipelinePromptsAliasRoute = createRoute({
+    getParentRoute: () => protectedLayoutRoute,
+    path: '/platform/pipeline-prompts',
+    component: () => {
+      const Custom = screens?.S60;
+      return Custom ? <Custom /> : <PlatformPipelinePromptsPage />;
+    },
+  });
+
   const routeTree = rootRoute.addChildren([
     loginRoute,
     healthRoute,
@@ -1833,6 +1856,8 @@ export function createAppRouter({
       platformAuditRoute,
       platformPlansRoute,
       platformPlansAliasRoute,
+      platformPipelinePromptsRoute,
+      platformPipelinePromptsAliasRoute,
     ]),
   ]);
 
