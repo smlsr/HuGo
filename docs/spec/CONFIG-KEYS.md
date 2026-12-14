@@ -17,12 +17,13 @@ Precedence: flag > environment > `config/<env>.env` > default. Secrets come only
 | `DNS_WAIT_SEC` (`make set-domain`) | `0`: print `make ready ENV=<env>` instead of waiting for DNS (`CR-019`) | deploy | no |
 | `CLOUD_SEED` (`make cloud-up ENV=dev`) | unset: auto-seeds only when `SITE_DOMAIN` is unset or `hugo.localtest.me`; `0` skips automatic `cloud-seed` (default for non-local `SITE_DOMAIN` so `281-google-oidc-preset.yaml` never overwrites cloud Google OIDC), `1` forces `cloud-seed` (`CR-019`) | deploy | no |
 | `OPERATOR_EMAIL` (`make cloud-ip`, `edge-ip.yml` input `operator_email`) | empty; stored only in operator/CI Secret Manager record `hugo-<env>-bootstrap-operator` read via `gcloud`, not by `hugo-cloud-api` (`CR-019`, G-055) | deploy | no |
-| `DATABASE_URL` | compose Postgres | cloud | yes |
+| `DATABASE_URL` | compose Postgres (GKE: GSM `hugo-database-url` resolved via `HUGO_SECRET_IDS_JSON`, including `hugo-cloud-hub` lazy verifier/policy store per `CR-042`) | cloud | yes |
 | `REDIS_URL` | compose Redis | cloud | yes |
 | `BLOBS_BUCKET`, `RELEASES_BUCKET`, `PLUGINS_BUCKET` | local fake-gcs buckets | cloud | no |
 | `KMS_KEY_DATA`, `KMS_KEY_TOKENS` | local static keys (`hugod` reads `env:KMS_KEY_TOKENS` for `sign_in_requests.live_view_url_enc` and fails closed when unset/invalid) | cloud / bot | yes (local only) |
 | `SESSION_SIGNING_KEY` | generated | cloud | yes |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | `http://hugo-otel-collector:4317` | all | no |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | `http://hugo-otel-collector:4317` (cloud/Compose; standalone `hugod` skips OTLP export by default when unset, `CR-042`) | all | no |
+| `OTEL_SDK_DISABLED` | `false` (`true` disables OTLP gRPC export in `internal/telemetry` while keeping structured JSON logging and in-process instruments active, `CR-042`) | all | no |
 | `health.public_detail` | `true` (dev, qa, staging, uat), `false` (prod) | cloud | no |
 | `HUGO_HEALTH_RATE_LIMIT_REQUESTS` | `60` req/min per client IP (`600` in local Compose for high-throughput verification) | cloud | no |
 | `fleet.endpoints` | internal service names (JSON service → base URL) | cloud | no |
@@ -52,7 +53,7 @@ Precedence: flag > environment > `config/<env>.env` > default. Secrets come only
 | `SEED_DEMO` | `1` in local and dev, else `0` | cloud | no |
 | `HUGO_BOX_TOKEN`, `HUGO_COMPUTER_ID`, `HUGO_COMPANION_LINK` | set at companion create | companion | yes |
 | `FLY_API_TOKEN`, `E2B_API_KEY` | none (fakes locally) | cloud / bot | yes |
-| `BILLING_WEBHOOK_SECRET`, `MAIL_INBOUND_SECRET` | generated locally | cloud | yes |
+| `BILLING_WEBHOOK_SECRET`, `MAIL_INBOUND_SECRET` | generated locally (`BILLING_WEBHOOK_SECRET` falls back in non-local cloud to GSM `HUGO_SECRET_IDS_JSON` / `gsm:hugo-billing-webhook-secret` via `a.Secrets`, `CR-042`) | cloud | yes |
 | `HUGO_GOOGLE_OIDC_CLIENT_ID` | `hugo-google-local` locally (`hugo-fakes`); operator-supplied Google OAuth 2.0 Web Client ID in cloud (optional override via S41 `platform_secrets`, `CR-023`) | cloud | no |
 | `HUGO_GOOGLE_OIDC_CLIENT_SECRET` | `fake-google-oidc-client-secret-local` locally (`hugo-fakes`); operator-supplied (`provided`, optional) in cloud; also runtime-resolvable from S41 `platform_secrets` (`CR-023`) | cloud | yes |
 | `HUGO_BOOTSTRAP_ADMIN_PASSWORD` | unset (optional bootstrap credential for first-party `admin` account where local/bootstrap admin auth is enabled; SSO-only cloud deployments leave unset per `AUTH-TENANCY.md` §10, `CR-023`) | cloud | yes |
@@ -181,6 +182,6 @@ Non-secret and secret configuration keys reserved for the `CR-014` implementatio
 
 | Key | Default | Scope | Secret | Notes |
 | --- | --- | --- | --- | --- |
-| `HUGO_SIGNUP_SECRET` | none (disabled) | cloud | yes | Optional GCP Secret Manager secret (`secret_id: hugo-signup-secret`, `required_in: []`, no default version in Terraform) gating `POST /api/v1/auth/signup`. When unset, empty, whitespace-only, or when `hugo-signup-secret` has no enabled version in GSM, sign-up fails closed with `403 signup_disabled` |
+| `HUGO_SIGNUP_SECRET` | none (disabled; `dev-deploy.sh` bootstraps a random 32-byte hex version on `dev` when absent, `CR-042`) | cloud | yes | Optional GCP Secret Manager secret (`secret_id: hugo-signup-secret`, `required_in: []`, no default version in Terraform) gating `POST /api/v1/auth/signup`. When unset, empty, whitespace-only, or when `hugo-signup-secret` has no enabled version in GSM, sign-up fails closed with `403 signup_disabled` |
 | `HUGO_SIGNUP_SECRET_GSM` | `gsm:hugo-signup-secret` (non-local cloud) | cloud | no | Optional explicit `gsm:<id>` or `gsm:projects/<proj>/secrets/<id>/versions/<ver>` reference overriding the default `hugo-signup-secret` lookup for `POST /api/v1/auth/signup` |
 | `HUGO_SEED_PASSWORD` | `HugoLocalDev!2026` | local / test | no | Optional local/test dev password override applied by `hugo-cloud seed` when seeding `284-password-credentials.yaml` (`local`/`test` environments only; ignored in cloud environments) |

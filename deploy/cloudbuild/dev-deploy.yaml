@@ -1,0 +1,80 @@
+# Google Cloud Build pipeline for turnkey GCP `dev` deploy + live Playwright + Live Companion E2E (CR-021, CR-041).
+# Submitted by `scripts/cloud/gcp-dev-deploy.sh` (`make dev-deploy-gcp`) and `.github/workflows/dev-deploy.yml`
+# in project `hugo-517401` using `GCP_SA` (zero heavy Docker/Playwright compute on GitHub Actions).
+#
+# Preserves `.git` version metadata so `scripts/buildinfo.sh` stamps exact 5-part versions, runs bounded
+# parallel Docker Buildx builds across 32 vCPUs + sequential Cosign signing + Terraform/Helm/seed/ready/
+# public Playwright (`scripts/cloud/dev-deploy.sh`) followed automatically by `scripts/verify-live-companion-e2e.sh`
+# (`_RUN_LIVE_COMPANION_E2E=1` default on), and archives all release/Playwright/Companion artifacts to `${_ARTIFACTS_URI}`.
+timeout: "3600s"
+
+options:
+  machineType: "E2_HIGHCPU_32"
+  diskSizeGb: 200
+  logging: "GCS_ONLY"
+
+substitutions:
+  _ENV: "dev"
+  _PROJECT_ID: "hugo-517401"
+  _REGION: "us-central1"
+  _SITE_DOMAIN: "hugoai.smldev.net"
+  _PLATFORMS: "linux/amd64"
+  _IMAGE_BUILD_CONCURRENCY: "4"
+  _SKIP_TF: "0"
+  _SKIP_IMAGES: "0"
+  _SKIP_DEPLOY: "0"
+  _SKIP_SEED: "0"
+  _SKIP_TLS_WAIT: "0"
+  _SKIP_READY: "0"
+  _SKIP_PLAYWRIGHT: "0"
+  _RUN_LIVE_COMPANION_E2E: "1"
+  _SEAL_BOOTSTRAP_ONLY: "0"
+  _UNSEAL_ONLY: "0"
+  _PLAYWRIGHT_SPECS: "specs/public-deploy.spec.ts"
+  _REL: ""
+  _COSIGN_KEY: ""
+  _SIGSTORE_TOKEN_SECRET_VERSION: ""
+  _ARTIFACTS_URI: ""
+  _CACHE_PREFIX: ""
+  _VERSION: ""
+
+steps:
+  - id: "run-dev-deploy"
+    name: "gcr.io/google.com/cloudsdktool/google-cloud-cli:slim"
+    entrypoint: "bash"
+    args:
+      - "scripts/cloud/cloudbuild-dev-deploy-worker.sh"
+    env:
+      - "CI=true"
+      - "HUGO_CLOUDBUILD=1"
+      - "ENV=${_ENV}"
+      - "PROJECT=${_PROJECT_ID}"
+      - "GCP_PROJECT_ID=${_PROJECT_ID}"
+      - "REGION=${_REGION}"
+      - "GCP_REGION=${_REGION}"
+      - "SITE_DOMAIN=${_SITE_DOMAIN}"
+      - "PLATFORMS=${_PLATFORMS}"
+      - "IMAGE_BUILD_CONCURRENCY=${_IMAGE_BUILD_CONCURRENCY}"
+      - "NO_IMPERSONATE=1"
+      - "CLOUD_SEED=1"
+      - "TF_VAR_edge_manage_dns_zone=false"
+      - "TF_VAR_edge_enable_adaptive_protection=false"
+      - "USE_GKE_GCLOUD_AUTH_PLUGIN=True"
+      - "SKIP_TF=${_SKIP_TF}"
+      - "SKIP_IMAGES=${_SKIP_IMAGES}"
+      - "SKIP_DEPLOY=${_SKIP_DEPLOY}"
+      - "SKIP_SEED=${_SKIP_SEED}"
+      - "SKIP_TLS_WAIT=${_SKIP_TLS_WAIT}"
+      - "SKIP_READY=${_SKIP_READY}"
+      - "SKIP_PLAYWRIGHT=${_SKIP_PLAYWRIGHT}"
+      - "RUN_LIVE_COMPANION_E2E=${_RUN_LIVE_COMPANION_E2E}"
+      - "SEAL_BOOTSTRAP_ONLY=${_SEAL_BOOTSTRAP_ONLY}"
+      - "UNSEAL_ONLY=${_UNSEAL_ONLY}"
+      - "PLAYWRIGHT_SPECS=${_PLAYWRIGHT_SPECS}"
+      - "REL=${_REL}"
+      - "COSIGN_KEY=${_COSIGN_KEY}"
+      - "HUGO_SIGSTORE_TOKEN_SECRET_VERSION=${_SIGSTORE_TOKEN_SECRET_VERSION}"
+      - "COSIGN_YES=true"
+      - "CLOUDBUILD_ARTIFACTS_URI=${_ARTIFACTS_URI}"
+      - "CLOUDBUILD_CACHE_PREFIX=${_CACHE_PREFIX}"
+      - "EXPECTED_BUILD_VERSION=${_VERSION}"

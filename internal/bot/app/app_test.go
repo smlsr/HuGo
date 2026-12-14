@@ -985,3 +985,36 @@ func TestInMemoryAppDoesNotTouchHostKeychainOrHome(t *testing.T) {
 		})
 	}
 }
+
+func TestCR042_StandaloneHugodDefaultsToNoOTLPExportWithoutCollectorWarnings(t *testing.T) {
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "")
+	t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "")
+	t.Setenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "")
+	t.Setenv("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", "")
+	t.Setenv("OTEL_SDK_DISABLED", "")
+
+	ctx := context.Background()
+	a, err := New(ctx, Config{
+		SQLiteDSN: ":memory:",
+		Env:       "local",
+	})
+	if err != nil {
+		t.Fatalf("New standalone hugod: %v", err)
+	}
+	defer func() { _ = a.Close(ctx) }()
+
+	if a.Telemetry == nil || a.Telemetry.Instruments == nil || a.Logger == nil {
+		t.Fatalf("expected initialized telemetry providers, instruments, and logger")
+	}
+	flushCtx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	if err := a.Telemetry.ForceFlush(flushCtx); err != nil {
+		t.Fatalf("ForceFlush: %v", err)
+	}
+	if got := a.Telemetry.DroppedExports(); got != 0 {
+		t.Fatalf("DroppedExports=%d, want 0 for standalone hugod without OTLP endpoint", got)
+	}
+	if got := a.Telemetry.WarningsEmitted(); got != 0 {
+		t.Fatalf("WarningsEmitted=%d, want 0 for standalone hugod without OTLP endpoint", got)
+	}
+}

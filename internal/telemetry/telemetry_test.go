@@ -2226,3 +2226,85 @@ func TestAC4_CatalogInstrumentsNoIDsRedactionAndNoForbiddenImports(t *testing.T)
 		}
 	})
 }
+
+func TestCR042_OTELSDKDisabledAndWithNoExportSuppressDropWarnings(t *testing.T) {
+	saveBuildInfo(t)
+	buildinfo.Version = "0.1.0.55.deadbeef1"
+	buildinfo.CommitHash = "deadbeef1234567890abcdef1234567890abcdef"
+
+	for _, tc := range []struct {
+		name      string
+		envVal    string
+		extraOpts []Option
+	}{
+		{
+			name:   "OTEL_SDK_DISABLED_true",
+			envVal: "true",
+		},
+		{
+			name:   "OTEL_SDK_DISABLED_1",
+			envVal: "1",
+		},
+		{
+			name:      "WithNoExport_option",
+			envVal:    "",
+			extraOpts: []Option{WithNoExport()},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("OTEL_SDK_DISABLED", tc.envVal)
+			t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:1")
+
+			var warnBuf, logBuf lockedBuffer
+			opts := append([]Option{
+				WithEnvironment("local"),
+				WithWarningWriter(&warnBuf),
+				WithLogWriter(&logBuf),
+				WithSetGlobal(false),
+				WithExportTimeout(50 * time.Millisecond),
+				WithDisableRetry(),
+			}, tc.extraOpts...)
+
+			p, err := Setup(context.Background(), "hugod", opts...)
+			if err != nil {
+				t.Fatalf("Setup: %v", err)
+			}
+			defer func() { _ = p.Shutdown(context.Background()) }()
+
+			if p.Instruments == nil || p.Logger == nil || p.TracerProvider == nil || p.MeterProvider == nil {
+				t.Fatalf("expected all non-nil providers/instruments/logger with no-export mode")
+			}
+
+			r := chi.NewRouter()
+			r.Use(p.Middleware())
+			r.Get("/api/v1/ping", func(w http.ResponseWriter, req *http.Request) {
+				p.Logger.InfoContext(req.Context(), "standalone ping ok")
+				w.WriteHeader(http.StatusOK)
+			})
+			rec := httptest.NewRecorder()
+			r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/ping", nil))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("request status=%d, want 200", rec.Code)
+			}
+
+			flushCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			if err := p.ForceFlush(flushCtx); err != nil {
+				t.Fatalf("ForceFlush: %v", err)
+			}
+
+			if got := p.DroppedExports(); got != 0 {
+				t.Fatalf("DroppedExports=%d, want 0", got)
+			}
+			if got := p.WarningsEmitted(); got != 0 {
+				t.Fatalf("WarningsEmitted=%d, want 0 (warnings=%q)", got, warnBuf.String())
+			}
+			if strings.TrimSpace(warnBuf.String()) != "" {
+				t.Fatalf("unexpected warning output: %q", warnBuf.String())
+			}
+			if !strings.Contains(logBuf.String(), "standalone ping ok") {
+				t.Fatalf("expected structured JSON log to still be written, got %q", logBuf.String())
+			}
+		})
+	}
+}

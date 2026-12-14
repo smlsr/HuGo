@@ -114,7 +114,7 @@ sequenceDiagram
 ### 2.1 Control Plane (`cmd/hugo-cloud/`, `internal/cloud/`)
 Four roles compiled into one stamped binary (`serve --role api|hub|scheduler|worker`), composed via the single append-only composition root `cmd/hugo-cloud/wire.go`:
 - **`hugo-cloud-api`:** Chi HTTP router matching `api/openapi/hugo.v1.yaml` strictly (verified by `make openapi-routes-diff`), `internal/cloud/versiongate` (`426 HUGO_FORCE_UPDATE_REQUIRED` ahead of auth), `ssokit` OIDC/Google JIT auth (`F30`–`F32`), Casbin RBAC/ABAC (`internal/authz/enforcer`), fleet prober (`internal/cloud/fleet`, `GET /api/v1/healthz?all=true`), public platform status (`GET /api/v1/public/platform-status`), inference proxy (`INFER-PROXY`), Cloud MCP Gateway (`/api/v1/mcp/gateway`), and in-process usage metering (`internal/billing/meter`).
-- **`hugo-cloud-hub`:** Terminates `/api/v1/tunnel` (`hugo.tunnel.v1` WebSocket + Ed25519 challenge-response + yamux multiplexing), manages presence (`bot.presence`), evicts revoked devices and outdated clients (`WS 4426` on `hugo.version_policy.changed`), and receives no `DATABASE_URL`.
+- **`hugo-cloud-hub`:** Terminates `/api/v1/tunnel` (`hugo.tunnel.v1` WebSocket + Ed25519 challenge-response + yamux multiplexing), manages presence (`bot.presence`), evicts revoked devices and outdated clients (`WS 4426` on `hugo.version_policy.changed`), keeps `RoleHub.UsesPostgres() == false`, and lazily resolves `DATABASE_URL` via Secret Manager (`HUGO_SECRET_IDS_JSON`) in cloud deployments solely to verify enrolled device Ed25519 keys and client version policies (`CR-042`).
 - **`hugo-cloud-scheduler` & `hugo-cloud-worker`:** Claim deterministic `fire_id` triggers from Postgres (`F8`, `F25`), orchestrate multi-step routine DAGs (`internal/routines/orchestrator`), and run background reconciliation (`INFER-CREDITS`).
 
 ### 2.2 Local Daemon & CLI (`cmd/hugod/`, `cmd/hugo/`, `internal/bot/`)
@@ -231,6 +231,7 @@ Every target defined across `Makefile` and `make/*/*.mk` is documented below. Ru
 | `verify-otel` | `make/stack/otel.mk` | Asserts OTel collector file-exporter instruments match `docs/spec/OBSERVABILITY.md` and `make version`. |
 | `verify-clean-logs` | `make/verify/verify.mk` | Runs `scripts/stack/clean_logs_check.py` asserting zero unexpected `WARN`/`ERROR` records in Compose + OTel logs or Cloud Logging. |
 | `verify-live-companion` | `make/verify/verify.mk` | Runs the stored `0- LIVE E2E` companion validation suite (`scripts/verify-live-companion-e2e.sh`) provisioning/reusing an `individual` account with HuGo Inference + `AUTO` mode, enrolling a real `hugod` companion on the VM, running Playwright + two Muse/Grok-Bot tasks, and asserting output correctness, prompt identity interpolation, history persistence, billing metering, and clean companion logs (`artifacts/live-companion-e2e/summary.json`). |
+| `verify-live-companion-gcp` | `make/verify/verify.mk` | Submits `deploy/cloudbuild/live-companion-e2e.yaml` onto Google Cloud Build (`E2_HIGHCPU_32` in `hugo-517401`, `scripts/cloud/gcp-live-companion-e2e.sh`) via `gcloud` or pure-Python `GCP_SA` REST API, runs `scripts/verify-live-companion-e2e.sh` with `HUGO_VERIFY_GCP_LOGS=1`, and archives `artifacts/live-companion-e2e/` to GCS. |
 
 ### Flutter Client App
 
@@ -265,6 +266,7 @@ Every target defined across `Makefile` and `make/*/*.mk` is documented below. Ru
 | `rollback` | `make/cloud/deploy.mk` | Rolls back the Helm release in `ENV=<env>` to the previous healthy revision (or explicit `REV=<n>`). |
 | `cloud-down` | `make/cloud/deploy.mk` | Tears down the Helm release and Terraform infrastructure for `ENV=<env>`. |
 | `dev-deploy` | `make/cloud/deploy.mk` | Turnkey resumable GCP `dev` bring-up (`scripts/cloud/dev-deploy.sh`): tfstate bucket, `tf-apply`, 7-image digest build/index, `deploy` (`SKIP_PUBLIC_SMOKE=1`), `cloud-seed`, TLS `ACTIVE` poll, `ready`, and live public Playwright (`HUGO_AUTH_MODE=dev-token`). |
+| `dev-deploy-gcp` | `make/cloud/deploy.mk` | Offloads turnkey GCP `dev` deploy + live public Playwright + automatic post-deploy Live Companion E2E (`RUN_LIVE_COMPANION_E2E=1`) onto Google Cloud Build (`E2_HIGHCPU_32` in `hugo-517401`, `deploy/cloudbuild/dev-deploy.yaml`, `scripts/cloud/gcp-dev-deploy.sh`) and archives artifacts to GCS. |
 
 ### Release & Image Packaging
 

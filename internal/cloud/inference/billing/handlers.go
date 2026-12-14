@@ -481,11 +481,12 @@ func WireApp(a *app.App) {
 
 	if provider == nil {
 		provider = NewHMACBillingProvider(ProviderConfig{
-			Secrets:          a.Secrets,
-			WebhookSecretRef: DefaultWebhookSecretRef,
-			CheckoutBaseURL:  strings.TrimSpace(os.Getenv("BILLING_CHECKOUT_BASE_URL")),
-			CheckoutEndpoint: strings.TrimSpace(os.Getenv("BILLING_CHECKOUT_ENDPOINT")),
-			Clock:            a.Clock,
+			Secrets:            a.Secrets,
+			WebhookSecretRef:   DefaultWebhookSecretRef,
+			FallbackSecretRefs: billingWebhookFallbackRefs(a.Config),
+			CheckoutBaseURL:    strings.TrimSpace(os.Getenv("BILLING_CHECKOUT_BASE_URL")),
+			CheckoutEndpoint:   strings.TrimSpace(os.Getenv("BILLING_CHECKOUT_ENDPOINT")),
+			Clock:              a.Clock,
 		})
 		if a.Repos != nil {
 			a.Repos.Register("billing.provider", provider)
@@ -2522,4 +2523,38 @@ func (m *memoryIdempotencyRepo) Delete(ctx context.Context, id string) error {
 	}
 	delete(bucket, id)
 	return nil
+}
+
+func billingWebhookFallbackRefs(cfg app.Config) []string {
+	envLower := strings.ToLower(strings.TrimSpace(cfg.Env))
+	if envLower == "local" {
+		return nil
+	}
+	var refs []string
+	seen := make(map[string]struct{}, 4)
+	addRef := func(ref string) {
+		ref = strings.TrimSpace(ref)
+		if ref == "" {
+			return
+		}
+		if _, dup := seen[ref]; dup {
+			return
+		}
+		seen[ref] = struct{}{}
+		refs = append(refs, ref)
+	}
+	proj := strings.TrimSpace(cfg.GCPProject)
+	if sid := strings.TrimSpace(cfg.SecretIDs["BILLING_WEBHOOK_SECRET"]); sid != "" {
+		addRef(DefaultWebhookSecretGSMRef)
+		addRef("gsm:" + sid)
+		if proj != "" {
+			addRef("gsm:projects/" + proj + "/secrets/" + sid + "/versions/latest")
+		}
+		return refs
+	}
+	if proj != "" && envLower != "" && envLower != "test" {
+		addRef("gsm:" + DefaultWebhookSecretGSMID)
+		addRef("gsm:projects/" + proj + "/secrets/" + DefaultWebhookSecretGSMID + "/versions/latest")
+	}
+	return refs
 }
