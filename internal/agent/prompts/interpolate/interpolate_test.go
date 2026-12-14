@@ -1,0 +1,170 @@
+package interpolate_test
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/hugo-ai/hugo/internal/agent/prompts/interpolate"
+)
+
+func TestAC1_ResolveDisplayNameNeverShowsRawOpaqueIDAlone(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name        string
+		displayName string
+		botName     string
+		handle      string
+		want        string
+	}{
+		{
+			name:        "prefers explicit display name",
+			displayName: "Muse Companion Validator",
+			botName:     "muse-companion-validator",
+			handle:      "muse-companion",
+			want:        "Muse Companion Validator",
+		},
+		{
+			name:    "falls back to name when display name empty",
+			botName: "Atlas Operations",
+			handle:  "atlas",
+			want:    "Atlas Operations",
+		},
+		{
+			name:        "rejects raw ULID and falls back to handle",
+			displayName: "01J0SEED0000000000000B0T01",
+			botName:     "01J0SEED0000000000000B0T01",
+			handle:      "@muse-validator",
+			want:        "Muse Validator",
+		},
+		{
+			name:    "rejects UUID and falls back to default",
+			botName: "550e8400-e29b-41d4-a716-446655440000",
+			want:    interpolate.DefaultDisplayName,
+		},
+		{
+			name:    "rejects prefixed opaque ID",
+			botName: "bot_01J0SEED0000000000000B0T",
+			want:    interpolate.DefaultDisplayName,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := interpolate.ResolveDisplayName(tc.displayName, tc.botName, tc.handle)
+			if got != tc.want {
+				t.Fatalf("ResolveDisplayName(%q, %q, %q) = %q, want %q", tc.displayName, tc.botName, tc.handle, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestAC2_RenderIdentityBlockPopulatesAllFieldsCleanly(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 14, 15, 30, 0, 0, time.UTC)
+	id := interpolate.Identity{
+		BotID:         "01J0SEED0000000000000B0T99",
+		DisplayName:   "Muse Companion Validator",
+		Name:          "Muse Companion Validator",
+		Handle:        "@muse-companion",
+		Title:         "Companion Engineering Assistant",
+		Description:   "Validates companion workspace tasks and deterministic checklists.",
+		AccountName:   "Live Companion E2E",
+		TenancyMode:   "personal",
+		OwnerName:     "Shawn Lewis",
+		OwnerEmail:    "live-companion-e2e@hugoai.smldev.net",
+		CompanionName: "Live VM Companion",
+		CompanionKind: "companion",
+		RoutingMode:   "auto",
+		Model:         "auto",
+		Scenario:      "companion",
+	}.WithClock(now, "America/New_York")
+
+	rendered := id.RenderIdentityBlock()
+	for _, want := range []string{
+		"## Identity",
+		"You are Muse Companion Validator (@muse-companion), Companion Engineering Assistant for Live Companion E2E (individual) on HuGo.",
+		"Role: Validates companion workspace tasks and deterministic checklists.",
+		"Owner: Shawn Lewis (live-companion-e2e@hugoai.smldev.net)",
+		"Execution node: Live VM Companion (companion)",
+		"Routing mode: auto (model: auto)",
+		"Scenario: companion",
+		"America/New_York",
+		"2026-12-14T15:30:00Z (UTC)",
+	} {
+		if !strings.Contains(rendered, want) {
+			t.Errorf("RenderIdentityBlock missing %q\nfull block:\n%s", want, rendered)
+		}
+	}
+	if strings.Contains(rendered, "01J0SEED0000000000000B0T99") {
+		t.Errorf("RenderIdentityBlock leaked raw BotID ULID:\n%s", rendered)
+	}
+	if leaks := interpolate.FindUnresolvedPlaceholders(rendered); len(leaks) > 0 {
+		t.Errorf("RenderIdentityBlock emitted unresolved placeholders: %v", leaks)
+	}
+}
+
+func TestAC3_RenderTextSupportsMustacheGoAndSingleBraceWithZeroLeaks(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 14, 15, 30, 0, 0, time.UTC)
+	id := interpolate.Identity{
+		DisplayName:   "Muse Companion Validator",
+		Handle:        "muse-companion",
+		Description:   "Engineering validation companion",
+		AccountName:   "Individual Workspace",
+		TenancyMode:   "individual",
+		OwnerName:     "Alex Rivera",
+		OwnerEmail:    "alex@example.test",
+		CompanionName: "Test VM Companion",
+		CompanionKind: "companion",
+		RoutingMode:   "auto",
+	}.WithClock(now, "UTC")
+
+	raw := strings.Join([]string{
+		"Identity: {{bot_name}} / {{ display_name }} / {{.Bot.Name}} / {{.BotName}} / {bot_name}",
+		"Owner: {{user_name}} ({{owner_email}}) in {{org_name}} [{{tenancy_mode}}]",
+		"Node: {{companion_name}} via {{routing_mode}} at {{current_time}} ({{timezone}})",
+		"Missing token should vanish cleanly: [{{nonexistent_placeholder}}]",
+		`JSON preserved: {"decision":"allow","count":3}`,
+		"```go\n// code fence preserved: {{bot_name}}\n```",
+	}, "\n")
+
+	out := interpolate.RenderText(raw, id.ToTemplateVars())
+
+	for _, want := range []string{
+		"Identity: Muse Companion Validator / Muse Companion Validator / Muse Companion Validator / Muse Companion Validator / Muse Companion Validator",
+		"Owner: Alex Rivera (alex@example.test) in Individual Workspace [individual]",
+		"Node: Test VM Companion via auto at 2026-12-14T15:30:00Z (UTC)",
+		"Missing token should vanish cleanly: []",
+		`JSON preserved: {"decision":"allow","count":3}`,
+		"// code fence preserved: {{bot_name}}",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("RenderText missing %q\nfull output:\n%s", want, out)
+		}
+	}
+	if leaks := interpolate.FindUnresolvedPlaceholders(out); len(leaks) > 0 {
+		t.Errorf("RenderText left unresolved placeholders outside code fences: %v\noutput:\n%s", leaks, out)
+	}
+}
+
+func TestAC4_RoutingModeFromSelectionCoversMainAndCR037(t *testing.T) {
+	t.Parallel()
+
+	if got := interpolate.RoutingModeFromSelection("auto", "", "", ""); got != "auto" {
+		t.Fatalf("CR-037 selection_mode=auto -> %q, want auto", got)
+	}
+	if got := interpolate.RoutingModeFromSelection("", "cloud", "auto", "hugo/auto"); got != "auto" {
+		t.Fatalf("main cloud+auto -> %q, want auto", got)
+	}
+	if got := interpolate.RoutingModeFromSelection("", "profile", "medium", ""); got != "profile" {
+		t.Fatalf("profile -> %q, want profile", got)
+	}
+	if got := interpolate.RoutingModeFromSelection("direct", "", "", "gemini-3-flash-preview"); got != "direct" {
+		t.Fatalf("direct -> %q, want direct", got)
+	}
+}

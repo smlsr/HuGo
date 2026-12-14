@@ -15,12 +15,15 @@ const (
 - Keep one fact per line in MEMORY.md, rewrite changed notes in place instead of adding duplicates, and delete notes that no longer hold.`
 
 	// DefaultCoreSoul matches internal/agent/contextasm/assemble.go (buildSystemBlocks block 2).
-	DefaultCoreSoul = "## Standing Instructions (SOUL.md)\n{{.Bot.Instructions}}"
+	DefaultCoreSoul = "{{if .Bot.Instructions}}## Standing Instructions (SOUL.md)\n{{.Bot.Instructions}}{{end}}"
 
 	// DefaultCoreIdentity introduces the bot's identity and run scenario (S1).
 	DefaultCoreIdentity = `## Identity
-You are {{.Bot.Name}}{{if .Bot.Handle}} (@{{.Bot.Handle}}){{end}}{{if .Bot.Title}}, {{.Bot.Title}}{{end}}{{if .Account.Name}} for {{.Account.Name}}{{end}}{{if .Platform.Name}} on {{.Platform.Name}}{{end}}.{{if .Bot.Description}}
-Role: {{.Bot.Description}}{{end}}{{if .Scenario}}
+You are {{default (default "HuGo Assistant" .Bot.Name) .Bot.DisplayName}}{{if .Bot.Handle}} (@{{.Bot.Handle}}){{end}}{{if .Bot.Title}}, {{.Bot.Title}}{{end}}{{if .Account.Name}} for {{.Account.Name}}{{if .Account.TenancyMode}} ({{.Account.TenancyMode}}){{end}}{{else if .Account.TenancyMode}} ({{.Account.TenancyMode}} workspace){{end}}{{if .Platform.Name}} on {{.Platform.Name}}{{end}}.{{if .Bot.Description}}
+Role: {{.Bot.Description}}{{end}}{{if or .Owner.Name .Owner.Email}}
+Owner: {{if .Owner.Name}}{{.Owner.Name}}{{if .Owner.Email}} ({{.Owner.Email}}){{end}}{{else}}{{.Owner.Email}}{{end}}{{end}}{{if .Companion.Name}}
+Execution node: {{.Companion.Name}}{{if .Companion.Kind}} ({{.Companion.Kind}}){{end}}{{end}}{{if .Routing.Mode}}
+Routing mode: {{.Routing.Mode}}{{if .Model.ID}} (model: {{.Model.ID}}){{end}}{{end}}{{if .Scenario}}
 Scenario: {{.Scenario}}{{end}}`
 
 	// DefaultCoreRuntimeRules states execution contract rules for tools, computer mode, and run mode (S2).
@@ -43,14 +46,14 @@ Current approval mode: {{default "normal" .ApprovalMode}}.
 When a tool call requires human approval, invoke the tool directly so HuGo displays the structured approval card — do not ask the person to confirm in prose first unless you genuinely need clarification or missing parameters.`
 
 	// DefaultCtxSkillsIndex matches internal/agent/contextasm/assemble.go (buildSystemBlocks block 5).
-	DefaultCtxSkillsIndex = `## Available Skills
+	DefaultCtxSkillsIndex = `{{if .Skills}}## Available Skills
 Call skill_use(name) to load a skill's instructions when relevant.{{range .Skills}}
-- {{.Name}}{{if .Source}} [{{.Source}}]{{end}}{{if .Description}}: {{.Description}}{{end}}{{end}}`
+- {{.Name}}{{if .Source}} [{{.Source}}]{{end}}{{if .Description}}: {{.Description}}{{end}}{{end}}{{end}}`
 
 	// DefaultCtxToolsInventory matches internal/agent/contextasm/assemble.go (buildSystemBlocks block 7).
-	DefaultCtxToolsInventory = `## Granted Tools{{if .Budgeted}}
+	DefaultCtxToolsInventory = `{{if .Tools}}## Granted Tools{{if .Budgeted}}
 Showing {{.ExposedCount}} inline tools out of {{.TotalGranted}} granted. Use {{.SearchToolName}} to load additional granted tools on demand.{{end}}{{range .Tools}}
-- {{.Name}}{{if .Summary}}: {{.Summary}}{{end}}{{end}}`
+- {{.Name}}{{if .Summary}}: {{.Summary}}{{end}}{{end}}{{end}}`
 
 	// DefaultComputerParagraph reminds the main model how computer mode works (S10).
 	DefaultComputerParagraph = `{{if .Computer.Kind}}## Companion Computer ({{.Computer.Kind}})
@@ -78,23 +81,23 @@ Bot-to-bot turn limit: {{default "10" .BotTurnLimit}} consecutive bot messages. 
 {{.Instructions}}{{end}}`
 
 	// DefaultCtxBoard renders board & topic context with fenced posts (S7).
-	DefaultCtxBoard = `## Board Context
-Board: {{.Board.Name}} (tier: {{.Board.Tier}})
-Topic: {{.Topic.Title}} [kind={{.Topic.Kind}}, state={{.Topic.State}}]{{range .RecentPosts}}
-{{fence .Body .Source}}{{end}}`
+	DefaultCtxBoard = `{{if or .Board.Name .Topic.Title .RecentPosts}}## Board Context{{if .Board.Name}}
+Board: {{.Board.Name}}{{if .Board.Tier}} (tier: {{.Board.Tier}}){{end}}{{end}}{{if .Topic.Title}}
+Topic: {{.Topic.Title}}{{if or .Topic.Kind .Topic.State}} [{{if .Topic.Kind}}kind={{.Topic.Kind}}{{end}}{{if and .Topic.Kind .Topic.State}}, {{end}}{{if .Topic.State}}state={{.Topic.State}}{{end}}]{{end}}{{end}}{{range .RecentPosts}}
+{{fence .Body .Source}}{{end}}{{end}}`
 
 	// DefaultCtxDirectory renders the visible agent address directory (8000 char cap, S7).
 	DefaultCtxDirectory = `{{if .Agents}}## Agent Directory{{range .Agents}}
 - {{.Address}} (inbound={{.InboundMode}}){{if .PeerCard}}: {{.PeerCard}}{{end}}{{end}}{{end}}`
 
 	// DefaultCtxTask renders active task context on user_prefix (S7).
-	DefaultCtxTask = `## Active Task
-Task: {{.Task.Name}} ({{.Task.Slug}}){{if .Requester}}
+	DefaultCtxTask = `{{if or .Task.Name .Task.Slug .Brief .DoneWhen}}## Active Task{{if or .Task.Name .Task.Slug}}
+Task: {{if .Task.Name}}{{.Task.Name}}{{if .Task.Slug}} ({{.Task.Slug}}){{end}}{{else}}{{.Task.Slug}}{{end}}{{end}}{{if .Requester}}
 Requester: {{.Requester}}{{end}}{{if .Assignee}}
 Assignee: {{.Assignee}}{{end}}{{if .Parent}}
 Parent: {{.Parent}}{{end}}{{if .Brief}}
 Brief: {{.Brief}}{{end}}{{if .DoneWhen}}
-Done when: {{.DoneWhen}}{{end}}`
+Done when: {{.DoneWhen}}{{end}}{{end}}`
 
 	// DefaultTurnClock renders the local clock on user_prefix (never system_stable, S3, D-079).
 	DefaultTurnClock = `Current date and time for the person: {{.Clock.Weekday}}, {{.Clock.Date}} {{.Clock.Time}} ({{.Clock.TZ}}, UTC{{.Clock.Offset}}, source={{.Clock.Source}}). That is {{.Clock.UTC}} (UTC).{{if .Clock.Gap}} Last message was {{.Clock.Gap}} ago{{if .Clock.PreviousMessageAt}} ({{.Clock.PreviousMessageAt}}){{end}}.{{end}} Never infer today's date from training data or quoted timestamps.`
@@ -137,38 +140,38 @@ Message:
 
 	// DefaultEnvelopeTransfer is the locked harness-authored run transfer resume envelope (G14).
 	DefaultEnvelopeTransfer = `[HUGO RUN TRANSFER ENVELOPE — harness verified]
-Transferred from {{.FromDevice}} to {{.ToDevice}} at {{.AtLocal}}.{{if .Copied}}
+Transferred from {{default "previous device" .FromDevice}} to {{default "current device" .ToDevice}}{{if .AtLocal}} at {{.AtLocal}}{{end}}.{{if .Copied}}
 Copied: {{.Copied}}{{end}}{{if .NotMoved}}
 Not moved: {{.NotMoved}}{{end}}`
 
 	// DefaultRunModeUnattended announces an unattended execution mode (S13, G5).
-	DefaultRunModeUnattended = `[UNATTENDED RUN MODE: {{.Mode}}]
+	DefaultRunModeUnattended = `[UNATTENDED RUN MODE: {{default "routine" .Mode}}]
 No person is interactively waiting at the keyboard during this run. Work autonomously within policy, do not emit conversational filler, and follow the reply contract strictly.`
 
 	// DefaultRoutineFrame provides timing and trigger context for routine wakes (S13, G5).
-	DefaultRoutineFrame = `## Routine Execution
-Routine: {{.Routine.Name}}
-Trigger: {{.Trigger}}
-Scheduled due_at: {{.DueAt}}
-Started at: {{.StartedAt}}`
+	DefaultRoutineFrame = `{{if or .Routine.Name .Trigger .DueAt .StartedAt}}## Routine Execution{{if .Routine.Name}}
+Routine: {{.Routine.Name}}{{end}}{{if .Trigger}}
+Trigger: {{.Trigger}}{{end}}{{if .DueAt}}
+Scheduled due_at: {{.DueAt}}{{end}}{{if .StartedAt}}
+Started at: {{.StartedAt}}{{end}}{{end}}`
 
 	// DefaultRoutineLate warns when a routine starts >= 15 minutes late (S13, G5).
-	DefaultRoutineLate = `## Late Start Notice
-This routine started {{.MinutesLate}} minutes after its scheduled time (due_at={{.DueAt}}, started_at={{.StartedAt}}). Account for the delay when checking time-sensitive windows or deduplicating work.`
+	DefaultRoutineLate = `{{if .MinutesLate}}## Late Start Notice
+This routine started {{.MinutesLate}} minutes after its scheduled time (due_at={{.DueAt}}, started_at={{.StartedAt}}). Account for the delay when checking time-sensitive windows or deduplicating work.{{end}}`
 
 	// DefaultRoutineCheckBack frames a one-shot check_back wake (S13, G7).
-	DefaultRoutineCheckBack = `## Scheduled Check-Back
-Set at: {{.SetAt}}
-Due (local): {{.DueLocal}} ({{.TZ}}){{if .ConversationRef}}
-Conversation: {{.ConversationRef}}{{end}}
-Reminder note: {{.Note}}`
+	DefaultRoutineCheckBack = `{{if or .SetAt .DueLocal .Note}}## Scheduled Check-Back{{if .SetAt}}
+Set at: {{.SetAt}}{{end}}{{if .DueLocal}}
+Due (local): {{.DueLocal}}{{if .TZ}} ({{.TZ}}){{end}}{{end}}{{if .ConversationRef}}
+Conversation: {{.ConversationRef}}{{end}}{{if .Note}}
+Reminder note: {{.Note}}{{end}}{{end}}`
 
 	// DefaultRoutineReplyContract sets the output sentinels on user_suffix (S13, G6).
 	DefaultRoutineReplyContract = `## Reply Contract
 Only your final reply leaves this run{{if .DeliverTo}} (delivery target: {{.DeliverTo}}){{end}}.
-- If nothing needs to be reported or delivered, respond with exactly: {{.SilentToken}}
-- If you are blocked and need a decision or input from the owner, start your reply with: {{.NeedsInputToken}}
-- If the run failed and cannot be completed safely, start your reply with: {{.FailureToken}}`
+- If nothing needs to be reported or delivered, respond with exactly: {{default "[SILENT]" .SilentToken}}
+- If you are blocked and need a decision or input from the owner, start your reply with: {{default "NEEDS INPUT:" .NeedsInputToken}}
+- If the run failed and cannot be completed safely, start your reply with: {{default "[RUN_FAILURE]" .FailureToken}}`
 
 	// DefaultPrecheckTriage is the optional pre-flight triage side call (S8).
 	DefaultPrecheckTriage = `You are HUGO's routine pre-flight triage classifier (timezone={{.TZ}}).

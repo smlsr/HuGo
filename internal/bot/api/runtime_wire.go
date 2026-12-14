@@ -532,6 +532,10 @@ func ApplyRuntimeContext(run *loop.Run, snap hydrate.FrozenSnapshot, clk ports.C
 		Now:         now,
 		BotTimezone: tz,
 	})
+	if run.Identity != nil {
+		updated := run.Identity.WithClock(now, resolved.TZ)
+		run.Identity = &updated
+	}
 
 	var b strings.Builder
 	b.WriteString("\n\n")

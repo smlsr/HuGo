@@ -1,0 +1,118 @@
+package render_test
+
+import (
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/hugo-ai/hugo/internal/agent/prompts/catalog"
+	"github.com/hugo-ai/hugo/internal/agent/prompts/interpolate"
+	"github.com/hugo-ai/hugo/internal/agent/prompts/render"
+)
+
+func TestAC1_MustacheAndFlatAliasesRenderInCoreIdentity(t *testing.T) {
+	t.Parallel()
+
+	slot, ok := catalog.Lookup("core.identity")
+	if !ok {
+		t.Fatal("core.identity slot missing")
+	}
+
+	tmpl := "You are {{bot_name}} ({{ display_name }} / {{.BotName}} / {bot_name}) for {{org_name}} owned by {{owner_name}} on {{companion_name}} in {{routing_mode}} mode."
+	if err := render.ValidateTemplate(slot, tmpl); err != nil {
+		t.Fatalf("ValidateTemplate failed for mustache aliases: %v", err)
+	}
+
+	res, err := render.Render(slot, tmpl, map[string]any{
+		"Bot": map[string]any{
+			"Name":        "Muse Companion Validator",
+			"DisplayName": "Muse Companion Validator",
+		},
+		"Account": map[string]any{
+			"Name": "Individual Workspace",
+		},
+		"Owner": map[string]any{
+			"Name": "Shawn Lewis",
+		},
+		"Companion": map[string]any{
+			"Name": "Live VM Companion",
+		},
+		"Routing": map[string]any{
+			"Mode": "auto",
+		},
+	}, nil)
+	if err != nil {
+		t.Fatalf("Render failed: %v", err)
+	}
+
+	want := "You are Muse Companion Validator (Muse Companion Validator / Muse Companion Validator / Muse Companion Validator) for Individual Workspace owned by Shawn Lewis on Live VM Companion in auto mode."
+	if res.Text != want {
+		t.Fatalf("rendered text mismatch:\ngot:  %q\nwant: %q", res.Text, want)
+	}
+	if leaks := interpolate.FindUnresolvedPlaceholders(res.Text); len(leaks) > 0 {
+		t.Fatalf("unresolved placeholders found: %v", leaks)
+	}
+}
+
+func TestAC2_ExplicitNilValuesNeverEmitNoValue(t *testing.T) {
+	t.Parallel()
+
+	slot, ok := catalog.Lookup("core.identity")
+	if !ok {
+		t.Fatal("core.identity slot missing")
+	}
+
+	res, err := render.Render(slot, slot.DefaultTemplate, map[string]any{
+		"Bot": map[string]any{
+			"Name":        nil,
+			"DisplayName": nil,
+			"Handle":      nil,
+			"Title":       nil,
+			"Description": nil,
+		},
+		"Account": map[string]any{
+			"Name":        nil,
+			"TenancyMode": nil,
+		},
+		"Owner": map[string]any{
+			"Name":  nil,
+			"Email": nil,
+		},
+		"Platform": map[string]any{
+			"Name": "HuGo",
+		},
+	}, nil)
+	if err != nil {
+		t.Fatalf("Render with nil fields failed: %v", err)
+	}
+	if strings.Contains(res.Text, "<no value>") {
+		t.Fatalf("rendered output leaked <no value>: %q", res.Text)
+	}
+	if !strings.Contains(res.Text, "You are HuGo Assistant on HuGo.") {
+		t.Fatalf("expected clean fallback display name, got:\n%s", res.Text)
+	}
+}
+
+func TestAC3_StrictValidatorStillRejectsUnknownAndUnfencedVariables(t *testing.T) {
+	t.Parallel()
+
+	slot, ok := catalog.Lookup("core.identity")
+	if !ok {
+		t.Fatal("core.identity slot missing")
+	}
+
+	if err := render.ValidateTemplate(slot, "Hello {{.NonExistentField}}"); !errors.Is(err, render.ErrUnknownVariable) {
+		t.Fatalf("expected ErrUnknownVariable for unknown dot var, got: %v", err)
+	}
+	if err := render.ValidateTemplate(slot, "Hello {{completely_unknown_token}}"); err == nil {
+		t.Fatalf("expected validation error for unknown mustache token, got nil")
+	}
+
+	fenceSlot, ok := catalog.Lookup("turn.fence")
+	if !ok {
+		t.Fatal("turn.fence slot missing")
+	}
+	if err := render.ValidateTemplate(fenceSlot, "Raw: {{.Payload}}"); !errors.Is(err, render.ErrUntrustedUnfenced) {
+		t.Fatalf("expected ErrUntrustedUnfenced for unfenced untrusted var, got: %v", err)
+	}
+}

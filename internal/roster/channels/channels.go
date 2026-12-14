@@ -27,6 +27,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/agent/contextasm"
 	"github.com/hugo-ai/hugo/internal/agent/loop"
 	"github.com/hugo-ai/hugo/internal/agent/pipeline/hydrate"
+	"github.com/hugo-ai/hugo/internal/agent/prompts/interpolate"
 	"github.com/hugo-ai/hugo/internal/engine/registry"
 	"github.com/hugo-ai/hugo/internal/store/bots"
 	"github.com/hugo-ai/hugo/internal/telemetry"
@@ -207,6 +208,16 @@ func (r *LoopBotRunner) RunBotTurn(ctx context.Context, in BotTurnInput) (BotTur
 
 	effectivePolicy := strictestPolicyMode(in.PolicyMode, parsePolicyMode(in.Bot.ApprovalMode))
 
+	chIdentity := interpolate.Identity{
+		BotID:        in.Bot.ID,
+		Name:         strings.TrimSpace(in.Bot.Name),
+		DisplayName:  interpolate.ResolveDisplayName("", in.Bot.Name, ""),
+		AccountID:    in.AccountID,
+		PlatformName: interpolate.DefaultPlatformName,
+		Model:        models.Main.Model,
+		Scenario:     "channel",
+	}.Normalized()
+
 	run := &loop.Run{
 		ID:             in.RunID,
 		AccountID:      in.AccountID,
@@ -215,6 +226,7 @@ func (r *LoopBotRunner) RunBotTurn(ctx context.Context, in BotTurnInput) (BotTur
 		Origin:         firstNonEmpty(in.Origin, "user"),
 		PolicyMode:     effectivePolicy,
 		Models:         models,
+		Identity:       &chIdentity,
 		Soul:           in.Bot.Instructions,
 		MemoryOn:       in.Bot.MemoryOn,
 		GuestTurn:      in.GuestTurn,

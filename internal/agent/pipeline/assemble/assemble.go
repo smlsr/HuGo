@@ -22,6 +22,7 @@ import (
 
 	"github.com/hugo-ai/hugo/internal/agent/prompts"
 	"github.com/hugo-ai/hugo/internal/agent/prompts/catalog"
+	"github.com/hugo-ai/hugo/internal/agent/prompts/interpolate"
 	promptreg "github.com/hugo-ai/hugo/internal/agent/prompts/registry"
 	"github.com/hugo-ai/hugo/internal/agent/prompts/render"
 	promptstore "github.com/hugo-ai/hugo/internal/store/prompts"
@@ -308,13 +309,12 @@ func (a *Assembler) Assemble(ctx context.Context, req Request) (PromptPack, erro
 
 	clkCtx, warnings := ResolveClock(clockIn)
 
-	// Merge caller vars with canonical Clock struct and Scenario.
-	vars := make(map[string]any, len(req.Vars)+4)
-	for k, v := range req.Vars {
-		vars[k] = v
-	}
+	// Merge caller vars with canonical Clock struct, Platform/Bot identity normalization,
+	// and Scenario (CR-039).
+	vars := deepCopyMap(req.Vars)
 	if _, hasClock := vars["Clock"]; !hasClock {
 		vars["Clock"] = map[string]any{
+			"Local":             clkCtx.NowISO,
 			"NowISO":            clkCtx.NowISO,
 			"UTC":               clkCtx.UTC,
 			"Date":              clkCtx.Date,
@@ -332,6 +332,7 @@ func (a *Assembler) Assemble(ctx context.Context, req Request) (PromptPack, erro
 	if _, hasScenario := vars["Scenario"]; !hasScenario && req.Scenario != "" {
 		vars["Scenario"] = string(req.Scenario)
 	}
+	normalizeAssemblyVars(vars, req.Scenario)
 
 	slotIDs := req.SlotIDs
 	if len(slotIDs) == 0 {
@@ -546,6 +547,82 @@ func prepareVarsForSlot(s catalog.Slot, all map[string]any) map[string]any {
 		ensurePath(out, parts, defaultZeroForVar(v))
 	}
 	return out
+}
+
+// normalizeAssemblyVars fills safe non-empty identity/platform defaults, ensures
+// raw opaque ULIDs never become the bot's display name, and interpolates any
+// template placeholders embedded inside Bot.Instructions (CR-039).
+func normalizeAssemblyVars(vars map[string]any, sc Scenario) {
+	if vars == nil {
+		return
+	}
+	platformMap := ensureSubMap(vars, "Platform")
+	if strings.TrimSpace(stringField(platformMap, "Name")) == "" {
+		platformMap["Name"] = interpolate.DefaultPlatformName
+	}
+
+	botMap := ensureSubMap(vars, "Bot")
+	displayName := stringField(botMap, "DisplayName")
+	name := stringField(botMap, "Name")
+	handle := interpolate.NormalizeHandle(stringField(botMap, "Handle"))
+	resolved := interpolate.ResolveDisplayName(displayName, name, handle)
+	if displayName == "" || interpolate.IsRawOpaqueID(displayName) {
+		botMap["DisplayName"] = resolved
+	}
+	if name == "" || interpolate.IsRawOpaqueID(name) {
+		botMap["Name"] = resolved
+	}
+	if handle != "" {
+		botMap["Handle"] = handle
+	}
+
+	if acctMap, ok := vars["Account"].(map[string]any); ok {
+		if tm := stringField(acctMap, "TenancyMode"); tm != "" {
+			acctMap["TenancyMode"] = interpolate.TenancyModeFromAccountKind(tm)
+		}
+	}
+
+	if sc == ScenarioRoutine {
+		if strings.TrimSpace(stringField(vars, "Mode")) == "" {
+			vars["Mode"] = "routine"
+		}
+		if strings.TrimSpace(stringField(vars, "SilentToken")) == "" {
+			vars["SilentToken"] = "[SILENT]"
+		}
+		if strings.TrimSpace(stringField(vars, "NeedsInputToken")) == "" {
+			vars["NeedsInputToken"] = "NEEDS INPUT:"
+		}
+		if strings.TrimSpace(stringField(vars, "FailureToken")) == "" {
+			vars["FailureToken"] = "[RUN_FAILURE]"
+		}
+	}
+
+	if inst := stringField(botMap, "Instructions"); inst != "" {
+		botMap["Instructions"] = interpolate.RenderText(inst, vars)
+	}
+}
+
+func ensureSubMap(root map[string]any, key string) map[string]any {
+	if existing, ok := root[key].(map[string]any); ok && existing != nil {
+		return existing
+	}
+	m := make(map[string]any)
+	root[key] = m
+	return m
+}
+
+func stringField(m map[string]any, key string) string {
+	if m == nil {
+		return ""
+	}
+	v, ok := m[key]
+	if !ok || v == nil {
+		return ""
+	}
+	if s, ok := v.(string); ok {
+		return strings.TrimSpace(s)
+	}
+	return strings.TrimSpace(fmt.Sprint(v))
 }
 
 func deepCopyMap(src map[string]any) map[string]any {

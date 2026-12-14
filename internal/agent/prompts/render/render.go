@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/hugo-ai/hugo/internal/agent/prompts/catalog"
+	"github.com/hugo-ai/hugo/internal/agent/prompts/interpolate"
 	"github.com/hugo-ai/hugo/pkg/ports"
 	"github.com/hugo-ai/hugo/pkg/ports/collab"
 )
@@ -255,11 +256,12 @@ func isEmptyValue(v any) bool {
 // variables rendered outside fence, and verifies the catalog example render
 // fits within slot.MaxBytes.
 func ValidateTemplate(slot catalog.Slot, tmplStr string) error {
-	tmpl, err := parseStrict(slot.ID, tmplStr)
+	normalized := NormalizeTemplateAliases(slot, tmplStr)
+	tmpl, err := parseStrict(slot.ID, normalized)
 	if err != nil {
 		return err
 	}
-	if err := validateAST(slot, tmplStr, tmpl.Tree); err != nil {
+	if err := validateAST(slot, normalized, tmpl.Tree); err != nil {
 		return err
 	}
 	exampleData := BuildExampleVars(slot)
@@ -299,11 +301,12 @@ func ValidateForSave(slot catalog.Slot, tmplStr string) error {
 // declared variables in Untrusted as second-line runtime defense, enforcing
 // MaxBytes truncation when runtime input overflows, and computing the SHA-256.
 func Render(slot catalog.Slot, tmplStr string, vars map[string]any, layers []collab.PromptLayer) (collab.RenderedSlot, error) {
-	tmpl, err := parseStrict(slot.ID, tmplStr)
+	normalized := NormalizeTemplateAliases(slot, tmplStr)
+	tmpl, err := parseStrict(slot.ID, normalized)
 	if err != nil {
 		return collab.RenderedSlot{}, err
 	}
-	if err := validateAST(slot, tmplStr, tmpl.Tree); err != nil {
+	if err := validateAST(slot, normalized, tmpl.Tree); err != nil {
 		return collab.RenderedSlot{}, err
 	}
 
@@ -933,6 +936,8 @@ func prepareRuntimeVars(slot catalog.Slot, in map[string]any) map[string]any {
 	// Ensure non-required declared variables default to typed zero values so
 	// {{if .Optional}} checks succeed under missingkey=error while required
 	// missing variables and unknown variables still fail strictly.
+	// Also coerce explicit nil values at declared paths to typed zero values so
+	// Go text/template never renders literal "<no value>".
 	for _, sv := range slot.Vars {
 		if !hasNestedPath(out, sv.Name) {
 			if !sv.Required {
@@ -940,11 +945,156 @@ func prepareRuntimeVars(slot catalog.Slot, in map[string]any) map[string]any {
 			}
 			continue
 		}
+		if isNilAtPath(out, sv.Name) {
+			setNestedPath(out, sv.Name, zeroForVarType(sv.Type))
+		}
 		if sv.Trust == catalog.TrustUntrusted {
 			applyUntrustedDeepAtPath(out, sv.Name)
 		}
 	}
+	scrubNilMapValues(out)
 	return out
+}
+
+var (
+	aliasDoubleBraceRe = regexp.MustCompile(`\{\{\s*([^{}]+?)\s*\}\}`)
+	aliasSingleBraceRe = regexp.MustCompile(`(^|[^{])\{([a-zA-Z][a-zA-Z0-9_.-]{1,48})\}([^}]|$)`)
+	templateReserved   = map[string]bool{
+		"if": true, "else": true, "end": true, "range": true, "with": true,
+		"define": true, "template": true, "block": true, "nil": true,
+		"true": true, "false": true, "and": true, "or": true, "not": true,
+		"eq": true, "ne": true, "lt": true, "le": true, "gt": true, "ge": true,
+		"len": true, "index": true, "print": true, "printf": true, "println": true,
+		"fence": true, "truncate": true, "join": true, "date": true, "bytes": true,
+		"default": true, "upper": true, "lower": true, "list": true,
+	}
+)
+
+// NormalizeTemplateAliases rewrites mustache-style ({{bot_name}}, {{ bot_name }}),
+// flat Go-style ({{.BotName}}), and known single-brace ({bot_name}) tokens to
+// canonical dotted Go template paths declared on slot (CR-039). Unknown
+// variables and untrusted variables still pass through strict AST validation.
+func NormalizeTemplateAliases(slot catalog.Slot, tmplStr string) string {
+	if tmplStr == "" || len(slot.Vars) == 0 {
+		return tmplStr
+	}
+	declared := make(map[string]bool, len(slot.Vars))
+	declaredLower := make(map[string]string, len(slot.Vars))
+	for _, sv := range slot.Vars {
+		norm := normalizeVarPath(sv.Name)
+		if norm == "" {
+			continue
+		}
+		declared[norm] = true
+		declaredLower[strings.ToLower(norm)] = norm
+	}
+
+	resolveForSlot := func(token string) (string, bool) {
+		t := strings.TrimSpace(token)
+		if t == "" || strings.ContainsAny(t, " \t\n\r|()\"'`$") {
+			return "", false
+		}
+		bare := strings.TrimPrefix(t, ".")
+		if templateReserved[strings.ToLower(bare)] {
+			return "", false
+		}
+		withDot := "." + bare
+		if declared[withDot] {
+			return withDot, true
+		}
+		if canon, ok := declaredLower[strings.ToLower(withDot)]; ok {
+			return canon, true
+		}
+		for _, cand := range interpolate.LookupAliasCandidatePaths(t) {
+			dotCand := "." + strings.TrimPrefix(cand, ".")
+			if declared[dotCand] {
+				return dotCand, true
+			}
+			if canon, ok := declaredLower[strings.ToLower(dotCand)]; ok {
+				return canon, true
+			}
+		}
+		return "", false
+	}
+
+	out := aliasDoubleBraceRe.ReplaceAllStringFunc(tmplStr, func(match string) string {
+		sub := aliasDoubleBraceRe.FindStringSubmatch(match)
+		if len(sub) < 2 {
+			return match
+		}
+		expr := strings.TrimSpace(sub[1])
+		if strings.HasPrefix(expr, "/*") || strings.HasPrefix(expr, "-") || strings.HasSuffix(expr, "-") {
+			return match
+		}
+		if canon, ok := resolveForSlot(expr); ok {
+			return "{{" + canon + "}}"
+		}
+		return match
+	})
+
+	// Replace known single-brace tokens such as {bot_name} when declared on slot,
+	// leaving double-brace expressions and arbitrary JSON objects intact.
+	if strings.Contains(out, "{") {
+		for {
+			next := aliasSingleBraceRe.ReplaceAllStringFunc(out, func(match string) string {
+				sub := aliasSingleBraceRe.FindStringSubmatch(match)
+				if len(sub) < 4 {
+					return match
+				}
+				prefix, token, suffix := sub[1], sub[2], sub[3]
+				if canon, ok := resolveForSlot(token); ok {
+					return prefix + "{{" + canon + "}}" + suffix
+				}
+				return match
+			})
+			if next == out {
+				break
+			}
+			out = next
+		}
+	}
+	return out
+}
+
+func isNilAtPath(root map[string]any, dotted string) bool {
+	parts := strings.Split(strings.TrimPrefix(normalizeVarPath(dotted), "."), ".")
+	if len(parts) == 0 {
+		return false
+	}
+	var cur any = root
+	for _, p := range parts {
+		m, ok := cur.(map[string]any)
+		if !ok || m == nil {
+			return false
+		}
+		next, exists := m[p]
+		if !exists {
+			return false
+		}
+		cur = next
+	}
+	return cur == nil
+}
+
+func scrubNilMapValues(m map[string]any) {
+	for k, v := range m {
+		if v == nil {
+			m[k] = ""
+			continue
+		}
+		switch sub := v.(type) {
+		case map[string]any:
+			scrubNilMapValues(sub)
+		case []any:
+			for i, item := range sub {
+				if item == nil {
+					sub[i] = ""
+				} else if itemMap, ok := item.(map[string]any); ok {
+					scrubNilMapValues(itemMap)
+				}
+			}
+		}
+	}
 }
 
 // normalizeVar dereferences pointer chains (returning nil for typed-nil pointers

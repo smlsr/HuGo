@@ -21,6 +21,7 @@ import (
 
 	"github.com/hugo-ai/hugo/internal/agent/loop"
 	"github.com/hugo-ai/hugo/internal/agent/park"
+	"github.com/hugo-ai/hugo/internal/agent/prompts/interpolate"
 	"github.com/hugo-ai/hugo/internal/engine/registry"
 	"github.com/hugo-ai/hugo/internal/store/bots"
 	"github.com/hugo-ai/hugo/internal/telemetry"
@@ -1612,6 +1613,15 @@ func (r *LoopAssigneeRunner) RunAssignment(ctx context.Context, in AssigneeTurnI
 	}
 	models := resolveBotModelRoles(in.Bot.Models, r.DefaultModels)
 	effectiveMode := EffectiveApprovalMode(in.PolicyMode, ParsePolicyMode(in.Bot.ApprovalMode))
+	delIdentity := interpolate.Identity{
+		BotID:        in.Bot.ID,
+		Name:         strings.TrimSpace(in.Bot.Name),
+		DisplayName:  interpolate.ResolveDisplayName("", in.Bot.Name, ""),
+		AccountID:    in.AccountID,
+		PlatformName: interpolate.DefaultPlatformName,
+		Model:        models.Main.Model,
+		Scenario:     "delegate",
+	}.Normalized()
 	res, err := r.Executor.Execute(ctx, &loop.Run{
 		ID:             in.RunID,
 		AccountID:      in.AccountID,
@@ -1619,6 +1629,7 @@ func (r *LoopAssigneeRunner) RunAssignment(ctx context.Context, in AssigneeTurnI
 		ConversationID: in.ConversationID,
 		Origin:         in.Origin.LoopOrigin(),
 		ParentRunID:    in.ParentRunID,
+		Identity:       &delIdentity,
 		Soul:           in.Bot.Instructions,
 		MemoryOn:       in.Bot.MemoryOn,
 		History:        in.History,
@@ -1655,6 +1666,15 @@ func (r *ParkAssigneeRunner) RunAssignment(ctx context.Context, in AssigneeTurnI
 	}
 	models := resolveBotModelRoles(in.Bot.Models, r.DefaultModels)
 	effectiveMode := EffectiveApprovalMode(in.PolicyMode, ParsePolicyMode(in.Bot.ApprovalMode))
+	delIdentity := interpolate.Identity{
+		BotID:        in.Bot.ID,
+		Name:         strings.TrimSpace(in.Bot.Name),
+		DisplayName:  interpolate.ResolveDisplayName("", in.Bot.Name, ""),
+		AccountID:    in.AccountID,
+		PlatformName: interpolate.DefaultPlatformName,
+		Model:        models.Main.Model,
+		Scenario:     "delegate",
+	}.Normalized()
 	res, err := r.Manager.Execute(ctx, &loop.Run{
 		ID:             in.RunID,
 		AccountID:      in.AccountID,
@@ -1662,6 +1682,7 @@ func (r *ParkAssigneeRunner) RunAssignment(ctx context.Context, in AssigneeTurnI
 		ConversationID: in.ConversationID,
 		Origin:         in.Origin.LoopOrigin(),
 		ParentRunID:    in.ParentRunID,
+		Identity:       &delIdentity,
 		Soul:           in.Bot.Instructions,
 		MemoryOn:       in.Bot.MemoryOn,
 		History:        in.History,
