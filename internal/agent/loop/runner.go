@@ -22,6 +22,7 @@ import (
 
 	"github.com/hugo-ai/hugo/api/gen"
 	"github.com/hugo-ai/hugo/internal/agent/contextasm"
+	"github.com/hugo-ai/hugo/internal/agent/prompts/interpolate"
 	"github.com/hugo-ai/hugo/internal/bot/eventlog"
 	"github.com/hugo-ai/hugo/internal/engine/registry"
 	"github.com/hugo-ai/hugo/internal/policy/kinds"
@@ -202,6 +203,10 @@ type Run struct {
 
 	Models          registry.ModelRoles
 	PinnedSelection *PinnedSelection
+
+	// Identity optionally carries structured bot/owner/companion/routing metadata
+	// injected into contextasm for prompt identity and SOUL.md interpolation (CR-039).
+	Identity *interpolate.Identity
 
 	Soul             string
 	MemoryOn         bool
@@ -522,12 +527,38 @@ func (r *Runner) Execute(ctx context.Context, run *Run) (*RunResult, error) {
 	turnEffort := pinnedSel.TurnEffort(mainRole.Ref.Effort)
 	turnMetadata := pinnedSel.ApplyMetadata(run.Metadata, convID)
 
+	var resolvedIdentity *interpolate.Identity
+	if run.Identity != nil {
+		idCopy := *run.Identity
+		if idCopy.BotID == "" {
+			idCopy.BotID = botID
+		}
+		if idCopy.AccountID == "" {
+			idCopy.AccountID = accountID
+		}
+		if idCopy.Model == "" {
+			idCopy.Model = modelName
+		}
+		if pinnedSel != nil && string(pinnedSel.SelectionMode) != "" {
+			selMode := string(pinnedSel.SelectionMode)
+			selEffort := string(pinnedSel.ReasoningEffort)
+			if selEffort == "" {
+				selEffort = turnEffort
+			}
+			idCopy.RoutingMode = interpolate.RoutingModeFromSelection(selMode, selMode, selEffort, modelName)
+		} else if idCopy.RoutingMode == "" {
+			idCopy.RoutingMode = interpolate.RoutingModeFromSelection("", "", turnEffort, modelName)
+		}
+		resolvedIdentity = &idCopy
+	}
+
 	tc, err := contextasm.Assemble(ctx, contextasm.Input{
 		AccountID:        accountID,
 		BotID:            botID,
 		RunID:            runID,
 		Model:            modelName,
 		Effort:           turnEffort,
+		Identity:         resolvedIdentity,
 		Soul:             run.Soul,
 		MemoryOn:         run.MemoryOn,
 		Memory:           run.Memory,

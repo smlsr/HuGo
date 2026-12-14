@@ -227,6 +227,7 @@ Every target defined across `Makefile` and `make/*/*.mk` is documented below. Ru
 | `verify-smoke` | `make/verify/verify.mk` | Runs smoke verification (all 11 seeded persona logins + ingress/IdP checks) writing `verification/report.{json,html}`. |
 | `verify-otel` | `make/stack/otel.mk` | Asserts OTel collector file-exporter instruments match `docs/spec/OBSERVABILITY.md` and `make version`. |
 | `verify-clean-logs` | `make/verify/verify.mk` | Runs `scripts/stack/clean_logs_check.py` asserting zero unexpected `WARN`/`ERROR` records in Compose + OTel logs or Cloud Logging. |
+| `verify-live-companion` | `make/verify/verify.mk` | Runs the stored `0- LIVE E2E` companion validation suite (`scripts/verify-live-companion-e2e.sh`) provisioning/reusing an `individual` account with HuGo Inference + `AUTO` mode, enrolling a real `hugod` companion on the VM, running Playwright + two Muse/Grok-Bot tasks, and asserting output correctness, prompt identity interpolation, history persistence, billing metering, and clean companion logs (`artifacts/live-companion-e2e/summary.json`). |
 
 ### Flutter Client App
 

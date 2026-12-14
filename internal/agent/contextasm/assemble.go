@@ -21,6 +21,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/hugo-ai/hugo/internal/agent/prompts/interpolate"
 	"github.com/hugo-ai/hugo/pkg/ports"
 )
 
@@ -107,6 +108,12 @@ type Input struct {
 	Model  string
 	Effort string
 	MaxOut int
+
+	// Identity carries optional structured runtime identity metadata for the bot
+	// (display name, handle, description, owner, tenancy mode, execution node,
+	// routing mode, and clock). When non-nil, Assemble emits a structured
+	// "## Identity" block and interpolates template placeholders inside Soul (CR-039).
+	Identity *interpolate.Identity
 
 	// Soul is the bot's standing instructions (SOUL.md).
 	Soul string
@@ -454,8 +461,28 @@ func buildSystemBlocks(
 	}
 	blocks = append(blocks, ports.TextBlock(safety.String()))
 
+	// 1b. Structured bot identity block (when runtime Identity is supplied, CR-039).
+	// Interpolate ONLY trusted SOUL.md prose before any appended <runtime_context>
+	// block so untrusted runtime metadata (KV values, calendar titles, attachment
+	// filenames) is never evaluated as template syntax.
+	var soulRaw = in.Soul
+	if in.Identity != nil {
+		normID := in.Identity.Normalized()
+		if idBlock := normalizeText(redact(normID.RenderIdentityBlock())); idBlock != "" {
+			blocks = append(blocks, ports.TextBlock(idBlock))
+		}
+		if soulRaw != "" {
+			if idx := strings.Index(soulRaw, "<runtime_context>"); idx >= 0 {
+				trusted := interpolate.RenderText(soulRaw[:idx], normID.ToTemplateVars())
+				soulRaw = trusted + soulRaw[idx:]
+			} else {
+				soulRaw = interpolate.RenderText(soulRaw, normID.ToTemplateVars())
+			}
+		}
+	}
+
 	// 2. Standing instructions (SOUL.md).
-	if soul := normalizeText(redact(in.Soul)); soul != "" {
+	if soul := normalizeText(redact(soulRaw)); soul != "" {
 		blocks = append(blocks, ports.TextBlock("## Standing Instructions (SOUL.md)\n"+soul))
 	}
 
