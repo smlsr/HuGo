@@ -396,14 +396,31 @@ PYEOF
 gcp_verify_clean_logs() {
   local since_iso="$1"
   local out_file="$2"
+  local since_seconds
+  since_seconds="$(python3 - "$since_iso" <<'PYEOF'
+import datetime as dt, sys
+raw = sys.argv[1].strip()
+try:
+    t0 = dt.datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    elapsed = int((dt.datetime.now(dt.timezone.utc) - t0).total_seconds()) + 2
+    print(max(15, min(900, elapsed)))
+except Exception:
+    print(300)
+PYEOF
+)"
+
   if command -v gcloud >/dev/null 2>&1; then
-    python3 "$ROOT_DIR/scripts/stack/clean_logs_check.py" --env="$HUGO_ENV" --project="$HUGO_GCP_PROJECT" >"$out_file" 2>&1
-    return $?
+    local active_acct=""
+    active_acct="$(gcloud auth list --filter=status:ACTIVE --format='value(account)' 2>/dev/null | head -n1 || true)"
+    if [ -n "$active_acct" ]; then
+      python3 "$ROOT_DIR/scripts/stack/clean_logs_check.py" \
+        --env="$HUGO_ENV" \
+        --project="$HUGO_GCP_PROJECT" \
+        --since-seconds="$since_seconds" >"$out_file" 2>&1
+      return $?
+    fi
   fi
-  [ -n "${GCP_SA:-}" ] || {
-    echo "gcp_verify_clean_logs: neither gcloud nor GCP_SA available" >"$out_file"
-    return 1
-  }
+
   python3 - "$ROOT_DIR" "$HUGO_GCP_PROJECT" "$since_iso" >"$out_file" 2>&1 <<'PYEOF'
 import base64, importlib.util, json, os, subprocess, sys, tempfile, time, urllib.request, urllib.error
 
@@ -415,50 +432,78 @@ spec = importlib.util.spec_from_file_location(
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
 
-sa_raw = os.environ.get("GCP_SA", "").strip()
-sa = json.loads(sa_raw) if sa_raw.startswith("{") else json.loads(base64.b64decode(sa_raw).decode("utf-8"))
-if not project:
-    project = str(sa.get("project_id") or "").strip()
+sa_raw = (os.environ.get("GCP_SA") or "").strip()
+if not sa_raw:
+    for env_key in ("GOOGLE_APPLICATION_CREDENTIALS", "CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE"):
+        cand = (os.environ.get(env_key) or "").strip()
+        if cand and os.path.isfile(cand):
+            sa_raw = cand
+            break
 
-def b64u(b: bytes) -> str:
-    return base64.urlsafe_b64encode(b).rstrip(b"=").decode("ascii")
+access_token = ""
+if sa_raw:
+    if os.path.isfile(sa_raw):
+        sa = json.load(open(sa_raw, "r", encoding="utf-8"))
+    elif sa_raw.startswith("{"):
+        sa = json.loads(sa_raw)
+    else:
+        sa = json.loads(base64.b64decode(sa_raw).decode("utf-8"))
+    if not project:
+        project = str(sa.get("project_id") or "").strip()
 
-now = int(time.time())
-tok_uri = sa.get("token_uri", "https://oauth2.googleapis.com/token")
-hdr = b64u(json.dumps({"alg": "RS256", "typ": "JWT"}).encode("utf-8"))
-clm = b64u(json.dumps({
-    "iss": sa["client_email"],
-    "scope": "https://www.googleapis.com/auth/cloud-platform",
-    "aud": tok_uri,
-    "iat": now,
-    "exp": now + 3600,
-}).encode("utf-8"))
-signing_input = f"{hdr}.{clm}".encode("ascii")
+    def b64u(b: bytes) -> str:
+        return base64.urlsafe_b64encode(b).rstrip(b"=").decode("ascii")
 
-with tempfile.NamedTemporaryFile("w", delete=False) as kf:
-    kf.write(sa["private_key"])
-    key_path = kf.name
-try:
-    os.chmod(key_path, 0o600)
-    sig = subprocess.check_output(
-        ["openssl", "dgst", "-sha256", "-sign", key_path],
-        input=signing_input,
-        stderr=subprocess.DEVNULL,
-    )
-finally:
+    now = int(time.time())
+    tok_uri = sa.get("token_uri", "https://oauth2.googleapis.com/token")
+    hdr = b64u(json.dumps({"alg": "RS256", "typ": "JWT"}).encode("utf-8"))
+    clm = b64u(json.dumps({
+        "iss": sa["client_email"],
+        "scope": "https://www.googleapis.com/auth/cloud-platform",
+        "aud": tok_uri,
+        "iat": now,
+        "exp": now + 3600,
+    }).encode("utf-8"))
+    signing_input = f"{hdr}.{clm}".encode("ascii")
+
+    with tempfile.NamedTemporaryFile("w", delete=False) as kf:
+        kf.write(sa["private_key"])
+        key_path = kf.name
     try:
-        os.unlink(key_path)
-    except OSError:
-        pass
+        os.chmod(key_path, 0o600)
+        sig = subprocess.check_output(
+            ["openssl", "dgst", "-sha256", "-sign", key_path],
+            input=signing_input,
+            stderr=subprocess.DEVNULL,
+        )
+    finally:
+        try:
+            os.unlink(key_path)
+        except OSError:
+            pass
 
-tok_req = urllib.request.Request(
-    tok_uri,
-    data=f"grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer&assertion={signing_input.decode('ascii')}.{b64u(sig)}".encode("utf-8"),
-    headers={"Content-Type": "application/x-www-form-urlencoded"},
-    method="POST",
-)
-with urllib.request.urlopen(tok_req, timeout=20) as resp:
-    access_token = json.loads(resp.read().decode("utf-8"))["access_token"]
+    tok_req = urllib.request.Request(
+        tok_uri,
+        data=f"grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer&assertion={signing_input.decode('ascii')}.{b64u(sig)}".encode("utf-8"),
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+        method="POST",
+    )
+    with urllib.request.urlopen(tok_req, timeout=20) as resp:
+        access_token = json.loads(resp.read().decode("utf-8"))["access_token"]
+else:
+    try:
+        mreq = urllib.request.Request(
+            "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token",
+            headers={"Metadata-Flavor": "Google"},
+        )
+        with urllib.request.urlopen(mreq, timeout=5) as mresp:
+            access_token = str(json.loads(mresp.read().decode("utf-8")).get("access_token") or "")
+    except Exception:
+        access_token = ""
+
+if not access_token:
+    print("gcp_verify_clean_logs: neither authenticated gcloud, GCP_SA, nor GCE metadata token available")
+    sys.exit(1)
 
 filter_expr = mod.build_gcp_logging_filter(since_iso)
 payload = {
@@ -1220,7 +1265,7 @@ if [ -z "$ADMIN_TOKEN" ] && [ -n "$HUGO_ADMIN_PASSWORD" ]; then
   ADMIN_TOKEN="$(api_login_token "$HUGO_BASE_URL" "$HUGO_ADMIN_EMAIL" "$HUGO_ADMIN_PASSWORD" "" || true)"
 fi
 HUGO_CLI_RESOLVED=""
-if [ -z "$USER_TOKEN" ] && [ -z "$HUGO_SIGNUP_SECRET" ] && [ -n "$HUGO_SESSION_SIGNING_KEY" ]; then
+if [ -z "$USER_TOKEN" ] && [ -n "$HUGO_SESSION_SIGNING_KEY" ]; then
   HUGO_CLI_RESOLVED="$(resolve_hugo_cli_bin)"
 fi
 USER_TOKEN="$(provision_individual_account "$HUGO_BASE_URL" "$HUGO_CLI_RESOLVED")"

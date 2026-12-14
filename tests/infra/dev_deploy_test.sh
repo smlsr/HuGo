@@ -1992,5 +1992,19 @@ fi
 kill "$CB_META_PID" 2>/dev/null || true
 wait "$CB_META_PID" 2>/dev/null || true
 
+# AC15d: canonicalize_secret_version_name replaces numeric project number with alphanumeric project ID
+if python3 - "$ROOT_DIR/scripts/cloud/cloudbuild_submit.py" <<'PY'; then
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("cb_sub", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+got = mod.canonicalize_secret_version_name("projects/115763022108/secrets/hugo-cloudbuild-sigstore-token/versions/2", "hugo-517401")
+assert got == "projects/hugo-517401/secrets/hugo-cloudbuild-sigstore-token/versions/2", got
+PY
+  ok "AC15d canonicalize_secret_version_name rewrites numeric project number to alphanumeric project ID"
+else
+  bad "AC15d canonicalize_secret_version_name rewrites numeric project number to alphanumeric project ID"
+fi
+
 printf '\nSummary: %d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

@@ -494,12 +494,17 @@ PYEOF
       sv_proj="$(printf '%s' "${HUGO_SIGSTORE_TOKEN_SECRET_VERSION}" | awk -F/ '{print $2}')"
       sv_sec="$(printf '%s' "${HUGO_SIGSTORE_TOKEN_SECRET_VERSION}" | awk -F/ '{print $4}')"
       sv_num="$(printf '%s' "${HUGO_SIGSTORE_TOKEN_SECRET_VERSION}" | awk -F/ '{print $6}')"
-      if [ -n "$sv_proj" ] && [ -n "$sv_sec" ] && [ -n "$sv_num" ]; then
+      if [[ "$sv_proj" =~ ^[0-9]+$ ]] && [ -n "${PROJECT:-${GCP_PROJECT_ID:-}}" ]; then
+        sv_proj="${PROJECT:-${GCP_PROJECT_ID:-}}"
+      fi
+      if [ -n "$sv_proj" ] && [ -n "$sv_sec" ] && [ -n "$sv_num" ] && [[ ! "$sv_proj" =~ ^[0-9]+$ ]]; then
         tok="$("${GCLOUD_BIN:-gcloud}" secrets versions access "$sv_num" --secret="$sv_sec" --project="$sv_proj" 2>/dev/null | tr -d '\r\n' || true)"
-        if [ -n "$tok" ]; then
-          printf '%s' "$tok"
-          return 0
-        fi
+      else
+        tok="$("${GCLOUD_BIN:-gcloud}" secrets versions access "${HUGO_SIGSTORE_TOKEN_SECRET_VERSION}" 2>/dev/null | tr -d '\r\n' || true)"
+      fi
+      if [ -n "$tok" ]; then
+        printf '%s' "$tok"
+        return 0
       fi
     fi
   fi

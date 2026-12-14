@@ -102,8 +102,13 @@ cleanup() {
     sv_proj="$(printf '%s' "${HUGO_SIGSTORE_TOKEN_SECRET_VERSION}" | awk -F/ '{print $2}')"
     sv_sec="$(printf '%s' "${HUGO_SIGSTORE_TOKEN_SECRET_VERSION}" | awk -F/ '{print $4}')"
     sv_num="$(printf '%s' "${HUGO_SIGSTORE_TOKEN_SECRET_VERSION}" | awk -F/ '{print $6}')"
-    if [ -n "$sv_proj" ] && [ -n "$sv_sec" ] && [ -n "$sv_num" ]; then
+    if [[ "$sv_proj" =~ ^[0-9]+$ ]] && [ -n "${PROJECT:-}" ]; then
+      sv_proj="${PROJECT}"
+    fi
+    if [ -n "$sv_proj" ] && [ -n "$sv_sec" ] && [ -n "$sv_num" ] && [[ ! "$sv_proj" =~ ^[0-9]+$ ]]; then
       "$GCLOUD_BIN" secrets versions destroy "$sv_num" --secret="$sv_sec" --project="$sv_proj" --quiet >/dev/null 2>&1 || true
+    else
+      "$GCLOUD_BIN" secrets versions destroy "${HUGO_SIGSTORE_TOKEN_SECRET_VERSION}" --quiet >/dev/null 2>&1 || true
     fi
   fi
   upload_artifacts || true

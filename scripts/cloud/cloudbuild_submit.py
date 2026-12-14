@@ -428,6 +428,21 @@ def mint_sigstore_id_token_from_sa(sa: dict[str, Any]) -> str:
     return id_token
 
 
+def canonicalize_secret_version_name(ver_name: str, project_id: str) -> str:
+    """Replace numeric project number with alphanumeric project ID for gcloud compatibility."""
+    parts = ver_name.strip("/").split("/")
+    if (
+        project_id
+        and len(parts) == 6
+        and parts[0] == "projects"
+        and parts[2] == "secrets"
+        and parts[4] == "versions"
+        and parts[1].isdigit()
+    ):
+        return f"projects/{project_id}/secrets/{parts[3]}/versions/{parts[5]}"
+    return ver_name
+
+
 def store_ephemeral_sigstore_token_secret(
     project: str,
     secret_id: str,
@@ -465,7 +480,7 @@ def store_ephemeral_sigstore_token_secret(
         ver_name = add_res.stdout.strip().splitlines()[0].strip() if add_res.stdout.strip() else ""
         if not ver_name:
             raise RuntimeError("gcloud secrets versions add returned empty version name")
-        return ver_name
+        return canonicalize_secret_version_name(ver_name, project)
     assert rest_client is not None
     create_url = f"https://secretmanager.googleapis.com/v1/projects/{project}/secrets?secretId={urllib.parse.quote(secret_id, safe='')}"
     rest_client.json_request("POST", create_url, payload={"replication": {"automatic": {}}}, timeout=20)
@@ -478,7 +493,7 @@ def store_ephemeral_sigstore_token_secret(
     )
     if st not in (200, 201) or not body.get("name"):
         raise RuntimeError(f"Secret Manager addVersion failed (HTTP {st})")
-    return str(body["name"])
+    return canonicalize_secret_version_name(str(body["name"]), project)
 
 
 def destroy_ephemeral_sigstore_token_secret(
@@ -486,18 +501,19 @@ def destroy_ephemeral_sigstore_token_secret(
     use_gcloud: bool,
     gcloud_bin: str,
     rest_client: "RestClient | None",
+    project_id: str = "",
 ) -> None:
     if not ver_name:
         return
     if use_gcloud:
-        parts = ver_name.strip("/").split("/")
+        canon = canonicalize_secret_version_name(ver_name, project_id)
+        parts = canon.strip("/").split("/")
         if len(parts) == 6 and parts[0] == "projects" and parts[2] == "secrets" and parts[4] == "versions":
-            subprocess.run(
-                [gcloud_bin, "secrets", "versions", "destroy", parts[5], f"--secret={parts[3]}", f"--project={parts[1]}", "--quiet"],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                check=False,
-            )
+            if parts[1].isdigit():
+                cmd = [gcloud_bin, "secrets", "versions", "destroy", canon, "--quiet"]
+            else:
+                cmd = [gcloud_bin, "secrets", "versions", "destroy", parts[5], f"--secret={parts[3]}", f"--project={parts[1]}", "--quiet"]
+            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
     elif rest_client is not None:
         rest_client.json_request(
             "POST",
@@ -914,7 +930,7 @@ def cmd_submit(args: argparse.Namespace) -> int:
             elif rest_client is not None:
                 cancel_build_rest(rest_client, build_id, project, region)
         if ephemeral_sigstore_ver:
-            destroy_ephemeral_sigstore_token_secret(ephemeral_sigstore_ver, use_gcloud, args.gcloud_bin, rest_client)
+            destroy_ephemeral_sigstore_token_secret(ephemeral_sigstore_ver, use_gcloud, args.gcloud_bin, rest_client, project_id=project)
         raise SystemExit(128 + signum)
 
     signal.signal(signal.SIGINT, handle_sig)
@@ -1235,7 +1251,7 @@ def cmd_submit(args: argparse.Namespace) -> int:
         return 1
     finally:
         if ephemeral_sigstore_ver:
-            destroy_ephemeral_sigstore_token_secret(ephemeral_sigstore_ver, use_gcloud, args.gcloud_bin, rest_client)
+            destroy_ephemeral_sigstore_token_secret(ephemeral_sigstore_ver, use_gcloud, args.gcloud_bin, rest_client, project_id=project)
         if uploaded:
             if use_gcloud:
                 subprocess.run(

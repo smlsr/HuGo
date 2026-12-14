@@ -199,6 +199,9 @@ grep -Fq "companion_device_id" "$ROOT_DIR/scripts/cloud/cloudbuild-live-companio
 grep -Fq "gcp_logs_status" "$ROOT_DIR/scripts/cloud/cloudbuild-live-companion-worker.sh"
 grep -Fq "companion_logs_clean" "$ROOT_DIR/scripts/cloud/cloudbuild-live-companion-worker.sh"
 ! grep -Fq "playwright-chromium-v1-latest" "$ROOT_DIR/scripts/cloud/cloudbuild-live-companion-worker.sh"
+grep -Fq -- "--since-seconds=" "$ROOT_DIR/scripts/verify-live-companion-e2e.sh"
+grep -Fq "os.path.isfile(sa_raw)" "$ROOT_DIR/scripts/verify-live-companion-e2e.sh"
+! grep -Fq 'if [ -z "$USER_TOKEN" ] && [ -z "$HUGO_SIGNUP_SECRET" ]' "$ROOT_DIR/scripts/verify-live-companion-e2e.sh"
 
 : > "$FAKE_GC_LOG"
 TEST_FAKE_GC_LOG="$FAKE_GC_LOG" TEST_BUILD_STATUS="WORKING" GCLOUD_BIN="$FAKE_GC_BIN/gcloud" \
