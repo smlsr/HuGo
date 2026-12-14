@@ -13,6 +13,7 @@ import {
 } from '../components/ui';
 import type { UiBuildInfo } from '../lib/buildinfo';
 import { PersonalByokModelsPanel } from '../routes/byok';
+import { PersonalJevRoutingPanel } from '../routes/jev-routing';
 import {
   formatAccountMembershipLabel,
   formatUserDisplayName,
@@ -89,6 +90,7 @@ export function UserSettingsDrawer({
   const canReadNotifications = hasPermission('notification', 'read');
   const canReadApiKeys = hasPermission('api_key', 'admin');
   const canReadUserByok = hasPermission('user_byok', 'read');
+  const canReadUserJev = hasPermission('user_jev', 'read');
   const canOpenModelProfiles =
     hasPermission('model_profile', 'read') || hasPermission('model_policy', 'read');
   const canOpenModels =
@@ -401,14 +403,19 @@ export function UserSettingsDrawer({
                     </Button>
                   )}
                 </div>
-              ) : (
+              ) : !canReadUserJev ? (
                 <p className="m-0 text-xs" style={{ color: 'var(--hugo-ink-muted)' }}>
-                  Personal BYOK and model profile management requires user_byok:read, model_profile:read, model_policy:read, or inference:use permissions.
+                  Personal BYOK and model profile management requires user_byok:read, user_jev:read, model_profile:read, model_policy:read, or inference:use permissions.
                 </p>
-              )}
+              ) : null}
               {canReadUserByok && (
                 <div className="border-t pt-3" style={{ borderColor: 'var(--hugo-fill-border)' }}>
                   <PersonalByokModelsPanel compact />
+                </div>
+              )}
+              {canReadUserJev && (
+                <div className="border-t pt-3" style={{ borderColor: 'var(--hugo-fill-border)' }}>
+                  <PersonalJevRoutingPanel compact />
                 </div>
               )}
             </div>

@@ -8273,6 +8273,335 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/platform/jev": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Platform JEV decisioning engine settings, dip metrics, and Platform Default profiles
+         * @description Returns the Platform Admin JEV Prompt Decisioning configuration, live JEV
+         *     dip billing metrics (total dips, BYOK dips billed, Cloud dips billed, total
+         *     dip revenue), eligible classifier models, and all Platform Default routing
+         *     profiles (`Auto`, `Cost Savings`, `Balanced`, `Deep Reasoning`, `Fast Triage`,
+         *     and custom Platform profiles).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: platform_jev, act: read}`).
+         */
+        get: operations["getPlatformJevConfig"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/platform/jev/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Update Platform JEV decisioning settings and mandatory dip fee pricing
+         * @description Updates Platform JEV enabled state, decisioning classifier model, and
+         *     mandatory `dip_fee_micros` (atomically synchronized to `price_list` SKU
+         *     `jev-decision-dip`) with optimistic concurrency and immutable
+         *     `platform_admin_audit` logging.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: platform_jev, act: write}`).
+         */
+        put: operations["putPlatformJevSettings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/platform/jev/profiles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Platform Default JEV routing profiles
+         * @description Returns all Platform-scoped JEV routing profiles.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: platform_jev, act: read}`).
+         */
+        get: operations["listPlatformJevProfiles"];
+        put?: never;
+        /**
+         * Create a Platform Default JEV routing profile
+         * @description Creates a Platform-scoped JEV routing profile available to Teams and Users.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: platform_jev, act: write}`).
+         */
+        post: operations["createPlatformJevProfile"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/platform/jev/profiles/{profileId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete a non-system Platform JEV routing profile
+         * @description Deletes a custom Platform JEV routing profile. Deleting the built-in system
+         *     `auto` profile is rejected with `409 Conflict`.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: platform_jev, act: write}`).
+         */
+        delete: operations["deletePlatformJevProfile"];
+        options?: never;
+        head?: never;
+        /**
+         * Update a Platform Default JEV routing profile
+         * @description Updates routing weights, complexity thresholds, enabled status, candidate
+         *     models, or metadata on a Platform-scoped JEV routing profile.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: platform_jev, act: write}`).
+         */
+        patch: operations["updatePlatformJevProfile"];
+        trace?: never;
+    };
+    "/api/v1/team/jev": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Team/Org JEV routing policy, Platform profile availability, and Team profiles
+         * @description Returns the Team/Org JEV routing configuration for an Organization account
+         *     (`accounts.kind == 'org'`): Platform default profiles with Team availability
+         *     toggles, Team-specific custom routing profiles, and the
+         *     `allow_personal_routing_profiles` toggle governing Org members.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: team_jev, act: read}`).
+         *     - Standalone `personal` accounts fail closed with `403 team_jev_org_required`.
+         */
+        get: operations["getTeamJevConfig"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/team/jev/policy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Update Team/Org JEV policy (Platform profile toggles & allow_personal_routing_profiles)
+         * @description Updates an Organization's JEV routing governance: which Platform default
+         *     profiles are enabled for Org members, optional Team default profile, and
+         *     whether Org members are permitted to create and maintain personal custom
+         *     JEV routing profiles (`allow_personal_routing_profiles`).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: team_jev, act: admin}`).
+         *     - Standalone `personal` accounts fail closed with `403 team_jev_org_required`.
+         */
+        put: operations["putTeamJevPolicy"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/team/jev/profiles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create a Team-specific custom JEV routing profile
+         * @description Creates a custom JEV routing profile scoped to the caller's Organization
+         *     targeting the Team's enabled HuGo Inference and Team BYOK models.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: team_jev, act: admin}`).
+         *     - Standalone `personal` accounts fail closed with `403 team_jev_org_required`.
+         */
+        post: operations["createTeamJevProfile"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/team/jev/profiles/{profileId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete a Team-specific JEV routing profile
+         * @description Deletes a custom JEV routing profile owned by the caller's Organization.
+         *     Cross-tenant profile IDs return `404 Not Found`.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: team_jev, act: admin}`).
+         */
+        delete: operations["deleteTeamJevProfile"];
+        options?: never;
+        head?: never;
+        /**
+         * Update a Team-specific JEV routing profile
+         * @description Updates a custom JEV routing profile belonging to the caller's Organization.
+         *     Cross-tenant profile IDs return `404 Not Found`.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: team_jev, act: admin}`).
+         */
+        patch: operations["updateTeamJevProfile"];
+        trace?: never;
+    };
+    "/api/v1/me/jev": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get caller's eligible JEV routing profiles (Platform, Team, Personal) and policy status
+         * @description Returns all JEV routing profiles eligible for the signed-in user across
+         *     Platform defaults (filtered by Team policy when in an Org), Team custom
+         *     profiles, and the caller's own Personal custom profiles, plus
+         *     `can_manage_personal_profiles` and any Team policy notice.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: user_jev, act: read}`).
+         */
+        get: operations["getMyJevRoutingConfig"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/me/jev/profiles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create an Individual / Personal custom JEV routing profile
+         * @description Creates a custom JEV routing profile owned by the signed-in user. Always
+         *     permitted for standalone `individual` (`accounts.kind == 'personal'`) users.
+         *     For Organization members (`accounts.kind == 'org'`), permitted only when
+         *     the Team's `allow_personal_routing_profiles` policy is enabled; otherwise
+         *     fails closed with `403 personal_jev_profiles_disabled_by_team`.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: user_jev, act: write}`).
+         */
+        post: operations["createMyJevProfile"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/me/jev/profiles/{profileId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete caller's Individual / Personal JEV routing profile
+         * @description Deletes a caller-owned personal JEV routing profile. Cross-user or
+         *     cross-tenant IDs return `404 Not Found`. Org members receive `403` when
+         *     `allow_personal_routing_profiles` is disabled by their Team/Org Admin.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: user_jev, act: write}`).
+         */
+        delete: operations["deleteMyJevProfile"];
+        options?: never;
+        head?: never;
+        /**
+         * Update caller's Individual / Personal JEV routing profile
+         * @description Updates a caller-owned personal JEV routing profile. Cross-user or
+         *     cross-tenant IDs return `404 Not Found`. Org members receive `403` when
+         *     `allow_personal_routing_profiles` is disabled by their Team/Org Admin.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: user_jev, act: write}`).
+         */
+        patch: operations["updateMyJevProfile"];
+        trace?: never;
+    };
+    "/api/v1/inference/jev/decide": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Resolve a model via Direct selection (no dip) or JEV Auto / Custom Profile (mandatory dip billing)
+         * @description Evaluates model selection for an incoming prompt across the caller's
+         *     eligible models (`cloud_bifrost`, `team_byok`, and `personal_byok`):
+         *
+         *     - `selection_mode = "direct"`: bypasses JEV prompt inspection completely
+         *       (`jev_invoked: false`, `dip_billed: false`, `dip_cost_micros: 0`).
+         *     - `selection_mode = "auto"` or `"profile"`: invokes JEV prompt inspection
+         *       and **ALWAYS bills the mandatory JEV dip** (`price_list` SKU
+         *       `jev-decision-dip`, `usage_ledger` `hosted_by = "hugo_cloud"`,
+         *       `tags.usage_kind = "jev_dip"`) even when the chosen model uses customer
+         *       Team BYOK (`tenant_byok`) or Personal BYOK (`personal_byok`).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: inference, act: use}`).
+         */
+        post: operations["decideJevModel"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -15700,6 +16029,278 @@ export interface components {
             hugo_inference: components["schemas"]["TieredSelectableModel"][];
             team_org: components["schemas"]["TieredSelectableModel"][];
             personal_byok: components["schemas"]["TieredSelectableModel"][];
+        };
+        /**
+         * @description Ownership scope of a JEV routing profile (Platform Cloud, Team/Org, or Individual User).
+         * @enum {string}
+         */
+        JevProfileScope: "platform" | "team" | "individual";
+        /**
+         * @description Maximum model cost tier allowed when JEV scores candidate models under a routing profile.
+         * @enum {string}
+         */
+        JevMaxCostTier: "economy" | "standard" | "flagship";
+        /**
+         * @description Model selection mode passed to JEV runtime decisioning (`direct` bypasses JEV with zero dip charge; `auto` and `profile` invoke JEV and always bill the dip).
+         * @enum {string}
+         */
+        JevSelectionMode: "direct" | "auto" | "profile";
+        /**
+         * @description Credential plane backing the resolved completion model.
+         * @enum {string}
+         */
+        JevKeySource: "cloud_bifrost" | "team_byok" | "personal_byok";
+        /**
+         * @description Billing source for the target model completion (JEV dip is always billed to HuGo Cloud separately when `selection_mode` is `auto` or `profile`).
+         * @enum {string}
+         */
+        JevCompletionBillingSource: "hugo_cloud" | "tenant_byok" | "personal_byok";
+        /**
+         * @description Reasoning intensity tier selected by JEV prompt inspection.
+         * @enum {string}
+         */
+        JevReasoningTier: "low" | "medium" | "high";
+        /**
+         * @description Complexity bucket inferred from prompt length and task cues.
+         * @enum {string}
+         */
+        JevPromptComplexityTier: "simple" | "medium" | "complex";
+        /** @description Optional structured hints guiding JEV model selection within a routing profile. */
+        JevRoutingRules: {
+            /** @description Prefer eligible Team BYOK or Personal BYOK models when quality/cost scores tie. */
+            prefer_byok?: boolean;
+            /** @description Prefer models with tool-calling support when tool cues are detected. */
+            prefer_tools_model?: boolean;
+            /** @description Prefer higher-reasoning models when multi-step architecture or debugging cues are detected. */
+            prefer_reasoning_model?: boolean;
+            /** @description Short operator/team/user routing guidance for classifier tie-breaking. */
+            system_hint?: string;
+        };
+        /** @description JEV Auto or Custom model routing profile maintained at Platform, Team, or Individual scope. */
+        JevRoutingProfile: {
+            id: string;
+            scope: components["schemas"]["JevProfileScope"];
+            account_id?: string;
+            owner_user_id?: string;
+            slug: string;
+            display_name: string;
+            description: string;
+            is_system: boolean;
+            enabled: boolean;
+            /** Format: int32 */
+            cost_weight: number;
+            /** Format: int32 */
+            quality_weight: number;
+            /** Format: int32 */
+            latency_weight: number;
+            /** Format: int32 */
+            simple_max_chars: number;
+            /** Format: int32 */
+            complex_min_chars: number;
+            max_cost_tier: components["schemas"]["JevMaxCostTier"];
+            candidate_models: string[];
+            routing_rules: components["schemas"]["JevRoutingRules"];
+            /** Format: int64 */
+            version: number;
+            created_by?: string;
+            updated_by?: string;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        /** @description List of JEV routing profiles. */
+        JevRoutingProfileListResponse: {
+            items: components["schemas"]["JevRoutingProfile"][];
+        };
+        /** @description Request body to create a Platform, Team, or Individual JEV routing profile. */
+        CreateJevRoutingProfileRequest: {
+            slug: string;
+            display_name: string;
+            description?: string;
+            enabled?: boolean;
+            /** Format: int32 */
+            cost_weight?: number;
+            /** Format: int32 */
+            quality_weight?: number;
+            /** Format: int32 */
+            latency_weight?: number;
+            /** Format: int32 */
+            simple_max_chars?: number;
+            /** Format: int32 */
+            complex_min_chars?: number;
+            max_cost_tier?: components["schemas"]["JevMaxCostTier"];
+            candidate_models?: string[];
+            routing_rules?: components["schemas"]["JevRoutingRules"];
+        };
+        /** @description Request body to update an existing JEV routing profile. */
+        UpdateJevRoutingProfileRequest: {
+            display_name?: string;
+            description?: string;
+            enabled?: boolean;
+            /** Format: int32 */
+            cost_weight?: number;
+            /** Format: int32 */
+            quality_weight?: number;
+            /** Format: int32 */
+            latency_weight?: number;
+            /** Format: int32 */
+            simple_max_chars?: number;
+            /** Format: int32 */
+            complex_min_chars?: number;
+            max_cost_tier?: components["schemas"]["JevMaxCostTier"];
+            candidate_models?: string[];
+            routing_rules?: components["schemas"]["JevRoutingRules"];
+            /** Format: int64 */
+            expected_version?: number;
+        };
+        /** @description Platform-wide JEV prompt decisioning settings and mandatory dip pricing. */
+        PlatformJevSettings: {
+            enabled: boolean;
+            classifier_model: string;
+            /** Format: int64 */
+            dip_fee_micros: number;
+            dip_price_per_1k_usd: string;
+            dip_sku: string;
+            include_classifier_tokens: boolean;
+            /** Format: int64 */
+            version: number;
+            updated_by: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        /** @description Request body to update Platform JEV decisioning settings and dip fee. */
+        PutPlatformJevSettingsRequest: {
+            enabled: boolean;
+            classifier_model: string;
+            /** Format: int64 */
+            dip_fee_micros: number;
+            include_classifier_tokens?: boolean;
+            /** Format: int64 */
+            expected_version?: number;
+            reason?: string;
+        };
+        /** @description Aggregated JEV dip billing metrics across HuGo Cloud, Team BYOK, and Personal BYOK completions. */
+        JevDipMetricsSummary: {
+            /** Format: int64 */
+            total_dips: number;
+            /** Format: int64 */
+            cloud_dips_billed: number;
+            /** Format: int64 */
+            byok_dips_billed: number;
+            /** Format: int64 */
+            team_byok_dips_billed: number;
+            /** Format: int64 */
+            personal_byok_dips_billed: number;
+            /** Format: int64 */
+            total_dip_revenue_micros: number;
+        };
+        /** @description Platform Admin JEV routing overview combining engine settings, dip metrics, and Platform Default profiles. */
+        PlatformJevOverview: {
+            settings: components["schemas"]["PlatformJevSettings"];
+            metrics: components["schemas"]["JevDipMetricsSummary"];
+            classifier_candidates: string[];
+            profiles: components["schemas"]["JevRoutingProfile"][];
+        };
+        /** @description Platform default JEV profile annotated with whether a Team/Org enables it for Org members. */
+        JevPlatformProfileAvailability: {
+            profile: components["schemas"]["JevRoutingProfile"];
+            enabled_for_team: boolean;
+        };
+        /** @description Team/Org JEV routing governance, Platform profile toggles, and Team-specific custom profiles. */
+        TeamJevConfig: {
+            account_id: string;
+            account_name: string;
+            /** @enum {string} */
+            account_kind: "org" | "personal";
+            allow_personal_routing_profiles: boolean;
+            platform_profiles_configured: boolean;
+            enabled_platform_profile_ids: string[];
+            default_profile_id?: string;
+            /** Format: int64 */
+            dip_fee_micros: number;
+            jev_enabled: boolean;
+            platform_profiles: components["schemas"]["JevPlatformProfileAvailability"][];
+            team_profiles: components["schemas"]["JevRoutingProfile"][];
+            /** Format: int64 */
+            version: number;
+            updated_by: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        /** @description Request body to update Team/Org JEV routing governance policy. */
+        PutTeamJevPolicyRequest: {
+            allow_personal_routing_profiles: boolean;
+            enabled_platform_profile_ids: string[];
+            /** @description Optional ULID of the default JEV routing profile for the Team (empty string clears default). */
+            default_profile_id?: string;
+            /** Format: int64 */
+            expected_version?: number;
+        };
+        /** @description Caller's eligible JEV routing profiles across Platform, Team, and Personal scopes plus personal-profile policy status. */
+        MyJevRoutingConfig: {
+            account_id: string;
+            account_name: string;
+            /** @enum {string} */
+            account_kind: "org" | "personal";
+            user_id: string;
+            user_display_name: string;
+            can_manage_personal_profiles: boolean;
+            personal_profiles_policy_notice: string;
+            jev_enabled: boolean;
+            /** Format: int64 */
+            dip_fee_micros: number;
+            platform_profiles: components["schemas"]["JevRoutingProfile"][];
+            team_profiles: components["schemas"]["JevRoutingProfile"][];
+            personal_profiles: components["schemas"]["JevRoutingProfile"][];
+        };
+        /** @description Extracted prompt signals inspected by JEV during model decisioning. */
+        JevPromptSignals: {
+            /** Format: int32 */
+            char_count: number;
+            /** Format: int32 */
+            estimated_tokens: number;
+            complexity_tier: components["schemas"]["JevPromptComplexityTier"];
+            cues: string[];
+        };
+        /** @description Runtime JEV prompt decisioning request (`direct` avoids JEV and bills zero dip; `auto` and `profile` invoke JEV and always bill the dip). */
+        JevDecideRequest: {
+            selection_mode: components["schemas"]["JevSelectionMode"];
+            prompt?: string;
+            direct_model_ref?: string;
+            profile_id?: string;
+            profile_slug?: string;
+            bot_id?: string;
+            run_id?: string;
+            conversation_id?: string;
+            idempotency_key?: string;
+            dry_run?: boolean;
+        };
+        /** @description JEV model decisioning receipt with resolved target model, key source, and mandatory dip billing evidence. */
+        JevDecideResponse: {
+            decision_id: string;
+            selection_mode: components["schemas"]["JevSelectionMode"];
+            jev_invoked: boolean;
+            classifier_model: string;
+            profile_id?: string;
+            profile_name?: string;
+            profile_scope?: components["schemas"]["JevProfileScope"];
+            resolved_model: string;
+            resolved_model_display_name: string;
+            resolved_provider: string;
+            reasoning_tier: components["schemas"]["JevReasoningTier"];
+            key_source: components["schemas"]["JevKeySource"];
+            completion_billing_source: components["schemas"]["JevCompletionBillingSource"];
+            dip_billed: boolean;
+            /** Format: int64 */
+            dip_cost_micros: number;
+            /** Format: int64 */
+            dip_fee_micros: number;
+            /** Format: int64 */
+            classifier_token_cost_micros: number;
+            usage_ledger_id?: string;
+            prompt_signals: components["schemas"]["JevPromptSignals"];
+            rationale: string;
         };
     };
     responses: {
@@ -39324,6 +39925,1040 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getPlatformJevConfig: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "settings": {
+                     *         "enabled": true,
+                     *         "classifier_model": "gemini-2.5-flash",
+                     *         "dip_fee_micros": 500,
+                     *         "dip_price_per_1k_usd": "0.50",
+                     *         "dip_sku": "jev-decision-dip",
+                     *         "include_classifier_tokens": true,
+                     *         "version": 1,
+                     *         "updated_by": "01J00000000000000000000001",
+                     *         "updated_at": "2026-12-14T08:00:00Z"
+                     *       },
+                     *       "metrics": {
+                     *         "total_dips": 3,
+                     *         "cloud_dips_billed": 1,
+                     *         "byok_dips_billed": 2,
+                     *         "team_byok_dips_billed": 1,
+                     *         "personal_byok_dips_billed": 1,
+                     *         "total_dip_revenue_micros": 1620
+                     *       },
+                     *       "classifier_candidates": [
+                     *         "gemini-2.5-flash",
+                     *         "gemini-3-flash-preview",
+                     *         "hugo/router-fast"
+                     *       ],
+                     *       "profiles": []
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformJevOverview"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    putPlatformJevSettings: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "enabled": true,
+                 *       "classifier_model": "gemini-2.5-flash",
+                 *       "dip_fee_micros": 750,
+                 *       "include_classifier_tokens": true,
+                 *       "reason": "Adjust JEV dip fee to $0.75 per 1k dips"
+                 *     }
+                 */
+                "application/json": components["schemas"]["PutPlatformJevSettingsRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "enabled": true,
+                     *       "classifier_model": "gemini-2.5-flash",
+                     *       "dip_fee_micros": 750,
+                     *       "dip_price_per_1k_usd": "0.75",
+                     *       "dip_sku": "jev-decision-dip",
+                     *       "include_classifier_tokens": true,
+                     *       "version": 2,
+                     *       "updated_by": "01J00000000000000000000001",
+                     *       "updated_at": "2026-12-14T08:05:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformJevSettings"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listPlatformJevProfiles: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "items": [
+                     *         {
+                     *           "id": "01J0000000000000000JEV0001",
+                     *           "scope": "platform",
+                     *           "slug": "auto",
+                     *           "display_name": "Auto",
+                     *           "description": "Balanced Platform JEV automatic model selector across eligible models.",
+                     *           "is_system": true,
+                     *           "enabled": true,
+                     *           "cost_weight": 34,
+                     *           "quality_weight": 33,
+                     *           "latency_weight": 33,
+                     *           "simple_max_chars": 320,
+                     *           "complex_min_chars": 1800,
+                     *           "max_cost_tier": "flagship",
+                     *           "candidate_models": [
+                     *             "cloud:google/gemini-2.5-flash",
+                     *             "cloud:anthropic/claude-sonnet-4-6"
+                     *           ],
+                     *           "routing_rules": {
+                     *             "prefer_tools_model": true,
+                     *             "prefer_reasoning_model": true
+                     *           },
+                     *           "version": 1,
+                     *           "created_at": "2026-12-14T08:00:00Z",
+                     *           "updated_at": "2026-12-14T08:00:00Z"
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": components["schemas"]["JevRoutingProfileListResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    createPlatformJevProfile: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "slug": "code-velocity",
+                 *       "display_name": "Code Velocity",
+                 *       "description": "Prioritizes fast coding models for short edits and flagship models for multi-file refactors.",
+                 *       "enabled": true,
+                 *       "cost_weight": 25,
+                 *       "quality_weight": 45,
+                 *       "latency_weight": 30,
+                 *       "simple_max_chars": 280,
+                 *       "complex_min_chars": 1400,
+                 *       "max_cost_tier": "flagship",
+                 *       "candidate_models": [
+                 *         "cloud:google/gemini-2.5-flash",
+                 *         "cloud:anthropic/claude-sonnet-4-6"
+                 *       ]
+                 *     }
+                 */
+                "application/json": components["schemas"]["CreateJevRoutingProfileRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J0000000000000000JEV0099",
+                     *       "scope": "platform",
+                     *       "slug": "code-velocity",
+                     *       "display_name": "Code Velocity",
+                     *       "description": "Prioritizes fast coding models for short edits and flagship models for multi-file refactors.",
+                     *       "is_system": false,
+                     *       "enabled": true,
+                     *       "cost_weight": 25,
+                     *       "quality_weight": 45,
+                     *       "latency_weight": 30,
+                     *       "simple_max_chars": 280,
+                     *       "complex_min_chars": 1400,
+                     *       "max_cost_tier": "flagship",
+                     *       "candidate_models": [
+                     *         "cloud:google/gemini-2.5-flash",
+                     *         "cloud:anthropic/claude-sonnet-4-6"
+                     *       ],
+                     *       "routing_rules": {},
+                     *       "version": 1,
+                     *       "created_at": "2026-12-14T08:10:00Z",
+                     *       "updated_at": "2026-12-14T08:10:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["JevRoutingProfile"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    deletePlatformJevProfile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description ULID of the Platform JEV routing profile. */
+                profileId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    updatePlatformJevProfile: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /** @description ULID of the JEV routing profile. */
+                profileId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "display_name": "Cost Savings",
+                 *       "cost_weight": 80,
+                 *       "quality_weight": 10,
+                 *       "latency_weight": 10,
+                 *       "max_cost_tier": "economy",
+                 *       "enabled": true
+                 *     }
+                 */
+                "application/json": components["schemas"]["UpdateJevRoutingProfileRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J0000000000000000JEV0002",
+                     *       "scope": "platform",
+                     *       "slug": "cost-savings",
+                     *       "display_name": "Cost Savings",
+                     *       "description": "Minimizes inference spend by favoring economy models and BYOK keys where eligible.",
+                     *       "is_system": false,
+                     *       "enabled": true,
+                     *       "cost_weight": 80,
+                     *       "quality_weight": 10,
+                     *       "latency_weight": 10,
+                     *       "simple_max_chars": 600,
+                     *       "complex_min_chars": 2800,
+                     *       "max_cost_tier": "economy",
+                     *       "candidate_models": [
+                     *         "cloud:google/gemini-2.5-flash"
+                     *       ],
+                     *       "routing_rules": {},
+                     *       "version": 2,
+                     *       "created_at": "2026-12-14T08:00:00Z",
+                     *       "updated_at": "2026-12-14T08:15:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["JevRoutingProfile"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getTeamJevConfig: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "account_id": "01J0000000000000000000ACME",
+                     *       "account_name": "Acme Robotics",
+                     *       "account_kind": "org",
+                     *       "allow_personal_routing_profiles": true,
+                     *       "platform_profiles_configured": true,
+                     *       "enabled_platform_profile_ids": [
+                     *         "01J0000000000000000JEV0001",
+                     *         "01J0000000000000000JEV0002"
+                     *       ],
+                     *       "dip_fee_micros": 500,
+                     *       "jev_enabled": true,
+                     *       "platform_profiles": [],
+                     *       "team_profiles": [],
+                     *       "version": 1,
+                     *       "updated_by": "01J00000000000000000ACME01",
+                     *       "updated_at": "2026-12-14T08:00:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["TeamJevConfig"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    putTeamJevPolicy: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "allow_personal_routing_profiles": false,
+                 *       "enabled_platform_profile_ids": [
+                 *         "01J0000000000000000JEV0001",
+                 *         "01J0000000000000000JEV0002"
+                 *       ]
+                 *     }
+                 */
+                "application/json": components["schemas"]["PutTeamJevPolicyRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "account_id": "01J0000000000000000000ACME",
+                     *       "account_name": "Acme Robotics",
+                     *       "account_kind": "org",
+                     *       "allow_personal_routing_profiles": false,
+                     *       "platform_profiles_configured": true,
+                     *       "enabled_platform_profile_ids": [
+                     *         "01J0000000000000000JEV0001",
+                     *         "01J0000000000000000JEV0002"
+                     *       ],
+                     *       "dip_fee_micros": 500,
+                     *       "jev_enabled": true,
+                     *       "platform_profiles": [],
+                     *       "team_profiles": [],
+                     *       "version": 2,
+                     *       "updated_by": "01J00000000000000000ACME01",
+                     *       "updated_at": "2026-12-14T08:15:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["TeamJevConfig"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    createTeamJevProfile: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "slug": "acme-support-fast",
+                 *       "display_name": "Acme Support Fast",
+                 *       "description": "Routes support triage to low-cost Team BYOK or fast Cloud models.",
+                 *       "enabled": true,
+                 *       "cost_weight": 75,
+                 *       "quality_weight": 10,
+                 *       "latency_weight": 15,
+                 *       "simple_max_chars": 500,
+                 *       "complex_min_chars": 2400,
+                 *       "max_cost_tier": "economy",
+                 *       "candidate_models": [
+                 *         "team_byok:openai/gpt-4.1-mini",
+                 *         "cloud:google/gemini-2.5-flash"
+                 *       ]
+                 *     }
+                 */
+                "application/json": components["schemas"]["CreateJevRoutingProfileRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J0000000000000000JEV0199",
+                     *       "scope": "team",
+                     *       "account_id": "01J0000000000000000000ACME",
+                     *       "slug": "acme-support-fast",
+                     *       "display_name": "Acme Support Fast",
+                     *       "description": "Routes support triage to low-cost Team BYOK or fast Cloud models.",
+                     *       "is_system": false,
+                     *       "enabled": true,
+                     *       "cost_weight": 75,
+                     *       "quality_weight": 10,
+                     *       "latency_weight": 15,
+                     *       "simple_max_chars": 500,
+                     *       "complex_min_chars": 2400,
+                     *       "max_cost_tier": "economy",
+                     *       "candidate_models": [
+                     *         "team_byok:openai/gpt-4.1-mini",
+                     *         "cloud:google/gemini-2.5-flash"
+                     *       ],
+                     *       "routing_rules": {},
+                     *       "version": 1,
+                     *       "created_at": "2026-12-14T08:15:00Z",
+                     *       "updated_at": "2026-12-14T08:15:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["JevRoutingProfile"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    deleteTeamJevProfile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description ULID of the Team JEV routing profile. */
+                profileId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    updateTeamJevProfile: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /** @description ULID of the Team JEV routing profile. */
+                profileId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "display_name": "Acme Cost Savings",
+                 *       "cost_weight": 85,
+                 *       "quality_weight": 10,
+                 *       "latency_weight": 5,
+                 *       "enabled": true
+                 *     }
+                 */
+                "application/json": components["schemas"]["UpdateJevRoutingProfileRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J0000000000000000JEV0101",
+                     *       "scope": "team",
+                     *       "account_id": "01J0000000000000000000ACME",
+                     *       "slug": "acme-cost-savings",
+                     *       "display_name": "Acme Cost Savings",
+                     *       "description": "Prefers Acme Team BYOK OpenAI mini and economical Cloud Inference models.",
+                     *       "is_system": false,
+                     *       "enabled": true,
+                     *       "cost_weight": 85,
+                     *       "quality_weight": 10,
+                     *       "latency_weight": 5,
+                     *       "simple_max_chars": 550,
+                     *       "complex_min_chars": 2600,
+                     *       "max_cost_tier": "economy",
+                     *       "candidate_models": [
+                     *         "team_byok:openai/gpt-4.1-mini",
+                     *         "cloud:google/gemini-2.5-flash"
+                     *       ],
+                     *       "routing_rules": {},
+                     *       "version": 2,
+                     *       "created_at": "2026-12-14T08:00:00Z",
+                     *       "updated_at": "2026-12-14T08:20:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["JevRoutingProfile"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getMyJevRoutingConfig: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "account_id": "01J0000000000000000000ACME",
+                     *       "account_name": "Acme Robotics",
+                     *       "account_kind": "org",
+                     *       "user_id": "01J00000000000000000ACME01",
+                     *       "user_display_name": "Acme Owner",
+                     *       "can_manage_personal_profiles": true,
+                     *       "personal_profiles_policy_notice": "Personal custom JEV routing profiles are enabled by your Team/Org Admin.",
+                     *       "jev_enabled": true,
+                     *       "dip_fee_micros": 500,
+                     *       "platform_profiles": [],
+                     *       "team_profiles": [],
+                     *       "personal_profiles": []
+                     *     }
+                     */
+                    "application/json": components["schemas"]["MyJevRoutingConfig"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    createMyJevProfile: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "slug": "my-byok-saver",
+                 *       "display_name": "My BYOK Cost Saver",
+                 *       "description": "Uses my personal Anthropic BYOK model for deep prompts and fast models for triage.",
+                 *       "enabled": true,
+                 *       "cost_weight": 70,
+                 *       "quality_weight": 20,
+                 *       "latency_weight": 10,
+                 *       "simple_max_chars": 400,
+                 *       "complex_min_chars": 1800,
+                 *       "max_cost_tier": "standard",
+                 *       "candidate_models": [
+                 *         "personal_byok:anthropic/claude-sonnet-4-6",
+                 *         "cloud:google/gemini-2.5-flash"
+                 *       ]
+                 *     }
+                 */
+                "application/json": components["schemas"]["CreateJevRoutingProfileRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J0000000000000000JEV0299",
+                     *       "scope": "individual",
+                     *       "account_id": "01J0000000000000000000ACME",
+                     *       "owner_user_id": "01J00000000000000000ACME01",
+                     *       "slug": "my-byok-saver",
+                     *       "display_name": "My BYOK Cost Saver",
+                     *       "description": "Uses my personal Anthropic BYOK model for deep prompts and fast models for triage.",
+                     *       "is_system": false,
+                     *       "enabled": true,
+                     *       "cost_weight": 70,
+                     *       "quality_weight": 20,
+                     *       "latency_weight": 10,
+                     *       "simple_max_chars": 400,
+                     *       "complex_min_chars": 1800,
+                     *       "max_cost_tier": "standard",
+                     *       "candidate_models": [
+                     *         "personal_byok:anthropic/claude-sonnet-4-6",
+                     *         "cloud:google/gemini-2.5-flash"
+                     *       ],
+                     *       "routing_rules": {},
+                     *       "version": 1,
+                     *       "created_at": "2026-12-14T08:25:00Z",
+                     *       "updated_at": "2026-12-14T08:25:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["JevRoutingProfile"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    deleteMyJevProfile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description ULID of the caller's personal JEV routing profile. */
+                profileId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    updateMyJevProfile: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /** @description ULID of the caller's personal JEV routing profile. */
+                profileId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "display_name": "Owner Personal Balanced",
+                 *       "cost_weight": 50,
+                 *       "quality_weight": 30,
+                 *       "latency_weight": 20,
+                 *       "enabled": true
+                 *     }
+                 */
+                "application/json": components["schemas"]["UpdateJevRoutingProfileRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J0000000000000000JEV0201",
+                     *       "scope": "individual",
+                     *       "account_id": "01J0000000000000000000ACME",
+                     *       "owner_user_id": "01J00000000000000000ACME01",
+                     *       "slug": "owner-personal-balanced",
+                     *       "display_name": "Owner Personal Balanced",
+                     *       "description": "Balances personal Anthropic BYOK with Acme Cloud models.",
+                     *       "is_system": false,
+                     *       "enabled": true,
+                     *       "cost_weight": 50,
+                     *       "quality_weight": 30,
+                     *       "latency_weight": 20,
+                     *       "simple_max_chars": 350,
+                     *       "complex_min_chars": 1800,
+                     *       "max_cost_tier": "flagship",
+                     *       "candidate_models": [
+                     *         "personal_byok:anthropic/claude-sonnet-4-6",
+                     *         "cloud:google/gemini-2.5-flash"
+                     *       ],
+                     *       "routing_rules": {},
+                     *       "version": 2,
+                     *       "created_at": "2026-12-14T08:00:00Z",
+                     *       "updated_at": "2026-12-14T08:30:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["JevRoutingProfile"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    decideJevModel: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "selection_mode": "profile",
+                 *       "profile_slug": "cost-savings",
+                 *       "prompt": "Summarize these three short support tickets into bullet points."
+                 *     }
+                 */
+                "application/json": components["schemas"]["JevDecideRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "decision_id": "01J0000000000000000DEC0001",
+                     *       "selection_mode": "profile",
+                     *       "jev_invoked": true,
+                     *       "classifier_model": "gemini-2.5-flash",
+                     *       "profile_id": "01J0000000000000000JEV0002",
+                     *       "profile_name": "Cost Savings",
+                     *       "profile_scope": "platform",
+                     *       "resolved_model": "team_byok:openai/gpt-4.1-mini",
+                     *       "resolved_model_display_name": "GPT-4.1 Mini (Team BYOK)",
+                     *       "resolved_provider": "openai",
+                     *       "reasoning_tier": "low",
+                     *       "key_source": "team_byok",
+                     *       "completion_billing_source": "tenant_byok",
+                     *       "dip_billed": true,
+                     *       "dip_cost_micros": 540,
+                     *       "dip_fee_micros": 500,
+                     *       "classifier_token_cost_micros": 40,
+                     *       "usage_ledger_id": "01J0000000000000000D1P0002",
+                     *       "prompt_signals": {
+                     *         "char_count": 66,
+                     *         "estimated_tokens": 17,
+                     *         "complexity_tier": "simple",
+                     *         "cues": [
+                     *           "short_prompt"
+                     *         ]
+                     *       },
+                     *       "rationale": "JEV inspected the prompt under Cost Savings (cost=80, quality=10, latency=10) and selected team_byok:openai/gpt-4.1-mini. Mandatory JEV dip billed even though completion uses tenant_byok."
+                     *     }
+                     */
+                    "application/json": components["schemas"]["JevDecideResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            402: components["responses"]["PaymentRequired"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];

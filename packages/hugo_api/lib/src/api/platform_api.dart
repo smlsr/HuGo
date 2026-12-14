@@ -11,10 +11,13 @@ import 'package:dio/dio.dart';
 
 import 'package:hugo_api/src/model/client_platform.dart';
 import 'package:hugo_api/src/model/client_version_policy.dart';
+import 'package:hugo_api/src/model/create_jev_routing_profile_request.dart';
 import 'package:hugo_api/src/model/create_platform_admin_request.dart';
 import 'package:hugo_api/src/model/create_platform_plan_request.dart';
 import 'package:hugo_api/src/model/create_platform_secret_request.dart';
 import 'package:hugo_api/src/model/fleet_report.dart';
+import 'package:hugo_api/src/model/jev_routing_profile.dart';
+import 'package:hugo_api/src/model/jev_routing_profile_list_response.dart';
 import 'package:hugo_api/src/model/known_directory_entry.dart';
 import 'package:hugo_api/src/model/list_plans200_response.dart';
 import 'package:hugo_api/src/model/plan.dart';
@@ -28,6 +31,8 @@ import 'package:hugo_api/src/model/platform_bifrost_provider.dart';
 import 'package:hugo_api/src/model/platform_bifrost_provider_list_response.dart';
 import 'package:hugo_api/src/model/platform_bifrost_status.dart';
 import 'package:hugo_api/src/model/platform_config_validation_result.dart';
+import 'package:hugo_api/src/model/platform_jev_overview.dart';
+import 'package:hugo_api/src/model/platform_jev_settings.dart';
 import 'package:hugo_api/src/model/platform_maintenance_state.dart';
 import 'package:hugo_api/src/model/platform_org.dart';
 import 'package:hugo_api/src/model/platform_org_create_request.dart';
@@ -55,11 +60,13 @@ import 'package:hugo_api/src/model/put_client_version_policy_request.dart';
 import 'package:hugo_api/src/model/put_known_directory_entry_request.dart';
 import 'package:hugo_api/src/model/put_plan_request.dart';
 import 'package:hugo_api/src/model/put_platform_bifrost_provider_secret_request.dart';
+import 'package:hugo_api/src/model/put_platform_jev_settings_request.dart';
 import 'package:hugo_api/src/model/put_platform_maintenance_request.dart';
 import 'package:hugo_api/src/model/put_price_list_entry_request.dart';
 import 'package:hugo_api/src/model/revoke_platform_secret_request.dart';
 import 'package:hugo_api/src/model/rotate_platform_secret_request.dart';
 import 'package:hugo_api/src/model/token_class.dart';
+import 'package:hugo_api/src/model/update_jev_routing_profile_request.dart';
 import 'package:hugo_api/src/model/update_platform_admin_request.dart';
 import 'package:hugo_api/src/model/update_platform_plan_request.dart';
 
@@ -268,6 +275,110 @@ _responseData = rawData == null ? null : deserialize<PlatformAdminRecord, Platfo
     }
 
     return Response<PlatformAdminRecord>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
+  /// Create a Platform Default JEV routing profile
+  /// Creates a Platform-scoped JEV routing profile available to Teams and Users.  - Enforced by Casbin (&#x60;x-authz: {obj: platform_jev, act: write}&#x60;). 
+  ///
+  /// Parameters:
+  /// * [createJevRoutingProfileRequest] 
+  /// * [idempotencyKey] 
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [JevRoutingProfile] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<JevRoutingProfile>> createPlatformJevProfile({ 
+    required CreateJevRoutingProfileRequest createJevRoutingProfileRequest,
+    String? idempotencyKey,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/platform/jev/profiles';
+    final _options = Options(
+      method: r'POST',
+      headers: <String, dynamic>{
+        if (idempotencyKey != null) r'Idempotency-Key': idempotencyKey,
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      contentType: 'application/json',
+      validateStatus: validateStatus,
+    );
+
+    dynamic _bodyData;
+
+    try {
+      _bodyData = jsonEncode(createJevRoutingProfileRequest);
+
+    } catch(error, stackTrace) {
+      throw DioException(
+         requestOptions: _options.compose(
+          _dio.options,
+          _path,
+        ),
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    final _response = await _dio.request<Object>(
+      _path,
+      data: _bodyData,
+      options: _options,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    JevRoutingProfile? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<JevRoutingProfile, JevRoutingProfile>(rawData, 'JevRoutingProfile', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<JevRoutingProfile>(
       data: _responseData,
       headers: _response.headers,
       isRedirect: _response.isRedirect,
@@ -589,6 +700,63 @@ _responseData = rawData == null ? null : deserialize<PlatformSecretMetadata, Pla
       statusMessage: _response.statusMessage,
       extra: _response.extra,
     );
+  }
+
+  /// Delete a non-system Platform JEV routing profile
+  /// Deletes a custom Platform JEV routing profile. Deleting the built-in system &#x60;auto&#x60; profile is rejected with &#x60;409 Conflict&#x60;.  - Enforced by Casbin (&#x60;x-authz: {obj: platform_jev, act: write}&#x60;). 
+  ///
+  /// Parameters:
+  /// * [profileId] - ULID of the Platform JEV routing profile.
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future]
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<void>> deletePlatformJevProfile({ 
+    required String profileId,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/platform/jev/profiles/{profileId}'.replaceAll('{' r'profileId' '}', Uri.encodeComponent(profileId.toString()),);
+    final _options = Options(
+      method: r'DELETE',
+      headers: <String, dynamic>{
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      validateStatus: validateStatus,
+    );
+
+    final _response = await _dio.request<Object>(
+      _path,
+      options: _options,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    return _response;
   }
 
   /// Export Platform / System and Cross-Org Audit Events (Platform Admin)
@@ -1097,6 +1265,86 @@ _responseData = rawData == null ? null : deserialize<PlatformBifrostStatus, Plat
     }
 
     return Response<PlatformBifrostStatus>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
+  /// Get Platform JEV decisioning engine settings, dip metrics, and Platform Default profiles
+  /// Returns the Platform Admin JEV Prompt Decisioning configuration, live JEV dip billing metrics (total dips, BYOK dips billed, Cloud dips billed, total dip revenue), eligible classifier models, and all Platform Default routing profiles (&#x60;Auto&#x60;, &#x60;Cost Savings&#x60;, &#x60;Balanced&#x60;, &#x60;Deep Reasoning&#x60;, &#x60;Fast Triage&#x60;, and custom Platform profiles).  - Enforced by Casbin (&#x60;x-authz: {obj: platform_jev, act: read}&#x60;). 
+  ///
+  /// Parameters:
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [PlatformJevOverview] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<PlatformJevOverview>> getPlatformJevConfig({ 
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/platform/jev';
+    final _options = Options(
+      method: r'GET',
+      headers: <String, dynamic>{
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      validateStatus: validateStatus,
+    );
+
+    final _response = await _dio.request<Object>(
+      _path,
+      options: _options,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    PlatformJevOverview? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<PlatformJevOverview, PlatformJevOverview>(rawData, 'PlatformJevOverview', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<PlatformJevOverview>(
       data: _responseData,
       headers: _response.headers,
       isRedirect: _response.isRedirect,
@@ -1877,6 +2125,86 @@ _responseData = rawData == null ? null : deserialize<PlatformBifrostProviderList
     }
 
     return Response<PlatformBifrostProviderListResponse>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
+  /// List Platform Default JEV routing profiles
+  /// Returns all Platform-scoped JEV routing profiles.  - Enforced by Casbin (&#x60;x-authz: {obj: platform_jev, act: read}&#x60;). 
+  ///
+  /// Parameters:
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [JevRoutingProfileListResponse] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<JevRoutingProfileListResponse>> listPlatformJevProfiles({ 
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/platform/jev/profiles';
+    final _options = Options(
+      method: r'GET',
+      headers: <String, dynamic>{
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      validateStatus: validateStatus,
+    );
+
+    final _response = await _dio.request<Object>(
+      _path,
+      options: _options,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    JevRoutingProfileListResponse? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<JevRoutingProfileListResponse, JevRoutingProfileListResponse>(rawData, 'JevRoutingProfileListResponse', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<JevRoutingProfileListResponse>(
       data: _responseData,
       headers: _response.headers,
       isRedirect: _response.isRedirect,
@@ -2956,6 +3284,110 @@ _responseData = rawData == null ? null : deserialize<PlatformBifrostProvider, Pl
     }
 
     return Response<PlatformBifrostProvider>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
+  /// Update Platform JEV decisioning settings and mandatory dip fee pricing
+  /// Updates Platform JEV enabled state, decisioning classifier model, and mandatory &#x60;dip_fee_micros&#x60; (atomically synchronized to &#x60;price_list&#x60; SKU &#x60;jev-decision-dip&#x60;) with optimistic concurrency and immutable &#x60;platform_admin_audit&#x60; logging.  - Enforced by Casbin (&#x60;x-authz: {obj: platform_jev, act: write}&#x60;). 
+  ///
+  /// Parameters:
+  /// * [putPlatformJevSettingsRequest] 
+  /// * [idempotencyKey] 
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [PlatformJevSettings] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<PlatformJevSettings>> putPlatformJevSettings({ 
+    required PutPlatformJevSettingsRequest putPlatformJevSettingsRequest,
+    String? idempotencyKey,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/platform/jev/settings';
+    final _options = Options(
+      method: r'PUT',
+      headers: <String, dynamic>{
+        if (idempotencyKey != null) r'Idempotency-Key': idempotencyKey,
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      contentType: 'application/json',
+      validateStatus: validateStatus,
+    );
+
+    dynamic _bodyData;
+
+    try {
+      _bodyData = jsonEncode(putPlatformJevSettingsRequest);
+
+    } catch(error, stackTrace) {
+      throw DioException(
+         requestOptions: _options.compose(
+          _dio.options,
+          _path,
+        ),
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    final _response = await _dio.request<Object>(
+      _path,
+      data: _bodyData,
+      options: _options,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    PlatformJevSettings? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<PlatformJevSettings, PlatformJevSettings>(rawData, 'PlatformJevSettings', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<PlatformJevSettings>(
       data: _responseData,
       headers: _response.headers,
       isRedirect: _response.isRedirect,
@@ -4393,6 +4825,112 @@ _responseData = rawData == null ? null : deserialize<PlatformAdminRecord, Platfo
     }
 
     return Response<PlatformAdminRecord>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
+  /// Update a Platform Default JEV routing profile
+  /// Updates routing weights, complexity thresholds, enabled status, candidate models, or metadata on a Platform-scoped JEV routing profile.  - Enforced by Casbin (&#x60;x-authz: {obj: platform_jev, act: write}&#x60;). 
+  ///
+  /// Parameters:
+  /// * [profileId] - ULID of the JEV routing profile.
+  /// * [updateJevRoutingProfileRequest] 
+  /// * [idempotencyKey] 
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [JevRoutingProfile] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<JevRoutingProfile>> updatePlatformJevProfile({ 
+    required String profileId,
+    required UpdateJevRoutingProfileRequest updateJevRoutingProfileRequest,
+    String? idempotencyKey,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/platform/jev/profiles/{profileId}'.replaceAll('{' r'profileId' '}', Uri.encodeComponent(profileId.toString()),);
+    final _options = Options(
+      method: r'PATCH',
+      headers: <String, dynamic>{
+        if (idempotencyKey != null) r'Idempotency-Key': idempotencyKey,
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      contentType: 'application/json',
+      validateStatus: validateStatus,
+    );
+
+    dynamic _bodyData;
+
+    try {
+      _bodyData = jsonEncode(updateJevRoutingProfileRequest);
+
+    } catch(error, stackTrace) {
+      throw DioException(
+         requestOptions: _options.compose(
+          _dio.options,
+          _path,
+        ),
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    final _response = await _dio.request<Object>(
+      _path,
+      data: _bodyData,
+      options: _options,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    JevRoutingProfile? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<JevRoutingProfile, JevRoutingProfile>(rawData, 'JevRoutingProfile', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<JevRoutingProfile>(
       data: _responseData,
       headers: _response.headers,
       isRedirect: _response.isRedirect,

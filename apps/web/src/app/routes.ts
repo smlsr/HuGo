@@ -56,7 +56,9 @@ export type ScreenId =
   | 'S53'
   | 'S54'
   | 'S55'
-  | 'S56';
+  | 'S56'
+  | 'S57'
+  | 'S58';
 
 export type ShellTheme = 'dark' | 'light' | 'high-contrast';
 
@@ -270,6 +272,15 @@ export const SHELL_NAV_ITEMS: readonly ShellNavItem[] = [
     testId: 'nav-portal-team-inference',
     section: 'portal',
     requiredPermissions: [{ obj: 'team_inference', act: 'read' }],
+  },
+  {
+    id: 'portal-jev-routing',
+    screenId: 'S58',
+    label: 'Team Routing (JEV)',
+    to: '/portal/model-routing',
+    testId: 'nav-portal-jev-routing',
+    section: 'portal',
+    requiredPermissions: [{ obj: 'team_jev', act: 'read' }],
   },
   {
     id: 'portal-token-policies',
@@ -764,5 +775,21 @@ export const WEB_SCREEN_ROUTES: readonly ScreenRouteDefinition[] = [
     description: 'List, create, edit, and archive global subscription plans, pricing, quotas, and HuGo Inference eligibility.',
     testId: 'screen-platform-plans',
     requiredPermissions: [{ obj: 'platform_plan', act: 'read' }],
+  },
+  {
+    id: 'S57',
+    path: '/admin/platform/model-routing',
+    title: 'Auto & Routing Profiles (JEV)',
+    description: 'Configure the Platform JEV decisioning engine, per-dip pricing, dip billing metrics, and Platform default profiles.',
+    testId: 'screen-platform-jev-routing',
+    requiredPermissions: [{ obj: 'platform_jev', act: 'read' }],
+  },
+  {
+    id: 'S58',
+    path: '/portal/model-routing',
+    title: 'Team Routing Profiles (JEV)',
+    description: 'Configure Team-specific JEV routing profiles, Platform profile availability, and individual member routing policy.',
+    testId: 'screen-team-jev-routing',
+    requiredPermissions: [{ obj: 'team_jev', act: 'read' }],
   },
 ] as const;

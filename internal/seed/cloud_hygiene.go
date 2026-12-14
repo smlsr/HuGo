@@ -139,14 +139,14 @@ func TransformRecordForEnv(ctx context.Context, sec Section, rec Record, opts Ru
 	if googlejitstore.IsLocalOrTestEnv(opts.Env) {
 		return transformLocalPasswordRecord(sec, rec, opts)
 	}
-	if sec.Entity == "bots" || sec.Entity == "peer_grants" || sec.Entity == "peer_requests" {
+	if sec.Entity == "bots" || sec.Entity == "jev_routing_profiles" || sec.Entity == "peer_grants" || sec.Entity == "peer_requests" {
 		acctID, _ := rec["account_id"].(string)
 		ownerID := canonicalCloudOwnerIDFromContext(ctx)
 		if strings.TrimSpace(acctID) != seedAcmeAccountID || ownerID == "" {
 			return rec
 		}
 		field := "owner_user_id"
-		if sec.Entity != "bots" {
+		if sec.Entity == "peer_grants" || sec.Entity == "peer_requests" {
 			field = "decided_by"
 		}
 		rawVal, ok := rec[field].(string)
@@ -846,25 +846,29 @@ func ApplyCloudSeedHygieneTx(ctx context.Context, tx *sql.Tx, isPostgres bool, o
 		return false, err
 	}
 	if canonicalOwnerID != "" {
-		hasBotOwner, err := sqlColumnExistsTx(ctx, tx, isPostgres, "bots", "owner_user_id")
-		if err != nil {
-			return false, err
-		}
-		if hasBotOwner {
-			res, err := tx.ExecContext(ctx,
-				rebindSQL(`UPDATE bots
+		for _, tbl := range []string{"bots", "jev_routing_profiles"} {
+			hasCol, err := sqlColumnExistsTx(ctx, tx, isPostgres, tbl, "owner_user_id")
+			if err != nil {
+				return false, err
+			}
+			if !hasCol {
+				continue
+			}
+			q := fmt.Sprintf(`UPDATE %s
 					SET owner_user_id = ?
 					WHERE account_id = ?
 					  AND owner_user_id IS NOT NULL
 					  AND owner_user_id <> ?
 					  AND (
-						owner_user_id IN (SELECT id FROM users WHERE LOWER(email) LIKE '%.test')
+						owner_user_id IN (SELECT id FROM users WHERE LOWER(email) LIKE '%%.test')
 						OR (owner_user_id = ? AND NOT EXISTS (SELECT 1 FROM users WHERE id = ?))
-					  )`, isPostgres),
+					  )`, tbl)
+			res, err := tx.ExecContext(ctx,
+				rebindSQL(q, isPostgres),
 				canonicalOwnerID, seedAcmeAccountID, canonicalOwnerID, BootstrapAdminUserID, BootstrapAdminUserID,
 			)
 			if err != nil {
-				return false, fmt.Errorf("rebind acme bot owner_user_id: %w", err)
+				return false, fmt.Errorf("rebind acme %s owner_user_id: %w", tbl, err)
 			}
 			if n, _ := res.RowsAffected(); n > 0 {
 				changed = true

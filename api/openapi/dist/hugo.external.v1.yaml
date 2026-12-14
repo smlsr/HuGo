@@ -16315,6 +16315,110 @@ paths:
         - inference
       x-audience: external
       x-status: implemented
+  /api/v1/inference/jev/decide:
+    post:
+      description: |
+        Evaluates model selection for an incoming prompt across the caller's
+        eligible models (`cloud_bifrost`, `team_byok`, and `personal_byok`):
+
+        - `selection_mode = "direct"`: bypasses JEV prompt inspection completely
+          (`jev_invoked: false`, `dip_billed: false`, `dip_cost_micros: 0`).
+        - `selection_mode = "auto"` or `"profile"`: invokes JEV prompt inspection
+          and **ALWAYS bills the mandatory JEV dip** (`price_list` SKU
+          `jev-decision-dip`, `usage_ledger` `hosted_by = "hugo_cloud"`,
+          `tags.usage_kind = "jev_dip"`) even when the chosen model uses customer
+          Team BYOK (`tenant_byok`) or Personal BYOK (`personal_byok`).
+
+        - Enforced by Casbin (`x-authz: {obj: inference, act: use}`).
+      operationId: decideJevModel
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        content:
+          application/json:
+            example:
+              profile_slug: cost-savings
+              prompt: Summarize these three short support tickets into bullet points.
+              selection_mode: profile
+            schema:
+              $ref: '#/components/schemas/JevDecideRequest'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              example:
+                classifier_model: gemini-2.5-flash
+                classifier_token_cost_micros: 40
+                completion_billing_source: tenant_byok
+                decision_id: 01J0000000000000000DEC0001
+                dip_billed: true
+                dip_cost_micros: 540
+                dip_fee_micros: 500
+                jev_invoked: true
+                key_source: team_byok
+                profile_id: 01J0000000000000000JEV0002
+                profile_name: Cost Savings
+                profile_scope: platform
+                prompt_signals:
+                  char_count: 66
+                  complexity_tier: simple
+                  cues:
+                    - short_prompt
+                  estimated_tokens: 17
+                rationale: JEV inspected the prompt under Cost Savings (cost=80, quality=10,
+                  latency=10) and selected team_byok:openai/gpt-4.1-mini. Mandatory
+                  JEV dip billed even though completion uses tenant_byok.
+                reasoning_tier: low
+                resolved_model: team_byok:openai/gpt-4.1-mini
+                resolved_model_display_name: GPT-4.1 Mini (Team BYOK)
+                resolved_provider: openai
+                selection_mode: profile
+                usage_ledger_id: 01J0000000000000000D1P0002
+              schema:
+                $ref: '#/components/schemas/JevDecideResponse'
+          description: OK
+          headers:
+            Cache-Control:
+              description: Always `no-store`.
+              schema:
+                type: string
+            X-Hugo-Commit:
+              description: 9-character lowercase commit short hash (or dev) of the
+                responding API instance.
+              schema:
+                type: string
+            X-Hugo-Version:
+              $ref: '#/components/headers/Version'
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "402":
+          $ref: '#/components/responses/PaymentRequired'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "404":
+          $ref: '#/components/responses/NotFound'
+        "409":
+          $ref: '#/components/responses/Conflict'
+        "422":
+          $ref: '#/components/responses/Validation'
+        "429":
+          $ref: '#/components/responses/RateLimited'
+        "500":
+          $ref: '#/components/responses/Internal'
+        "503":
+          $ref: '#/components/responses/Unavailable'
+      security:
+        - session: []
+        - apiKey: []
+      summary: Resolve a model via Direct selection (no dip) or JEV Auto / Custom
+        Profile (mandatory dip billing)
+      tags:
+        - inference
+      x-audience: external
+      x-status: implemented
   /api/v1/inference/models:
     get:
       description: Returns enabled platform-managed HUGO Inference catalog entries
@@ -19897,6 +20001,334 @@ paths:
       summary: Update or toggle a Personal BYOK model
       tags:
         - models
+      x-audience: external
+      x-status: implemented
+  /api/v1/me/jev:
+    get:
+      description: |
+        Returns all JEV routing profiles eligible for the signed-in user across
+        Platform defaults (filtered by Team policy when in an Org), Team custom
+        profiles, and the caller's own Personal custom profiles, plus
+        `can_manage_personal_profiles` and any Team policy notice.
+
+        - Enforced by Casbin (`x-authz: {obj: user_jev, act: read}`).
+      operationId: getMyJevRoutingConfig
+      responses:
+        "200":
+          content:
+            application/json:
+              example:
+                account_id: 01J0000000000000000000ACME
+                account_kind: org
+                account_name: Acme Robotics
+                can_manage_personal_profiles: true
+                dip_fee_micros: 500
+                jev_enabled: true
+                personal_profiles: []
+                personal_profiles_policy_notice: Personal custom JEV routing profiles
+                  are enabled by your Team/Org Admin.
+                platform_profiles: []
+                team_profiles: []
+                user_display_name: Acme Owner
+                user_id: 01J00000000000000000ACME01
+              schema:
+                $ref: '#/components/schemas/MyJevRoutingConfig'
+          description: OK
+          headers:
+            Cache-Control:
+              description: Always `no-store`.
+              schema:
+                type: string
+            X-Hugo-Commit:
+              description: 9-character lowercase commit short hash (or dev) of the
+                responding API instance.
+              schema:
+                type: string
+            X-Hugo-Version:
+              $ref: '#/components/headers/Version'
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "404":
+          $ref: '#/components/responses/NotFound'
+        "409":
+          $ref: '#/components/responses/Conflict'
+        "422":
+          $ref: '#/components/responses/Validation'
+        "429":
+          $ref: '#/components/responses/RateLimited'
+        "500":
+          $ref: '#/components/responses/Internal'
+        "503":
+          $ref: '#/components/responses/Unavailable'
+      security:
+        - session: []
+        - apiKey: []
+      summary: Get caller's eligible JEV routing profiles (Platform, Team, Personal)
+        and policy status
+      tags:
+        - inference
+      x-audience: external
+      x-status: implemented
+  /api/v1/me/jev/profiles:
+    post:
+      description: |
+        Creates a custom JEV routing profile owned by the signed-in user. Always
+        permitted for standalone `individual` (`accounts.kind == 'personal'`) users.
+        For Organization members (`accounts.kind == 'org'`), permitted only when
+        the Team's `allow_personal_routing_profiles` policy is enabled; otherwise
+        fails closed with `403 personal_jev_profiles_disabled_by_team`.
+
+        - Enforced by Casbin (`x-authz: {obj: user_jev, act: write}`).
+      operationId: createMyJevProfile
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        content:
+          application/json:
+            example:
+              candidate_models:
+                - personal_byok:anthropic/claude-sonnet-4-6
+                - cloud:google/gemini-2.5-flash
+              complex_min_chars: 1800
+              cost_weight: 70
+              description: Uses my personal Anthropic BYOK model for deep prompts
+                and fast models for triage.
+              display_name: My BYOK Cost Saver
+              enabled: true
+              latency_weight: 10
+              max_cost_tier: standard
+              quality_weight: 20
+              simple_max_chars: 400
+              slug: my-byok-saver
+            schema:
+              $ref: '#/components/schemas/CreateJevRoutingProfileRequest'
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              example:
+                account_id: 01J0000000000000000000ACME
+                candidate_models:
+                  - personal_byok:anthropic/claude-sonnet-4-6
+                  - cloud:google/gemini-2.5-flash
+                complex_min_chars: 1800
+                cost_weight: 70
+                created_at: "2026-12-14T08:25:00Z"
+                description: Uses my personal Anthropic BYOK model for deep prompts
+                  and fast models for triage.
+                display_name: My BYOK Cost Saver
+                enabled: true
+                id: 01J0000000000000000JEV0299
+                is_system: false
+                latency_weight: 10
+                max_cost_tier: standard
+                owner_user_id: 01J00000000000000000ACME01
+                quality_weight: 20
+                routing_rules: {}
+                scope: individual
+                simple_max_chars: 400
+                slug: my-byok-saver
+                updated_at: "2026-12-14T08:25:00Z"
+                version: 1
+              schema:
+                $ref: '#/components/schemas/JevRoutingProfile'
+          description: Created
+          headers:
+            Cache-Control:
+              description: Always `no-store`.
+              schema:
+                type: string
+            X-Hugo-Commit:
+              description: 9-character lowercase commit short hash (or dev) of the
+                responding API instance.
+              schema:
+                type: string
+            X-Hugo-Version:
+              $ref: '#/components/headers/Version'
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "404":
+          $ref: '#/components/responses/NotFound'
+        "409":
+          $ref: '#/components/responses/Conflict'
+        "422":
+          $ref: '#/components/responses/Validation'
+        "429":
+          $ref: '#/components/responses/RateLimited'
+        "500":
+          $ref: '#/components/responses/Internal'
+        "503":
+          $ref: '#/components/responses/Unavailable'
+      security:
+        - session: []
+        - apiKey: []
+      summary: Create an Individual / Personal custom JEV routing profile
+      tags:
+        - inference
+      x-audience: external
+      x-status: implemented
+  /api/v1/me/jev/profiles/{profileId}:
+    delete:
+      description: |
+        Deletes a caller-owned personal JEV routing profile. Cross-user or
+        cross-tenant IDs return `404 Not Found`. Org members receive `403` when
+        `allow_personal_routing_profiles` is disabled by their Team/Org Admin.
+
+        - Enforced by Casbin (`x-authz: {obj: user_jev, act: write}`).
+      operationId: deleteMyJevProfile
+      parameters:
+        - description: ULID of the caller's personal JEV routing profile.
+          in: path
+          name: profileId
+          required: true
+          schema:
+            pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+            type: string
+      responses:
+        "204":
+          description: No Content
+          headers:
+            Cache-Control:
+              description: Always `no-store`.
+              schema:
+                type: string
+            X-Hugo-Commit:
+              description: 9-character lowercase commit short hash (or dev) of the
+                responding API instance.
+              schema:
+                type: string
+            X-Hugo-Version:
+              $ref: '#/components/headers/Version'
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "404":
+          $ref: '#/components/responses/NotFound'
+        "409":
+          $ref: '#/components/responses/Conflict'
+        "422":
+          $ref: '#/components/responses/Validation'
+        "429":
+          $ref: '#/components/responses/RateLimited'
+        "500":
+          $ref: '#/components/responses/Internal'
+        "503":
+          $ref: '#/components/responses/Unavailable'
+      security:
+        - session: []
+        - apiKey: []
+      summary: Delete caller's Individual / Personal JEV routing profile
+      tags:
+        - inference
+      x-audience: external
+      x-status: implemented
+    patch:
+      description: |
+        Updates a caller-owned personal JEV routing profile. Cross-user or
+        cross-tenant IDs return `404 Not Found`. Org members receive `403` when
+        `allow_personal_routing_profiles` is disabled by their Team/Org Admin.
+
+        - Enforced by Casbin (`x-authz: {obj: user_jev, act: write}`).
+      operationId: updateMyJevProfile
+      parameters:
+        - description: ULID of the caller's personal JEV routing profile.
+          in: path
+          name: profileId
+          required: true
+          schema:
+            pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+            type: string
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        content:
+          application/json:
+            example:
+              cost_weight: 50
+              display_name: Owner Personal Balanced
+              enabled: true
+              latency_weight: 20
+              quality_weight: 30
+            schema:
+              $ref: '#/components/schemas/UpdateJevRoutingProfileRequest'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              example:
+                account_id: 01J0000000000000000000ACME
+                candidate_models:
+                  - personal_byok:anthropic/claude-sonnet-4-6
+                  - cloud:google/gemini-2.5-flash
+                complex_min_chars: 1800
+                cost_weight: 50
+                created_at: "2026-12-14T08:00:00Z"
+                description: Balances personal Anthropic BYOK with Acme Cloud models.
+                display_name: Owner Personal Balanced
+                enabled: true
+                id: 01J0000000000000000JEV0201
+                is_system: false
+                latency_weight: 20
+                max_cost_tier: flagship
+                owner_user_id: 01J00000000000000000ACME01
+                quality_weight: 30
+                routing_rules: {}
+                scope: individual
+                simple_max_chars: 350
+                slug: owner-personal-balanced
+                updated_at: "2026-12-14T08:30:00Z"
+                version: 2
+              schema:
+                $ref: '#/components/schemas/JevRoutingProfile'
+          description: OK
+          headers:
+            Cache-Control:
+              description: Always `no-store`.
+              schema:
+                type: string
+            X-Hugo-Commit:
+              description: 9-character lowercase commit short hash (or dev) of the
+                responding API instance.
+              schema:
+                type: string
+            X-Hugo-Version:
+              $ref: '#/components/headers/Version'
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "404":
+          $ref: '#/components/responses/NotFound'
+        "409":
+          $ref: '#/components/responses/Conflict'
+        "422":
+          $ref: '#/components/responses/Validation'
+        "429":
+          $ref: '#/components/responses/RateLimited'
+        "500":
+          $ref: '#/components/responses/Internal'
+        "503":
+          $ref: '#/components/responses/Unavailable'
+      security:
+        - session: []
+        - apiKey: []
+      summary: Update caller's Individual / Personal JEV routing profile
+      tags:
+        - inference
       x-audience: external
       x-status: implemented
   /api/v1/me/password:
@@ -30695,6 +31127,417 @@ paths:
         - inference
       x-audience: external
       x-status: implemented
+  /api/v1/team/jev:
+    get:
+      description: |
+        Returns the Team/Org JEV routing configuration for an Organization account
+        (`accounts.kind == 'org'`): Platform default profiles with Team availability
+        toggles, Team-specific custom routing profiles, and the
+        `allow_personal_routing_profiles` toggle governing Org members.
+
+        - Enforced by Casbin (`x-authz: {obj: team_jev, act: read}`).
+        - Standalone `personal` accounts fail closed with `403 team_jev_org_required`.
+      operationId: getTeamJevConfig
+      responses:
+        "200":
+          content:
+            application/json:
+              example:
+                account_id: 01J0000000000000000000ACME
+                account_kind: org
+                account_name: Acme Robotics
+                allow_personal_routing_profiles: true
+                dip_fee_micros: 500
+                enabled_platform_profile_ids:
+                  - 01J0000000000000000JEV0001
+                  - 01J0000000000000000JEV0002
+                jev_enabled: true
+                platform_profiles: []
+                platform_profiles_configured: true
+                team_profiles: []
+                updated_at: "2026-12-14T08:00:00Z"
+                updated_by: 01J00000000000000000ACME01
+                version: 1
+              schema:
+                $ref: '#/components/schemas/TeamJevConfig'
+          description: OK
+          headers:
+            Cache-Control:
+              description: Always `no-store`.
+              schema:
+                type: string
+            X-Hugo-Commit:
+              description: 9-character lowercase commit short hash (or dev) of the
+                responding API instance.
+              schema:
+                type: string
+            X-Hugo-Version:
+              $ref: '#/components/headers/Version'
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "404":
+          $ref: '#/components/responses/NotFound'
+        "409":
+          $ref: '#/components/responses/Conflict'
+        "422":
+          $ref: '#/components/responses/Validation'
+        "429":
+          $ref: '#/components/responses/RateLimited'
+        "500":
+          $ref: '#/components/responses/Internal'
+        "503":
+          $ref: '#/components/responses/Unavailable'
+      security:
+        - session: []
+        - apiKey: []
+      summary: Get Team/Org JEV routing policy, Platform profile availability, and
+        Team profiles
+      tags:
+        - inference
+      x-audience: external
+      x-status: implemented
+  /api/v1/team/jev/policy:
+    put:
+      description: |
+        Updates an Organization's JEV routing governance: which Platform default
+        profiles are enabled for Org members, optional Team default profile, and
+        whether Org members are permitted to create and maintain personal custom
+        JEV routing profiles (`allow_personal_routing_profiles`).
+
+        - Enforced by Casbin (`x-authz: {obj: team_jev, act: admin}`).
+        - Standalone `personal` accounts fail closed with `403 team_jev_org_required`.
+      operationId: putTeamJevPolicy
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        content:
+          application/json:
+            example:
+              allow_personal_routing_profiles: false
+              enabled_platform_profile_ids:
+                - 01J0000000000000000JEV0001
+                - 01J0000000000000000JEV0002
+            schema:
+              $ref: '#/components/schemas/PutTeamJevPolicyRequest'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              example:
+                account_id: 01J0000000000000000000ACME
+                account_kind: org
+                account_name: Acme Robotics
+                allow_personal_routing_profiles: false
+                dip_fee_micros: 500
+                enabled_platform_profile_ids:
+                  - 01J0000000000000000JEV0001
+                  - 01J0000000000000000JEV0002
+                jev_enabled: true
+                platform_profiles: []
+                platform_profiles_configured: true
+                team_profiles: []
+                updated_at: "2026-12-14T08:15:00Z"
+                updated_by: 01J00000000000000000ACME01
+                version: 2
+              schema:
+                $ref: '#/components/schemas/TeamJevConfig'
+          description: OK
+          headers:
+            Cache-Control:
+              description: Always `no-store`.
+              schema:
+                type: string
+            X-Hugo-Commit:
+              description: 9-character lowercase commit short hash (or dev) of the
+                responding API instance.
+              schema:
+                type: string
+            X-Hugo-Version:
+              $ref: '#/components/headers/Version'
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "404":
+          $ref: '#/components/responses/NotFound'
+        "409":
+          $ref: '#/components/responses/Conflict'
+        "422":
+          $ref: '#/components/responses/Validation'
+        "429":
+          $ref: '#/components/responses/RateLimited'
+        "500":
+          $ref: '#/components/responses/Internal'
+        "503":
+          $ref: '#/components/responses/Unavailable'
+      security:
+        - session: []
+        - apiKey: []
+      summary: Update Team/Org JEV policy (Platform profile toggles & allow_personal_routing_profiles)
+      tags:
+        - inference
+      x-audience: external
+      x-status: implemented
+  /api/v1/team/jev/profiles:
+    post:
+      description: |
+        Creates a custom JEV routing profile scoped to the caller's Organization
+        targeting the Team's enabled HuGo Inference and Team BYOK models.
+
+        - Enforced by Casbin (`x-authz: {obj: team_jev, act: admin}`).
+        - Standalone `personal` accounts fail closed with `403 team_jev_org_required`.
+      operationId: createTeamJevProfile
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        content:
+          application/json:
+            example:
+              candidate_models:
+                - team_byok:openai/gpt-4.1-mini
+                - cloud:google/gemini-2.5-flash
+              complex_min_chars: 2400
+              cost_weight: 75
+              description: Routes support triage to low-cost Team BYOK or fast Cloud
+                models.
+              display_name: Acme Support Fast
+              enabled: true
+              latency_weight: 15
+              max_cost_tier: economy
+              quality_weight: 10
+              simple_max_chars: 500
+              slug: acme-support-fast
+            schema:
+              $ref: '#/components/schemas/CreateJevRoutingProfileRequest'
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              example:
+                account_id: 01J0000000000000000000ACME
+                candidate_models:
+                  - team_byok:openai/gpt-4.1-mini
+                  - cloud:google/gemini-2.5-flash
+                complex_min_chars: 2400
+                cost_weight: 75
+                created_at: "2026-12-14T08:15:00Z"
+                description: Routes support triage to low-cost Team BYOK or fast Cloud
+                  models.
+                display_name: Acme Support Fast
+                enabled: true
+                id: 01J0000000000000000JEV0199
+                is_system: false
+                latency_weight: 15
+                max_cost_tier: economy
+                quality_weight: 10
+                routing_rules: {}
+                scope: team
+                simple_max_chars: 500
+                slug: acme-support-fast
+                updated_at: "2026-12-14T08:15:00Z"
+                version: 1
+              schema:
+                $ref: '#/components/schemas/JevRoutingProfile'
+          description: Created
+          headers:
+            Cache-Control:
+              description: Always `no-store`.
+              schema:
+                type: string
+            X-Hugo-Commit:
+              description: 9-character lowercase commit short hash (or dev) of the
+                responding API instance.
+              schema:
+                type: string
+            X-Hugo-Version:
+              $ref: '#/components/headers/Version'
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "404":
+          $ref: '#/components/responses/NotFound'
+        "409":
+          $ref: '#/components/responses/Conflict'
+        "422":
+          $ref: '#/components/responses/Validation'
+        "429":
+          $ref: '#/components/responses/RateLimited'
+        "500":
+          $ref: '#/components/responses/Internal'
+        "503":
+          $ref: '#/components/responses/Unavailable'
+      security:
+        - session: []
+        - apiKey: []
+      summary: Create a Team-specific custom JEV routing profile
+      tags:
+        - inference
+      x-audience: external
+      x-status: implemented
+  /api/v1/team/jev/profiles/{profileId}:
+    delete:
+      description: |
+        Deletes a custom JEV routing profile owned by the caller's Organization.
+        Cross-tenant profile IDs return `404 Not Found`.
+
+        - Enforced by Casbin (`x-authz: {obj: team_jev, act: admin}`).
+      operationId: deleteTeamJevProfile
+      parameters:
+        - description: ULID of the Team JEV routing profile.
+          in: path
+          name: profileId
+          required: true
+          schema:
+            pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+            type: string
+      responses:
+        "204":
+          description: No Content
+          headers:
+            Cache-Control:
+              description: Always `no-store`.
+              schema:
+                type: string
+            X-Hugo-Commit:
+              description: 9-character lowercase commit short hash (or dev) of the
+                responding API instance.
+              schema:
+                type: string
+            X-Hugo-Version:
+              $ref: '#/components/headers/Version'
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "404":
+          $ref: '#/components/responses/NotFound'
+        "409":
+          $ref: '#/components/responses/Conflict'
+        "422":
+          $ref: '#/components/responses/Validation'
+        "429":
+          $ref: '#/components/responses/RateLimited'
+        "500":
+          $ref: '#/components/responses/Internal'
+        "503":
+          $ref: '#/components/responses/Unavailable'
+      security:
+        - session: []
+        - apiKey: []
+      summary: Delete a Team-specific JEV routing profile
+      tags:
+        - inference
+      x-audience: external
+      x-status: implemented
+    patch:
+      description: |
+        Updates a custom JEV routing profile belonging to the caller's Organization.
+        Cross-tenant profile IDs return `404 Not Found`.
+
+        - Enforced by Casbin (`x-authz: {obj: team_jev, act: admin}`).
+      operationId: updateTeamJevProfile
+      parameters:
+        - description: ULID of the Team JEV routing profile.
+          in: path
+          name: profileId
+          required: true
+          schema:
+            pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+            type: string
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        content:
+          application/json:
+            example:
+              cost_weight: 85
+              display_name: Acme Cost Savings
+              enabled: true
+              latency_weight: 5
+              quality_weight: 10
+            schema:
+              $ref: '#/components/schemas/UpdateJevRoutingProfileRequest'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              example:
+                account_id: 01J0000000000000000000ACME
+                candidate_models:
+                  - team_byok:openai/gpt-4.1-mini
+                  - cloud:google/gemini-2.5-flash
+                complex_min_chars: 2600
+                cost_weight: 85
+                created_at: "2026-12-14T08:00:00Z"
+                description: Prefers Acme Team BYOK OpenAI mini and economical Cloud
+                  Inference models.
+                display_name: Acme Cost Savings
+                enabled: true
+                id: 01J0000000000000000JEV0101
+                is_system: false
+                latency_weight: 5
+                max_cost_tier: economy
+                quality_weight: 10
+                routing_rules: {}
+                scope: team
+                simple_max_chars: 550
+                slug: acme-cost-savings
+                updated_at: "2026-12-14T08:20:00Z"
+                version: 2
+              schema:
+                $ref: '#/components/schemas/JevRoutingProfile'
+          description: OK
+          headers:
+            Cache-Control:
+              description: Always `no-store`.
+              schema:
+                type: string
+            X-Hugo-Commit:
+              description: 9-character lowercase commit short hash (or dev) of the
+                responding API instance.
+              schema:
+                type: string
+            X-Hugo-Version:
+              $ref: '#/components/headers/Version'
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "404":
+          $ref: '#/components/responses/NotFound'
+        "409":
+          $ref: '#/components/responses/Conflict'
+        "422":
+          $ref: '#/components/responses/Validation'
+        "429":
+          $ref: '#/components/responses/RateLimited'
+        "500":
+          $ref: '#/components/responses/Internal'
+        "503":
+          $ref: '#/components/responses/Unavailable'
+      security:
+        - session: []
+        - apiKey: []
+      summary: Update a Team-specific JEV routing profile
+      tags:
+        - inference
+      x-audience: external
+      x-status: implemented
   /api/v1/token-policies:
     get:
       description: |
@@ -35851,6 +36694,60 @@ components:
         - kind
         - payload
       type: object
+    CreateJevRoutingProfileRequest:
+      description: Request body to create a Platform, Team, or Individual JEV routing
+        profile.
+      properties:
+        candidate_models:
+          items:
+            type: string
+          type: array
+        complex_min_chars:
+          format: int32
+          maximum: 200000
+          minimum: 0
+          type: integer
+        cost_weight:
+          format: int32
+          maximum: 100
+          minimum: 0
+          type: integer
+        description:
+          maxLength: 500
+          type: string
+        display_name:
+          maxLength: 120
+          minLength: 1
+          type: string
+        enabled:
+          type: boolean
+        latency_weight:
+          format: int32
+          maximum: 100
+          minimum: 0
+          type: integer
+        max_cost_tier:
+          $ref: '#/components/schemas/JevMaxCostTier'
+        quality_weight:
+          format: int32
+          maximum: 100
+          minimum: 0
+          type: integer
+        routing_rules:
+          $ref: '#/components/schemas/JevRoutingRules'
+        simple_max_chars:
+          format: int32
+          maximum: 200000
+          minimum: 0
+          type: integer
+        slug:
+          maxLength: 64
+          minLength: 2
+          type: string
+      required:
+        - slug
+        - display_name
+      type: object
     CreateModelProfileRequest:
       description: Request payload for creating a natural-language model profile (CR-010).
       properties:
@@ -37275,6 +38172,342 @@ components:
         - total_micros
         - status
       type: object
+    JevCompletionBillingSource:
+      description: Billing source for the target model completion (JEV dip is always
+        billed to HuGo Cloud separately when `selection_mode` is `auto` or `profile`).
+      enum:
+        - hugo_cloud
+        - tenant_byok
+        - personal_byok
+      type: string
+      x-enum-varnames:
+        - JevCompletionBillingSourceHugoCloud
+        - JevCompletionBillingSourceTenantByok
+        - JevCompletionBillingSourcePersonalByok
+    JevDecideRequest:
+      description: Runtime JEV prompt decisioning request (`direct` avoids JEV and
+        bills zero dip; `auto` and `profile` invoke JEV and always bill the dip).
+      properties:
+        bot_id:
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          type: string
+        conversation_id:
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          type: string
+        direct_model_ref:
+          maxLength: 200
+          type: string
+        dry_run:
+          type: boolean
+        idempotency_key:
+          maxLength: 128
+          type: string
+        profile_id:
+          maxLength: 64
+          type: string
+        profile_slug:
+          maxLength: 64
+          type: string
+        prompt:
+          maxLength: 200000
+          type: string
+        run_id:
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          type: string
+        selection_mode:
+          $ref: '#/components/schemas/JevSelectionMode'
+      required:
+        - selection_mode
+      type: object
+    JevDecideResponse:
+      description: JEV model decisioning receipt with resolved target model, key source,
+        and mandatory dip billing evidence.
+      properties:
+        classifier_model:
+          type: string
+        classifier_token_cost_micros:
+          format: int64
+          type: integer
+        completion_billing_source:
+          $ref: '#/components/schemas/JevCompletionBillingSource'
+        decision_id:
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          type: string
+        dip_billed:
+          type: boolean
+        dip_cost_micros:
+          format: int64
+          type: integer
+        dip_fee_micros:
+          format: int64
+          type: integer
+        jev_invoked:
+          type: boolean
+        key_source:
+          $ref: '#/components/schemas/JevKeySource'
+        profile_id:
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          type: string
+        profile_name:
+          type: string
+        profile_scope:
+          $ref: '#/components/schemas/JevProfileScope'
+        prompt_signals:
+          $ref: '#/components/schemas/JevPromptSignals'
+        rationale:
+          type: string
+        reasoning_tier:
+          $ref: '#/components/schemas/JevReasoningTier'
+        resolved_model:
+          type: string
+        resolved_model_display_name:
+          type: string
+        resolved_provider:
+          type: string
+        selection_mode:
+          $ref: '#/components/schemas/JevSelectionMode'
+        usage_ledger_id:
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          type: string
+      required:
+        - decision_id
+        - selection_mode
+        - jev_invoked
+        - classifier_model
+        - resolved_model
+        - resolved_model_display_name
+        - resolved_provider
+        - reasoning_tier
+        - key_source
+        - completion_billing_source
+        - dip_billed
+        - dip_cost_micros
+        - dip_fee_micros
+        - classifier_token_cost_micros
+        - prompt_signals
+        - rationale
+      type: object
+    JevKeySource:
+      description: Credential plane backing the resolved completion model.
+      enum:
+        - cloud_bifrost
+        - team_byok
+        - personal_byok
+      type: string
+      x-enum-varnames:
+        - JevKeySourceCloudBifrost
+        - JevKeySourceTeamByok
+        - JevKeySourcePersonalByok
+    JevMaxCostTier:
+      description: Maximum model cost tier allowed when JEV scores candidate models
+        under a routing profile.
+      enum:
+        - economy
+        - standard
+        - flagship
+      type: string
+      x-enum-varnames:
+        - JevMaxCostTierEconomy
+        - JevMaxCostTierStandard
+        - JevMaxCostTierFlagship
+    JevPlatformProfileAvailability:
+      description: Platform default JEV profile annotated with whether a Team/Org
+        enables it for Org members.
+      properties:
+        enabled_for_team:
+          type: boolean
+        profile:
+          $ref: '#/components/schemas/JevRoutingProfile'
+      required:
+        - profile
+        - enabled_for_team
+      type: object
+    JevProfileScope:
+      description: Ownership scope of a JEV routing profile (Platform Cloud, Team/Org,
+        or Individual User).
+      enum:
+        - platform
+        - team
+        - individual
+      type: string
+      x-enum-varnames:
+        - JevProfileScopePlatform
+        - JevProfileScopeTeam
+        - JevProfileScopeIndividual
+    JevPromptComplexityTier:
+      description: Complexity bucket inferred from prompt length and task cues.
+      enum:
+        - simple
+        - medium
+        - complex
+      type: string
+      x-enum-varnames:
+        - JevPromptComplexityTierSimple
+        - JevPromptComplexityTierMedium
+        - JevPromptComplexityTierComplex
+    JevPromptSignals:
+      description: Extracted prompt signals inspected by JEV during model decisioning.
+      properties:
+        char_count:
+          format: int32
+          type: integer
+        complexity_tier:
+          $ref: '#/components/schemas/JevPromptComplexityTier'
+        cues:
+          items:
+            type: string
+          type: array
+        estimated_tokens:
+          format: int32
+          type: integer
+      required:
+        - char_count
+        - estimated_tokens
+        - complexity_tier
+        - cues
+      type: object
+    JevReasoningTier:
+      description: Reasoning intensity tier selected by JEV prompt inspection.
+      enum:
+        - low
+        - medium
+        - high
+      type: string
+      x-enum-varnames:
+        - JevReasoningTierLow
+        - JevReasoningTierMedium
+        - JevReasoningTierHigh
+    JevRoutingProfile:
+      description: JEV Auto or Custom model routing profile maintained at Platform,
+        Team, or Individual scope.
+      properties:
+        account_id:
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          type: string
+        candidate_models:
+          items:
+            type: string
+          type: array
+        complex_min_chars:
+          format: int32
+          maximum: 200000
+          minimum: 0
+          type: integer
+        cost_weight:
+          format: int32
+          maximum: 100
+          minimum: 0
+          type: integer
+        created_at:
+          format: date-time
+          type: string
+        created_by:
+          type: string
+        description:
+          maxLength: 500
+          type: string
+        display_name:
+          maxLength: 120
+          minLength: 1
+          type: string
+        enabled:
+          type: boolean
+        id:
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          type: string
+        is_system:
+          type: boolean
+        latency_weight:
+          format: int32
+          maximum: 100
+          minimum: 0
+          type: integer
+        max_cost_tier:
+          $ref: '#/components/schemas/JevMaxCostTier'
+        owner_user_id:
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          type: string
+        quality_weight:
+          format: int32
+          maximum: 100
+          minimum: 0
+          type: integer
+        routing_rules:
+          $ref: '#/components/schemas/JevRoutingRules'
+        scope:
+          $ref: '#/components/schemas/JevProfileScope'
+        simple_max_chars:
+          format: int32
+          maximum: 200000
+          minimum: 0
+          type: integer
+        slug:
+          maxLength: 64
+          minLength: 2
+          type: string
+        updated_at:
+          format: date-time
+          type: string
+        updated_by:
+          type: string
+        version:
+          format: int64
+          minimum: 1
+          type: integer
+      required:
+        - id
+        - scope
+        - slug
+        - display_name
+        - description
+        - is_system
+        - enabled
+        - cost_weight
+        - quality_weight
+        - latency_weight
+        - simple_max_chars
+        - complex_min_chars
+        - max_cost_tier
+        - candidate_models
+        - routing_rules
+        - version
+        - created_at
+        - updated_at
+      type: object
+    JevRoutingRules:
+      description: Optional structured hints guiding JEV model selection within a
+        routing profile.
+      properties:
+        prefer_byok:
+          description: Prefer eligible Team BYOK or Personal BYOK models when quality/cost
+            scores tie.
+          type: boolean
+        prefer_reasoning_model:
+          description: Prefer higher-reasoning models when multi-step architecture
+            or debugging cues are detected.
+          type: boolean
+        prefer_tools_model:
+          description: Prefer models with tool-calling support when tool cues are
+            detected.
+          type: boolean
+        system_hint:
+          description: Short operator/team/user routing guidance for classifier tie-breaking.
+          maxLength: 500
+          type: string
+      type: object
+    JevSelectionMode:
+      description: Model selection mode passed to JEV runtime decisioning (`direct`
+        bypasses JEV with zero dip charge; `auto` and `profile` invoke JEV and always
+        bill the dip).
+      enum:
+        - direct
+        - auto
+        - profile
+      type: string
+      x-enum-varnames:
+        - JevSelectionModeDirect
+        - JevSelectionModeAuto
+        - JevSelectionModeProfile
     KVBotNamespace:
       description: Bot-scoped KV namespace.
       enum:
@@ -38490,6 +39723,60 @@ components:
           type: string
       required:
         - mode
+      type: object
+    MyJevRoutingConfig:
+      description: Caller's eligible JEV routing profiles across Platform, Team, and
+        Personal scopes plus personal-profile policy status.
+      properties:
+        account_id:
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          type: string
+        account_kind:
+          enum:
+            - org
+            - personal
+          type: string
+        account_name:
+          type: string
+        can_manage_personal_profiles:
+          type: boolean
+        dip_fee_micros:
+          format: int64
+          type: integer
+        jev_enabled:
+          type: boolean
+        personal_profiles:
+          items:
+            $ref: '#/components/schemas/JevRoutingProfile'
+          type: array
+        personal_profiles_policy_notice:
+          type: string
+        platform_profiles:
+          items:
+            $ref: '#/components/schemas/JevRoutingProfile'
+          type: array
+        team_profiles:
+          items:
+            $ref: '#/components/schemas/JevRoutingProfile'
+          type: array
+        user_display_name:
+          type: string
+        user_id:
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          type: string
+      required:
+        - account_id
+        - account_name
+        - account_kind
+        - user_id
+        - user_display_name
+        - can_manage_personal_profiles
+        - personal_profiles_policy_notice
+        - jev_enabled
+        - dip_fee_micros
+        - platform_profiles
+        - team_profiles
+        - personal_profiles
       type: object
     MyPermissions:
       description: Effective Casbin `(obj, act)` capability pairs allowed for the
@@ -40926,6 +42213,28 @@ components:
         - team_byok_enabled
         - monthly_budget_micros
         - enabled_models
+      type: object
+    PutTeamJevPolicyRequest:
+      description: Request body to update Team/Org JEV routing governance policy.
+      properties:
+        allow_personal_routing_profiles:
+          type: boolean
+        default_profile_id:
+          description: Optional ULID of the default JEV routing profile for the Team
+            (empty string clears default).
+          type: string
+        enabled_platform_profile_ids:
+          items:
+            pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+            type: string
+          type: array
+        expected_version:
+          format: int64
+          minimum: 1
+          type: integer
+      required:
+        - allow_personal_routing_profiles
+        - enabled_platform_profile_ids
       type: object
     ReauthDecision:
       description: Human owner decision on a pending companion or subagent re-authorization
@@ -44576,6 +45885,69 @@ components:
         - version
         - updated_at
       type: object
+    TeamJevConfig:
+      description: Team/Org JEV routing governance, Platform profile toggles, and
+        Team-specific custom profiles.
+      properties:
+        account_id:
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          type: string
+        account_kind:
+          enum:
+            - org
+            - personal
+          type: string
+        account_name:
+          type: string
+        allow_personal_routing_profiles:
+          type: boolean
+        default_profile_id:
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          type: string
+        dip_fee_micros:
+          format: int64
+          type: integer
+        enabled_platform_profile_ids:
+          items:
+            pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+            type: string
+          type: array
+        jev_enabled:
+          type: boolean
+        platform_profiles:
+          items:
+            $ref: '#/components/schemas/JevPlatformProfileAvailability'
+          type: array
+        platform_profiles_configured:
+          type: boolean
+        team_profiles:
+          items:
+            $ref: '#/components/schemas/JevRoutingProfile'
+          type: array
+        updated_at:
+          format: date-time
+          type: string
+        updated_by:
+          type: string
+        version:
+          format: int64
+          minimum: 1
+          type: integer
+      required:
+        - account_id
+        - account_name
+        - account_kind
+        - allow_personal_routing_profiles
+        - platform_profiles_configured
+        - enabled_platform_profile_ids
+        - dip_fee_micros
+        - jev_enabled
+        - platform_profiles
+        - team_profiles
+        - version
+        - updated_by
+        - updated_at
+      type: object
     TestModelProfileRequest:
       description: Dry-run model profile evaluation request (`POST /api/v1/model-profiles:test`,
         CR-010).
@@ -44875,6 +46247,56 @@ components:
           type: string
       required:
         - expected_version
+      type: object
+    UpdateJevRoutingProfileRequest:
+      description: Request body to update an existing JEV routing profile.
+      properties:
+        candidate_models:
+          items:
+            type: string
+          type: array
+        complex_min_chars:
+          format: int32
+          maximum: 200000
+          minimum: 0
+          type: integer
+        cost_weight:
+          format: int32
+          maximum: 100
+          minimum: 0
+          type: integer
+        description:
+          maxLength: 500
+          type: string
+        display_name:
+          maxLength: 120
+          minLength: 1
+          type: string
+        enabled:
+          type: boolean
+        expected_version:
+          format: int64
+          minimum: 1
+          type: integer
+        latency_weight:
+          format: int32
+          maximum: 100
+          minimum: 0
+          type: integer
+        max_cost_tier:
+          $ref: '#/components/schemas/JevMaxCostTier'
+        quality_weight:
+          format: int32
+          maximum: 100
+          minimum: 0
+          type: integer
+        routing_rules:
+          $ref: '#/components/schemas/JevRoutingRules'
+        simple_max_chars:
+          format: int32
+          maximum: 200000
+          minimum: 0
+          type: integer
       type: object
     UpdateModelProfileRequest:
       description: Optimistic-concurrency partial update for a natural-language model
