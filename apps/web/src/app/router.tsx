@@ -915,10 +915,16 @@ function ProtectedShellLayout({ initialTheme = 'dark' }: { initialTheme?: ShellT
           <Link
             to="/"
             data-testid="shell-brand"
-            className="hugo-focus-ring text-sm font-semibold tracking-tight"
+            className="hugo-focus-ring inline-flex items-center gap-2 text-sm font-semibold tracking-tight"
             style={{ color: 'var(--hugo-ink-primary)' }}
           >
-            HUGO
+            <img
+              src="/hugo-lockup-dark.svg"
+              alt="HuGo"
+              data-testid="brand-lockup"
+              className="h-7 w-auto"
+            />
+            <span className="sr-only">HUGO</span>
           </Link>
         </div>
 

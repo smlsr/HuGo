@@ -162,6 +162,10 @@ void main() {
         );
         await pumpUntilFound(
           tester,
+          find.byKey(const Key('bot-panel-page')),
+        );
+        await pumpUntilFound(
+          tester,
           find.byKey(const Key('screen-state-ready')),
         );
         expect(find.byKey(const Key('bot-panel-page')), findsOneWidget);

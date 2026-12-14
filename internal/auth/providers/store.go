@@ -1140,6 +1140,10 @@ func WireApp(a *app.App) {
 	a.Repos.Register(RepoKeyProviderStore, provStore)
 	logWireOutcome(a.Logger, slog.LevelInfo, "wire_provider_store_ok")
 
+	if a.Config.Role != "" && a.Config.Role != app.RoleAPI {
+		return
+	}
+
 	if a.Secrets == nil {
 		logWireOutcome(a.Logger, slog.LevelWarn, "wire_state_store_skipped_no_secrets")
 		return

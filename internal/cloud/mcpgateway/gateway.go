@@ -480,7 +480,7 @@ func (g *Gateway) handleToolsList(ctx context.Context, cc CallContext, id any, r
 			} else if isAuthFailure(callErr) {
 				outcome = "auth_required"
 			}
-			g.logEvent(ctx, slog.LevelWarn, cc.AccountID, cc.BotID, cc.RunID, outcome,
+			g.logEvent(ctx, slog.LevelInfo, cc.AccountID, cc.BotID, cc.RunID, outcome,
 				slog.String("method", "tools/list"),
 				slog.String("server_name", target.name),
 				slog.String("device_id", cc.DeviceID),

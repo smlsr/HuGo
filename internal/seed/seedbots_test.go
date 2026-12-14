@@ -57,12 +57,12 @@ const (
 	seedBotsFixtureMCPID      = "01J0SEED000000000000MCP001"
 	seedBotsFixtureOAuthMCPID = "01J0SEED000000000000MCP002"
 
-	// 5 bots + 1 channel + 3 channel_members + 4 conversations + 4 runs + 11 messages + 6 tool_calls
+	// 5 bots + 1 channel + 3 channel_members + 10 conversations + 10 runs + 35 messages + 18 tool_calls
 	// + 3 skills + 3 skill_revisions + 1 teach_recordings
 	// + 2 routines + 2 routine_triggers + 1 webhook_endpoints + 4 routine_runs + 2 routine_items
 	// + 2 mcp_servers + 1 mcp_gateway_connections + 1 bot_grants
-	// + 4 memory_files + 3 memory_journal = 63 SEED-BOTS records.
-	seedBotsExpectedRecords = 63
+	// + 4 memory_files + 3 memory_journal = 111 SEED-BOTS records.
+	seedBotsExpectedRecords = 111
 	seedBotsTotalRecords    = seedCoreExpectedTotalRecords + seedBotsExpectedRecords
 )
 
@@ -422,10 +422,10 @@ func TestSEEDBOTS_AC1_EmptyDBRosterHistorySkillsRoutinesMCPMemory(t *testing.T) 
 		"bots":                    5,
 		"channels":                1,
 		"channel_members":         3,
-		"conversations":           4,
-		"runs":                    4,
-		"messages":                11,
-		"tool_calls":              6,
+		"conversations":           10,
+		"runs":                    10,
+		"messages":                35,
+		"tool_calls":              18,
 		"skills":                  3,
 		"skill_revisions":         3,
 		"teach_recordings":        1,
@@ -551,6 +551,52 @@ func TestSEEDBOTS_AC1_EmptyDBRosterHistorySkillsRoutinesMCPMemory(t *testing.T) 
 	}
 	if totalToolCalls != 6 {
 		t.Errorf("atlas total tool calls across 3 conversations = %d, want 6", totalToolCalls)
+	}
+
+	// CR-029: scout, ledger, and relay also carry seeded direct conversations, done runs,
+	// multi-turn transcripts, and recorded tool calls.
+	for _, botCheck := range []struct {
+		name      string
+		id        string
+		wantConvs int
+		wantTools int
+	}{
+		{name: "scout", id: seedBotsScoutID, wantConvs: 2, wantTools: 4},
+		{name: "ledger", id: seedBotsLedgerID, wantConvs: 2, wantTools: 4},
+		{name: "relay", id: seedBotsRelayID, wantConvs: 2, wantTools: 4},
+	} {
+		convs, err := botsRepoStore.Conversations().ListByBot(acmeCtx, botCheck.id, ports.ListOpts{Limit: 20})
+		if err != nil {
+			t.Fatalf("Conversations.ListByBot(%s): %v", botCheck.name, err)
+		}
+		if len(convs.Items) != botCheck.wantConvs {
+			t.Fatalf("%s direct conversations = %d, want %d", botCheck.name, len(convs.Items), botCheck.wantConvs)
+		}
+		botToolCalls := 0
+		for _, c := range convs.Items {
+			msgs, err := botsRepoStore.Messages().ListByConversation(acmeCtx, c.ID, ports.ListOpts{Limit: 20})
+			if err != nil {
+				t.Fatalf("Messages.ListByConversation(%s/%s): %v", botCheck.name, c.ID, err)
+			}
+			if len(msgs.Items) < 3 {
+				t.Errorf("%s conversation %s messages = %d, want >= 3", botCheck.name, c.ID, len(msgs.Items))
+			}
+			runs, err := botsRepoStore.Runs().ListByConversation(acmeCtx, c.ID, ports.ListOpts{Limit: 20})
+			if err != nil {
+				t.Fatalf("Runs.ListByConversation(%s/%s): %v", botCheck.name, c.ID, err)
+			}
+			if len(runs.Items) != 1 || runs.Items[0].Status != "done" {
+				t.Fatalf("%s conversation %s runs = %+v, want 1 done run", botCheck.name, c.ID, runs.Items)
+			}
+			tcs, err := botsRepoStore.ToolCalls().ListByRun(acmeCtx, runs.Items[0].ID, ports.ListOpts{Limit: 20})
+			if err != nil {
+				t.Fatalf("ToolCalls.ListByRun(%s/%s): %v", botCheck.name, runs.Items[0].ID, err)
+			}
+			botToolCalls += len(tcs.Items)
+		}
+		if botToolCalls != botCheck.wantTools {
+			t.Errorf("%s total tool calls = %d, want %d", botCheck.name, botToolCalls, botCheck.wantTools)
+		}
 	}
 
 	// 3. Skills: export-leads (taught), weekly-report (authored), linkedin-post (plugin).

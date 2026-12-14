@@ -220,7 +220,7 @@ func TestCR022_CloudEnvSkipsFakeOIDCAndReconcilesGoogleAndBootstrapAdmin(t *test
 		t.Fatalf("purged=%d want 1", purged)
 	}
 
-	// Test UpsertBootstrapAdminTx creates admin + owner + platform-admin credentials,
+	// Test UpsertBootstrapAdminTx creates bootstrap admin credentials,
 	// `scope_type='acct'` acme owner grant, and platform_admins row.
 	changed1, err := seed.UpsertBootstrapAdminTx(ctx, tx, false, opts)
 	if err != nil {

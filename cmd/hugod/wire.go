@@ -64,6 +64,7 @@ func init() {
 		return service.WireApp(a.Config.DataDir, a.AddCloseHook, a.Logger)
 	})
 	register(localapi.Wire)
+	register(wireBotPolicy)
 	register(browserrouter.Wire)
 	register(browsersignin.Wire)
 	register(xai.Wire)

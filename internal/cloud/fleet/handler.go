@@ -8,6 +8,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -401,10 +402,18 @@ func WireApp(a *app.App) {
 		}
 	}
 
+	rateLimitReqs := 0
+	if raw := strings.TrimSpace(os.Getenv("HUGO_HEALTH_RATE_LIMIT_REQUESTS")); raw != "" {
+		if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 {
+			rateLimitReqs = parsed
+		}
+	}
+
 	handler := NewHandler(HandlerConfig{
-		Prober:       prober,
-		PublicDetail: a.Config.HealthPublicDetail,
-		Clock:        a.Clock,
+		Prober:            prober,
+		PublicDetail:      a.Config.HealthPublicDetail,
+		Clock:             a.Clock,
+		RateLimitRequests: rateLimitReqs,
 	})
 	s := newFleetServer(a.Server, handler, a)
 	if a.Server != nil {

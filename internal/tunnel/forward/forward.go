@@ -902,7 +902,7 @@ func (f *Forwarder) recordTelemetry(
 	}
 
 	level := slog.LevelInfo
-	if err != nil {
+	if err != nil && !errors.Is(err, ports.ErrBotOffline) {
 		level = slog.LevelWarn
 	}
 	f.logger.Log(ctx, level, "tun.tun_forward",

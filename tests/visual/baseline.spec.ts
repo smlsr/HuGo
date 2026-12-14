@@ -77,7 +77,13 @@ async function captureScreenBaseline(
   const captured = await page.evaluate(
     ({ expectedRootTestId, expectedTheme }) => {
       const rootStyle = window.getComputedStyle(document.documentElement);
-      const readVar = (name: string): string => rootStyle.getPropertyValue(name).trim().toUpperCase();
+      const readVar = (name: string): string => {
+        const value = rootStyle.getPropertyValue(name).trim().toUpperCase();
+        if (/^#[0-9A-F]{3}$/.test(value)) {
+          return `#${value[1]}${value[1]}${value[2]}${value[2]}${value[3]}${value[3]}`;
+        }
+        return value;
+      };
 
       const palette = {
         colorScheme: rootStyle.colorScheme.trim(),

@@ -4,8 +4,10 @@ import {
   DEFAULT_FAKE_IDP_SLUG,
   ensurePersonaStorageState,
   expect,
+  installPersonaBearerAuth,
   loadEdgeCaseUsers,
   loadSeededPersonas,
+  readStorageStateAccessToken,
   test,
   type IdpUser,
 } from '../fixtures/personas.js';
@@ -102,6 +104,13 @@ test.describe('VER-PW-JOURNEYS: Personas sign-in suite', () => {
         ignoreHTTPSErrors: shouldIgnoreHTTPSErrors(),
         storageState: signIn.storageStatePath,
       });
+      const accessToken =
+        signIn.accessToken ||
+        readStorageStateAccessToken(
+          signIn.storageStatePath,
+          new URL(targetBaseURL).origin,
+        );
+      await installPersonaBearerAuth(context, accessToken, targetBaseURL);
       const page = await context.newPage();
       const pageErrors: string[] = [];
       page.on('pageerror', (err) => pageErrors.push(err.message));
@@ -192,8 +201,13 @@ test.describe('VER-PW-JOURNEYS: Personas sign-in suite', () => {
           if (page.url().includes('error=')) {
             await expect(page.getByTestId('login-error-retry')).toBeVisible();
           }
+        } else if (probe.status === 401 || probe.status === 403) {
+          // Unprovisioned multi-account edge user on the default 11-persona seeded stack:
+          // must receive the single non-leaking 401/403 refusal without issuing a session cookie.
+          expect(probe.hasSessionCookie).toBe(false);
+          expect(probe.bodyText.toLowerCase()).not.toContain(edgeUser.email.toLowerCase());
         } else {
-          // Multi-account user: lands on account chooser (`login-account-pick` / `login-account-id-input`) or directly on roster.
+          // Provisioned multi-account user: lands on account chooser (`login-account-pick` / `login-account-id-input`) or directly on roster.
           const chooser = page.getByTestId('login-account-pick').first();
           const manualChooser = page.getByTestId('login-account-id-input');
           const roster = page.getByTestId('screen-roster');
