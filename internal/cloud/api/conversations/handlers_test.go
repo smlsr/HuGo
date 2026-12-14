@@ -2484,3 +2484,94 @@ func TestWireAppSkipsNonAPIRolesWithoutWarning(t *testing.T) {
 		})
 	}
 }
+
+func TestCR029_ListMessagesExtractsDMMessageBodyAndToolRefBlocks(t *testing.T) {
+	env := setupTestEnv(t, envOptions{})
+	ctx := ports.WithAccount(context.Background(), acmeAccountID)
+
+	dmMsgID := "01J00000000000000000000591"
+	toolRefMsgID := "01J00000000000000000000592"
+	if err := env.botsStore.Messages().Put(ctx, bots.Message{
+		ID:             dmMsgID,
+		ConversationID: seededAcmeConv,
+		Role:           "assistant",
+		Blocks:         bots.JSON(`[{"kind":"dm_message","from_address":"@atlas/q3-report","to_address":"@scout/source-scan","body":"Please share Q3 ARR sources."}]`),
+		CreatedAt:      env.clock.Now().UTC().Add(time.Minute),
+	}); err != nil {
+		t.Fatalf("put dm_message: %v", err)
+	}
+	if err := env.botsStore.Messages().Put(ctx, bots.Message{
+		ID:             toolRefMsgID,
+		ConversationID: seededAcmeConv,
+		Role:           "tool",
+		Blocks:         bots.JSON(`[{"kind":"tool_call","ref":"mcp.crm.export_leads"}]`),
+		CreatedAt:      env.clock.Now().UTC().Add(2 * time.Minute),
+	}); err != nil {
+		t.Fatalf("put tool_call ref: %v", err)
+	}
+	imageAttMsgID := "01J00000000000000000000593"
+	if err := env.botsStore.Messages().Put(ctx, bots.Message{
+		ID:             imageAttMsgID,
+		ConversationID: seededAcmeConv,
+		Role:           "user",
+		Blocks:         bots.JSON(`[{"kind":"text","text":"Screenshot attached"},{"kind":"image","ref":"sha256:deadbeef0123456789abcdef0123456789abcdef0123456789abcdef01234567"}]`),
+		CreatedAt:      env.clock.Now().UTC().Add(3 * time.Minute),
+	}); err != nil {
+		t.Fatalf("put image attachment message: %v", err)
+	}
+	imageOnlyMsgID := "01J00000000000000000000594"
+	if err := env.botsStore.Messages().Put(ctx, bots.Message{
+		ID:             imageOnlyMsgID,
+		ConversationID: seededAcmeConv,
+		Role:           "user",
+		Blocks:         bots.JSON(`[{"kind":"image","ref":"sha256:abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"}]`),
+		CreatedAt:      env.clock.Now().UTC().Add(4 * time.Minute),
+	}); err != nil {
+		t.Fatalf("put image-only message: %v", err)
+	}
+	runtimeDMEnvID := "01J00000000000000000000595"
+	if err := env.botsStore.Messages().Put(ctx, bots.Message{
+		ID:             runtimeDMEnvID,
+		ConversationID: seededAcmeConv,
+		Role:           "assistant",
+		Blocks:         bots.JSON(`{"from_address":"@scout/source-scan","to_address":"@atlas/q3-report","intent":"result","text":"Runtime DM envelope delivered with 3 sources.","hop":1,"tainted":true,"delivery":"delivered"}`),
+		CreatedAt:      env.clock.Now().UTC().Add(5 * time.Minute),
+	}); err != nil {
+		t.Fatalf("put runtime dmMessageEnvelope: %v", err)
+	}
+
+	tok := env.mintToken(t, "owner@acme.test", "acme")
+	res, raw := env.doJSON(t, http.MethodGet, "/api/v1/conversations/"+seededAcmeConv+"/messages", tok, nil, nil)
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("ListMessages status=%d body=%s", res.StatusCode, string(raw))
+	}
+	var payload struct {
+		Items []gen.Conversation `json:"items"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		t.Fatalf("decode messages: %v", err)
+	}
+	byID := make(map[string]string, len(payload.Items))
+	for _, item := range payload.Items {
+		if item.Id != nil && item.Title != nil {
+			byID[*item.Id] = *item.Title
+		}
+	}
+	wantDM := "[@atlas/q3-report -> @scout/source-scan] Please share Q3 ARR sources."
+	if got := byID[dmMsgID]; got != wantDM {
+		t.Errorf("dm_message extracted text = %q, want %q", got, wantDM)
+	}
+	if got := byID[toolRefMsgID]; got != "mcp.crm.export_leads" {
+		t.Errorf("tool_call ref extracted text = %q, want %q", got, "mcp.crm.export_leads")
+	}
+	if got := byID[imageAttMsgID]; got != "Screenshot attached" {
+		t.Errorf("image attachment message text = %q, want %q (must not leak image ref)", got, "Screenshot attached")
+	}
+	if got, hasTitle := byID[imageOnlyMsgID]; hasTitle {
+		t.Errorf("image-only message unexpectedly extracted text %q (must not leak image ref)", got)
+	}
+	wantRuntimeDM := "[@scout/source-scan -> @atlas/q3-report] Runtime DM envelope delivered with 3 sources."
+	if got := byID[runtimeDMEnvID]; got != wantRuntimeDM {
+		t.Errorf("runtime dmMessageEnvelope extracted text = %q, want %q", got, wantRuntimeDM)
+	}
+}
