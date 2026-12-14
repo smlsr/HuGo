@@ -961,7 +961,7 @@ func ensureBootstrapAuditRowsTx(ctx context.Context, tx *sql.Tx, isPostgres bool
 				Action:       "platform.bootstrap.initialized",
 				ResourceType: "platform",
 				ResourceID:   "bootstrap",
-				Outcome:      "ok",
+				Outcome:      "allow",
 				Reason:       "cloud bootstrap admin verified",
 				Metadata:     meta,
 				HashPrev:     hashPrev,
