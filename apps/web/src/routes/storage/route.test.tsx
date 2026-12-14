@@ -291,7 +291,12 @@ describe('S36 Storage & Local Cache Manager (CAP-CACHE-WEB)', () => {
     const auth = createAuthController({
       initialState: {
         status: 'authenticated',
-        user: { id: 'u1', email: 'owner@acme.test', accountId: 'acme' },
+        user: {
+          id: 'u1',
+          email: 'solo@individual.test',
+          accountId: 'personal_u1',
+          accountKind: 'personal',
+        },
         permissions: new Set(['storage:read', 'storage:write', 'storage:admin']),
         permissionsLoaded: true,
       },

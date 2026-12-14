@@ -411,3 +411,11 @@ p, role:admin, *, user_byok, write, allow
 p, role:member, *, user_byok, write, allow
 p, role:viewer, *, user_byok, write, allow
 p, role:approver, *, user_byok, write, allow
+# CR-036 team manager permissions governance
+p, role:owner, *, team_permissions, read, allow
+p, role:admin, *, team_permissions, read, allow
+p, role:member, *, team_permissions, read, allow
+p, role:viewer, *, team_permissions, read, allow
+p, role:owner, *, team_permissions, admin, allow
+p, role:admin, *, team_permissions, admin, allow
+

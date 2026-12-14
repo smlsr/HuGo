@@ -698,6 +698,30 @@ paths:
     $ref: paths/inference_tiers.yaml#/~1api~1v1~1me~1byok~1models~1{modelId}
   /api/v1/me/available-models:
     $ref: paths/inference_tiers.yaml#/~1api~1v1~1me~1available-models
+  /api/v1/accounts/{accountId}/permissions:
+    $ref: paths/team_permissions.yaml#/~1api~1v1~1accounts~1{accountId}~1permissions
+  /api/v1/accounts/{accountId}/permissions/mcp-servers:
+    $ref: paths/team_permissions.yaml#/~1api~1v1~1accounts~1{accountId}~1permissions~1mcp-servers
+  /api/v1/accounts/{accountId}/permissions/mcp-servers/{serverId}:
+    $ref: paths/team_permissions.yaml#/~1api~1v1~1accounts~1{accountId}~1permissions~1mcp-servers~1{serverId}
+  /api/v1/accounts/{accountId}/permissions/integrations:
+    $ref: paths/team_permissions.yaml#/~1api~1v1~1accounts~1{accountId}~1permissions~1integrations
+  /api/v1/accounts/{accountId}/permissions/integrations/{integrationId}:
+    $ref: paths/team_permissions.yaml#/~1api~1v1~1accounts~1{accountId}~1permissions~1integrations~1{integrationId}
+  /api/v1/accounts/{accountId}/permissions/skills:
+    $ref: paths/team_permissions.yaml#/~1api~1v1~1accounts~1{accountId}~1permissions~1skills
+  /api/v1/accounts/{accountId}/permissions/skills/{skillId}:
+    $ref: paths/team_permissions.yaml#/~1api~1v1~1accounts~1{accountId}~1permissions~1skills~1{skillId}
+  /api/v1/accounts/{accountId}/permissions/plugins:
+    $ref: paths/team_permissions.yaml#/~1api~1v1~1accounts~1{accountId}~1permissions~1plugins
+  /api/v1/accounts/{accountId}/permissions/plugins/{pluginId}:
+    $ref: paths/team_permissions.yaml#/~1api~1v1~1accounts~1{accountId}~1permissions~1plugins~1{pluginId}
+  /api/v1/me/workspace-capabilities:
+    $ref: paths/team_permissions.yaml#/~1api~1v1~1me~1workspace-capabilities
+  /api/v1/me/team-mcp-servers:
+    $ref: paths/team_permissions.yaml#/~1api~1v1~1me~1team-mcp-servers
+  /api/v1/me/team-mcp-servers/{serverId}/auth:
+    $ref: paths/team_permissions.yaml#/~1api~1v1~1me~1team-mcp-servers~1{serverId}~1auth
 components:
   securitySchemes:
     session:
@@ -15699,3 +15723,789 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/TieredSelectableModel'
+    TeamPermissionDeleteResult:
+      type: object
+      additionalProperties: false
+      required:
+      - deleted
+      - id
+      properties:
+        deleted:
+          type: boolean
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+    TeamPromptsPolicySummary:
+      type: object
+      additionalProperties: false
+      required:
+      - scope
+      - org_member_access
+      - individual_and_admin_access
+      - summary
+      properties:
+        scope:
+          type: string
+          enum:
+          - platform_managed
+        org_member_access:
+          type: boolean
+        individual_and_admin_access:
+          type: boolean
+        summary:
+          type: string
+    TeamStoragePolicySummary:
+      type: object
+      additionalProperties: false
+      required:
+      - scope
+      - portal_route
+      - org_member_user_settings_visible
+      - individual_user_settings_visible
+      - summary
+      properties:
+        scope:
+          type: string
+          enum:
+          - team_org_portal
+        portal_route:
+          type: string
+        org_member_user_settings_visible:
+          type: boolean
+        individual_user_settings_visible:
+          type: boolean
+        summary:
+          type: string
+    TeamMcpServer:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - account_id
+      - name
+      - display_name
+      - description
+      - server_url
+      - transport
+      - auth_type
+      - required_scopes
+      - per_member_auth
+      - enabled
+      - connected_member_count
+      - version
+      - created_at
+      - updated_at
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        account_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+        display_name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        description:
+          type: string
+          maxLength: 500
+        server_url:
+          type: string
+          format: uri
+        transport:
+          type: string
+          enum:
+          - streamable_http
+          - sse
+          - stdio
+        auth_type:
+          type: string
+          enum:
+          - oauth
+          - bearer
+          - header
+        required_scopes:
+          type: array
+          items:
+            type: string
+        per_member_auth:
+          type: boolean
+          description: Always true; every Org member authenticates with their own per-user credentials.
+        enabled:
+          type: boolean
+        connected_member_count:
+          type: integer
+          minimum: 0
+        version:
+          type: integer
+          minimum: 1
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    TeamMcpServerList:
+      type: object
+      additionalProperties: false
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/TeamMcpServer'
+    CreateTeamMcpServerRequest:
+      type: object
+      additionalProperties: false
+      required:
+      - name
+      - display_name
+      - server_url
+      - transport
+      - auth_type
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+          pattern: ^[a-z0-9][a-z0-9._-]{0,79}$
+        display_name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        description:
+          type: string
+          maxLength: 500
+        server_url:
+          type: string
+          format: uri
+          minLength: 8
+          maxLength: 512
+        transport:
+          type: string
+          enum:
+          - streamable_http
+          - sse
+          - stdio
+        auth_type:
+          type: string
+          enum:
+          - oauth
+          - bearer
+          - header
+        required_scopes:
+          type: array
+          items:
+            type: string
+        enabled:
+          type: boolean
+    UpdateTeamMcpServerRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        display_name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        description:
+          type: string
+          maxLength: 500
+        server_url:
+          type: string
+          format: uri
+          minLength: 8
+          maxLength: 512
+        transport:
+          type: string
+          enum:
+          - streamable_http
+          - sse
+          - stdio
+        auth_type:
+          type: string
+          enum:
+          - oauth
+          - bearer
+          - header
+        required_scopes:
+          type: array
+          items:
+            type: string
+        enabled:
+          type: boolean
+    MemberTeamMcpServer:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - account_id
+      - name
+      - display_name
+      - description
+      - server_url
+      - transport
+      - auth_type
+      - required_scopes
+      - per_member_auth
+      - enabled
+      - member_auth_status
+      - member_scopes
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        account_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        name:
+          type: string
+        display_name:
+          type: string
+        description:
+          type: string
+        server_url:
+          type: string
+          format: uri
+        transport:
+          type: string
+          enum:
+          - streamable_http
+          - sse
+          - stdio
+        auth_type:
+          type: string
+          enum:
+          - oauth
+          - bearer
+          - header
+        required_scopes:
+          type: array
+          items:
+            type: string
+        per_member_auth:
+          type: boolean
+        enabled:
+          type: boolean
+        member_auth_status:
+          type: string
+          enum:
+          - connected
+          - disconnected
+          - expired
+        member_account_hint:
+          type: string
+        member_scopes:
+          type: array
+          items:
+            type: string
+        member_fingerprint:
+          type: string
+        member_connected_at:
+          type: string
+          format: date-time
+    MemberTeamMcpServerList:
+      type: object
+      additionalProperties: false
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/MemberTeamMcpServer'
+    ConnectTeamMcpAuthRequest:
+      type: object
+      additionalProperties: false
+      required:
+      - credential
+      properties:
+        credential:
+          type: string
+          minLength: 6
+          maxLength: 4096
+          writeOnly: true
+          description: Caller's own personal OAuth token, bearer token, or header credential; sealed with envelope encryption and never echoed back.
+        account_hint:
+          type: string
+          maxLength: 160
+          description: Optional human-readable hint (e.g. caller's own email or handle on the upstream service).
+        scopes:
+          type: array
+          items:
+            type: string
+    TeamSharedIntegration:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - account_id
+      - integration_key
+      - display_name
+      - category
+      - description
+      - auth_mode
+      - enabled
+      - updated_by
+      - created_at
+      - updated_at
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        account_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        integration_key:
+          type: string
+          minLength: 1
+          maxLength: 80
+        display_name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        category:
+          type: string
+          maxLength: 64
+        description:
+          type: string
+          maxLength: 500
+        auth_mode:
+          type: string
+          enum:
+          - per_member_oauth
+          - org_app
+          - webhook
+        enabled:
+          type: boolean
+        updated_by:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    UpsertTeamSharedIntegrationRequest:
+      type: object
+      additionalProperties: false
+      required:
+      - integration_key
+      - display_name
+      properties:
+        integration_key:
+          type: string
+          minLength: 1
+          maxLength: 80
+          pattern: ^[a-z0-9][a-z0-9._-]{0,79}$
+        display_name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        category:
+          type: string
+          maxLength: 64
+        description:
+          type: string
+          maxLength: 500
+        auth_mode:
+          type: string
+          enum:
+          - per_member_oauth
+          - org_app
+          - webhook
+        enabled:
+          type: boolean
+    TeamSharedSkill:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - account_id
+      - skill_key
+      - display_name
+      - description
+      - enabled
+      - updated_by
+      - created_at
+      - updated_at
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        account_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        skill_key:
+          type: string
+          minLength: 1
+          maxLength: 80
+        display_name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        description:
+          type: string
+          maxLength: 500
+        enabled:
+          type: boolean
+        updated_by:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    UpsertTeamSharedSkillRequest:
+      type: object
+      additionalProperties: false
+      required:
+      - skill_key
+      - display_name
+      properties:
+        skill_key:
+          type: string
+          minLength: 1
+          maxLength: 80
+          pattern: ^[a-z0-9][a-z0-9._/-]{0,79}$
+        display_name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        description:
+          type: string
+          maxLength: 500
+        enabled:
+          type: boolean
+    TeamSharedPlugin:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - account_id
+      - plugin_name
+      - display_name
+      - description
+      - pinned_version
+      - enabled
+      - updated_by
+      - created_at
+      - updated_at
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        account_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        plugin_name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        display_name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        description:
+          type: string
+          maxLength: 500
+        pinned_version:
+          type: string
+          maxLength: 64
+        enabled:
+          type: boolean
+        updated_by:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    UpsertTeamSharedPluginRequest:
+      type: object
+      additionalProperties: false
+      required:
+      - plugin_name
+      - display_name
+      properties:
+        plugin_name:
+          type: string
+          minLength: 1
+          maxLength: 120
+          pattern: ^[a-z0-9][a-z0-9._/@-]{0,119}$
+        display_name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        description:
+          type: string
+          maxLength: 500
+        pinned_version:
+          type: string
+          maxLength: 64
+        enabled:
+          type: boolean
+    TeamPermissionsConfig:
+      type: object
+      additionalProperties: false
+      required:
+      - account_id
+      - account_name
+      - account_slug
+      - account_kind
+      - allow_personal_mcp
+      - mcp_allowlist
+      - allow_personal_integrations
+      - allow_personal_skills
+      - allow_personal_plugins
+      - allow_personal_byok
+      - cloud_inference_enabled
+      - allowed_models
+      - available_models
+      - team_mcp_servers
+      - team_integrations
+      - team_skills
+      - team_plugins
+      - prompts_policy
+      - storage_policy
+      - version
+      - updated_by
+      - updated_at
+      properties:
+        account_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        account_name:
+          type: string
+        account_slug:
+          type: string
+        account_kind:
+          type: string
+          enum:
+          - org
+          - personal
+        allow_personal_mcp:
+          type: boolean
+        mcp_allowlist:
+          type: array
+          items:
+            type: string
+        allow_personal_integrations:
+          type: boolean
+        allow_personal_skills:
+          type: boolean
+        allow_personal_plugins:
+          type: boolean
+        allow_personal_byok:
+          type: boolean
+        cloud_inference_enabled:
+          type: boolean
+        allowed_models:
+          type: array
+          items:
+            type: string
+        available_models:
+          type: array
+          items:
+            type: string
+        team_mcp_servers:
+          type: array
+          items:
+            $ref: '#/components/schemas/TeamMcpServer'
+        team_integrations:
+          type: array
+          items:
+            $ref: '#/components/schemas/TeamSharedIntegration'
+        team_skills:
+          type: array
+          items:
+            $ref: '#/components/schemas/TeamSharedSkill'
+        team_plugins:
+          type: array
+          items:
+            $ref: '#/components/schemas/TeamSharedPlugin'
+        prompts_policy:
+          $ref: '#/components/schemas/TeamPromptsPolicySummary'
+        storage_policy:
+          $ref: '#/components/schemas/TeamStoragePolicySummary'
+        version:
+          type: integer
+          minimum: 1
+        updated_by:
+          type: string
+        updated_at:
+          type: string
+          format: date-time
+    PutTeamPermissionsRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        allow_personal_mcp:
+          type: boolean
+        mcp_allowlist:
+          type: array
+          items:
+            type: string
+        allow_personal_integrations:
+          type: boolean
+        allow_personal_skills:
+          type: boolean
+        allow_personal_plugins:
+          type: boolean
+        allow_personal_byok:
+          type: boolean
+        cloud_inference_enabled:
+          type: boolean
+        allowed_models:
+          type: array
+          items:
+            type: string
+    SettingsMenuItemCapability:
+      type: object
+      additionalProperties: false
+      required:
+      - visible
+      - enabled
+      - personal_allowed
+      - team_shared_count
+      - reason
+      properties:
+        visible:
+          type: boolean
+        enabled:
+          type: boolean
+        personal_allowed:
+          type: boolean
+        team_shared_count:
+          type: integer
+          minimum: 0
+        reason:
+          type: string
+    WorkspaceSettingsMenuCapabilities:
+      type: object
+      additionalProperties: false
+      required:
+      - skills
+      - plugins
+      - mcp
+      - integrations
+      - models
+      - byok
+      - prompts
+      - storage
+      properties:
+        skills:
+          $ref: '#/components/schemas/SettingsMenuItemCapability'
+        plugins:
+          $ref: '#/components/schemas/SettingsMenuItemCapability'
+        mcp:
+          $ref: '#/components/schemas/SettingsMenuItemCapability'
+        integrations:
+          $ref: '#/components/schemas/SettingsMenuItemCapability'
+        models:
+          $ref: '#/components/schemas/SettingsMenuItemCapability'
+        byok:
+          $ref: '#/components/schemas/SettingsMenuItemCapability'
+        prompts:
+          $ref: '#/components/schemas/SettingsMenuItemCapability'
+        storage:
+          $ref: '#/components/schemas/SettingsMenuItemCapability'
+    WorkspaceCapabilities:
+      type: object
+      additionalProperties: false
+      required:
+      - account_id
+      - account_name
+      - account_slug
+      - account_kind
+      - membership_status
+      - is_org_admin
+      - is_platform_admin
+      - can_access_prompts
+      - can_access_user_storage
+      - can_access_portal_storage
+      - allow_personal_mcp
+      - mcp_allowlist
+      - allow_personal_integrations
+      - allow_personal_skills
+      - allow_personal_plugins
+      - allow_personal_byok
+      - cloud_inference_enabled
+      - allowed_models
+      - team_mcp_servers
+      - team_integrations
+      - team_skills
+      - team_plugins
+      - settings_menu
+      properties:
+        account_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        account_name:
+          type: string
+        account_slug:
+          type: string
+        account_kind:
+          type: string
+          enum:
+          - org
+          - personal
+        membership_status:
+          type: string
+          enum:
+          - individual
+          - member
+        is_org_admin:
+          type: boolean
+        is_platform_admin:
+          type: boolean
+        can_access_prompts:
+          type: boolean
+        can_access_user_storage:
+          type: boolean
+        can_access_portal_storage:
+          type: boolean
+        allow_personal_mcp:
+          type: boolean
+        mcp_allowlist:
+          type: array
+          items:
+            type: string
+        allow_personal_integrations:
+          type: boolean
+        allow_personal_skills:
+          type: boolean
+        allow_personal_plugins:
+          type: boolean
+        allow_personal_byok:
+          type: boolean
+        cloud_inference_enabled:
+          type: boolean
+        allowed_models:
+          type: array
+          items:
+            type: string
+        team_mcp_servers:
+          type: array
+          items:
+            $ref: '#/components/schemas/MemberTeamMcpServer'
+        team_integrations:
+          type: array
+          items:
+            $ref: '#/components/schemas/TeamSharedIntegration'
+        team_skills:
+          type: array
+          items:
+            $ref: '#/components/schemas/TeamSharedSkill'
+        team_plugins:
+          type: array
+          items:
+            $ref: '#/components/schemas/TeamSharedPlugin'
+        settings_menu:
+          $ref: '#/components/schemas/WorkspaceSettingsMenuCapabilities'

@@ -131,6 +131,7 @@ import 'package:hugo_api/src/model/computer_file_entry.dart';
 import 'package:hugo_api/src/model/computer_file_write_response.dart';
 import 'package:hugo_api/src/model/computer_process.dart';
 import 'package:hugo_api/src/model/computer_process_kill_response.dart';
+import 'package:hugo_api/src/model/connect_team_mcp_auth_request.dart';
 import 'package:hugo_api/src/model/conversation.dart';
 import 'package:hugo_api/src/model/create_api_key_request.dart';
 import 'package:hugo_api/src/model/create_assignment_request.dart';
@@ -144,6 +145,7 @@ import 'package:hugo_api/src/model/create_platform_plan_request.dart';
 import 'package:hugo_api/src/model/create_platform_secret_request.dart';
 import 'package:hugo_api/src/model/create_research_bundle_request.dart';
 import 'package:hugo_api/src/model/create_run_transfer_request.dart';
+import 'package:hugo_api/src/model/create_team_mcp_server_request.dart';
 import 'package:hugo_api/src/model/create_user_byok_model_request.dart';
 import 'package:hugo_api/src/model/credential.dart';
 import 'package:hugo_api/src/model/credential_kind.dart';
@@ -257,6 +259,8 @@ import 'package:hugo_api/src/model/mcp_test_result.dart';
 import 'package:hugo_api/src/model/mcp_tool.dart';
 import 'package:hugo_api/src/model/me.dart';
 import 'package:hugo_api/src/model/member_allocation.dart';
+import 'package:hugo_api/src/model/member_team_mcp_server.dart';
+import 'package:hugo_api/src/model/member_team_mcp_server_list.dart';
 import 'package:hugo_api/src/model/memory_file.dart';
 import 'package:hugo_api/src/model/memory_journal_entry.dart';
 import 'package:hugo_api/src/model/mfa_site_policy.dart';
@@ -417,6 +421,7 @@ import 'package:hugo_api/src/model/put_price_list_entry_request.dart';
 import 'package:hugo_api/src/model/put_routine_attachments_request.dart';
 import 'package:hugo_api/src/model/put_storage_policy_request.dart';
 import 'package:hugo_api/src/model/put_team_inference_config_request.dart';
+import 'package:hugo_api/src/model/put_team_permissions_request.dart';
 import 'package:hugo_api/src/model/reauth_decision.dart';
 import 'package:hugo_api/src/model/reauth_request.dart';
 import 'package:hugo_api/src/model/reauth_request_approve_request.dart';
@@ -487,6 +492,7 @@ import 'package:hugo_api/src/model/selectable_model_catalog.dart';
 import 'package:hugo_api/src/model/selection_candidate.dart';
 import 'package:hugo_api/src/model/send_notification_request.dart';
 import 'package:hugo_api/src/model/session.dart';
+import 'package:hugo_api/src/model/settings_menu_item_capability.dart';
 import 'package:hugo_api/src/model/showcase_bot.dart';
 import 'package:hugo_api/src/model/showcase_channel.dart';
 import 'package:hugo_api/src/model/showcase_grant.dart';
@@ -546,6 +552,15 @@ import 'package:hugo_api/src/model/team_byok_key.dart';
 import 'package:hugo_api/src/model/team_byok_key_list.dart';
 import 'package:hugo_api/src/model/team_inference_catalog_model.dart';
 import 'package:hugo_api/src/model/team_inference_config.dart';
+import 'package:hugo_api/src/model/team_mcp_server.dart';
+import 'package:hugo_api/src/model/team_mcp_server_list.dart';
+import 'package:hugo_api/src/model/team_permission_delete_result.dart';
+import 'package:hugo_api/src/model/team_permissions_config.dart';
+import 'package:hugo_api/src/model/team_prompts_policy_summary.dart';
+import 'package:hugo_api/src/model/team_shared_integration.dart';
+import 'package:hugo_api/src/model/team_shared_plugin.dart';
+import 'package:hugo_api/src/model/team_shared_skill.dart';
+import 'package:hugo_api/src/model/team_storage_policy_summary.dart';
 import 'package:hugo_api/src/model/test_model_profile_request.dart';
 import 'package:hugo_api/src/model/tiered_selectable_model.dart';
 import 'package:hugo_api/src/model/token_class.dart';
@@ -560,7 +575,11 @@ import 'package:hugo_api/src/model/update_credential_request.dart';
 import 'package:hugo_api/src/model/update_model_profile_request.dart';
 import 'package:hugo_api/src/model/update_platform_admin_request.dart';
 import 'package:hugo_api/src/model/update_platform_plan_request.dart';
+import 'package:hugo_api/src/model/update_team_mcp_server_request.dart';
 import 'package:hugo_api/src/model/update_user_byok_model_request.dart';
+import 'package:hugo_api/src/model/upsert_team_shared_integration_request.dart';
+import 'package:hugo_api/src/model/upsert_team_shared_plugin_request.dart';
+import 'package:hugo_api/src/model/upsert_team_shared_skill_request.dart';
 import 'package:hugo_api/src/model/usage_budget.dart';
 import 'package:hugo_api/src/model/usage_export.dart';
 import 'package:hugo_api/src/model/usage_summary.dart';
@@ -576,6 +595,8 @@ import 'package:hugo_api/src/model/user_profile_update_request.dart';
 import 'package:hugo_api/src/model/user_token_list.dart';
 import 'package:hugo_api/src/model/user_token_summary.dart';
 import 'package:hugo_api/src/model/webhook_endpoint.dart';
+import 'package:hugo_api/src/model/workspace_capabilities.dart';
+import 'package:hugo_api/src/model/workspace_settings_menu_capabilities.dart';
 import 'package:hugo_api/src/model/write_computer_file_request.dart';
 
 final _regList = RegExp(r'^List<(.*)>$');
@@ -1133,6 +1154,8 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return ComputerProcess.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ComputerProcessKillResponse':
           return ComputerProcessKillResponse.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ConnectTeamMcpAuthRequest':
+          return ConnectTeamMcpAuthRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Conversation':
           return Conversation.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'CreateApiKeyRequest':
@@ -1159,6 +1182,8 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return CreateResearchBundleRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'CreateRunTransferRequest':
           return CreateRunTransferRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'CreateTeamMcpServerRequest':
+          return CreateTeamMcpServerRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'CreateUserByokModelRequest':
           return CreateUserByokModelRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Credential':
@@ -1480,6 +1505,10 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return Me.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'MemberAllocation':
           return MemberAllocation.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'MemberTeamMcpServer':
+          return MemberTeamMcpServer.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'MemberTeamMcpServerList':
+          return MemberTeamMcpServerList.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'MemoryFile':
           return MemoryFile.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'MemoryJournalEntry':
@@ -2048,6 +2077,8 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return PutStoragePolicyRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PutTeamInferenceConfigRequest':
           return PutTeamInferenceConfigRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PutTeamPermissionsRequest':
+          return PutTeamPermissionsRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ReauthDecision':
           if (value is ReauthDecision) {
             return value as ReturnType;
@@ -2265,6 +2296,8 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return SendNotificationRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Session':
           return Session.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'SettingsMenuItemCapability':
+          return SettingsMenuItemCapability.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ShowcaseBot':
           return ShowcaseBot.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ShowcaseChannel':
@@ -2404,6 +2437,24 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return TeamInferenceCatalogModel.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'TeamInferenceConfig':
           return TeamInferenceConfig.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'TeamMcpServer':
+          return TeamMcpServer.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'TeamMcpServerList':
+          return TeamMcpServerList.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'TeamPermissionDeleteResult':
+          return TeamPermissionDeleteResult.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'TeamPermissionsConfig':
+          return TeamPermissionsConfig.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'TeamPromptsPolicySummary':
+          return TeamPromptsPolicySummary.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'TeamSharedIntegration':
+          return TeamSharedIntegration.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'TeamSharedPlugin':
+          return TeamSharedPlugin.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'TeamSharedSkill':
+          return TeamSharedSkill.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'TeamStoragePolicySummary':
+          return TeamStoragePolicySummary.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'TestModelProfileRequest':
           return TestModelProfileRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'TieredSelectableModel':
@@ -2439,8 +2490,16 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return UpdatePlatformAdminRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'UpdatePlatformPlanRequest':
           return UpdatePlatformPlanRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'UpdateTeamMcpServerRequest':
+          return UpdateTeamMcpServerRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'UpdateUserByokModelRequest':
           return UpdateUserByokModelRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'UpsertTeamSharedIntegrationRequest':
+          return UpsertTeamSharedIntegrationRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'UpsertTeamSharedPluginRequest':
+          return UpsertTeamSharedPluginRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'UpsertTeamSharedSkillRequest':
+          return UpsertTeamSharedSkillRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'UsageBudget':
           return UsageBudget.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'UsageExport':
@@ -2471,6 +2530,10 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return UserTokenSummary.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'WebhookEndpoint':
           return WebhookEndpoint.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'WorkspaceCapabilities':
+          return WorkspaceCapabilities.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'WorkspaceSettingsMenuCapabilities':
+          return WorkspaceSettingsMenuCapabilities.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'WriteComputerFileRequest':
           return WriteComputerFileRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         default:

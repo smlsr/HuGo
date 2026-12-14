@@ -17,6 +17,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/httpx"
 	"github.com/hugo-ai/hugo/internal/mcp/registry"
 	"github.com/hugo-ai/hugo/internal/store/prodcap"
+	permstore "github.com/hugo-ai/hugo/internal/store/teampermissions"
 	"github.com/hugo-ai/hugo/pkg/ports"
 	portprodcap "github.com/hugo-ai/hugo/pkg/ports/prodcap"
 )
@@ -434,6 +435,19 @@ func (h *Handler) DecideDiscoveredIntegration(w http.ResponseWriter, r *http.Req
 		var nextStatus portprodcap.DiscoveryStatus
 		switch decision {
 		case "approve":
+			if st := h.resolveTeamPermissions(); st != nil {
+				eff, pErr := st.EffectivePolicy(r.Context(), acct)
+				if pErr != nil {
+					h.logOutcome(r.Context(), acct, "", "team_permissions_error", "decideDiscoveredIntegration")
+					httpx.ErrorContext(w, r.Context(), http.StatusInternalServerError, httpx.CodeInternal, errors.New("failed to evaluate team permissions policy"))
+					return
+				}
+				if eff.Enforced && !eff.AllowPersonalIntegrations {
+					h.logOutcome(r.Context(), acct, "", permstore.CodePersonalIntegrationsDisabled, "decideDiscoveredIntegration")
+					httpx.ErrorContext(w, r.Context(), http.StatusForbidden, permstore.CodePersonalIntegrationsDisabled, errors.New("personal integrations are disabled by Team Permissions"))
+					return
+				}
+			}
 			nextStatus = portprodcap.DiscoveryStatusApproved
 		case "deny", "deny_and_force_browser":
 			nextStatus = portprodcap.DiscoveryStatusDenied
@@ -673,6 +687,23 @@ func (h *Handler) PutDomainRoutingPolicy(w http.ResponseWriter, r *http.Request,
 			h.logOutcome(r.Context(), acct, "", "validation_failed", "putDomainRoutingPolicy")
 			httpx.FromError(w, r, err)
 			return
+		}
+
+		// CR-036 fail-closed Team Permissions enforcement for personal integrations.
+		if in.routingMode != string(portprodcap.RoutingModeForceBrowser) || len(in.approvedConnectors) > 0 {
+			if st := h.resolveTeamPermissions(); st != nil {
+				eff, pErr := st.EffectivePolicy(r.Context(), acct)
+				if pErr != nil {
+					h.logOutcome(r.Context(), acct, in.botID, "team_permissions_error", "putDomainRoutingPolicy")
+					httpx.ErrorContext(w, r.Context(), http.StatusInternalServerError, httpx.CodeInternal, errors.New("failed to evaluate team permissions policy"))
+					return
+				}
+				if eff.Enforced && !eff.AllowPersonalIntegrations {
+					h.logOutcome(r.Context(), acct, in.botID, permstore.CodePersonalIntegrationsDisabled, "putDomainRoutingPolicy")
+					httpx.ErrorContext(w, r.Context(), http.StatusForbidden, permstore.CodePersonalIntegrationsDisabled, errors.New("personal integrations are disabled by Team Permissions"))
+					return
+				}
+			}
 		}
 
 		if in.botID != "" {

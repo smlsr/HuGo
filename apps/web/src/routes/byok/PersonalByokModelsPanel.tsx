@@ -1,6 +1,10 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { PermissionGate, useOnlineStatus, usePermissions } from '../../app/auth';
 import {
+  TeamPolicyBanner,
+  useCurrentWorkspaceCapabilities,
+} from '../team-permissions/MemberGovernanceWidgets';
+import {
   Button,
   Card,
   CardContent,
@@ -53,6 +57,8 @@ export function PersonalByokModelsPanel({ compact = false }: PersonalByokModelsP
   const permissionsLoaded = perms.permissionsLoaded;
   const canRead = permissionsLoaded && perms.hasPermission('user_byok', 'read');
   const canWrite = permissionsLoaded && perms.hasPermission('user_byok', 'write');
+  const capabilities = useCurrentWorkspaceCapabilities();
+  const personalByokAllowed = capabilities ? capabilities.allow_personal_byok : true;
 
   const keysQuery = useMyByokKeysQuery(canRead && online);
   const modelsQuery = useMyByokModelsQuery(canRead && online);
@@ -86,6 +92,14 @@ export function PersonalByokModelsPanel({ compact = false }: PersonalByokModelsP
   const [modelContextWindow, setModelContextWindow] = useState('128000');
   const [modelSupportsTools, setModelSupportsTools] = useState(true);
   const [modelSupportsVision, setModelSupportsVision] = useState(true);
+
+  useEffect(() => {
+    if (!personalByokAllowed) {
+      setShowAddKeyForm(false);
+      setShowAddModelForm(false);
+      setNewKeySecret('');
+    }
+  }, [personalByokAllowed]);
 
   useEffect(() => {
     return () => {
@@ -416,6 +430,14 @@ export function PersonalByokModelsPanel({ compact = false }: PersonalByokModelsP
           'Only HuGo Inference routes through Cloud Bifrost. Personal BYOK and Team BYOK keys execute directly from your bot to your configured upstream provider.'}
       </div>
 
+      {!personalByokAllowed && (
+        <TeamPolicyBanner
+          testId="byok-team-policy-disabled"
+          title="Personal Models & BYOK are disabled by your Team"
+          description="Your organization administrator has disabled adding personal BYOK keys and custom models. Use Team-enabled models or Cloud Inference per your organization policy."
+        />
+      )}
+
       <ScreenState
         state={lifecycle}
         errorMessage={
@@ -524,7 +546,7 @@ export function PersonalByokModelsPanel({ compact = false }: PersonalByokModelsP
                 <Button
                   size="sm"
                   data-testid="my-byok-key-add"
-                  disabled={!online || !canWrite}
+                  disabled={!online || !canWrite || !personalByokAllowed}
                   onClick={() => setShowAddKeyForm((v) => !v)}
                 >
                   {showAddKeyForm ? 'Cancel' : 'Add personal key'}
@@ -533,7 +555,7 @@ export function PersonalByokModelsPanel({ compact = false }: PersonalByokModelsP
             </div>
           </CardHeader>
           <CardContent className="space-y-3">
-            {showAddKeyForm && canWrite ? (
+            {showAddKeyForm && canWrite && personalByokAllowed ? (
               <form
                 onSubmit={handleAddKeySubmit}
                 data-testid="my-byok-key-form"
@@ -721,7 +743,7 @@ export function PersonalByokModelsPanel({ compact = false }: PersonalByokModelsP
                 <Button
                   size="sm"
                   data-testid="my-byok-model-add"
-                  disabled={!online || !canWrite || activeKeys.length === 0}
+                  disabled={!online || !canWrite || !personalByokAllowed || activeKeys.length === 0}
                   onClick={() => setShowAddModelForm((v) => !v)}
                 >
                   {showAddModelForm ? 'Cancel' : 'Add personal model'}
@@ -730,7 +752,7 @@ export function PersonalByokModelsPanel({ compact = false }: PersonalByokModelsP
             </div>
           </CardHeader>
           <CardContent className="space-y-3">
-            {showAddModelForm && canWrite ? (
+            {showAddModelForm && canWrite && personalByokAllowed ? (
               <form
                 onSubmit={handleAddModelSubmit}
                 data-testid="my-byok-model-form"
@@ -904,7 +926,7 @@ export function PersonalByokModelsPanel({ compact = false }: PersonalByokModelsP
             <Button
               size="sm"
               data-testid="my-byok-key-add"
-              disabled={!online || !canWrite}
+              disabled={!online || !canWrite || !personalByokAllowed}
               onClick={() => setShowAddKeyForm(true)}
             >
               Add Personal Key

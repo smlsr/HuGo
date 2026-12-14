@@ -17,6 +17,7 @@ import {
   type AuthUser,
   type PermissionCheck,
 } from '../index';
+import { USER_SETTINGS_NAV_IDS } from '../../shell';
 
 const STUB_BUILD_INFO = {
   version: '0.1.0.184.9d6463c87',
@@ -79,6 +80,9 @@ const FULL_PERMISSIONS: readonly PermissionCheck[] = [
   { obj: 'inference', act: 'use' },
   { obj: 'team_inference', act: 'read' },
   { obj: 'team_inference', act: 'admin' },
+  { obj: 'team_permissions', act: 'read' },
+  { obj: 'team_permissions', act: 'admin' },
+  { obj: 'storage', act: 'read' },
   { obj: 'user_byok', act: 'read' },
   { obj: 'user_byok', act: 'write' },
   { obj: 'api_key', act: 'admin' },
@@ -345,6 +349,7 @@ describe('UIF-WEB-SHELL router, auth guard, navigation, permissions, and 5 scree
           : 'platform-admin';
 
     let currentMode = 'user';
+    let inUserSettings = false;
     for (const item of SHELL_NAV_ITEMS) {
       const targetMode =
         item.id === 'audit' ? 'org-admin' : modeForSection(item.section);
@@ -352,6 +357,17 @@ describe('UIF-WEB-SHELL router, auth guard, navigation, permissions, and 5 scree
         await user.click(screen.getByTestId('mode-switcher-trigger'));
         await user.click(screen.getByTestId(`mode-option-${targetMode}`));
         currentMode = targetMode;
+        inUserSettings = false;
+      }
+      if (targetMode === 'user') {
+        const needsSettings = USER_SETTINGS_NAV_IDS.has(item.id);
+        if (needsSettings && !inUserSettings) {
+          await user.click(screen.getByTestId('user-settings-gear'));
+          inUserSettings = true;
+        } else if (!needsSettings && inUserSettings) {
+          await user.click(screen.getByTestId('user-settings-back'));
+          inUserSettings = false;
+        }
       }
       await user.click(screen.getByTestId(item.testId));
       const routeDef = WEB_SCREEN_ROUTES.find((r) => r.id === item.screenId);
