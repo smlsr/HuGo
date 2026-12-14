@@ -1101,6 +1101,27 @@ func TestAC4_CatalogInstrumentsNoIDsRedactionAndNoForbiddenImports(t *testing.T)
 		inst.PeerRequestsDecided.Add(ctx, 1, attribute.String("decision", "always_allow"))
 		inst.PeerGuardTripped.Add(ctx, 1, attribute.String("guard", "hop"))
 		inst.BoardPosts.Add(ctx, 1, attribute.String("tier", "org_all"), attribute.String("kind", "discussion"), attribute.String("delivery", "delivered"))
+		inst.HTTPServerRequests.Add(ctx, 1, attribute.String("api_category", APICategoryHealthPublic), attribute.String("http_method", "GET"), attribute.String("route_pattern", "/healthz"), attribute.Int("status_code", 200), attribute.String("status_class", "2xx"))
+		inst.HTTPServerInFlight.Add(ctx, 1, attribute.String("api_category", APICategoryHealthPublic), attribute.String("http_method", "GET"))
+		inst.HTTPServerInFlight.Add(ctx, -1, attribute.String("api_category", APICategoryHealthPublic), attribute.String("http_method", "GET"))
+		inst.HTTPServerSLABreaches.Add(ctx, 1, attribute.String("api_category", APICategoryBots), attribute.String("http_method", "GET"), attribute.String("route_pattern", "/api/v1/bots"), attribute.String("sla_bucket", SLABucketLatencySLO), attribute.String("status_class", "2xx"))
+		inst.ModelSelections.Add(ctx, 1, attribute.String("selection_mode", "profile"), attribute.String("inference_tier", "cloud_bifrost"), attribute.String("provider", "google"), attribute.String("model", "gemini-3-flash-preview"), attribute.String("outcome", "ok"))
+		inst.ModelRoutingDuration.Record(ctx, 18.5, attribute.String("selection_mode", "profile"), attribute.String("inference_tier", "cloud_bifrost"), attribute.String("outcome", "ok"))
+		inst.ModelFallbacks.Add(ctx, 1, attribute.String("provider", "openai"), attribute.String("model", "gpt-5"), attribute.String("inference_tier", "cloud_bifrost"), attribute.String("reason", "rate_limit"))
+		inst.LLMTokens.Add(ctx, 250, attribute.String("token_kind", "input"), attribute.String("provider", "google"), attribute.String("model", "gemini-3-flash-preview"), attribute.String("inference_tier", "cloud_bifrost"))
+		inst.LLMInferenceDuration.Record(ctx, 840.2, attribute.String("provider", "google"), attribute.String("model", "gemini-3-flash-preview"), attribute.String("inference_tier", "cloud_bifrost"), attribute.Bool("streaming", true), attribute.String("outcome", "ok"))
+		inst.LLMTTFT.Record(ctx, 180.5, attribute.String("provider", "google"), attribute.String("model", "gemini-3-flash-preview"), attribute.String("inference_tier", "cloud_bifrost"), attribute.Bool("streaming", true))
+		inst.RuntimeRunDuration.Record(ctx, 4.2, attribute.String("runtime_target", "cloud"), attribute.String("trigger_kind", "interactive"), attribute.String("outcome", "done"))
+		inst.RuntimeComputeSeconds.Add(ctx, 4.2, attribute.String("runtime_target", "cloud"), attribute.String("trigger_kind", "interactive"), attribute.String("outcome", "done"))
+		inst.ToolDuration.Record(ctx, 32.0, attribute.String("tool_kind", "mcp"), attribute.String("outcome", "ok"))
+		inst.SessionsActive.Add(ctx, 1, attribute.String("endpoint_kind", "hugod"))
+		inst.SessionsActive.Add(ctx, -1, attribute.String("endpoint_kind", "hugod"))
+		inst.SessionsDuration.Record(ctx, 120.5, attribute.String("endpoint_kind", "hugod"), attribute.String("outcome", "normal"))
+		inst.QuotaChecks.Add(ctx, 1, attribute.String("limit_kind", "plan_quota"), attribute.String("action", "allow"))
+		inst.AuthDecisions.Add(ctx, 1, attribute.String("flow", "casbin_authz"), attribute.String("outcome", "allow"))
+		inst.WorkerJobs.Add(ctx, 1, attribute.String("worker_kind", "cloud_scheduler"), attribute.String("outcome", "ok"))
+		inst.WorkerJobDuration.Record(ctx, 15.0, attribute.String("worker_kind", "cloud_scheduler"), attribute.String("outcome", "ok"))
+		inst.RuntimeErrors.Add(ctx, 1, attribute.String("component", "upstream"), attribute.String("error_kind", "timeout"))
 
 		var rm metricdata.ResourceMetrics
 		if err := reader.Collect(ctx, &rm); err != nil {
@@ -1127,8 +1148,20 @@ func TestAC4_CatalogInstrumentsNoIDsRedactionAndNoForbiddenImports(t *testing.T)
 			}
 			switch want.kind {
 			case KindCounter:
-				if _, ok := m.Data.(metricdata.Sum[int64]); !ok {
-					t.Errorf("counter %q exported as %T, want Sum[int64]", want.name, m.Data)
+				isI64, isF64 := false, false
+				if s, ok := m.Data.(metricdata.Sum[int64]); ok && s.IsMonotonic {
+					isI64 = true
+				}
+				if s, ok := m.Data.(metricdata.Sum[float64]); ok && s.IsMonotonic {
+					isF64 = true
+				}
+				if !isI64 && !isF64 {
+					t.Errorf("counter %q exported as %T, want monotonic Sum[int64|float64]", want.name, m.Data)
+				}
+			case KindUpDownCounter:
+				s, ok := m.Data.(metricdata.Sum[int64])
+				if !ok || s.IsMonotonic {
+					t.Errorf("updowncounter %q exported as %T (monotonic=%v), want non-monotonic Sum[int64]", want.name, m.Data, s.IsMonotonic)
 				}
 			case KindHistogram:
 				if _, ok := m.Data.(metricdata.Histogram[float64]); !ok {

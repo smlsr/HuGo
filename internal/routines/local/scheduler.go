@@ -372,6 +372,9 @@ type Scheduler struct {
 	logger             *slog.Logger
 	firesCounter       telemetry.Int64Counter
 	latenessHist       telemetry.Float64Histogram
+	workerJobs         telemetry.Int64Counter
+	workerJobDuration  telemetry.Float64Histogram
+	runtimeErrors      telemetry.Int64Counter
 
 	mu           sync.Mutex
 	dispatcher   LocalDispatcher
@@ -431,10 +434,16 @@ func NewScheduler(cfg SchedulerConfig) (*Scheduler, error) {
 
 	var firesCounter telemetry.Int64Counter
 	var latenessHist telemetry.Float64Histogram
+	var workerJobs telemetry.Int64Counter
+	var workerJobDuration telemetry.Float64Histogram
+	var runtimeErrors telemetry.Int64Counter
 	switch {
 	case cfg.Telemetry != nil && cfg.Telemetry.Instruments != nil:
 		firesCounter = cfg.Telemetry.Instruments.RoutineFires
 		latenessHist = cfg.Telemetry.Instruments.RoutineFireLateness
+		workerJobs = cfg.Telemetry.Instruments.WorkerJobs
+		workerJobDuration = cfg.Telemetry.Instruments.WorkerJobDuration
+		runtimeErrors = cfg.Telemetry.Instruments.RuntimeErrors
 	default:
 		meter := cfg.Meter
 		if meter == nil {
@@ -453,6 +462,9 @@ func NewScheduler(cfg SchedulerConfig) (*Scheduler, error) {
 		if err != nil {
 			return nil, fmt.Errorf("routines/local: create hugo.routine.fire.lateness histogram: %w", err)
 		}
+		workerJobs, _ = telemetry.NewWorkerJobs(meter)
+		workerJobDuration, _ = telemetry.NewWorkerJobDuration(meter)
+		runtimeErrors, _ = telemetry.NewRuntimeErrors(meter)
 	}
 
 	return &Scheduler{
@@ -472,6 +484,9 @@ func NewScheduler(cfg SchedulerConfig) (*Scheduler, error) {
 		logger:             logger,
 		firesCounter:       firesCounter,
 		latenessHist:       latenessHist,
+		workerJobs:         workerJobs,
+		workerJobDuration:  workerJobDuration,
+		runtimeErrors:      runtimeErrors,
 		clockEntries:       make(map[entryKey]*clockEntry),
 		localEntries:       make(map[entryKey]localTriggerEntry),
 		routines:           make(map[string]fire.Routine),
@@ -839,7 +854,7 @@ func (s *Scheduler) Reload(ctx context.Context) error {
 //     unreachable. When hugo-cloud is reachable, clock triggers are never
 //     claimed or dispatched locally; their watermarks advance so a later
 //     disconnect does not retroactively double-fire minutes the cloud handled.
-func (s *Scheduler) Tick(ctx context.Context) ([]TickResult, error) {
+func (s *Scheduler) Tick(ctx context.Context) (tickResults []TickResult, tickErr error) {
 	if s == nil || s.runs == nil || s.getDispatcher() == nil {
 		return nil, fmt.Errorf("%w: local scheduler is not properly initialized", ports.ErrInvalidInput)
 	}
@@ -849,6 +864,29 @@ func (s *Scheduler) Tick(ctx context.Context) ([]TickResult, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	tickStart := s.clock.Now().UTC()
+	defer func() {
+		durMs := float64(s.clock.Now().UTC().Sub(tickStart).Microseconds()) / 1000.0
+		if durMs < 0 {
+			durMs = 0
+		}
+		outcome := "ok"
+		if tickErr != nil {
+			outcome = "error"
+			s.runtimeErrors.Add(ctx, 1,
+				attribute.String("component", "scheduler"),
+				attribute.String("error_kind", "internal"),
+			)
+		}
+		s.workerJobs.Add(ctx, 1,
+			attribute.String("worker_kind", "local_scheduler"),
+			attribute.String("outcome", outcome),
+		)
+		s.workerJobDuration.Record(ctx, durMs,
+			attribute.String("worker_kind", "local_scheduler"),
+			attribute.String("outcome", outcome),
+		)
+	}()
 
 	now := s.clock.Now().UTC()
 	nowMinute := now.Truncate(time.Minute)

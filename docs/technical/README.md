@@ -8,6 +8,7 @@ This document describes HUGO's system architecture, core subsystems, data and sa
 - [MCP Paste Parser](mcp-paste.md)
 - [Policy Cards & Evaluation](policy-cards.md)
 - [Routines & Watch Triggers](routines-watch.md)
+- [Dashboards — Datadog & Grafana OTLP Boards (`CR-038`)](../../dashboards/README.md)
 - [Architecture Decision Records (ADRs)](../adr/README.md)
 
 ---

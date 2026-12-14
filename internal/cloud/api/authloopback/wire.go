@@ -18,6 +18,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/store/approvals"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	storeloopback "github.com/hugo-ai/hugo/internal/store/loopback"
+	"github.com/hugo-ai/hugo/internal/telemetry"
 	"github.com/hugo-ai/hugo/pkg/ports"
 )
 
@@ -105,6 +106,10 @@ func WireApp(a *app.App) {
 		_ = ls.MigrateSQLite(context.Background())
 	}
 
+	var inst *telemetry.Instruments
+	if a.Telemetry != nil && a.Telemetry.Instruments != nil {
+		inst = a.Telemetry.Instruments
+	}
 	svc, err := loopback.NewService(loopback.Config{
 		Store:           ls,
 		Sessions:        sessions,
@@ -112,6 +117,7 @@ func WireApp(a *app.App) {
 		BaseURL:         a.Config.BaseURL,
 		Clock:           a.Clock,
 		Logger:          a.Logger,
+		Instruments:     inst,
 	})
 	if err != nil {
 		logWireError(a.Logger, "wire_loopback_service_failed")

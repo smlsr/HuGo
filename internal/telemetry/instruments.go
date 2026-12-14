@@ -23,6 +23,8 @@ type InstrumentKind string
 const (
 	// KindCounter identifies a monotonic counter instrument.
 	KindCounter InstrumentKind = "counter"
+	// KindUpDownCounter identifies a non-monotonic up-down counter instrument.
+	KindUpDownCounter InstrumentKind = "updowncounter"
 	// KindHistogram identifies a distribution histogram instrument.
 	KindHistogram InstrumentKind = "histogram"
 	// KindGauge identifies a gauge instrument.
@@ -83,6 +85,38 @@ const (
 	MetricPeerRequestsDecided       = "hugo.peer.requests.decided"
 	MetricPeerGuardTripped          = "hugo.peer.guard.tripped"
 	MetricBoardPosts                = "hugo.board.posts"
+	MetricHTTPServerRequests        = "hugo.http.server.requests"
+	MetricHTTPServerInFlight        = "hugo.http.server.in_flight"
+	MetricHTTPServerSLABreaches     = "hugo.http.server.sla.breaches"
+	MetricModelSelections           = "hugo.model.selections"
+	MetricModelRoutingDuration      = "hugo.model.routing.duration"
+	MetricModelFallbacks            = "hugo.model.fallbacks"
+	MetricLLMTokens                 = "hugo.llm.tokens"
+	MetricLLMInferenceDuration      = "hugo.llm.inference.duration"
+	MetricLLMTTFT                   = "hugo.llm.ttft"
+	MetricRuntimeRunDuration        = "hugo.runtime.run.duration"
+	MetricRuntimeComputeSeconds     = "hugo.runtime.compute.seconds"
+	MetricToolDuration              = "hugo.tool.duration"
+	MetricSessionsActive            = "hugo.sessions.active"
+	MetricSessionsDuration          = "hugo.sessions.duration"
+	MetricQuotaChecks               = "hugo.quota.checks"
+	MetricAuthDecisions             = "hugo.auth.decisions"
+	MetricWorkerJobs                = "hugo.worker.jobs"
+	MetricWorkerJobDuration         = "hugo.worker.job.duration"
+	MetricRuntimeErrors             = "hugo.runtime.errors"
+)
+
+// Explicit histogram bucket boundaries aligned to HUGO SLA SLOs and latency profiles.
+var (
+	HTTPServerSLABucketsMs    = []float64{50, 100, 250, 500, 1000, 2500, 5000, 10000}
+	ModelRoutingBucketsMs     = []float64{5, 10, 25, 50, 100, 250, 500, 1000, 2500}
+	LLMInferenceBucketsMs     = []float64{100, 250, 500, 1000, 2500, 5000, 10000, 30000, 60000, 120000}
+	LLMTTFTBucketsMs          = []float64{50, 100, 250, 500, 1000, 2000, 3500, 5000, 10000, 30000}
+	RuntimeRunDurationBuckets = []float64{0.5, 1, 2.5, 5, 10, 30, 60, 120, 300, 600, 1800}
+	PipelineStageBucketsMs    = []float64{5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 15000, 60000}
+	ToolDurationBucketsMs     = []float64{5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 15000, 60000}
+	SessionDurationBucketsS   = []float64{5, 30, 60, 300, 900, 1800, 3600, 14400, 43200, 86400}
+	WorkerJobDurationBuckets  = []float64{10, 50, 100, 250, 500, 1000, 2500, 5000, 15000, 60000}
 )
 
 // InstrumentSpec describes a single cataloged metric instrument from
@@ -93,6 +127,7 @@ type InstrumentSpec struct {
 	Unit        string
 	Description string
 	Attributes  []string
+	Buckets     []float64
 }
 
 var instrumentCatalog = []InstrumentSpec{
@@ -101,7 +136,8 @@ var instrumentCatalog = []InstrumentSpec{
 		Kind:        KindHistogram,
 		Unit:        "ms",
 		Description: "HTTP server request duration in milliseconds.",
-		Attributes:  []string{"route", "method", "status_class", "http.request.method", "http.response.status_code"},
+		Attributes:  []string{"api_category", "route_pattern", "route", "method", "status_class", "http.request.method", "http.response.status_code"},
+		Buckets:     HTTPServerSLABucketsMs,
 	},
 	{
 		Name:        MetricFleetVersionMatch,
@@ -366,6 +402,7 @@ var instrumentCatalog = []InstrumentSpec{
 		Unit:        "ms",
 		Description: "Agent prompt pipeline stage duration in milliseconds by stage and outcome.",
 		Attributes:  []string{"stage", "outcome"},
+		Buckets:     PipelineStageBucketsMs,
 	},
 	{
 		Name:        MetricPipelineSideCalls,
@@ -458,6 +495,146 @@ var instrumentCatalog = []InstrumentSpec{
 		Description: "Message board post deliveries by board tier, topic kind, and delivery outcome.",
 		Attributes:  []string{"tier", "kind", "delivery"},
 	},
+	{
+		Name:        MetricHTTPServerRequests,
+		Kind:        KindCounter,
+		Unit:        "1",
+		Description: "HTTP server requests by API category, method, route pattern, status code, and status class.",
+		Attributes:  []string{"api_category", "http_method", "route_pattern", "status_code", "status_class"},
+	},
+	{
+		Name:        MetricHTTPServerInFlight,
+		Kind:        KindUpDownCounter,
+		Unit:        "1",
+		Description: "In-flight HTTP server requests by API category and HTTP method.",
+		Attributes:  []string{"api_category", "http_method"},
+	},
+	{
+		Name:        MetricHTTPServerSLABreaches,
+		Kind:        KindCounter,
+		Unit:        "1",
+		Description: "HTTP server SLA latency and availability breaches by API category, route pattern, and SLA bucket.",
+		Attributes:  []string{"api_category", "http_method", "route_pattern", "sla_bucket", "status_class"},
+	},
+	{
+		Name:        MetricModelSelections,
+		Kind:        KindCounter,
+		Unit:        "1",
+		Description: "Model selection decisions by selection mode, inference tier, provider, model, and outcome.",
+		Attributes:  []string{"selection_mode", "inference_tier", "provider", "model", "outcome"},
+	},
+	{
+		Name:        MetricModelRoutingDuration,
+		Kind:        KindHistogram,
+		Unit:        "ms",
+		Description: "Model selection and routing decision latency in milliseconds.",
+		Attributes:  []string{"selection_mode", "inference_tier", "outcome"},
+		Buckets:     ModelRoutingBucketsMs,
+	},
+	{
+		Name:        MetricModelFallbacks,
+		Kind:        KindCounter,
+		Unit:        "1",
+		Description: "Model routing fallbacks, retries, and upstream rejections by provider, model, tier, and reason.",
+		Attributes:  []string{"provider", "model", "inference_tier", "reason"},
+	},
+	{
+		Name:        MetricLLMTokens,
+		Kind:        KindCounter,
+		Unit:        "1",
+		Description: "LLM tokens consumed by token kind (input, output, cached, reasoning), provider, model, and inference tier.",
+		Attributes:  []string{"token_kind", "provider", "model", "inference_tier"},
+	},
+	{
+		Name:        MetricLLMInferenceDuration,
+		Kind:        KindHistogram,
+		Unit:        "ms",
+		Description: "End-to-end LLM inference latency in milliseconds by provider, model, tier, streaming flag, and outcome.",
+		Attributes:  []string{"provider", "model", "inference_tier", "streaming", "outcome"},
+		Buckets:     LLMInferenceBucketsMs,
+	},
+	{
+		Name:        MetricLLMTTFT,
+		Kind:        KindHistogram,
+		Unit:        "ms",
+		Description: "LLM time-to-first-token latency in milliseconds by provider, model, tier, and streaming flag.",
+		Attributes:  []string{"provider", "model", "inference_tier", "streaming"},
+		Buckets:     LLMTTFTBucketsMs,
+	},
+	{
+		Name:        MetricRuntimeRunDuration,
+		Kind:        KindHistogram,
+		Unit:        "s",
+		Description: "Bot run execution duration in seconds by runtime target, trigger kind, and outcome.",
+		Attributes:  []string{"runtime_target", "trigger_kind", "outcome"},
+		Buckets:     RuntimeRunDurationBuckets,
+	},
+	{
+		Name:        MetricRuntimeComputeSeconds,
+		Kind:        KindCounter,
+		Unit:        "s",
+		Description: "Total active bot compute usage time in seconds by runtime target, trigger kind, and outcome.",
+		Attributes:  []string{"runtime_target", "trigger_kind", "outcome"},
+	},
+	{
+		Name:        MetricToolDuration,
+		Kind:        KindHistogram,
+		Unit:        "ms",
+		Description: "Tool and MCP invocation duration in milliseconds by tool kind and outcome.",
+		Attributes:  []string{"tool_kind", "outcome"},
+		Buckets:     ToolDurationBucketsMs,
+	},
+	{
+		Name:        MetricSessionsActive,
+		Kind:        KindUpDownCounter,
+		Unit:        "1",
+		Description: "Active connected runtime and event sessions by endpoint kind.",
+		Attributes:  []string{"endpoint_kind"},
+	},
+	{
+		Name:        MetricSessionsDuration,
+		Kind:        KindHistogram,
+		Unit:        "s",
+		Description: "Connected runtime and event session lifetime in seconds by endpoint kind and outcome.",
+		Attributes:  []string{"endpoint_kind", "outcome"},
+		Buckets:     SessionDurationBucketsS,
+	},
+	{
+		Name:        MetricQuotaChecks,
+		Kind:        KindCounter,
+		Unit:        "1",
+		Description: "Plan quota, spend budget, and rate limit checks by limit kind and action.",
+		Attributes:  []string{"limit_kind", "action"},
+	},
+	{
+		Name:        MetricAuthDecisions,
+		Kind:        KindCounter,
+		Unit:        "1",
+		Description: "Authentication and Casbin authorization decisions by flow and outcome.",
+		Attributes:  []string{"flow", "outcome"},
+	},
+	{
+		Name:        MetricWorkerJobs,
+		Kind:        KindCounter,
+		Unit:        "1",
+		Description: "Background worker and scheduler job executions by worker kind and outcome.",
+		Attributes:  []string{"worker_kind", "outcome"},
+	},
+	{
+		Name:        MetricWorkerJobDuration,
+		Kind:        KindHistogram,
+		Unit:        "ms",
+		Description: "Background worker and scheduler job execution duration in milliseconds.",
+		Attributes:  []string{"worker_kind", "outcome"},
+		Buckets:     WorkerJobDurationBuckets,
+	},
+	{
+		Name:        MetricRuntimeErrors,
+		Kind:        KindCounter,
+		Unit:        "1",
+		Description: "Operational runtime errors across database, cache, hub, upstream, scheduler, auth, and proxy components.",
+		Attributes:  []string{"component", "error_kind"},
+	},
 }
 
 // Catalog returns a defensive copy of all metric instrument specifications
@@ -468,6 +645,9 @@ func Catalog() []InstrumentSpec {
 		cp := spec
 		if len(spec.Attributes) > 0 {
 			cp.Attributes = append([]string(nil), spec.Attributes...)
+		}
+		if len(spec.Buckets) > 0 {
+			cp.Buckets = append([]float64(nil), spec.Buckets...)
 		}
 		out[i] = cp
 	}
@@ -481,6 +661,9 @@ func LookupInstrument(name string) (InstrumentSpec, bool) {
 			cp := spec
 			if len(spec.Attributes) > 0 {
 				cp.Attributes = append([]string(nil), spec.Attributes...)
+			}
+			if len(spec.Buckets) > 0 {
+				cp.Buckets = append([]float64(nil), spec.Buckets...)
 			}
 			return cp, true
 		}
@@ -499,10 +682,14 @@ var forbiddenMetricAttrKeys = map[string]struct{}{
 	"botid":           {},
 	"run_id":          {},
 	"runid":           {},
+	"task_id":         {},
+	"taskid":          {},
 	"conversation_id": {},
 	"conversationid":  {},
 	"device_id":       {},
 	"deviceid":        {},
+	"key_id":          {},
+	"keyid":           {},
 	"session_id":      {},
 	"sessionid":       {},
 	"request_id":      {},
@@ -537,10 +724,22 @@ var forbiddenMetricAttrKeys = map[string]struct{}{
 	"messageid":       {},
 	"event_id":        {},
 	"eventid":         {},
+	"email":           {},
+	"e_mail":          {},
+	"user_email":      {},
+	"useremail":       {},
+	"login_email":     {},
+	"loginemail":      {},
+	"contact_email":   {},
+	"raw_path":        {},
+	"url_path":        {},
+	"request_uri":     {},
+	"url_full":        {},
 }
 
 // IsForbiddenMetricAttrKey reports whether key violates the cardinality budget
-// (no entity or request IDs on metric attributes; IDs belong in spans and logs).
+// (no entity or request IDs, emails, or raw URL paths on metric attributes;
+// IDs belong in spans and logs).
 func IsForbiddenMetricAttrKey(key string) bool {
 	normalized := normalizeKey(key)
 	if normalized == "" {
@@ -549,7 +748,7 @@ func IsForbiddenMetricAttrKey(key string) bool {
 	if _, banned := forbiddenMetricAttrKeys[normalized]; banned {
 		return true
 	}
-	return strings.HasSuffix(normalized, "_id")
+	return strings.HasSuffix(normalized, "_id") || strings.HasSuffix(normalized, "_email")
 }
 
 // SanitizeMetricAttributes strips any attribute whose key carries an entity or
@@ -595,6 +794,50 @@ func (c Int64Counter) Unit() string { return c.unit }
 
 // Add increments the counter by delta after stripping forbidden ID attributes.
 func (c Int64Counter) Add(ctx context.Context, delta int64, attrs ...attribute.KeyValue) {
+	if c.inst == nil {
+		return
+	}
+	c.inst.Add(ctx, delta, SafeMetricAttrs(attrs...))
+}
+
+// Float64Counter wraps an OpenTelemetry Float64Counter and enforces the metric
+// cardinality budget by stripping forbidden attributes on every Add call.
+type Float64Counter struct {
+	name string
+	unit string
+	inst metric.Float64Counter
+}
+
+// Name returns the catalog metric name.
+func (c Float64Counter) Name() string { return c.name }
+
+// Unit returns the catalog metric unit.
+func (c Float64Counter) Unit() string { return c.unit }
+
+// Add increments the counter by delta after stripping forbidden attributes.
+func (c Float64Counter) Add(ctx context.Context, delta float64, attrs ...attribute.KeyValue) {
+	if c.inst == nil {
+		return
+	}
+	c.inst.Add(ctx, delta, SafeMetricAttrs(attrs...))
+}
+
+// Int64UpDownCounter wraps an OpenTelemetry Int64UpDownCounter and enforces the
+// metric cardinality budget by stripping forbidden attributes on every Add call.
+type Int64UpDownCounter struct {
+	name string
+	unit string
+	inst metric.Int64UpDownCounter
+}
+
+// Name returns the catalog metric name.
+func (c Int64UpDownCounter) Name() string { return c.name }
+
+// Unit returns the catalog metric unit.
+func (c Int64UpDownCounter) Unit() string { return c.unit }
+
+// Add adjusts the up-down counter by delta after stripping forbidden attributes.
+func (c Int64UpDownCounter) Add(ctx context.Context, delta int64, attrs ...attribute.KeyValue) {
 	if c.inst == nil {
 		return
 	}
@@ -679,12 +922,43 @@ func newCatalogInt64Counter(meter metric.Meter, name string) (Int64Counter, erro
 	return Int64Counter{name: spec.Name, unit: spec.Unit, inst: inst}, nil
 }
 
+func newCatalogFloat64Counter(meter metric.Meter, name string) (Float64Counter, error) {
+	spec, ok := LookupInstrument(name)
+	if !ok || spec.Kind != KindCounter {
+		return Float64Counter{}, fmt.Errorf("telemetry: unknown counter instrument %q", name)
+	}
+	inst, err := meter.Float64Counter(spec.Name, metric.WithUnit(spec.Unit), metric.WithDescription(spec.Description))
+	if err != nil {
+		return Float64Counter{}, fmt.Errorf("telemetry: create counter %q: %w", spec.Name, err)
+	}
+	return Float64Counter{name: spec.Name, unit: spec.Unit, inst: inst}, nil
+}
+
+func newCatalogInt64UpDownCounter(meter metric.Meter, name string) (Int64UpDownCounter, error) {
+	spec, ok := LookupInstrument(name)
+	if !ok || spec.Kind != KindUpDownCounter {
+		return Int64UpDownCounter{}, fmt.Errorf("telemetry: unknown updowncounter instrument %q", name)
+	}
+	inst, err := meter.Int64UpDownCounter(spec.Name, metric.WithUnit(spec.Unit), metric.WithDescription(spec.Description))
+	if err != nil {
+		return Int64UpDownCounter{}, fmt.Errorf("telemetry: create updowncounter %q: %w", spec.Name, err)
+	}
+	return Int64UpDownCounter{name: spec.Name, unit: spec.Unit, inst: inst}, nil
+}
+
 func newCatalogFloat64Histogram(meter metric.Meter, name string) (Float64Histogram, error) {
 	spec, ok := LookupInstrument(name)
 	if !ok || spec.Kind != KindHistogram {
 		return Float64Histogram{}, fmt.Errorf("telemetry: unknown histogram instrument %q", name)
 	}
-	inst, err := meter.Float64Histogram(spec.Name, metric.WithUnit(spec.Unit), metric.WithDescription(spec.Description))
+	opts := []metric.Float64HistogramOption{
+		metric.WithUnit(spec.Unit),
+		metric.WithDescription(spec.Description),
+	}
+	if len(spec.Buckets) > 0 {
+		opts = append(opts, metric.WithExplicitBucketBoundaries(spec.Buckets...))
+	}
+	inst, err := meter.Float64Histogram(spec.Name, opts...)
 	if err != nil {
 		return Float64Histogram{}, fmt.Errorf("telemetry: create histogram %q: %w", spec.Name, err)
 	}
@@ -925,7 +1199,83 @@ func NewBoardPosts(meter metric.Meter) (Int64Counter, error) {
 	return newCatalogInt64Counter(meter, MetricBoardPosts)
 }
 
-// Instruments bundles all 52 typed instruments defined in
+func NewHTTPServerRequests(meter metric.Meter) (Int64Counter, error) {
+	return newCatalogInt64Counter(meter, MetricHTTPServerRequests)
+}
+
+func NewHTTPServerInFlight(meter metric.Meter) (Int64UpDownCounter, error) {
+	return newCatalogInt64UpDownCounter(meter, MetricHTTPServerInFlight)
+}
+
+func NewHTTPServerSLABreaches(meter metric.Meter) (Int64Counter, error) {
+	return newCatalogInt64Counter(meter, MetricHTTPServerSLABreaches)
+}
+
+func NewModelSelections(meter metric.Meter) (Int64Counter, error) {
+	return newCatalogInt64Counter(meter, MetricModelSelections)
+}
+
+func NewModelRoutingDuration(meter metric.Meter) (Float64Histogram, error) {
+	return newCatalogFloat64Histogram(meter, MetricModelRoutingDuration)
+}
+
+func NewModelFallbacks(meter metric.Meter) (Int64Counter, error) {
+	return newCatalogInt64Counter(meter, MetricModelFallbacks)
+}
+
+func NewLLMTokens(meter metric.Meter) (Int64Counter, error) {
+	return newCatalogInt64Counter(meter, MetricLLMTokens)
+}
+
+func NewLLMInferenceDuration(meter metric.Meter) (Float64Histogram, error) {
+	return newCatalogFloat64Histogram(meter, MetricLLMInferenceDuration)
+}
+
+func NewLLMTTFT(meter metric.Meter) (Float64Histogram, error) {
+	return newCatalogFloat64Histogram(meter, MetricLLMTTFT)
+}
+
+func NewRuntimeRunDuration(meter metric.Meter) (Float64Histogram, error) {
+	return newCatalogFloat64Histogram(meter, MetricRuntimeRunDuration)
+}
+
+func NewRuntimeComputeSeconds(meter metric.Meter) (Float64Counter, error) {
+	return newCatalogFloat64Counter(meter, MetricRuntimeComputeSeconds)
+}
+
+func NewToolDuration(meter metric.Meter) (Float64Histogram, error) {
+	return newCatalogFloat64Histogram(meter, MetricToolDuration)
+}
+
+func NewSessionsActive(meter metric.Meter) (Int64UpDownCounter, error) {
+	return newCatalogInt64UpDownCounter(meter, MetricSessionsActive)
+}
+
+func NewSessionsDuration(meter metric.Meter) (Float64Histogram, error) {
+	return newCatalogFloat64Histogram(meter, MetricSessionsDuration)
+}
+
+func NewQuotaChecks(meter metric.Meter) (Int64Counter, error) {
+	return newCatalogInt64Counter(meter, MetricQuotaChecks)
+}
+
+func NewAuthDecisions(meter metric.Meter) (Int64Counter, error) {
+	return newCatalogInt64Counter(meter, MetricAuthDecisions)
+}
+
+func NewWorkerJobs(meter metric.Meter) (Int64Counter, error) {
+	return newCatalogInt64Counter(meter, MetricWorkerJobs)
+}
+
+func NewWorkerJobDuration(meter metric.Meter) (Float64Histogram, error) {
+	return newCatalogFloat64Histogram(meter, MetricWorkerJobDuration)
+}
+
+func NewRuntimeErrors(meter metric.Meter) (Int64Counter, error) {
+	return newCatalogInt64Counter(meter, MetricRuntimeErrors)
+}
+
+// Instruments bundles all 71 typed instruments defined in
 // docs/spec/OBSERVABILITY.md so callers cannot mistype instrument names or units.
 type Instruments struct {
 	HTTPServerDuration        Float64Histogram
@@ -980,6 +1330,25 @@ type Instruments struct {
 	PeerRequestsDecided       Int64Counter
 	PeerGuardTripped          Int64Counter
 	BoardPosts                Int64Counter
+	HTTPServerRequests        Int64Counter
+	HTTPServerInFlight        Int64UpDownCounter
+	HTTPServerSLABreaches     Int64Counter
+	ModelSelections           Int64Counter
+	ModelRoutingDuration      Float64Histogram
+	ModelFallbacks            Int64Counter
+	LLMTokens                 Int64Counter
+	LLMInferenceDuration      Float64Histogram
+	LLMTTFT                   Float64Histogram
+	RuntimeRunDuration        Float64Histogram
+	RuntimeComputeSeconds     Float64Counter
+	ToolDuration              Float64Histogram
+	SessionsActive            Int64UpDownCounter
+	SessionsDuration          Float64Histogram
+	QuotaChecks               Int64Counter
+	AuthDecisions             Int64Counter
+	WorkerJobs                Int64Counter
+	WorkerJobDuration         Float64Histogram
+	RuntimeErrors             Int64Counter
 }
 
 // NewInstruments constructs all catalog instruments on meter.
@@ -1145,6 +1514,63 @@ func NewInstruments(meter metric.Meter) (*Instruments, error) {
 		return nil, err
 	}
 	if inst.BoardPosts, err = NewBoardPosts(meter); err != nil {
+		return nil, err
+	}
+	if inst.HTTPServerRequests, err = NewHTTPServerRequests(meter); err != nil {
+		return nil, err
+	}
+	if inst.HTTPServerInFlight, err = NewHTTPServerInFlight(meter); err != nil {
+		return nil, err
+	}
+	if inst.HTTPServerSLABreaches, err = NewHTTPServerSLABreaches(meter); err != nil {
+		return nil, err
+	}
+	if inst.ModelSelections, err = NewModelSelections(meter); err != nil {
+		return nil, err
+	}
+	if inst.ModelRoutingDuration, err = NewModelRoutingDuration(meter); err != nil {
+		return nil, err
+	}
+	if inst.ModelFallbacks, err = NewModelFallbacks(meter); err != nil {
+		return nil, err
+	}
+	if inst.LLMTokens, err = NewLLMTokens(meter); err != nil {
+		return nil, err
+	}
+	if inst.LLMInferenceDuration, err = NewLLMInferenceDuration(meter); err != nil {
+		return nil, err
+	}
+	if inst.LLMTTFT, err = NewLLMTTFT(meter); err != nil {
+		return nil, err
+	}
+	if inst.RuntimeRunDuration, err = NewRuntimeRunDuration(meter); err != nil {
+		return nil, err
+	}
+	if inst.RuntimeComputeSeconds, err = NewRuntimeComputeSeconds(meter); err != nil {
+		return nil, err
+	}
+	if inst.ToolDuration, err = NewToolDuration(meter); err != nil {
+		return nil, err
+	}
+	if inst.SessionsActive, err = NewSessionsActive(meter); err != nil {
+		return nil, err
+	}
+	if inst.SessionsDuration, err = NewSessionsDuration(meter); err != nil {
+		return nil, err
+	}
+	if inst.QuotaChecks, err = NewQuotaChecks(meter); err != nil {
+		return nil, err
+	}
+	if inst.AuthDecisions, err = NewAuthDecisions(meter); err != nil {
+		return nil, err
+	}
+	if inst.WorkerJobs, err = NewWorkerJobs(meter); err != nil {
+		return nil, err
+	}
+	if inst.WorkerJobDuration, err = NewWorkerJobDuration(meter); err != nil {
+		return nil, err
+	}
+	if inst.RuntimeErrors, err = NewRuntimeErrors(meter); err != nil {
 		return nil, err
 	}
 	return &inst, nil

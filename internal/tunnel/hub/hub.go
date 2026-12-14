@@ -186,6 +186,15 @@ type Config struct {
 	// SessionsGauge optionally records hugo.tunnel.sessions (attribute: replica).
 	SessionsGauge telemetry.Int64Gauge
 
+	// SessionsActive optionally records hugo.sessions.active (attribute: endpoint_kind).
+	SessionsActive telemetry.Int64UpDownCounter
+
+	// SessionsDuration optionally records hugo.sessions.duration (attributes: endpoint_kind, outcome).
+	SessionsDuration telemetry.Float64Histogram
+
+	// RuntimeErrors optionally records hugo.runtime.errors (attributes: component, error_kind).
+	RuntimeErrors telemetry.Int64Counter
+
 	// ServerName is the canonical hub hostname bound into the Ed25519 challenge
 	// transcript (nonce || device_id || server_name). When empty, derived from
 	// the HTTP request Host header (port stripped).
@@ -241,6 +250,9 @@ type Hub struct {
 	logger            *slog.Logger
 	tracer            trace.Tracer
 	sessionsGauge     telemetry.Int64Gauge
+	sessionsActive    telemetry.Int64UpDownCounter
+	sessionsDuration  telemetry.Float64Histogram
+	runtimeErrors     telemetry.Int64Counter
 	serverName        string
 	replica           string
 	handshakeTimeout  time.Duration
@@ -324,6 +336,9 @@ func New(cfg Config) *Hub {
 		logger:            logger,
 		tracer:            tracer,
 		sessionsGauge:     cfg.SessionsGauge,
+		sessionsActive:    cfg.SessionsActive,
+		sessionsDuration:  cfg.SessionsDuration,
+		runtimeErrors:     cfg.RuntimeErrors,
 		serverName:        normalizeServerName(cfg.ServerName),
 		replica:           replica,
 		handshakeTimeout:  handshakeTimeout,
@@ -570,10 +585,12 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer func() {
 		removed := h.sessions.RemoveIfMatch(sess.DeviceID(), sess.ID())
 		_ = sess.Close()
+		bgCtx := context.WithoutCancel(ctx)
 		if removed && !sess.isSuperseded() && !sess.isEvicted() {
-			bgCtx := context.WithoutCancel(ctx)
 			h.recordSessionGauge(bgCtx)
 			h.announceOfflineIfOnline(bgCtx, sess, "disconnected", "session_closed")
+		} else if !sess.isEvicted() {
+			h.endSessionMetrics(bgCtx, sess, "disconnected", "session_replaced")
 		}
 	}()
 
@@ -881,6 +898,7 @@ func (h *Hub) finalizeEviction(ctx context.Context, sess *Session, code websocke
 	sess.eventMu.Lock()
 	if sess.announcedOnline && !sess.announcedOffline {
 		sess.announcedOffline = true
+		h.endSessionMetrics(bgCtx, sess, "evicted", reason)
 		h.publishPresence(bgCtx, sess, false)
 		h.logEvent(bgCtx, slog.LevelInfo, sess.AccountID(), sess.DeviceID(), "evicted", reason)
 		h.invokeRemovedHook(bgCtx, sess.Snapshot())
@@ -907,6 +925,7 @@ func (h *Hub) announceOnline(ctx context.Context, sess *Session) bool {
 		return false
 	}
 	sess.announcedOnline = true
+	h.beginSessionMetrics(ctx, sess)
 	sess.clearPredecessorChain()
 	h.publishPresence(ctx, sess, true)
 	h.logEvent(ctx, slog.LevelInfo, sess.AccountID(), sess.DeviceID(), "connected", "session_registered")
@@ -925,10 +944,73 @@ func (h *Hub) announceOfflineIfOnline(ctx context.Context, sess *Session, outcom
 		return false
 	}
 	sess.announcedOffline = true
+	h.endSessionMetrics(ctx, sess, outcome, reason)
 	h.publishPresence(ctx, sess, false)
 	h.logEvent(ctx, slog.LevelInfo, sess.AccountID(), sess.DeviceID(), outcome, reason)
 	h.invokeRemovedHook(ctx, sess.Snapshot())
 	return true
+}
+
+func (h *Hub) beginSessionMetrics(ctx context.Context, sess *Session) {
+	if h == nil || sess == nil {
+		return
+	}
+	if sess.metricActive.CompareAndSwap(false, true) {
+		h.sessionsActive.Add(ctx, 1, attribute.String("endpoint_kind", tunnelEndpointKind(sess)))
+	}
+}
+
+func (h *Hub) endSessionMetrics(ctx context.Context, sess *Session, outcome, reason string) {
+	if h == nil || sess == nil {
+		return
+	}
+	if !sess.metricActive.CompareAndSwap(true, false) {
+		return
+	}
+	epKind := tunnelEndpointKind(sess)
+	h.sessionsActive.Add(ctx, -1, attribute.String("endpoint_kind", epKind))
+	durSec := h.clock.Now().UTC().Sub(sess.ConnectedAt()).Seconds()
+	if durSec < 0 {
+		durSec = 0
+	}
+	sessOutcome := "normal"
+	switch outcome {
+	case "evicted":
+		sessOutcome = "evicted"
+	default:
+		if strings.Contains(reason, "timeout") {
+			sessOutcome = "timeout"
+		} else if strings.Contains(reason, "fail") || strings.Contains(reason, "error") {
+			sessOutcome = "error"
+			h.runtimeErrors.Add(ctx, 1,
+				attribute.String("component", "hub"),
+				attribute.String("error_kind", "connection"),
+			)
+		}
+	}
+	h.sessionsDuration.Record(ctx, durSec,
+		attribute.String("endpoint_kind", epKind),
+		attribute.String("outcome", sessOutcome),
+	)
+}
+
+func tunnelEndpointKind(sess *Session) string {
+	if sess == nil {
+		return "hugod"
+	}
+	if strings.EqualFold(strings.TrimSpace(sess.deviceKind), "companion") {
+		return "companion"
+	}
+	switch strings.ToLower(strings.TrimSpace(string(sess.Platform()))) {
+	case "ios", "android":
+		return "mobile"
+	case "macos", "windows", "desktop":
+		return "desktop"
+	case "companion":
+		return "companion"
+	default:
+		return "hugod"
+	}
 }
 
 // releasePredecessorChainOffline walks sess's atomically-linked predecessor
@@ -1183,11 +1265,19 @@ func WireApp(a *app.App) {
 		return
 	}
 
-	var sessionsGauge telemetry.Int64Gauge
-	var tracerProvider trace.TracerProvider
+	var (
+		sessionsGauge    telemetry.Int64Gauge
+		sessionsActive   telemetry.Int64UpDownCounter
+		sessionsDuration telemetry.Float64Histogram
+		runtimeErrors    telemetry.Int64Counter
+		tracerProvider   trace.TracerProvider
+	)
 	if a.Telemetry != nil {
 		if a.Telemetry.Instruments != nil {
 			sessionsGauge = a.Telemetry.Instruments.TunnelSessions
+			sessionsActive = a.Telemetry.Instruments.SessionsActive
+			sessionsDuration = a.Telemetry.Instruments.SessionsDuration
+			runtimeErrors = a.Telemetry.Instruments.RuntimeErrors
 		}
 		tracerProvider = a.Telemetry.TracerProvider
 	}
@@ -1236,6 +1326,9 @@ func WireApp(a *app.App) {
 			return derivedVerifier, derivedPolStore
 		}
 		v := authdevices.NewVerifier(authdevices.NewGORMDeviceLookup(cs.DB()), a.Logger)
+		if a.Telemetry != nil && a.Telemetry.Instruments != nil {
+			v.WithAuthDecisions(a.Telemetry.Instruments.AuthDecisions)
+		}
 		pcDialect := prodcapstore.DialectPostgres
 		if cs.Dialect() == corestore.DialectSQLite {
 			pcDialect = prodcapstore.DialectSQLite
@@ -1298,12 +1391,15 @@ func WireApp(a *app.App) {
 			}
 			return nil
 		},
-		Clock:          a.Clock,
-		Logger:         a.Logger,
-		TracerProvider: tracerProvider,
-		SessionsGauge:  sessionsGauge,
-		ServerName:     serverName,
-		ReplicaID:      replica,
+		Clock:            a.Clock,
+		Logger:           a.Logger,
+		TracerProvider:   tracerProvider,
+		SessionsGauge:    sessionsGauge,
+		SessionsActive:   sessionsActive,
+		SessionsDuration: sessionsDuration,
+		RuntimeErrors:    runtimeErrors,
+		ServerName:       serverName,
+		ReplicaID:        replica,
 	})
 
 	a.HubHandler = h
@@ -1390,7 +1486,11 @@ func wireHubLazyStores(ctx context.Context, a *app.App) {
 	}
 	a.AddCloser(func(context.Context) error { return cs.Close() })
 	a.Repos.Register("core.store", cs)
-	a.Repos.Register("devices.verifier", authdevices.NewVerifier(authdevices.NewGORMDeviceLookup(cs.DB()), a.Logger))
+	v := authdevices.NewVerifier(authdevices.NewGORMDeviceLookup(cs.DB()), a.Logger)
+	if a.Telemetry != nil && a.Telemetry.Instruments != nil {
+		v.WithAuthDecisions(a.Telemetry.Instruments.AuthDecisions)
+	}
+	a.Repos.Register("devices.verifier", v)
 	if pcs, err := prodcapstore.NewFromGORM(cs.DB(), pcDialect, prodcapstore.WithLogger(a.Logger), prodcapstore.WithClock(a.Clock)); err == nil {
 		a.Repos.Register(prodcapstore.RepoNameClientVersionPolicies, pcs.ClientVersionPolicies())
 	}

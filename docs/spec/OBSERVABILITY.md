@@ -1,6 +1,6 @@
 # OBSERVABILITY — OpenTelemetry only
 
-Every metric, trace and log is produced with the OpenTelemetry SDK and exported over OTLP to `hugo-otel-collector`. Application code never imports a vendor telemetry SDK and exposes no `/metrics` endpoint. **There is no Datadog.**
+Every metric, trace and log is produced with the OpenTelemetry SDK and exported over OTLP to `hugo-otel-collector`. Application code never imports a vendor telemetry SDK (`statsd`, `dd-trace`, Datadog SDKs, or Prometheus clients) and exposes no `/metrics` endpoint. Downstream observability backends — GCP Cloud Monitoring, Datadog (OTLP intake / OTel Collector exporter), and Grafana / Mimir / Prometheus OTLP — consume standard OTLP exported by `hugo-otel-collector` (`CR-038`).
 
 Resource attributes on every signal: `service.name`, `service.version` (5-part), `service.instance.id`, `deployment.environment`.
 
@@ -9,7 +9,7 @@ Resource attributes on every signal: `service.name`, `service.version` (5-part),
 | Environment | Receivers | Processors | Exporters |
 | --- | --- | --- | --- |
 | local, ci | otlp (grpc 4317, http 4318 behind `/otlp/`) | batch, resource | `file` (`.local/otel/{metrics,traces,logs}.jsonl`, read by `make verify-otel`), `debug` |
-| dev … prod (GCP) | otlp | memory_limiter, batch, resourcedetection | `googlecloud` (metrics, traces, logs), `googlemanagedprometheus` |
+| dev … prod (GCP) | otlp | memory_limiter, batch, resourcedetection | `googlecloud` (metrics, traces, logs), `googlemanagedprometheus`, optional `otlphttp`/`datadog` OTLP fan-out configured via Platform OTel admin (`CR-014`, `CR-038`) |
 
 Local/CI collector implementation (`INF-COMPOSE-OTEL`): `deploy/compose/otel/collector.yaml`, `deploy/docker/otel.Dockerfile` (upstream `otel/opentelemetry-collector-contrib` + stamped `hugo-healthshim`), `deploy/compose/services.d/otel.yaml`, `make/stack/otel.mk` (`make verify-otel`), and `scripts/stack/otel_assert.py` (dynamically parses the Instrument catalog below and rejects undefined instruments, kind mismatches, version mismatches, and forbidden ID attributes).
 
@@ -23,7 +23,7 @@ Devices export through the tunnel to the cloud collector; a user switch turns de
 
 | Name | Kind | Unit | Attributes (allowed values) | Feeds |
 | --- | --- | --- | --- | --- |
-| `hugo.http.server.duration` | histogram | ms | route, method, status_class, http.request.method, http.response.status_code | overview, latency alert |
+| `hugo.http.server.duration` | histogram | ms | api_category, route_pattern, route, method, status_class, http.request.method, http.response.status_code | overview, api-sla dashboard, latency alert |
 | `hugo.fleet.version_match` | gauge | 1 | service, upgrade_window (true/false) | drift alert (15 min), /health |
 | `hugo.authz.decisions` | counter | 1 | outcome (allow/deny), obj, act | security dashboard |
 | `hugo.auth.logins` | counter | 1 | outcome, idp | security dashboard |
@@ -61,7 +61,7 @@ Devices export through the tunnel to the cloud collector; a user switch turns de
 | `hugo.inference.stage.ops` | counter | 1 | op (put/consume/evict/expired/miss) | inference dashboard |
 | `hugo.inference.selections` | counter | 1 | mode (cloud/profile/manual), provider_scope (cloud/local), decision_source (direct/router_fast/fallback_heuristic), outcome (ok/policy_denied/error) | inference dashboard |
 | `hugo.inference.selector.duration` | histogram | ms | mode, decision_source | inference dashboard |
-| `hugo.pipeline.stage.duration` | histogram | ms | stage (admit/route/precheck/hydrate/assemble/act/compact/settle/deliver/learn), outcome (ok/skipped/fallback/repaired/failed/circuit_open/budget_exhausted) | inference dashboard |
+| `hugo.pipeline.stage.duration` | histogram | ms | stage (admit/route/precheck/hydrate/assemble/act/compact/settle/deliver/learn/pre_ai/context_assembly/inference/tool_dispatch/compaction/reflection), outcome (ok/skipped/fallback/repaired/failed/circuit_open/budget_exhausted) | inference dashboard, runtime-usage dashboard |
 | `hugo.pipeline.side_calls` | counter | 1 | caller (autoreview/router/engagement/precheck/compaction/learning/upkeep/autolearn/teach/selector), outcome (ok/skipped/fallback/repaired/failed/circuit_open/budget_exhausted) | inference dashboard |
 | `hugo.prompt.pack.bytes` | histogram | By | placement (system_stable/system_volatile/user_prefix/user_suffix/side_system/side_user) | inference dashboard |
 | `hugo.prompt.overrides.active` | gauge | 1 | scope_kind (platform/account/bot/channel/board/routine/task) | inference dashboard |
@@ -75,10 +75,45 @@ Devices export through the tunnel to the cloud collector; a user switch turns de
 | `hugo.peer.requests.decided` | counter | 1 | decision (allow_once/always_allow/deny/block/expired) | collaboration |
 | `hugo.peer.guard.tripped` | counter | 1 | guard | collaboration |
 | `hugo.board.posts` | counter | 1 | tier (account_all/org_all/community), kind (discussion/question/task/data/announcement), delivery | collaboration |
+| `hugo.http.server.requests` | counter | 1 | api_category, http_method, route_pattern, status_code, status_class | api-sla dashboard, availability SLO |
+| `hugo.http.server.in_flight` | updowncounter | 1 | api_category, http_method | api-sla dashboard |
+| `hugo.http.server.sla.breaches` | counter | 1 | api_category, http_method, route_pattern, sla_bucket (latency_slo/availability_5xx), status_class | api-sla dashboard, error budget burn |
+| `hugo.model.selections` | counter | 1 | selection_mode (direct/auto/profile), inference_tier (cloud_bifrost/team_byok/personal_byok), provider, model, outcome (ok/policy_denied/fallback/error) | ai-models dashboard |
+| `hugo.model.routing.duration` | histogram | ms | selection_mode (direct/auto/profile), inference_tier (cloud_bifrost/team_byok/personal_byok), outcome (ok/policy_denied/fallback/error) | ai-models dashboard |
+| `hugo.model.fallbacks` | counter | 1 | provider, model, inference_tier (cloud_bifrost/team_byok/personal_byok), reason (rate_limit/timeout/upstream_5xx/policy_block/heuristic_fallback/unavailable) | ai-models dashboard, reliability alert |
+| `hugo.llm.tokens` | counter | 1 | token_kind (input/output/cached/reasoning), provider, model, inference_tier (cloud_bifrost/team_byok/personal_byok) | ai-models dashboard |
+| `hugo.llm.inference.duration` | histogram | ms | provider, model, inference_tier (cloud_bifrost/team_byok/personal_byok), streaming (true/false), outcome (ok/error/cancelled/timeout/rate_limited) | ai-models dashboard |
+| `hugo.llm.ttft` | histogram | ms | provider, model, inference_tier (cloud_bifrost/team_byok/personal_byok), streaming (true/false) | ai-models dashboard |
+| `hugo.runtime.run.duration` | histogram | s | runtime_target (cloud/hugod/companion), trigger_kind (interactive/scheduled/webhook/transfer), outcome (done/failed/cancelled/interrupted) | runtime-usage dashboard |
+| `hugo.runtime.compute.seconds` | counter | s | runtime_target (cloud/hugod/companion), trigger_kind (interactive/scheduled/webhook/transfer), outcome (done/failed/cancelled/interrupted) | runtime-usage dashboard |
+| `hugo.tool.duration` | histogram | ms | tool_kind (builtin/mcp/plugin/skill/computer_use), outcome (ok/error/denied/timeout) | runtime-usage dashboard |
+| `hugo.sessions.active` | updowncounter | 1 | endpoint_kind (web/desktop/mobile/hugod/companion) | runtime-usage dashboard |
+| `hugo.sessions.duration` | histogram | s | endpoint_kind (web/desktop/mobile/hugod/companion), outcome (normal/evicted/timeout/error) | runtime-usage dashboard |
+| `hugo.quota.checks` | counter | 1 | limit_kind (plan_quota/org_budget/per_user_soft/per_user_hard/rate_limit), action (allow/soft_alert/hard_stop) | ai-models dashboard, runtime-usage dashboard |
+| `hugo.auth.decisions` | counter | 1 | flow (password/oidc_sso/loopback_cli/device_token/casbin_authz), outcome (allow/deny/error) | runtime-usage dashboard, security dashboard |
+| `hugo.worker.jobs` | counter | 1 | worker_kind (cloud_scheduler/local_scheduler/routine_dag/cloud_run/recon), outcome (ok/error/retry/skipped) | runtime-usage dashboard |
+| `hugo.worker.job.duration` | histogram | ms | worker_kind (cloud_scheduler/local_scheduler/routine_dag/cloud_run/recon), outcome (ok/error/retry/skipped) | runtime-usage dashboard |
+| `hugo.runtime.errors` | counter | 1 | component (db/cache/hub/upstream/scheduler/auth/proxy), error_kind (timeout/connection/constraint/unavailable/rate_limit/internal) | runtime-usage dashboard, debugging alert |
 
-Cardinality budget: no attribute may carry an id (account, bot, run, user). Ids go in spans and logs only.
+Cardinality budget: no attribute may carry an id (account, bot, run, user, org, task, device, key), email address, or un-templated URL path. Ids go in spans and logs only.
 
-Catalog and lint enforcement (`OBS-DASH`): `internal/telemetry/catalog/catalog_test.go` parses the table above and verifies 1:1 parity (name, kind, unit, attributes, and `Metric*` constants) with `internal/telemetry/instruments.go` as well as GMP PromQL metric parity across the three Cloud Monitoring dashboards; `scripts/lint/telemetry.sh` rejects any vendor telemetry import (`statsd`, `dd-trace`, `datadog`, Prometheus client, `promhttp`, OTel Prometheus pull exporter) in Go files or `go.mod` and any `/metrics` HTTP handler registration.
+Catalog and lint enforcement (`OBS-DASH`, `CR-038`): `internal/telemetry/catalog/catalog_test.go` parses the table above and verifies 1:1 parity (name, kind, unit, attributes, and `Metric*` constants) with `internal/telemetry/instruments.go` as well as GMP PromQL metric parity across the three Cloud Monitoring dashboards; `internal/telemetry/dashboards_test.go` validates every Datadog and Grafana JSON dashboard under `dashboards/` against this catalog; `scripts/lint/telemetry.sh` rejects any vendor telemetry import (`statsd`, `dd-trace`, `datadog`, Prometheus client, `promhttp`, OTel Prometheus pull exporter) in Go files or `go.mod` and any `/metrics` HTTP handler registration.
+
+## CR-038 SLA, API, model, token, usage & debugging dashboards (`dashboards/`)
+
+All 19 CR-038 instruments plus enhanced `hugo.http.server.duration` (with SLA SLO explicit buckets `[50, 100, 250, 500, 1000, 2500, 5000, 10000]` ms and `api_category` / `route_pattern` labels) and `hugo.pipeline.stage.duration` (extended stage vocabulary and latency buckets) are promoted into `## Instrument catalog` above and wired strictly through `internal/telemetry` across HTTP middleware (`internal/telemetry/http.go`), inference proxy (`internal/cloud/inference/proxy/`), model selector (`internal/inference/selector/`), three-tier BYOK dispatcher (`internal/engine/byokdispatch/`), bot run loop (`internal/agent/loop/`), cloud run executor (`internal/cloud/api/runs/executor.go`), MCP gateway (`internal/cloud/mcpgateway/`), billing budgets (`internal/billing/meter/`), plan entitlements (`internal/cloud/entitlements/`), auth & Casbin (`internal/auth/{password,kit,loopback,devices}/`, `internal/authz/enforcer/`), tunnel hub & SSE event stream (`internal/tunnel/hub/`, `internal/cloud/events/`), and cloud/local routine schedulers (`internal/routines/{cloud,local}/`).
+
+API category taxonomy (`telemetry.ClassifyAPICategory`, bounded 13-value enum): `auth`, `bots`, `runs`, `inference`, `routing_profiles`, `billing`, `entitlements`, `fleet_devices`, `mcp_integrations`, `platform_admin`, `org_portal`, `health_public`, `other`.
+
+Ready-to-import OTLP observability dashboards live in top-level `dashboards/` (documented with collector OTLP metric name normalization and import steps in [`dashboards/README.md`](../../dashboards/README.md)):
+- **Datadog (`dashboards/datadog/`)** — consumes OTLP metrics exported by `hugo-otel-collector` as `hugo.*`:
+  - `dashboards/datadog/hugo-api-sla-overview.json` — 99.9% availability SLO, p50/p95/p99 latency vs SLA target, error budget burn, traffic & errors by `api_category` and `route_pattern`, `4xx`/`5xx`/`429`/`402`/`403` drilldowns.
+  - `dashboards/datadog/hugo-ai-models-tokens-usage.json` — `direct`/`auto`/`profile` selection share, `cloud_bifrost`/`team_byok`/`personal_byok` tier split, provider & model mix, `input`/`output`/`cached`/`reasoning` token rates, TTFT & inference duration, fallbacks/retries, quota & budget blocks.
+  - `dashboards/datadog/hugo-runtime-usage-debugging.json` — compute & run usage time by `runtime_target` and `trigger_kind`, active sessions & session duration by `endpoint_kind`, pipeline stage latency, tool & MCP duration/failures, auth/Casbin denials, worker/scheduler job health & runtime error triage.
+- **Grafana (`dashboards/grafana/`)** — Grafana v38+ dashboards consuming Prometheus / Mimir / GMP PromQL metrics (`hugo_*`) exported via OTLP from `hugo-otel-collector`:
+  - `dashboards/grafana/hugo-api-sla-overview.json`
+  - `dashboards/grafana/hugo-ai-models-tokens-usage.json`
+  - `dashboards/grafana/hugo-runtime-usage-debugging.json`
 
 ## CR-012 usage & billing telemetry (`CAP-BIL-METER`, `INFER-CREDITS`)
 

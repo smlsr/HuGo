@@ -22,6 +22,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"go.opentelemetry.io/otel/attribute"
 	"gorm.io/gorm"
 
 	"github.com/hugo-ai/hugo/api/gen"
@@ -30,6 +31,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/store/computers"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	"github.com/hugo-ai/hugo/internal/store/routines"
+	"github.com/hugo-ai/hugo/internal/telemetry"
 	"github.com/hugo-ai/hugo/pkg/ports"
 )
 
@@ -308,6 +310,7 @@ type Config struct {
 	Auditor     AuditWriter
 	Clock       ports.Clock
 	Logger      *slog.Logger
+	Instruments *telemetry.Instruments
 }
 
 type accountLockEntry struct {
@@ -361,6 +364,7 @@ type Service struct {
 	auditor     AuditWriter
 	clock       ports.Clock
 	logger      *slog.Logger
+	instruments *telemetry.Instruments
 	acctLocks   accountLocker
 }
 
@@ -400,6 +404,7 @@ func NewService(cfg Config) (*Service, error) {
 		auditor:     cfg.Auditor,
 		clock:       clk,
 		logger:      logger,
+		instruments: cfg.Instruments,
 	}, nil
 }
 
@@ -1318,7 +1323,27 @@ func (s *Service) resolveMemberCount(
 }
 
 func (s *Service) log(ctx context.Context, accountID, botID, runID, outcome string) {
-	if s == nil || s.logger == nil {
+	if s == nil {
+		return
+	}
+	if s.instruments != nil {
+		switch outcome {
+		case "check_companion_ok", "check_companion_local_docker_ok",
+			"check_bot_ok", "check_always_on_ok", "check_always_on_local_docker_ok",
+			"check_routine_ok", "check_hours_ok", "check_hours_unmetered_ok":
+			s.instruments.QuotaChecks.Add(ctx, 1,
+				attribute.String("limit_kind", "plan_quota"),
+				attribute.String("action", "allow"),
+			)
+		case CodeProviderNotAllowed, CodeSizeNotAllowed, CodeCompanionLimit,
+			CodeBotLimit, CodeAlwaysOnLimit, CodeRoutineLimit, CodeComputerHoursLimit:
+			s.instruments.QuotaChecks.Add(ctx, 1,
+				attribute.String("limit_kind", "plan_quota"),
+				attribute.String("action", "hard_stop"),
+			)
+		}
+	}
+	if s.logger == nil {
 		return
 	}
 	s.logger.LogAttrs(ctx, slog.LevelInfo, LogEventName,
