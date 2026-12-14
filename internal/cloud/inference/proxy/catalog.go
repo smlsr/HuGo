@@ -229,8 +229,8 @@ func (c *Catalog) Resolve(ctx context.Context, requestedModel string, now time.T
 		return ResolvedModel{}, ErrBYOKNotAllowed
 	}
 	lookup := raw
-	if strings.HasPrefix(lower, "cloud:") {
-		lookup = strings.TrimSpace(raw[len("cloud:"):])
+	for strings.HasPrefix(strings.ToLower(lookup), "cloud:") {
+		lookup = strings.TrimSpace(lookup[len("cloud:"):])
 		if lookup == "" {
 			return ResolvedModel{}, fmt.Errorf("%w: model is required", ports.ErrInvalidInput)
 		}
@@ -255,6 +255,15 @@ func (c *Catalog) Resolve(ctx context.Context, requestedModel string, now time.T
 			continue
 		}
 		if strings.EqualFold(r.Model, lookup) {
+			return buildResolved(r), nil
+		}
+	}
+	// Pass 1b: canonical "<provider>/<model>" match for catalog rows whose logical model ID omits provider prefix.
+	for _, r := range rows {
+		if !isInferenceSKUKind(r.SKUKind) || strings.TrimSpace(r.Provider) == "" || strings.Contains(r.Model, "/") {
+			continue
+		}
+		if strings.EqualFold(r.Provider+"/"+r.Model, lookup) {
 			return buildResolved(r), nil
 		}
 	}

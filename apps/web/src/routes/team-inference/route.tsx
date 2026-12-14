@@ -90,7 +90,11 @@ export function TeamInferenceRoute() {
     }
     setTeamTokenEnabled(cfg.team_token_enabled);
     setTeamByokEnabled(cfg.team_byok_enabled);
-    setBudgetUSDInput(String(Math.round(cfg.monthly_budget_micros / 1_000_000)));
+    setBudgetUSDInput(
+      cfg.monthly_budget_micros === 0
+        ? '0'
+        : String(Number((cfg.monthly_budget_micros / 1_000_000).toFixed(6))),
+    );
     const catalogEnabledRefs = (cfg.available_catalog_models ?? [])
       .filter((m) => m.enabled)
       .map((m) => m.model_ref);
@@ -170,9 +174,21 @@ export function TeamInferenceRoute() {
       return;
     }
     setBanner(null);
-    const parsedUSD = Number.parseFloat(budgetUSDInput);
-    const micros =
-      Number.isFinite(parsedUSD) && parsedUSD >= 0 ? Math.round(parsedUSD * 1_000_000) : 0;
+    const trimmedBudget = budgetUSDInput.trim();
+    const parsedUSD = Number(trimmedBudget);
+    if (
+      !trimmedBudget ||
+      !/^\d+(\.\d+)?$/.test(trimmedBudget) ||
+      !Number.isFinite(parsedUSD) ||
+      parsedUSD < 0
+    ) {
+      setBanner({
+        tone: 'warn',
+        text: 'Enter a valid non-negative USD budget amount (or 0 for unlimited).',
+      });
+      return;
+    }
+    const micros = Math.round(parsedUSD * 1_000_000);
     try {
       await updateMut.mutateAsync({
         team_token_enabled: teamTokenEnabled,

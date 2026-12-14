@@ -153,4 +153,15 @@ func TestAC1_BifrostBoundary_StrictThreeTierDispatch(t *testing.T) {
 	if bifrostSpy.calls.Load() != 1 {
 		t.Fatalf("Cloud Bifrost must not be invoked when Org Admin disabled model; calls=%d", bifrostSpy.calls.Load())
 	}
+
+	// 7. Nested cloud:cloud: BYOK smuggling fails closed before touching Cloud Bifrost.
+	for _, smuggled := range []string{
+		"cloud:team_byok:openai/gpt-4.1-mini",
+		"cloud:cloud:team_byok:openai/gpt-4.1-mini",
+		"cloud:cloud:personal_byok:anthropic/claude-sonnet-4-6",
+	} {
+		if _, err := byokdispatch.ResolveRoute(smuggled); !errors.Is(err, byokdispatch.ErrBifrostBoundaryViolation) {
+			t.Fatalf("ResolveRoute(%q) = %v, want ErrBifrostBoundaryViolation", smuggled, err)
+		}
+	}
 }

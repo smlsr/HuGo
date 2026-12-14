@@ -456,4 +456,57 @@ func TestBugbotR2_EmptyAllowlistDeniesAllAndCloudPrefixCanonical(t *testing.T) {
 	if len(avail2.HugoInference) == 0 || avail2.HugoInference[0].ModelRef != "cloud:hugo/fast" {
 		t.Fatalf("expected canonical cloud:hugo/fast in available-models, got %+v", avail2.HugoInference)
 	}
+
+	// 3. Bugbot R3 regression: disabling team_byok_enabled preserves Team BYOK enabled_models flags in config response.
+	disableTeamByokBody, _ := json.Marshal(map[string]any{
+		"team_token_enabled":    true,
+		"team_byok_enabled":     false,
+		"monthly_budget_micros": 10_000_000,
+		"enabled_models":        []string{"hugo/fast", "team_byok:openai/gpt-4.1-mini"},
+	})
+	reqPut3 := withPrincipal(httptest.NewRequest(http.MethodPut, "/api/v1/team/inference", bytes.NewReader(disableTeamByokBody)), acmeAcctID, acmeOwnerID)
+	recPut3 := httptest.NewRecorder()
+	h.PutTeamInferenceConfig(recPut3, reqPut3, gen.PutTeamInferenceConfigParams{})
+	if recPut3.Code != http.StatusOK {
+		t.Fatalf("PutTeamInferenceConfig disable team_byok status=%d body=%s", recPut3.Code, recPut3.Body.String())
+	}
+	var cfg3 gen.TeamInferenceConfig
+	_ = json.Unmarshal(recPut3.Body.Bytes(), &cfg3)
+	foundTeamByokEnabled := false
+	for _, m := range cfg3.AvailableCatalogModels {
+		if m.ModelRef == "team_byok:openai/gpt-4.1-mini" && m.Enabled {
+			foundTeamByokEnabled = true
+		}
+	}
+	if !foundTeamByokEnabled {
+		t.Fatalf("disabling team_byok_enabled must preserve allowlist Enabled=true on team_byok:openai/gpt-4.1-mini")
+	}
+
+	// 4. Bugbot R3 regression: CreateMyByokModel rejects non-positive context_window with 422.
+	keyBody, _ := json.Marshal(map[string]any{
+		"provider": "openai",
+		"label":    "Personal Validation Key",
+		"api_key":  "sk-personal-validate-0001",
+	})
+	reqKey := withPrincipal(httptest.NewRequest(http.MethodPost, "/api/v1/me/byok/keys", bytes.NewReader(keyBody)), acmeAcctID, acmeMemberID)
+	recKey := httptest.NewRecorder()
+	h.CreateMyByokKey(recKey, reqKey, gen.CreateMyByokKeyParams{})
+	if recKey.Code != http.StatusCreated {
+		t.Fatalf("CreateMyByokKey status=%d body=%s", recKey.Code, recKey.Body.String())
+	}
+	var createdKey gen.UserByokKey
+	_ = json.Unmarshal(recKey.Body.Bytes(), &createdKey)
+
+	badCtxBody, _ := json.Marshal(map[string]any{
+		"key_id":         createdKey.Id,
+		"model_id":       "gpt-4.1-mini",
+		"display_name":   "Bad Context Window",
+		"context_window": -10,
+	})
+	reqBad := withPrincipal(httptest.NewRequest(http.MethodPost, "/api/v1/me/byok/models", bytes.NewReader(badCtxBody)), acmeAcctID, acmeMemberID)
+	recBad := httptest.NewRecorder()
+	h.CreateMyByokModel(recBad, reqBad, gen.CreateMyByokModelParams{})
+	if recBad.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("negative context_window status=%d want 422; body=%s", recBad.Code, recBad.Body.String())
+	}
 }

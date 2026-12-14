@@ -341,22 +341,14 @@ func defaultFallbackCatalogModels() []gen.InferenceModel {
 }
 
 func (h *Handler) queryCurrentMonthSpendMicros(ctx context.Context, accountID string) int64 {
-	if h.db == nil || strings.TrimSpace(accountID) == "" {
+	if h.store == nil || strings.TrimSpace(accountID) == "" {
 		return 0
 	}
-	now := h.clock.Now().UTC()
-	monthStart := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
-	var agg struct {
-		Spend int64
-	}
-	if err := h.db.WithContext(ctx).
-		Table("usage_ledger").
-		Select("COALESCE(SUM(cost_micros), 0) AS spend").
-		Where("account_id = ? AND created_at >= ?", accountID, monthStart).
-		Scan(&agg).Error; err != nil {
+	spend, err := h.store.MonthlyCloudTokenSpendMicros(ctx, accountID, h.clock.Now().UTC())
+	if err != nil {
 		return 0
 	}
-	return agg.Spend
+	return spend
 }
 
 type providerModelSuggestion struct {
@@ -468,7 +460,7 @@ func (h *Handler) buildTeamInferenceConfigResponse(ctx context.Context, acct tie
 			}
 			keyID := key.ID
 			keyLabel := key.Label
-			enabled := pol.TeamByokEnabled && tiersstore.ModelMatchesAllowlist(ref, nil, pol.EnabledModels)
+			enabled := tiersstore.ModelMatchesAllowlist(ref, nil, pol.EnabledModels)
 			catalogOut = append(catalogOut, gen.TeamInferenceCatalogModel{
 				ModelRef:            ref,
 				DisplayName:         sug.displayName,
@@ -515,7 +507,7 @@ func (h *Handler) buildTeamInferenceConfigResponse(ctx context.Context, acct tie
 			RoutingPlane:        gen.DirectProvider,
 			KeyId:               keyIDPtr,
 			KeyLabel:            keyLabelPtr,
-			Enabled:             pol.TeamByokEnabled,
+			Enabled:             true,
 		})
 		seenRefs[strings.ToLower(canonical)] = true
 		seenRefs[norm] = true
@@ -990,7 +982,12 @@ func (h *Handler) CreateMyByokModel(w http.ResponseWriter, r *http.Request, _ ge
 			supportsVision = *req.SupportsVision
 		}
 		ctxWin := int32(128000)
-		if req.ContextWindow != nil && *req.ContextWindow > 0 {
+		if req.ContextWindow != nil {
+			if *req.ContextWindow < 1024 || *req.ContextWindow > 10_000_000 {
+				httpx.ErrorContext(w, r.Context(), http.StatusUnprocessableEntity, httpx.CodeValidationFailed,
+					errors.New("context_window must be between 1024 and 10000000"))
+				return
+			}
 			ctxWin = *req.ContextWindow
 		}
 		created, err := h.store.CreateUserByokModel(r.Context(), tiersstore.UserByokModel{

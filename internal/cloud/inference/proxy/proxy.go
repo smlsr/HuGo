@@ -523,15 +523,11 @@ func (h *Handler) ListInferenceModels(w http.ResponseWriter, r *http.Request, pa
 			}
 		} else {
 			var evalFatal error
-			keepFn = func(modelID, upstreamModel string, aliases []string) bool {
+			keepFn = func(modelID, _ string, aliases []string) bool {
 				if evalFatal != nil {
 					return false
 				}
-				allAliases := aliases
-				if strings.TrimSpace(upstreamModel) != "" {
-					allAliases = append(append([]string(nil), aliases...), upstreamModel)
-				}
-				evalErr := orgEval.EvaluateOrgInferenceAccess(ctx, principal.AccountID, modelID, allAliases)
+				evalErr := orgEval.EvaluateOrgInferenceAccess(ctx, principal.AccountID, modelID, aliases)
 				if evalErr == nil {
 					return true
 				}
@@ -855,9 +851,6 @@ func (h *Handler) proxyEndpoint(w http.ResponseWriter, r *http.Request, spec end
 		var aliases []string
 		if resolved.CatalogModel.Aliases != nil {
 			aliases = *resolved.CatalogModel.Aliases
-		}
-		if resolved.UpstreamModel != "" {
-			aliases = append(aliases, resolved.UpstreamModel)
 		}
 		if evalErr := orgEval.EvaluateOrgInferenceAccess(acctCtx, acctID, resolved.LogicalModel, aliases); evalErr != nil {
 			switch {

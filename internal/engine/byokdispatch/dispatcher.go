@@ -92,12 +92,12 @@ func ResolveRoute(modelRef string) (RouteDecision, error) {
 
 	default:
 		stripped := raw
-		if strings.HasPrefix(lower, "cloud:") {
-			stripped = strings.TrimSpace(raw[len("cloud:"):])
+		for strings.HasPrefix(strings.ToLower(stripped), "cloud:") {
+			stripped = strings.TrimSpace(stripped[len("cloud:"):])
 			if stripped == "" {
 				return RouteDecision{}, fmt.Errorf("%w: missing model after cloud: prefix", ErrInvalidModelRef)
 			}
-			// Guard against smuggling BYOK inside cloud: prefix (e.g. cloud:team_byok:openai/gpt-4.1).
+			// Guard against smuggling BYOK inside cloud: prefix (e.g. cloud:team_byok:... or cloud:cloud:team_byok:...).
 			if inferencetiers.IsBYOKModelRef(stripped) {
 				return RouteDecision{}, ErrBifrostBoundaryViolation
 			}

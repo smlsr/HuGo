@@ -341,10 +341,18 @@ describe('S52 Team / Org Inference & BYOK Governance (TeamInferenceRoute)', () =
     const cb = (await screen.findByTestId('team-model-toggle-cloud:hugo/fast')) as HTMLInputElement;
     expect(cb.checked).toBe(true);
 
-    // Edit budget draft, add a BYOK key (triggering cfg refetch), and verify draft budget survives!
+    // Edit budget draft to decimal amount, verify invalid budget is rejected before PUT!
     const budgetInput = screen.getByTestId('team-budget-input');
     await user.clear(budgetInput);
-    await user.type(budgetInput, '420');
+    await user.type(budgetInput, '-5');
+    await user.click(screen.getByTestId('team-inference-save'));
+    expect(await screen.findByTestId('team-inference-banner')).toHaveTextContent(
+      'Enter a valid non-negative USD budget amount',
+    );
+    expect(capturedPut).toBeNull();
+
+    await user.clear(budgetInput);
+    await user.type(budgetInput, '420.5');
 
     await user.click(screen.getByTestId('team-byok-key-add'));
     await user.type(screen.getByTestId('team-byok-key-label'), 'Draft Safe Key');
@@ -352,17 +360,17 @@ describe('S52 Team / Org Inference & BYOK Governance (TeamInferenceRoute)', () =
     await user.click(screen.getByTestId('team-byok-key-submit'));
     expect(await screen.findByText('Draft Safe Key')).toBeInTheDocument();
 
-    // Unsaved budget edit must NOT have been wiped by key refetch
-    expect(Number((screen.getByTestId('team-budget-input') as HTMLInputElement).value)).toBe(420);
+    // Unsaved decimal budget edit must NOT have been wiped by key refetch
+    expect((screen.getByTestId('team-budget-input') as HTMLInputElement).value).toBe('420.5');
 
-    // Saving preserves server-enabled cloud:hugo/fast and sends expected_version: 0
+    // Saving preserves server-enabled cloud:hugo/fast and sends exact decimal micros + expected_version: 0
     await user.click(screen.getByTestId('team-inference-save'));
     expect(await screen.findByTestId('team-inference-banner')).toHaveTextContent(
       'Team/Org inference policy saved',
     );
     expect(capturedPut).toMatchObject({
       expected_version: 0,
-      monthly_budget_micros: 420_000_000,
+      monthly_budget_micros: 420_500_000,
       enabled_models: ['cloud:hugo/fast'],
     });
   });

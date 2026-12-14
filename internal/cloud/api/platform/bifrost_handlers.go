@@ -118,8 +118,8 @@ func (h *Handler) queryPlatformInferenceMeteringSummary(ctx context.Context) gen
 	}
 	if err := h.db.WithContext(ctx).
 		Table("usage_ledger").
-		Select("COUNT(*) AS total_requests, COALESCE(SUM(input_tokens), 0) AS total_input_tokens, COALESCE(SUM(output_tokens), 0) AS total_output_tokens, COALESCE(SUM(cost_micros), 0) AS total_cost_micros").
-		Where("created_at >= ?", since).
+		Select("COUNT(*) AS total_requests, COALESCE(SUM(input_tokens), 0) AS total_input_tokens, COALESCE(SUM(output_tokens), 0) AS total_output_tokens, COALESCE(SUM(billed_cost_micros), 0) AS total_cost_micros").
+		Where("at >= ? AND hosted_by = ?", since, "hugo_cloud").
 		Scan(&agg).Error; err == nil {
 		summary.TotalRequests = agg.TotalRequests
 		summary.TotalInputTokens = agg.TotalInputTokens
@@ -129,7 +129,7 @@ func (h *Handler) queryPlatformInferenceMeteringSummary(ctx context.Context) gen
 	var orgCount int64
 	if err := h.db.WithContext(ctx).
 		Table("accounts").
-		Where("kind = ? AND deleted_at IS NULL", "org").
+		Where("kind = ?", "org").
 		Count(&orgCount).Error; err == nil {
 		summary.ActiveOrgAccounts = int32(orgCount)
 	}

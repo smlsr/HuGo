@@ -15,6 +15,7 @@ import (
 	storebilling "github.com/hugo-ai/hugo/internal/store/billing"
 	"github.com/hugo-ai/hugo/internal/vault"
 	"github.com/hugo-ai/hugo/pkg/ports"
+	"github.com/hugo-ai/hugo/pkg/ports/modelselect"
 )
 
 // Store persists Tier 2 Team/Org inference policies & BYOK keys and Tier 3 User Personal BYOK
@@ -347,6 +348,23 @@ func (r teamPolicyRow) toDomain() TeamInferencePolicy {
 	}
 }
 
+// withTenantTx scopes a query or mutation to accountID, setting PostgreSQL
+// transaction-local `app.account_id` for row-level security enforcement.
+func (s *Store) withTenantTx(ctx context.Context, accountID string, fn func(tx *gorm.DB) error) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	acct := strings.TrimSpace(accountID)
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if s.dialect == DialectPostgres && acct != "" {
+			if err := tx.Exec("SELECT set_config('app.account_id', ?, true)", acct).Error; err != nil {
+				return err
+			}
+		}
+		return fn(tx)
+	})
+}
+
 // GetTeamPolicy loads the Team/Org inference policy row for accountID.
 // Returns (zero, false, nil) when no explicit row has been saved yet.
 func (s *Store) GetTeamPolicy(ctx context.Context, accountID string) (TeamInferencePolicy, bool, error) {
@@ -355,11 +373,19 @@ func (s *Store) GetTeamPolicy(ctx context.Context, accountID string) (TeamInfere
 		return TeamInferencePolicy{}, false, nil
 	}
 	var row teamPolicyRow
-	res := s.db.WithContext(ctx).Where("account_id = ?", acctID).Limit(1).Find(&row)
-	if res.Error != nil {
-		return TeamInferencePolicy{}, false, fmt.Errorf("inferencetiers: get team policy: %w", res.Error)
+	var found bool
+	err := s.withTenantTx(ctx, acctID, func(tx *gorm.DB) error {
+		res := tx.Where("account_id = ?", acctID).Limit(1).Find(&row)
+		if res.Error != nil {
+			return fmt.Errorf("inferencetiers: get team policy: %w", res.Error)
+		}
+		found = res.RowsAffected > 0 && strings.TrimSpace(row.AccountID) != ""
+		return nil
+	})
+	if err != nil {
+		return TeamInferencePolicy{}, false, err
 	}
-	if res.RowsAffected == 0 || strings.TrimSpace(row.AccountID) == "" {
+	if !found {
 		return TeamInferencePolicy{}, false, nil
 	}
 	return row.toDomain(), true, nil
@@ -382,7 +408,7 @@ func (s *Store) PutTeamPolicy(ctx context.Context, pol TeamInferencePolicy, expe
 
 	now := s.clock.Now().UTC()
 	var saved TeamInferencePolicy
-	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err = s.withTenantTx(ctx, acctID, func(tx *gorm.DB) error {
 		var existing teamPolicyRow
 		res := tx.Where("account_id = ?", acctID).Limit(1).Find(&existing)
 		if res.Error != nil {
@@ -455,18 +481,26 @@ func (s *Store) MonthlyCloudTokenSpendMicros(ctx context.Context, accountID stri
 	if s == nil || s.db == nil {
 		return 0, nil
 	}
+	acctID := strings.TrimSpace(accountID)
+	if acctID == "" {
+		return 0, nil
+	}
 	if now.IsZero() {
 		now = s.clock.Now().UTC()
 	}
 	monthStart := time.Date(now.UTC().Year(), now.UTC().Month(), 1, 0, 0, 0, 0, time.UTC)
 	var total int64
-	err := s.db.WithContext(ctx).
-		Raw(`SELECT COALESCE(SUM(billed_cost_micros), 0) FROM usage_ledger WHERE account_id = ? AND hosted_by = 'hugo_cloud' AND created_at >= ?`,
-			strings.TrimSpace(accountID), monthStart).
-		Scan(&total).Error
+	err := s.withTenantTx(ctx, acctID, func(tx *gorm.DB) error {
+		return tx.Raw(
+			`SELECT COALESCE(SUM(billed_cost_micros), 0) FROM usage_ledger WHERE account_id = ? AND hosted_by = 'hugo_cloud' AND at >= ?`,
+			acctID, monthStart,
+		).Scan(&total).Error
+	})
 	if err != nil {
 		low := strings.ToLower(err.Error())
-		if strings.Contains(low, "no such table") || strings.Contains(low, "does not exist") || strings.Contains(low, "undefined_table") {
+		if strings.Contains(low, "no such table: usage_ledger") ||
+			strings.Contains(low, `relation "usage_ledger" does not exist`) ||
+			strings.Contains(low, "undefined_table") {
 			return 0, nil
 		}
 		return 0, fmt.Errorf("inferencetiers: query monthly cloud spend: %w", err)
@@ -507,12 +541,8 @@ func (s *Store) BuildOrgCloudModelFilter(ctx context.Context, accountID string) 
 		}
 	}
 	enabled := append([]string(nil), pol.EnabledModels...)
-	return func(modelID, upstreamModel string, aliases []string) bool {
-		allAliases := aliases
-		if strings.TrimSpace(upstreamModel) != "" {
-			allAliases = append(append([]string(nil), aliases...), upstreamModel)
-		}
-		return ModelMatchesAllowlist(modelID, allAliases, enabled)
+	return func(modelID, _ string, aliases []string) bool {
+		return ModelMatchesAllowlist(modelID, aliases, enabled)
 	}, nil
 }
 
@@ -623,11 +653,11 @@ func (r teamByokKeyRow) toDomain() TeamByokKey {
 
 // ListTeamByokKeys returns all Team BYOK keys for an account ordered deterministically by id.
 func (s *Store) ListTeamByokKeys(ctx context.Context, accountID string) ([]TeamByokKey, error) {
+	acctID := strings.TrimSpace(accountID)
 	var rows []teamByokKeyRow
-	if err := s.db.WithContext(ctx).
-		Where("account_id = ?", strings.TrimSpace(accountID)).
-		Order("id ASC").
-		Find(&rows).Error; err != nil {
+	if err := s.withTenantTx(ctx, acctID, func(tx *gorm.DB) error {
+		return tx.Where("account_id = ?", acctID).Order("id ASC").Find(&rows).Error
+	}); err != nil {
 		return nil, fmt.Errorf("inferencetiers: list team byok keys: %w", err)
 	}
 	out := make([]TeamByokKey, 0, len(rows))
@@ -639,15 +669,20 @@ func (s *Store) ListTeamByokKeys(ctx context.Context, accountID string) ([]TeamB
 
 // GetTeamByokKey loads one Team BYOK key scoped to accountID.
 func (s *Store) GetTeamByokKey(ctx context.Context, accountID, keyID string) (TeamByokKey, error) {
+	acctID := strings.TrimSpace(accountID)
 	var row teamByokKeyRow
-	res := s.db.WithContext(ctx).
-		Where("account_id = ? AND id = ?", strings.TrimSpace(accountID), strings.TrimSpace(keyID)).
-		Limit(1).
-		Find(&row)
-	if res.Error != nil {
-		return TeamByokKey{}, fmt.Errorf("inferencetiers: get team byok key: %w", res.Error)
+	var found bool
+	if err := s.withTenantTx(ctx, acctID, func(tx *gorm.DB) error {
+		res := tx.Where("account_id = ? AND id = ?", acctID, strings.TrimSpace(keyID)).Limit(1).Find(&row)
+		if res.Error != nil {
+			return fmt.Errorf("inferencetiers: get team byok key: %w", res.Error)
+		}
+		found = res.RowsAffected > 0 && strings.TrimSpace(row.ID) != ""
+		return nil
+	}); err != nil {
+		return TeamByokKey{}, err
 	}
-	if res.RowsAffected == 0 || strings.TrimSpace(row.ID) == "" {
+	if !found {
 		return TeamByokKey{}, ports.ErrNotFound
 	}
 	return row.toDomain(), nil
@@ -694,7 +729,9 @@ func (s *Store) CreateTeamByokKey(ctx context.Context, accountID, createdBy, pro
 		CreatedAt:     now,
 		Version:       1,
 	}
-	if err := s.db.WithContext(ctx).Create(&row).Error; err != nil {
+	if err := s.withTenantTx(ctx, acctID, func(tx *gorm.DB) error {
+		return tx.Create(&row).Error
+	}); err != nil {
 		return TeamByokKey{}, fmt.Errorf("inferencetiers: create team byok key: %w", err)
 	}
 	return row.toDomain(), nil
@@ -739,22 +776,29 @@ func (s *Store) RotateTeamByokKey(ctx context.Context, accountID, keyID, plainte
 	}
 	fp := FingerprintSecret(secret)
 	nextVer := existing.Version + 1
-	upd := s.db.WithContext(ctx).Model(&teamByokKeyRow{}).
-		Where("account_id = ? AND id = ? AND status = ? AND version = ?", existing.AccountID, existing.ID, StatusActive, existing.Version).
-		Updates(map[string]any{
-			"label":           nextLabel,
-			"base_url":        nextBaseURL,
-			"fingerprint":     fp,
-			"ciphertext":      sealed.Ciphertext,
-			"dek_wrapped":     sealed.DEKWrapped,
-			"kms_key_version": sealed.KeyVersion,
-			"rotated_at":      now,
-			"version":         nextVer,
-		})
-	if upd.Error != nil {
-		return TeamByokKey{}, fmt.Errorf("inferencetiers: rotate team byok key: %w", upd.Error)
+	var rowsAffected int64
+	if err := s.withTenantTx(ctx, existing.AccountID, func(tx *gorm.DB) error {
+		upd := tx.Model(&teamByokKeyRow{}).
+			Where("account_id = ? AND id = ? AND status = ? AND version = ?", existing.AccountID, existing.ID, StatusActive, existing.Version).
+			Updates(map[string]any{
+				"label":           nextLabel,
+				"base_url":        nextBaseURL,
+				"fingerprint":     fp,
+				"ciphertext":      sealed.Ciphertext,
+				"dek_wrapped":     sealed.DEKWrapped,
+				"kms_key_version": sealed.KeyVersion,
+				"rotated_at":      now,
+				"version":         nextVer,
+			})
+		if upd.Error != nil {
+			return fmt.Errorf("inferencetiers: rotate team byok key: %w", upd.Error)
+		}
+		rowsAffected = upd.RowsAffected
+		return nil
+	}); err != nil {
+		return TeamByokKey{}, err
 	}
-	if upd.RowsAffected == 0 {
+	if rowsAffected == 0 {
 		return TeamByokKey{}, ports.ErrConflict
 	}
 	existing.Label = nextLabel
@@ -779,17 +823,18 @@ func (s *Store) RevokeTeamByokKey(ctx context.Context, accountID, keyID string) 
 	}
 	now := s.clock.Now().UTC()
 	nextVer := existing.Version + 1
-	upd := s.db.WithContext(ctx).Model(&teamByokKeyRow{}).
-		Where("account_id = ? AND id = ?", existing.AccountID, existing.ID).
-		Updates(map[string]any{
-			"status":      StatusRevoked,
-			"ciphertext":  nil,
-			"dek_wrapped": nil,
-			"revoked_at":  now,
-			"version":     nextVer,
-		})
-	if upd.Error != nil {
-		return TeamByokKey{}, fmt.Errorf("inferencetiers: revoke team byok key: %w", upd.Error)
+	if err := s.withTenantTx(ctx, existing.AccountID, func(tx *gorm.DB) error {
+		return tx.Model(&teamByokKeyRow{}).
+			Where("account_id = ? AND id = ?", existing.AccountID, existing.ID).
+			Updates(map[string]any{
+				"status":      StatusRevoked,
+				"ciphertext":  nil,
+				"dek_wrapped": nil,
+				"revoked_at":  now,
+				"version":     nextVer,
+			}).Error
+	}); err != nil {
+		return TeamByokKey{}, fmt.Errorf("inferencetiers: revoke team byok key: %w", err)
 	}
 	existing.Status = StatusRevoked
 	existing.Ciphertext = nil
@@ -869,11 +914,13 @@ func (r userByokKeyRow) toDomain() UserByokKey {
 
 // ListUserByokKeys lists Personal BYOK keys owned strictly by (accountID, userID).
 func (s *Store) ListUserByokKeys(ctx context.Context, accountID, userID string) ([]UserByokKey, error) {
+	acctID := strings.TrimSpace(accountID)
 	var rows []userByokKeyRow
-	if err := s.db.WithContext(ctx).
-		Where("account_id = ? AND user_id = ?", strings.TrimSpace(accountID), strings.TrimSpace(userID)).
-		Order("id ASC").
-		Find(&rows).Error; err != nil {
+	if err := s.withTenantTx(ctx, acctID, func(tx *gorm.DB) error {
+		return tx.Where("account_id = ? AND user_id = ?", acctID, strings.TrimSpace(userID)).
+			Order("id ASC").
+			Find(&rows).Error
+	}); err != nil {
 		return nil, fmt.Errorf("inferencetiers: list user byok keys: %w", err)
 	}
 	out := make([]UserByokKey, 0, len(rows))
@@ -885,15 +932,22 @@ func (s *Store) ListUserByokKeys(ctx context.Context, accountID, userID string) 
 
 // GetUserByokKey fetches a Personal BYOK key strictly owned by (accountID, userID).
 func (s *Store) GetUserByokKey(ctx context.Context, accountID, userID, keyID string) (UserByokKey, error) {
+	acctID := strings.TrimSpace(accountID)
 	var row userByokKeyRow
-	res := s.db.WithContext(ctx).
-		Where("account_id = ? AND user_id = ? AND id = ?", strings.TrimSpace(accountID), strings.TrimSpace(userID), strings.TrimSpace(keyID)).
-		Limit(1).
-		Find(&row)
-	if res.Error != nil {
-		return UserByokKey{}, fmt.Errorf("inferencetiers: get user byok key: %w", res.Error)
+	var found bool
+	if err := s.withTenantTx(ctx, acctID, func(tx *gorm.DB) error {
+		res := tx.Where("account_id = ? AND user_id = ? AND id = ?", acctID, strings.TrimSpace(userID), strings.TrimSpace(keyID)).
+			Limit(1).
+			Find(&row)
+		if res.Error != nil {
+			return fmt.Errorf("inferencetiers: get user byok key: %w", res.Error)
+		}
+		found = res.RowsAffected > 0 && strings.TrimSpace(row.ID) != ""
+		return nil
+	}); err != nil {
+		return UserByokKey{}, err
 	}
-	if res.RowsAffected == 0 || strings.TrimSpace(row.ID) == "" {
+	if !found {
 		return UserByokKey{}, ports.ErrNotFound
 	}
 	return row.toDomain(), nil
@@ -941,7 +995,9 @@ func (s *Store) CreateUserByokKey(ctx context.Context, accountID, userID, provid
 		CreatedAt:     now,
 		Version:       1,
 	}
-	if err := s.db.WithContext(ctx).Create(&row).Error; err != nil {
+	if err := s.withTenantTx(ctx, acctID, func(tx *gorm.DB) error {
+		return tx.Create(&row).Error
+	}); err != nil {
 		return UserByokKey{}, fmt.Errorf("inferencetiers: create user byok key: %w", err)
 	}
 	return row.toDomain(), nil
@@ -986,22 +1042,29 @@ func (s *Store) RotateUserByokKey(ctx context.Context, accountID, userID, keyID,
 	}
 	fp := FingerprintSecret(secret)
 	nextVer := existing.Version + 1
-	upd := s.db.WithContext(ctx).Model(&userByokKeyRow{}).
-		Where("account_id = ? AND user_id = ? AND id = ? AND status = ? AND version = ?", existing.AccountID, existing.UserID, existing.ID, StatusActive, existing.Version).
-		Updates(map[string]any{
-			"label":           nextLabel,
-			"base_url":        nextBaseURL,
-			"fingerprint":     fp,
-			"ciphertext":      sealed.Ciphertext,
-			"dek_wrapped":     sealed.DEKWrapped,
-			"kms_key_version": sealed.KeyVersion,
-			"rotated_at":      now,
-			"version":         nextVer,
-		})
-	if upd.Error != nil {
-		return UserByokKey{}, fmt.Errorf("inferencetiers: rotate user byok key: %w", upd.Error)
+	var rowsAffected int64
+	if err := s.withTenantTx(ctx, existing.AccountID, func(tx *gorm.DB) error {
+		upd := tx.Model(&userByokKeyRow{}).
+			Where("account_id = ? AND user_id = ? AND id = ? AND status = ? AND version = ?", existing.AccountID, existing.UserID, existing.ID, StatusActive, existing.Version).
+			Updates(map[string]any{
+				"label":           nextLabel,
+				"base_url":        nextBaseURL,
+				"fingerprint":     fp,
+				"ciphertext":      sealed.Ciphertext,
+				"dek_wrapped":     sealed.DEKWrapped,
+				"kms_key_version": sealed.KeyVersion,
+				"rotated_at":      now,
+				"version":         nextVer,
+			})
+		if upd.Error != nil {
+			return fmt.Errorf("inferencetiers: rotate user byok key: %w", upd.Error)
+		}
+		rowsAffected = upd.RowsAffected
+		return nil
+	}); err != nil {
+		return UserByokKey{}, err
 	}
-	if upd.RowsAffected == 0 {
+	if rowsAffected == 0 {
 		return UserByokKey{}, ports.ErrConflict
 	}
 	existing.Label = nextLabel
@@ -1026,17 +1089,18 @@ func (s *Store) RevokeUserByokKey(ctx context.Context, accountID, userID, keyID 
 	}
 	now := s.clock.Now().UTC()
 	nextVer := existing.Version + 1
-	upd := s.db.WithContext(ctx).Model(&userByokKeyRow{}).
-		Where("account_id = ? AND user_id = ? AND id = ?", existing.AccountID, existing.UserID, existing.ID).
-		Updates(map[string]any{
-			"status":      StatusRevoked,
-			"ciphertext":  nil,
-			"dek_wrapped": nil,
-			"revoked_at":  now,
-			"version":     nextVer,
-		})
-	if upd.Error != nil {
-		return UserByokKey{}, fmt.Errorf("inferencetiers: revoke user byok key: %w", upd.Error)
+	if err := s.withTenantTx(ctx, existing.AccountID, func(tx *gorm.DB) error {
+		return tx.Model(&userByokKeyRow{}).
+			Where("account_id = ? AND user_id = ? AND id = ?", existing.AccountID, existing.UserID, existing.ID).
+			Updates(map[string]any{
+				"status":      StatusRevoked,
+				"ciphertext":  nil,
+				"dek_wrapped": nil,
+				"revoked_at":  now,
+				"version":     nextVer,
+			}).Error
+	}); err != nil {
+		return UserByokKey{}, fmt.Errorf("inferencetiers: revoke user byok key: %w", err)
 	}
 	existing.Status = StatusRevoked
 	existing.Ciphertext = nil
@@ -1114,11 +1178,13 @@ func (r userByokModelRow) toDomain() UserByokModel {
 
 // ListUserByokModels lists personal models owned strictly by (accountID, userID).
 func (s *Store) ListUserByokModels(ctx context.Context, accountID, userID string) ([]UserByokModel, error) {
+	acctID := strings.TrimSpace(accountID)
 	var rows []userByokModelRow
-	if err := s.db.WithContext(ctx).
-		Where("account_id = ? AND user_id = ?", strings.TrimSpace(accountID), strings.TrimSpace(userID)).
-		Order("id ASC").
-		Find(&rows).Error; err != nil {
+	if err := s.withTenantTx(ctx, acctID, func(tx *gorm.DB) error {
+		return tx.Where("account_id = ? AND user_id = ?", acctID, strings.TrimSpace(userID)).
+			Order("id ASC").
+			Find(&rows).Error
+	}); err != nil {
 		return nil, fmt.Errorf("inferencetiers: list user byok models: %w", err)
 	}
 	out := make([]UserByokModel, 0, len(rows))
@@ -1130,15 +1196,22 @@ func (s *Store) ListUserByokModels(ctx context.Context, accountID, userID string
 
 // GetUserByokModel fetches a Personal BYOK model strictly owned by (accountID, userID).
 func (s *Store) GetUserByokModel(ctx context.Context, accountID, userID, id string) (UserByokModel, error) {
+	acctID := strings.TrimSpace(accountID)
 	var row userByokModelRow
-	res := s.db.WithContext(ctx).
-		Where("account_id = ? AND user_id = ? AND id = ?", strings.TrimSpace(accountID), strings.TrimSpace(userID), strings.TrimSpace(id)).
-		Limit(1).
-		Find(&row)
-	if res.Error != nil {
-		return UserByokModel{}, fmt.Errorf("inferencetiers: get user byok model: %w", res.Error)
+	var found bool
+	if err := s.withTenantTx(ctx, acctID, func(tx *gorm.DB) error {
+		res := tx.Where("account_id = ? AND user_id = ? AND id = ?", acctID, strings.TrimSpace(userID), strings.TrimSpace(id)).
+			Limit(1).
+			Find(&row)
+		if res.Error != nil {
+			return fmt.Errorf("inferencetiers: get user byok model: %w", res.Error)
+		}
+		found = res.RowsAffected > 0 && strings.TrimSpace(row.ID) != ""
+		return nil
+	}); err != nil {
+		return UserByokModel{}, err
 	}
-	if res.RowsAffected == 0 || strings.TrimSpace(row.ID) == "" {
+	if !found {
 		return UserByokModel{}, ports.ErrNotFound
 	}
 	return row.toDomain(), nil
@@ -1146,15 +1219,22 @@ func (s *Store) GetUserByokModel(ctx context.Context, accountID, userID, id stri
 
 // GetUserByokModelByRef looks up an enabled Personal BYOK model by canonical model_ref.
 func (s *Store) GetUserByokModelByRef(ctx context.Context, accountID, userID, modelRef string) (UserByokModel, error) {
+	acctID := strings.TrimSpace(accountID)
 	var row userByokModelRow
-	res := s.db.WithContext(ctx).
-		Where("account_id = ? AND user_id = ? AND LOWER(model_ref) = ?", strings.TrimSpace(accountID), strings.TrimSpace(userID), strings.ToLower(strings.TrimSpace(modelRef))).
-		Limit(1).
-		Find(&row)
-	if res.Error != nil {
-		return UserByokModel{}, fmt.Errorf("inferencetiers: get user byok model by ref: %w", res.Error)
+	var found bool
+	if err := s.withTenantTx(ctx, acctID, func(tx *gorm.DB) error {
+		res := tx.Where("account_id = ? AND user_id = ? AND LOWER(model_ref) = ?", acctID, strings.TrimSpace(userID), strings.ToLower(strings.TrimSpace(modelRef))).
+			Limit(1).
+			Find(&row)
+		if res.Error != nil {
+			return fmt.Errorf("inferencetiers: get user byok model by ref: %w", res.Error)
+		}
+		found = res.RowsAffected > 0 && strings.TrimSpace(row.ID) != ""
+		return nil
+	}); err != nil {
+		return UserByokModel{}, err
 	}
-	if res.RowsAffected == 0 || strings.TrimSpace(row.ID) == "" {
+	if !found {
 		return UserByokModel{}, ports.ErrNotFound
 	}
 	return row.toDomain(), nil
@@ -1170,8 +1250,8 @@ func (s *Store) CreateUserByokModel(ctx context.Context, m UserByokModel) (UserB
 	if acctID == "" || uid == "" || keyID == "" || modelID == "" || displayName == "" {
 		return UserByokModel{}, fmt.Errorf("%w: key_id, model_id, and display_name are required", ErrInvalidInput)
 	}
-	if strings.ContainsAny(modelID, " \t\r\n") {
-		return UserByokModel{}, fmt.Errorf("%w: model_id cannot contain whitespace", ErrInvalidInput)
+	if strings.ContainsAny(modelID, " \t\r\n") || strings.Contains(modelID, "..") || strings.HasPrefix(modelID, "/") || strings.HasSuffix(modelID, "/") {
+		return UserByokModel{}, fmt.Errorf("%w: model_id contains invalid characters", ErrInvalidInput)
 	}
 	key, err := s.GetUserByokKey(ctx, acctID, uid, keyID)
 	if err != nil {
@@ -1188,6 +1268,9 @@ func (s *Store) CreateUserByokModel(ctx context.Context, m UserByokModel) (UserB
 		return UserByokModel{}, fmt.Errorf("%w: context_window must be between 1024 and 10000000", ErrInvalidInput)
 	}
 	modelRef := CanonicalPersonalModelRef(key.Provider, modelID)
+	if _, err := modelselect.ParseModelRef(modelRef); err != nil {
+		return UserByokModel{}, fmt.Errorf("%w: invalid personal model reference: %v", ErrInvalidInput, err)
+	}
 	// Fail cleanly with ErrConflict on duplicate (account_id, user_id, model_ref).
 	if _, err := s.GetUserByokModelByRef(ctx, acctID, uid, modelRef); err == nil {
 		return UserByokModel{}, ports.ErrConflict
@@ -1212,7 +1295,9 @@ func (s *Store) CreateUserByokModel(ctx context.Context, m UserByokModel) (UserB
 		CreatedAt:      now,
 		UpdatedAt:      now,
 	}
-	if err := s.db.WithContext(ctx).Create(&row).Error; err != nil {
+	if err := s.withTenantTx(ctx, acctID, func(tx *gorm.DB) error {
+		return tx.Create(&row).Error
+	}); err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "unique") || strings.Contains(strings.ToLower(err.Error()), "duplicate") {
 			return UserByokModel{}, ports.ErrConflict
 		}
@@ -1260,9 +1345,11 @@ func (s *Store) UpdateUserByokModel(ctx context.Context, accountID, userID, id s
 	}
 	now := s.clock.Now().UTC()
 	updates["updated_at"] = now
-	if err := s.db.WithContext(ctx).Model(&userByokModelRow{}).
-		Where("account_id = ? AND user_id = ? AND id = ?", existing.AccountID, existing.UserID, existing.ID).
-		Updates(updates).Error; err != nil {
+	if err := s.withTenantTx(ctx, existing.AccountID, func(tx *gorm.DB) error {
+		return tx.Model(&userByokModelRow{}).
+			Where("account_id = ? AND user_id = ? AND id = ?", existing.AccountID, existing.UserID, existing.ID).
+			Updates(updates).Error
+	}); err != nil {
 		return UserByokModel{}, fmt.Errorf("inferencetiers: update user byok model: %w", err)
 	}
 	existing.UpdatedAt = now
@@ -1271,13 +1358,20 @@ func (s *Store) UpdateUserByokModel(ctx context.Context, accountID, userID, id s
 
 // DeleteUserByokModel removes a caller-owned Personal BYOK model.
 func (s *Store) DeleteUserByokModel(ctx context.Context, accountID, userID, id string) error {
-	res := s.db.WithContext(ctx).
-		Where("account_id = ? AND user_id = ? AND id = ?", strings.TrimSpace(accountID), strings.TrimSpace(userID), strings.TrimSpace(id)).
-		Delete(&userByokModelRow{})
-	if res.Error != nil {
-		return fmt.Errorf("inferencetiers: delete user byok model: %w", res.Error)
+	acctID := strings.TrimSpace(accountID)
+	var rowsAffected int64
+	if err := s.withTenantTx(ctx, acctID, func(tx *gorm.DB) error {
+		res := tx.Where("account_id = ? AND user_id = ? AND id = ?", acctID, strings.TrimSpace(userID), strings.TrimSpace(id)).
+			Delete(&userByokModelRow{})
+		if res.Error != nil {
+			return fmt.Errorf("inferencetiers: delete user byok model: %w", res.Error)
+		}
+		rowsAffected = res.RowsAffected
+		return nil
+	}); err != nil {
+		return err
 	}
-	if res.RowsAffected == 0 {
+	if rowsAffected == 0 {
 		return ports.ErrNotFound
 	}
 	return nil

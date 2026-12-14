@@ -286,6 +286,7 @@ export function PlatformBifrostPage() {
       });
       void queryClient.invalidateQueries({ queryKey: BIFROST_STATUS_KEY });
       void queryClient.invalidateQueries({ queryKey: BIFROST_PROVIDERS_KEY });
+      void queryClient.invalidateQueries({ queryKey: BIFROST_OVERVIEW_KEY });
     },
     onError: (err) => {
       // Revert optimistic mode draft back to persisted server state on failure.
@@ -304,6 +305,7 @@ export function PlatformBifrostPage() {
     },
     onSuccess: (next) => {
       queryClient.setQueryData(BIFROST_STATUS_KEY, next);
+      void queryClient.invalidateQueries({ queryKey: BIFROST_OVERVIEW_KEY });
       setBanner({
         tone: 'ok',
         text: `Bifrost reloaded (${next.reload_mode ?? 'reload'}) · Health: ${next.health ?? 'ok'}`,
@@ -324,6 +326,7 @@ export function PlatformBifrostPage() {
     },
     onSuccess: (next) => {
       queryClient.setQueryData(BIFROST_STATUS_KEY, next);
+      void queryClient.invalidateQueries({ queryKey: BIFROST_OVERVIEW_KEY });
       setBanner({
         tone: 'ok',
         text: `Bifrost supervised restart completed · Health: ${next.health ?? 'ok'}`,
@@ -364,6 +367,7 @@ export function PlatformBifrostPage() {
       void queryClient.invalidateQueries({ queryKey: BIFROST_CONFIG_KEY });
       void queryClient.invalidateQueries({ queryKey: BIFROST_STATUS_KEY });
       void queryClient.invalidateQueries({ queryKey: BIFROST_PROVIDERS_KEY });
+      void queryClient.invalidateQueries({ queryKey: BIFROST_OVERVIEW_KEY });
     },
     onError: (err) => {
       setProviderSecretInput('');
@@ -568,6 +572,7 @@ export function PlatformBifrostPage() {
           void statusQuery.refetch();
           void configQuery.refetch();
           void providersQuery.refetch();
+          void overviewQuery.refetch();
         }}
         retryTestId="bifrost-retry"
       >

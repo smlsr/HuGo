@@ -67,6 +67,10 @@ func TestAC1_ProxyRejectsTeamAndPersonalBYOK(t *testing.T) {
 			body: map[string]any{"model": "hugo/fast", "user_byok_key": "sk-user-forbidden", "messages": []any{map[string]any{"role": "user", "content": "hi"}}},
 		},
 		{
+			name: "nested_cloud_team_byok_smuggle",
+			body: map[string]any{"model": "cloud:cloud:team_byok:openai/gpt-4.1-mini", "messages": []any{map[string]any{"role": "user", "content": "hi"}}},
+		},
+		{
 			name: "direct_provider_routing_plane",
 			body: map[string]any{"model": "hugo/fast", "routing_plane": "direct_provider", "messages": []any{map[string]any{"role": "user", "content": "hi"}}},
 		},

@@ -146,9 +146,13 @@ func TrimTeamByokPrefix(ref string) string {
 }
 
 // IsBYOKModelRef reports whether modelRef targets a BYOK or local direct-to-provider
-// model that must NEVER route through Cloud Bifrost.
+// model that must NEVER route through Cloud Bifrost. Repeated leading "cloud:" prefixes
+// are stripped first so smuggled refs like "cloud:cloud:team_byok:..." fail closed.
 func IsBYOKModelRef(modelRef string) bool {
 	low := strings.ToLower(strings.TrimSpace(modelRef))
+	for strings.HasPrefix(low, "cloud:") {
+		low = strings.TrimSpace(low[len("cloud:"):])
+	}
 	for _, prefix := range []string{
 		"local:",
 		"team_byok:",
