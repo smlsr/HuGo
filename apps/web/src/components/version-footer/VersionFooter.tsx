@@ -164,6 +164,8 @@ export function VersionFooter({
             backgroundColor: 'transparent',
             color: 'var(--hugo-ink-secondary, #94a3b8)',
             borderRadius: 'var(--hugo-radius-sm, 4px)',
+            paddingInline: '14px',
+            paddingBlock: '4px',
           }}
         >
           About
@@ -181,6 +183,8 @@ export function VersionFooter({
             backgroundColor: 'var(--hugo-status-warn-surface, rgba(245, 158, 11, 0.15))',
             color: 'var(--hugo-status-warn, #fcd34d)',
             borderRadius: 'var(--hugo-radius-sm, 4px)',
+            paddingInline: '14px',
+            paddingBlock: '4px',
           }}
         >
           New version available — reload
