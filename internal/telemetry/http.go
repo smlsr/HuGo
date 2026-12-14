@@ -499,7 +499,11 @@ func Middleware(service string, opts ...HTTPMiddlewareOption) func(http.Handler)
 
 			inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				start := time.Now()
-				entryCategory := ClassifyAPICategory(r.URL.Path)
+				rawPath := ""
+				if r.URL != nil {
+					rawPath = r.URL.Path
+				}
+				entryCategory := ClassifyAPICategory(rawPath)
 				inFlight.Add(
 					r.Context(),
 					1,

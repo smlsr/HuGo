@@ -107,7 +107,7 @@ func WireApp(a *app.App) {
 	}
 
 	var inst *telemetry.Instruments
-	if a.Telemetry != nil {
+	if a.Telemetry != nil && a.Telemetry.Instruments != nil {
 		inst = a.Telemetry.Instruments
 	}
 	svc, err := loopback.NewService(loopback.Config{

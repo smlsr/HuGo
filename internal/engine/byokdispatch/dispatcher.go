@@ -23,6 +23,7 @@ import (
 
 	"go.opentelemetry.io/otel/attribute"
 
+	"github.com/hugo-ai/hugo/internal/billing/meter"
 	"github.com/hugo-ai/hugo/internal/store/inferencetiers"
 	"github.com/hugo-ai/hugo/internal/telemetry"
 	"github.com/hugo-ai/hugo/pkg/ports"
@@ -422,6 +423,8 @@ func (d *Dispatcher) streamInstrumented(
 	var (
 		relayCh   chan ports.Delta
 		relayDone chan struct{}
+		msg       *ports.Message
+		err       error
 	)
 	targetOut := deltaOut
 	if deltaOut != nil {
@@ -438,20 +441,30 @@ func (d *Dispatcher) streamInstrumented(
 						ttftMS = 0
 					}
 				}
-				deltaOut <- delta
+				select {
+				case deltaOut <- delta:
+				case <-ctx.Done():
+					for range relayCh {
+					}
+					return
+				}
 			}
 		}()
 	}
 
-	msg, err := drv.Stream(ctx, turnReq, targetOut)
-	if relayCh != nil {
-		// Defensive close in case a mock driver omitted closing out; recover if already closed per Driver contract.
-		func() {
-			defer func() { _ = recover() }()
-			close(relayCh)
-		}()
-		<-relayDone
-	}
+	func() {
+		if relayCh != nil {
+			defer func() {
+				// Defensive close in case drv.Stream panics or omits closing out; recover if already closed per Driver contract.
+				func() {
+					defer func() { _ = recover() }()
+					close(relayCh)
+				}()
+				<-relayDone
+			}()
+		}
+		msg, err = drv.Stream(ctx, turnReq, targetOut)
+	}()
 
 	durMS := float64(time.Since(start).Microseconds()) / 1000.0
 	if durMS < 0 {
@@ -491,25 +504,40 @@ func (d *Dispatcher) streamInstrumented(
 			attribute.Bool("streaming", streaming),
 		)
 		if msg != nil {
-			if msg.Usage.InputTokens > 0 {
-				d.instruments.LLMTokens.Add(ctx, int64(msg.Usage.InputTokens),
+			norm := meter.NormalizeTokens(ports.TokenCounts{
+				InputTokens:      int64(msg.Usage.InputTokens),
+				CacheReadTokens:  int64(msg.Usage.CacheReadTokens),
+				CacheWriteTokens: int64(msg.Usage.CacheWriteTokens),
+				OutputTokens:     int64(msg.Usage.OutputTokens),
+				TotalTokens:      int64(msg.Usage.TotalTokens),
+			}, route.Provider)
+			if norm.UncachedInputTokens > 0 {
+				d.instruments.LLMTokens.Add(ctx, norm.UncachedInputTokens,
 					attribute.String("token_kind", "input"),
 					attribute.String("provider", route.Provider),
 					attribute.String("model", route.ModelID),
 					attribute.String("inference_tier", tierLabel),
 				)
 			}
-			if msg.Usage.OutputTokens > 0 {
-				d.instruments.LLMTokens.Add(ctx, int64(msg.Usage.OutputTokens),
+			if norm.OutputTokens > 0 {
+				d.instruments.LLMTokens.Add(ctx, norm.OutputTokens,
 					attribute.String("token_kind", "output"),
 					attribute.String("provider", route.Provider),
 					attribute.String("model", route.ModelID),
 					attribute.String("inference_tier", tierLabel),
 				)
 			}
-			if cached := msg.Usage.CacheReadTokens + msg.Usage.CacheWriteTokens; cached > 0 {
-				d.instruments.LLMTokens.Add(ctx, int64(cached),
+			if cached := norm.CacheReadTokens + norm.CacheWriteTokens; cached > 0 {
+				d.instruments.LLMTokens.Add(ctx, cached,
 					attribute.String("token_kind", "cached"),
+					attribute.String("provider", route.Provider),
+					attribute.String("model", route.ModelID),
+					attribute.String("inference_tier", tierLabel),
+				)
+			}
+			if norm.ReasoningTokens > 0 {
+				d.instruments.LLMTokens.Add(ctx, norm.ReasoningTokens,
+					attribute.String("token_kind", "reasoning"),
 					attribute.String("provider", route.Provider),
 					attribute.String("model", route.ModelID),
 					attribute.String("inference_tier", tierLabel),

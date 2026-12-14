@@ -6,10 +6,7 @@
   "notify_list": [],
   "reflow_type": "fixed",
   "tags": [
-    "hugo",
-    "sla",
-    "api",
-    "otel"
+    "team:hugo-platform"
   ],
   "template_variables": [
     {
@@ -365,13 +362,26 @@
           {
             "response_format": "timeseries",
             "display_type": "bars",
-            "style": { "palette": "semantic" },
-            "formulas": [{ "formula": "errs" }],
+            "style": { "palette": "warm" },
+            "formulas": [{ "formula": "errs4xx" }],
             "queries": [
               {
-                "name": "errs",
+                "name": "errs4xx",
                 "data_source": "metrics",
-                "query": "sum:hugo.http.server.requests{$env,$service,$api_category,status_code IN (400,401,402,403,404,409,422,429,500,502,503,504)} by {status_code,api_category}.as_rate()"
+                "query": "sum:hugo.http.server.requests{$env,$service,$api_category,status_class:4xx} by {status_code,api_category}.as_rate()"
+              }
+            ]
+          },
+          {
+            "response_format": "timeseries",
+            "display_type": "bars",
+            "style": { "palette": "semantic" },
+            "formulas": [{ "formula": "errs5xx" }],
+            "queries": [
+              {
+                "name": "errs5xx",
+                "data_source": "metrics",
+                "query": "sum:hugo.http.server.requests{$env,$service,$api_category,status_class:5xx} by {status_code,api_category}.as_rate()"
               }
             ]
           }

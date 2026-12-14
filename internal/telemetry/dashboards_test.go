@@ -144,9 +144,14 @@ func TestCR038_AC6_DashboardsContractMatchesObservabilitySpec(t *testing.T) {
 		Title             string          `json:"title"`
 		Description       string          `json:"description"`
 		LayoutType        string          `json:"layout_type"`
+		Tags              []string        `json:"tags"`
 		TemplateVariables []ddTemplateVar `json:"template_variables"`
 		Widgets           []ddWidget      `json:"widgets"`
 	}
+
+	ddValidComparator := map[string]bool{"=": true, ">": true, ">=": true, "<": true, "<=": true}
+	ddTagRe := regexp.MustCompile(`^team:[a-z0-9][a-z0-9._-]*$`)
+	ddMixedCommaInRe := regexp.MustCompile(`\{[^}]*,[^}]*\bIN\s*\(`)
 
 	requiredDDVars := []string{"env", "service", "api_category", "provider", "model", "inference_tier"}
 	for _, fname := range expectedBoards {
@@ -164,6 +169,11 @@ func TestCR038_AC6_DashboardsContractMatchesObservabilitySpec(t *testing.T) {
 		}
 		if board.LayoutType != "ordered" && board.LayoutType != "free" {
 			t.Errorf("Datadog board %s invalid layout_type=%q", fname, board.LayoutType)
+		}
+		for _, tag := range board.Tags {
+			if !ddTagRe.MatchString(tag) {
+				t.Errorf("Datadog board %s invalid tag %q (Datadog API v1 requires team:<slug>)", fname, tag)
+			}
 		}
 		if len(board.Widgets) < 8 {
 			t.Errorf("Datadog board %s has only %d widgets, want >= 8", fname, len(board.Widgets))
@@ -201,6 +211,24 @@ func TestCR038_AC6_DashboardsContractMatchesObservabilitySpec(t *testing.T) {
 			}
 			reqJSON, _ := json.Marshal(reqs)
 			reqStr := string(reqJSON)
+			if ddMixedCommaInRe.MatchString(reqStr) {
+				t.Errorf("Datadog board %s widget %d mixes comma filters with IN (...) in query", fname, w.ID)
+			}
+			for _, reqRaw := range reqs {
+				reqMap, _ := reqRaw.(map[string]any)
+				formulas, _ := reqMap["formulas"].([]any)
+				for _, fRaw := range formulas {
+					fMap, _ := fRaw.(map[string]any)
+					cfs, _ := fMap["conditional_formats"].([]any)
+					for _, cfRaw := range cfs {
+						cfMap, _ := cfRaw.(map[string]any)
+						comp, _ := cfMap["comparator"].(string)
+						if !ddValidComparator[comp] {
+							t.Errorf("Datadog board %s widget %d has invalid comparator %q", fname, w.ID, comp)
+						}
+					}
+				}
+			}
 			if bad := forbiddenAttrRe.FindString(reqStr); bad != "" {
 				t.Errorf("Datadog board %s widget %d references forbidden attribute %q", fname, w.ID, bad)
 			}

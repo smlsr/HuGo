@@ -2465,7 +2465,7 @@ func WireApp(a *app.App) {
 		serverHealth  telemetry.Int64Gauge
 		routineFires  telemetry.Int64Counter
 	)
-	if a.Telemetry != nil {
+	if a.Telemetry != nil && a.Telemetry.Instruments != nil {
 		toolCalls = a.Telemetry.Instruments.ToolCalls
 		toolDuration = a.Telemetry.Instruments.ToolDuration
 		runtimeErrors = a.Telemetry.Instruments.RuntimeErrors

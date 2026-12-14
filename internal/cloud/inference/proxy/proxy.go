@@ -896,7 +896,6 @@ func (h *Handler) proxyEndpoint(w http.ResponseWriter, r *http.Request, spec end
 	if h.meter != nil {
 		if _, err := h.meter.CheckBudget(acctCtx, attr.botID, reserveMicros, ports.HostedByHugoCloud); err != nil {
 			if errors.Is(err, ports.ErrBudgetExceeded) {
-				h.recordQuotaCheck(acctCtx, "org_budget", "hard_stop")
 				h.recordModelFallback(acctCtx, resolved.Provider, resolved.LogicalModel, "policy_block")
 				h.logEvent(acctCtx, slog.LevelWarn, acctID, attr.botID, attr.runID, attr.selectionID, resolved.LogicalModel, "", "budget_exceeded", 0)
 				httpx.ErrorContext(w, acctCtx, http.StatusPaymentRequired, "budget_exceeded", errors.New("monthly usage budget exceeded"))
@@ -906,7 +905,6 @@ func (h *Handler) proxyEndpoint(w http.ResponseWriter, r *http.Request, spec end
 			httpx.FromError(w, r, err)
 			return
 		}
-		h.recordQuotaCheck(acctCtx, "org_budget", "allow")
 	}
 
 	if h.ledger == nil || h.forwarder == nil {
@@ -1794,8 +1792,10 @@ func (h *Handler) settleAndRecordTelemetry(
 			providerLabel = "unknown"
 		}
 		inTokens := settledTokens.InputTokens
+		uncachedInTokens := settledTokens.UncachedInputTokens
 		if spec.kind == ports.UsageKindEmbedding && settledTokens.EmbeddingTokens > 0 {
 			inTokens = settledTokens.EmbeddingTokens
+			uncachedInTokens = settledTokens.EmbeddingTokens
 		}
 		outTokens := settledTokens.OutputTokens + settledTokens.ReasoningTokens
 		if inTokens > 0 {
@@ -1803,7 +1803,9 @@ func (h *Handler) settleAndRecordTelemetry(
 				attribute.String("model", modelLabel),
 				attribute.String("direction", "in"),
 			)
-			h.instruments.LLMTokens.Add(settleCtx, inTokens,
+		}
+		if uncachedInTokens > 0 {
+			h.instruments.LLMTokens.Add(settleCtx, uncachedInTokens,
 				attribute.String("token_kind", "input"),
 				attribute.String("provider", providerLabel),
 				attribute.String("model", modelLabel),

@@ -6,11 +6,7 @@
   "notify_list": [],
   "reflow_type": "fixed",
   "tags": [
-    "hugo",
-    "ai",
-    "inference",
-    "tokens",
-    "otel"
+    "team:hugo-platform"
   ],
   "template_variables": [
     {
@@ -206,7 +202,7 @@
               {
                 "formula": "stops",
                 "conditional_formats": [
-                  { "comparator": "==", "value": 0, "palette": "white_on_green" },
+                  { "comparator": "=", "value": 0, "palette": "white_on_green" },
                   { "comparator": ">", "value": 0, "palette": "white_on_red" }
                 ]
               }

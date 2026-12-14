@@ -585,10 +585,12 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer func() {
 		removed := h.sessions.RemoveIfMatch(sess.DeviceID(), sess.ID())
 		_ = sess.Close()
+		bgCtx := context.WithoutCancel(ctx)
 		if removed && !sess.isSuperseded() && !sess.isEvicted() {
-			bgCtx := context.WithoutCancel(ctx)
 			h.recordSessionGauge(bgCtx)
 			h.announceOfflineIfOnline(bgCtx, sess, "disconnected", "session_closed")
+		} else {
+			h.endSessionMetrics(bgCtx, sess, "disconnected", "session_replaced")
 		}
 	}()
 
@@ -896,6 +898,7 @@ func (h *Hub) finalizeEviction(ctx context.Context, sess *Session, code websocke
 	sess.eventMu.Lock()
 	if sess.announcedOnline && !sess.announcedOffline {
 		sess.announcedOffline = true
+		h.endSessionMetrics(bgCtx, sess, "evicted", reason)
 		h.publishPresence(bgCtx, sess, false)
 		h.logEvent(bgCtx, slog.LevelInfo, sess.AccountID(), sess.DeviceID(), "evicted", reason)
 		h.invokeRemovedHook(bgCtx, sess.Snapshot())
@@ -922,7 +925,7 @@ func (h *Hub) announceOnline(ctx context.Context, sess *Session) bool {
 		return false
 	}
 	sess.announcedOnline = true
-	h.sessionsActive.Add(ctx, 1, attribute.String("endpoint_kind", tunnelEndpointKind(sess)))
+	h.beginSessionMetrics(ctx, sess)
 	sess.clearPredecessorChain()
 	h.publishPresence(ctx, sess, true)
 	h.logEvent(ctx, slog.LevelInfo, sess.AccountID(), sess.DeviceID(), "connected", "session_registered")
@@ -941,6 +944,29 @@ func (h *Hub) announceOfflineIfOnline(ctx context.Context, sess *Session, outcom
 		return false
 	}
 	sess.announcedOffline = true
+	h.endSessionMetrics(ctx, sess, outcome, reason)
+	h.publishPresence(ctx, sess, false)
+	h.logEvent(ctx, slog.LevelInfo, sess.AccountID(), sess.DeviceID(), outcome, reason)
+	h.invokeRemovedHook(ctx, sess.Snapshot())
+	return true
+}
+
+func (h *Hub) beginSessionMetrics(ctx context.Context, sess *Session) {
+	if h == nil || sess == nil {
+		return
+	}
+	if sess.metricActive.CompareAndSwap(false, true) {
+		h.sessionsActive.Add(ctx, 1, attribute.String("endpoint_kind", tunnelEndpointKind(sess)))
+	}
+}
+
+func (h *Hub) endSessionMetrics(ctx context.Context, sess *Session, outcome, reason string) {
+	if h == nil || sess == nil {
+		return
+	}
+	if !sess.metricActive.CompareAndSwap(true, false) {
+		return
+	}
 	epKind := tunnelEndpointKind(sess)
 	h.sessionsActive.Add(ctx, -1, attribute.String("endpoint_kind", epKind))
 	durSec := h.clock.Now().UTC().Sub(sess.ConnectedAt()).Seconds()
@@ -966,15 +992,14 @@ func (h *Hub) announceOfflineIfOnline(ctx context.Context, sess *Session, outcom
 		attribute.String("endpoint_kind", epKind),
 		attribute.String("outcome", sessOutcome),
 	)
-	h.publishPresence(ctx, sess, false)
-	h.logEvent(ctx, slog.LevelInfo, sess.AccountID(), sess.DeviceID(), outcome, reason)
-	h.invokeRemovedHook(ctx, sess.Snapshot())
-	return true
 }
 
 func tunnelEndpointKind(sess *Session) string {
 	if sess == nil {
 		return "hugod"
+	}
+	if strings.EqualFold(strings.TrimSpace(sess.deviceKind), "companion") {
+		return "companion"
 	}
 	switch strings.ToLower(strings.TrimSpace(string(sess.Platform()))) {
 	case "ios", "android":

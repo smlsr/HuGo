@@ -924,7 +924,7 @@ func (e *CloudExecutor) executeRun(
 	workerOutcome := "ok"
 	defer func() {
 		live.finish(e.clock.Now().UTC())
-		if e.telemetry != nil {
+		if e.telemetry != nil && e.telemetry.Instruments != nil {
 			durMs := float64(e.clock.Now().UTC().Sub(runStartedAt).Microseconds()) / 1000.0
 			if durMs < 0 {
 				durMs = 0
@@ -947,7 +947,7 @@ func (e *CloudExecutor) executeRun(
 	history, err := e.loadConversationHistory(ctx, run.AccountID, conv.ID)
 	if err != nil {
 		workerOutcome = "error"
-		if e.telemetry != nil {
+		if e.telemetry != nil && e.telemetry.Instruments != nil {
 			e.telemetry.Instruments.RuntimeErrors.Add(context.WithoutCancel(ctx), 1,
 				attribute.String("component", "db"),
 				attribute.String("error_kind", "internal"),
@@ -1908,7 +1908,7 @@ func (e *CloudExecutor) wrapMeteredDriverResolver(
 		}
 		hostedBy, credSource := e.classifyCloudHostedBy(resolved.Ref.Engine)
 		var inst *telemetry.Instruments
-		if e.telemetry != nil {
+		if e.telemetry != nil && e.telemetry.Instruments != nil {
 			inst = e.telemetry.Instruments
 		}
 		return &cloudMeteredDriver{
@@ -2043,12 +2043,6 @@ func (d *cloudMeteredDriver) Stream(ctx context.Context, req ports.TurnRequest, 
 		reserveMicros = d.estimateStepReserveMicros(acctCtx, req)
 		budgetRes, bErr := d.meter.CheckBudget(acctCtx, d.botID, reserveMicros, ports.HostedByHugoCloud)
 		if errors.Is(bErr, ports.ErrBudgetExceeded) || (bErr == nil && budgetRes.HasBudget && budgetRes.HardStop && (!budgetRes.Allowed || budgetRes.Exceeded)) {
-			if d.instruments != nil {
-				d.instruments.QuotaChecks.Add(acctCtx, 1,
-					attribute.String("limit_kind", "org_budget"),
-					attribute.String("action", "hard_stop"),
-				)
-			}
 			if out != nil {
 				close(out)
 			}
@@ -2067,16 +2061,6 @@ func (d *cloudMeteredDriver) Stream(ctx context.Context, req ports.TurnRequest, 
 			}
 			return nil, fmt.Errorf("cloud executor: budget check failed: %w", bErr)
 		}
-		if d.instruments != nil && budgetRes.HasBudget {
-			action := "allow"
-			if budgetRes.ThresholdCrossed || budgetRes.Exceeded {
-				action = "soft_alert"
-			}
-			d.instruments.QuotaChecks.Add(acctCtx, 1,
-				attribute.String("limit_kind", "org_budget"),
-				attribute.String("action", action),
-			)
-		}
 		if d.ledger == nil {
 			if out != nil {
 				close(out)
@@ -2084,7 +2068,7 @@ func (d *cloudMeteredDriver) Stream(ctx context.Context, req ports.TurnRequest, 
 			return nil, fmt.Errorf("%w: credit balance ledger is not configured for cloud-billed inference", ports.ErrInsufficientBalance)
 		}
 		if rErr := d.ledger.Reserve(acctCtx, reserveMicros); rErr != nil {
-			if d.instruments != nil {
+			if d.instruments != nil && errors.Is(rErr, ports.ErrInsufficientBalance) {
 				d.instruments.QuotaChecks.Add(acctCtx, 1,
 					attribute.String("limit_kind", "org_budget"),
 					attribute.String("action", "hard_stop"),
@@ -2117,11 +2101,25 @@ func (d *cloudMeteredDriver) Stream(ctx context.Context, req ports.TurnRequest, 
 				if firstTokenAt.IsZero() && (delta.Text != "" || delta.ToolCallID != "" || delta.ToolName != "") {
 					firstTokenAt = d.clock.Now().UTC()
 				}
-				out <- delta
+				select {
+				case out <- delta:
+				case <-ctx.Done():
+					for range relay {
+					}
+					return
+				}
 			}
 		}()
-		msg, err = d.inner.Stream(ctx, req, relay)
-		<-done
+		func() {
+			defer func() {
+				func() {
+					defer func() { _ = recover() }()
+					close(relay)
+				}()
+				<-done
+			}()
+			msg, err = d.inner.Stream(ctx, req, relay)
+		}()
 	} else {
 		msg, err = d.inner.Stream(ctx, req, out)
 	}
@@ -2150,10 +2148,7 @@ func (d *cloudMeteredDriver) Stream(ctx context.Context, req ports.TurnRequest, 
 		}
 	}
 	if d.instruments != nil {
-		streamingStr := "false"
-		if out != nil {
-			streamingStr = "true"
-		}
+		streaming := out != nil
 		provLabel := d.provider
 		if provLabel == "" {
 			provLabel = "unknown"
@@ -2166,7 +2161,7 @@ func (d *cloudMeteredDriver) Stream(ctx context.Context, req ports.TurnRequest, 
 			attribute.String("provider", provLabel),
 			attribute.String("model", modelLabel),
 			attribute.String("inference_tier", tier),
-			attribute.String("streaming", streamingStr),
+			attribute.Bool("streaming", streaming),
 			attribute.String("outcome", metricOutcome),
 		)
 		if !firstTokenAt.IsZero() {
@@ -2178,29 +2173,44 @@ func (d *cloudMeteredDriver) Stream(ctx context.Context, req ports.TurnRequest, 
 				attribute.String("provider", provLabel),
 				attribute.String("model", modelLabel),
 				attribute.String("inference_tier", tier),
-				attribute.String("streaming", streamingStr),
+				attribute.Bool("streaming", streaming),
 			)
 		}
 		if msg != nil {
-			if msg.Usage.InputTokens > 0 {
-				d.instruments.LLMTokens.Add(acctCtx, int64(msg.Usage.InputTokens),
+			norm := meter.NormalizeTokens(ports.TokenCounts{
+				InputTokens:      int64(msg.Usage.InputTokens),
+				CacheReadTokens:  int64(msg.Usage.CacheReadTokens),
+				CacheWriteTokens: int64(msg.Usage.CacheWriteTokens),
+				OutputTokens:     int64(msg.Usage.OutputTokens),
+				TotalTokens:      int64(msg.Usage.TotalTokens),
+			}, provLabel)
+			if norm.UncachedInputTokens > 0 {
+				d.instruments.LLMTokens.Add(acctCtx, norm.UncachedInputTokens,
 					attribute.String("token_kind", "input"),
 					attribute.String("provider", provLabel),
 					attribute.String("model", modelLabel),
 					attribute.String("inference_tier", tier),
 				)
 			}
-			if msg.Usage.OutputTokens > 0 {
-				d.instruments.LLMTokens.Add(acctCtx, int64(msg.Usage.OutputTokens),
+			if norm.OutputTokens > 0 {
+				d.instruments.LLMTokens.Add(acctCtx, norm.OutputTokens,
 					attribute.String("token_kind", "output"),
 					attribute.String("provider", provLabel),
 					attribute.String("model", modelLabel),
 					attribute.String("inference_tier", tier),
 				)
 			}
-			if msg.Usage.CacheReadTokens > 0 {
-				d.instruments.LLMTokens.Add(acctCtx, int64(msg.Usage.CacheReadTokens),
+			if cached := norm.CacheReadTokens + norm.CacheWriteTokens; cached > 0 {
+				d.instruments.LLMTokens.Add(acctCtx, cached,
 					attribute.String("token_kind", "cached"),
+					attribute.String("provider", provLabel),
+					attribute.String("model", modelLabel),
+					attribute.String("inference_tier", tier),
+				)
+			}
+			if norm.ReasoningTokens > 0 {
+				d.instruments.LLMTokens.Add(acctCtx, norm.ReasoningTokens,
+					attribute.String("token_kind", "reasoning"),
 					attribute.String("provider", provLabel),
 					attribute.String("model", modelLabel),
 					attribute.String("inference_tier", tier),

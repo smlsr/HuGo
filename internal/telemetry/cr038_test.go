@@ -350,14 +350,14 @@ func TestCR038_AC3_TokenUsageInferenceLatencyAndTTFT(t *testing.T) {
 		attribute.String("provider", "openai"),
 		attribute.String("model", "gpt-5.4"),
 		attribute.String("inference_tier", "cloud_bifrost"),
-		attribute.String("streaming", "true"),
+		attribute.Bool("streaming", true),
 		attribute.String("outcome", "ok"),
 	)
 	inst.LLMTTFT.Record(ctx, 320.0,
 		attribute.String("provider", "openai"),
 		attribute.String("model", "gpt-5.4"),
 		attribute.String("inference_tier", "cloud_bifrost"),
-		attribute.String("streaming", "true"),
+		attribute.Bool("streaming", true),
 	)
 
 	assertNoForbiddenAttrsInResourceMetrics(t, reader)

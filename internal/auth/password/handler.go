@@ -487,7 +487,7 @@ func (h *Handler) logOutcome(ctx context.Context, level slog.Level, accountID, o
 	}
 	if h.instruments != nil && operation == "password_login" {
 		switch outcome {
-		case "ok", "choose_account":
+		case "session_issued", "chooser_issued", "ok", "choose_account":
 			h.instruments.AuthDecisions.Add(ctx, 1,
 				attribute.String("flow", "password"),
 				attribute.String("outcome", "allow"),
@@ -742,7 +742,7 @@ func WireApp(a *app.App) {
 	}
 
 	var inst *telemetry.Instruments
-	if a.Telemetry != nil {
+	if a.Telemetry != nil && a.Telemetry.Instruments != nil {
 		inst = a.Telemetry.Instruments
 	}
 	h, err := NewHandler(HandlerConfig{
