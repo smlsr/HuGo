@@ -541,6 +541,90 @@ var canonicalAliasPaths = map[string][]string{
 	"run_mode":         {"RunMode"},
 }
 
+// singleBraceSafeAliases restricts single-brace `{token}` rewriting to explicit
+// multi-word identity/runtime tokens so generic REST path templates such as
+// `/users/{username}/reports/{date}` or `{model}` are never corrupted.
+var singleBraceSafeAliases = map[string]bool{
+	"bot_name":         true,
+	"botname":          true,
+	"bot.name":         true,
+	"display_name":     true,
+	"displayname":      true,
+	"bot_display_name": true,
+	"botdisplayname":   true,
+	"bot.displayname":  true,
+	"bot.display_name": true,
+	"bot_handle":       true,
+	"bothandle":        true,
+	"bot.handle":       true,
+	"bot_role":         true,
+	"bot_description":  true,
+	"bot.description":  true,
+	"platform_name":    true,
+	"platformname":     true,
+	"platform.name":    true,
+	"org_name":         true,
+	"orgname":          true,
+	"org.name":         true,
+	"account_name":     true,
+	"accountname":      true,
+	"account.name":     true,
+	"account_slug":     true,
+	"tenancy_mode":     true,
+	"tenancymode":      true,
+	"account_mode":     true,
+	"account.tenancy":  true,
+	"user_name":        true,
+	"user.name":        true,
+	"owner_name":       true,
+	"ownername":        true,
+	"owner.name":       true,
+	"user_email":       true,
+	"useremail":        true,
+	"owner_email":      true,
+	"owneremail":       true,
+	"owner.email":      true,
+	"companion_name":   true,
+	"companionname":    true,
+	"companion.name":   true,
+	"execution_node":   true,
+	"executionnode":    true,
+	"node_name":        true,
+	"companion_kind":   true,
+	"companion.kind":   true,
+	"routing_mode":     true,
+	"routingmode":      true,
+	"routing.mode":     true,
+	"selection_mode":   true,
+	"model_id":         true,
+	"model.id":         true,
+	"current_time":     true,
+	"currenttime":      true,
+	"current_time_utc": true,
+	"now_utc":          true,
+	"now_local":        true,
+	"clock.tz":         true,
+	"clock.utc":        true,
+	"clock.local":      true,
+	"clock.date":       true,
+	"clock.time":       true,
+	"clock.weekday":    true,
+	"clock.offset":     true,
+	"current_date":     true,
+	"utc_offset":       true,
+	"approval_mode":    true,
+	"run_mode":         true,
+}
+
+var inlineCodeSplitRe = regexp.MustCompile("`[^`]*`")
+
+// IsSingleBraceSafeAlias reports whether token is an explicit identity/runtime
+// placeholder safe to rewrite in single-brace `{token}` form without colliding
+// with generic REST path parameters like `{date}`, `{model}`, or `{username}`.
+func IsSingleBraceSafeAlias(token string) bool {
+	return singleBraceSafeAliases[normalizeTokenKey(token)]
+}
+
 // LookupAliasCandidatePaths returns the candidate canonical dotted paths for an
 // alias key (such as "bot_name", "BotName", "org_name", "current_time").
 func LookupAliasCandidatePaths(token string) []string {
@@ -597,15 +681,35 @@ func interpolateSegment(seg string, vars map[string]any) string {
 		return ""
 	})
 
-	// 2. Replace known single-brace identity tokens like {bot_name}, {org_name}.
-	replaced = singleBraceTokenRe.ReplaceAllStringFunc(replaced, func(match string) string {
+	// 2. Replace explicit identity single-brace tokens like {bot_name}, {org_name}
+	//    outside inline backtick code spans, leaving REST path params like
+	//    {date}, {model}, {username} and JSON literals untouched.
+	var sb strings.Builder
+	codeIdx := inlineCodeSplitRe.FindAllStringIndex(replaced, -1)
+	if len(codeIdx) == 0 {
+		return replaceSafeSingleBraces(replaced, vars)
+	}
+	last := 0
+	for _, span := range codeIdx {
+		if span[0] > last {
+			sb.WriteString(replaceSafeSingleBraces(replaced[last:span[0]], vars))
+		}
+		sb.WriteString(replaced[span[0]:span[1]])
+		last = span[1]
+	}
+	if last < len(replaced) {
+		sb.WriteString(replaceSafeSingleBraces(replaced[last:], vars))
+	}
+	return sb.String()
+}
+
+func replaceSafeSingleBraces(seg string, vars map[string]any) string {
+	return singleBraceTokenRe.ReplaceAllStringFunc(seg, func(match string) string {
 		sub := singleBraceTokenRe.FindStringSubmatch(match)
 		if len(sub) < 2 {
 			return match
 		}
-		key := normalizeTokenKey(sub[1])
-		if _, known := canonicalAliasPaths[key]; !known {
-			// Leave unknown {foo} alone so JSON objects and code stay intact.
+		if !IsSingleBraceSafeAlias(sub[1]) {
 			return match
 		}
 		if val, ok := resolveVarExpr(sub[1], vars); ok {
@@ -613,7 +717,6 @@ func interpolateSegment(seg string, vars map[string]any) string {
 		}
 		return ""
 	})
-	return replaced
 }
 
 func resolveVarExpr(expr string, vars map[string]any) (string, bool) {
@@ -678,12 +781,15 @@ func lookupNestedString(root map[string]any, dotted string) (string, bool) {
 		return strings.TrimSpace(v), true
 	case fmt.Stringer:
 		return strings.TrimSpace(v.String()), true
+	case bool,
+		int, int8, int16, int32, int64,
+		uint, uint8, uint16, uint32, uint64, uintptr,
+		float32, float64:
+		return strings.TrimSpace(fmt.Sprint(v)), true
 	default:
-		s := strings.TrimSpace(fmt.Sprint(v))
-		if s == "<nil>" || s == "<no value>" {
-			return "", true
-		}
-		return s, true
+		// Never dump composite namespaces (e.g., map[string]any for {{Bot}} or
+		// {{Account}}) as raw Go map syntax containing internal ULIDs.
+		return "", false
 	}
 }
 
@@ -702,11 +808,10 @@ func FindUnresolvedPlaceholders(text string) []string {
 		for _, m := range doubleBraceTokenRe.FindAllString(seg, -1) {
 			found = append(found, m)
 		}
-		for _, sub := range singleBraceTokenRe.FindAllStringSubmatch(seg, -1) {
-			if len(sub) >= 2 {
-				if _, known := canonicalAliasPaths[normalizeTokenKey(sub[1])]; known {
-					found = append(found, sub[0])
-				}
+		noInlineCode := inlineCodeSplitRe.ReplaceAllString(seg, "")
+		for _, sub := range singleBraceTokenRe.FindAllStringSubmatch(noInlineCode, -1) {
+			if len(sub) >= 2 && IsSingleBraceSafeAlias(sub[1]) {
+				found = append(found, sub[0])
 			}
 		}
 	}

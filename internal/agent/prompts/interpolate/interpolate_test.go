@@ -189,3 +189,35 @@ func TestAC4_RoutingModeFromSelectionCoversMainAndCR037(t *testing.T) {
 		t.Fatalf("ParseRoutingFromModelsJSON fallback direct -> %q, want direct", got)
 	}
 }
+
+func TestAC5_NamespacePlaceholdersAndRestURLPathsSafe(t *testing.T) {
+	t.Parallel()
+
+	id := interpolate.Identity{
+		BotID:       "01J0SEED0000000000000B0T99",
+		DisplayName: "Muse Validator",
+		AccountID:   "01J0SEED000000000000000099",
+		AccountName: "Solo Space",
+		OwnerName:   "Shawn Lewis",
+		Model:       "gemini-3-flash-preview",
+	}.WithClock(time.Date(2026, 12, 14, 15, 30, 0, 0, time.UTC), "UTC")
+
+	raw := "Call https://api.example.com/users/{username}/reports/{date}?m={model} and inline `{bot_name}`. Namespace leak check: [{{Bot}}][{{Account}}]. Valid: {bot_name}."
+	out := interpolate.RenderText(raw, id.ToTemplateVars())
+
+	if !strings.Contains(out, "https://api.example.com/users/{username}/reports/{date}?m={model}") {
+		t.Fatalf("generic single-brace REST path params were corrupted:\n%s", out)
+	}
+	if !strings.Contains(out, "inline `{bot_name}`") {
+		t.Fatalf("inline backtick code span was corrupted:\n%s", out)
+	}
+	if strings.Contains(out, "map[") || strings.Contains(out, "01J0SEED0000000000000B0T99") || strings.Contains(out, "01J0SEED000000000000000099") {
+		t.Fatalf("namespace placeholder leaked Go map or raw ULIDs:\n%s", out)
+	}
+	if !strings.Contains(out, "Valid: Muse Validator.") {
+		t.Fatalf("explicit identity single-brace alias failed:\n%s", out)
+	}
+	if leaks := interpolate.FindUnresolvedPlaceholders(out); len(leaks) > 0 {
+		t.Fatalf("FindUnresolvedPlaceholders falsely flagged REST URL or inline code: %v", leaks)
+	}
+}

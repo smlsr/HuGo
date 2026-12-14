@@ -592,24 +592,26 @@ func normalizeAssemblyVars(vars map[string]any, sc Scenario) {
 		}
 	}
 
-	platformMap := ensureSubMap(vars, "Platform")
-	if strings.TrimSpace(stringField(platformMap, "Name")) == "" {
-		platformMap["Name"] = interpolate.DefaultPlatformName
+	if platformMap, ok := ensureSubMap(vars, "Platform"); ok {
+		if strings.TrimSpace(stringField(platformMap, "Name")) == "" {
+			platformMap["Name"] = interpolate.DefaultPlatformName
+		}
 	}
 
-	botMap := ensureSubMap(vars, "Bot")
-	displayName := stringField(botMap, "DisplayName")
-	name := stringField(botMap, "Name")
-	handle := interpolate.NormalizeHandle(stringField(botMap, "Handle"))
-	resolved := interpolate.ResolveDisplayName(displayName, name, handle)
-	if displayName == "" || interpolate.IsRawOpaqueID(displayName) {
-		botMap["DisplayName"] = resolved
-	}
-	if name == "" || interpolate.IsRawOpaqueID(name) {
-		botMap["Name"] = resolved
-	}
-	if handle != "" {
-		botMap["Handle"] = handle
+	if botMap, ok := ensureSubMap(vars, "Bot"); ok {
+		displayName := stringField(botMap, "DisplayName")
+		name := stringField(botMap, "Name")
+		handle := interpolate.NormalizeHandle(stringField(botMap, "Handle"))
+		resolved := interpolate.ResolveDisplayName(displayName, name, handle)
+		if displayName == "" || interpolate.IsRawOpaqueID(displayName) {
+			botMap["DisplayName"] = resolved
+		}
+		if name == "" || interpolate.IsRawOpaqueID(name) {
+			botMap["Name"] = resolved
+		}
+		if handle != "" {
+			botMap["Handle"] = handle
+		}
 	}
 
 	if acctMap, ok := vars["Account"].(map[string]any); ok {
@@ -633,24 +635,31 @@ func normalizeAssemblyVars(vars map[string]any, sc Scenario) {
 		}
 	}
 
-	if inst := stringField(botMap, "Instructions"); inst != "" {
-		botMap["Instructions"] = interpolate.RenderText(inst, vars)
+	if botMap, ok := vars["Bot"].(map[string]any); ok {
+		if inst := stringField(botMap, "Instructions"); inst != "" {
+			botMap["Instructions"] = interpolate.RenderText(inst, vars)
+		}
 	}
 }
 
-func ensureSubMap(root map[string]any, key string) map[string]any {
+// ensureSubMap returns a mutable map[string]any at root[key], creating one when
+// missing or nil, or converting a struct/typed-map namespace. If root[key] is
+// already a non-nil scalar value (e.g., router.engagement declaring .Bot as a
+// string), it preserves the scalar and returns (nil, false).
+func ensureSubMap(root map[string]any, key string) (map[string]any, bool) {
 	if existing, ok := root[key]; ok && existing != nil {
 		if m, ok := existing.(map[string]any); ok {
-			return m
+			return m, true
 		}
 		if converted, ok := convertToStringAnyMap(existing); ok {
 			root[key] = converted
-			return converted
+			return converted, true
 		}
+		return nil, false
 	}
 	m := make(map[string]any)
 	root[key] = m
-	return m
+	return m, true
 }
 
 // convertToStringAnyMap preserves Go struct, *struct, and typed string-keyed map

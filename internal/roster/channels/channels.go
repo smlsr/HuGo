@@ -214,9 +214,10 @@ func (r *LoopBotRunner) RunBotTurn(ctx context.Context, in BotTurnInput) (BotTur
 		DisplayName:  interpolate.ResolveDisplayName("", in.Bot.Name, ""),
 		AccountID:    in.AccountID,
 		PlatformName: interpolate.DefaultPlatformName,
+		RoutingMode:  interpolate.ParseRoutingFromModelsJSON(string(in.Bot.Models), models.Main.Effort, models.Main.Model),
 		Model:        models.Main.Model,
 		Scenario:     "channel",
-	}.Normalized()
+	}.WithClock(time.Now().UTC(), "UTC").Normalized()
 
 	run := &loop.Run{
 		ID:             in.RunID,

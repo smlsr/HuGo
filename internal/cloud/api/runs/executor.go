@@ -936,6 +936,7 @@ func (e *CloudExecutor) executeRun(
 
 	models := e.resolveCloudModels(bot, resolvedModel)
 	fenceCopy := run.Fence
+	selMeta := extractSelectionMetaFromUsage(run.Usage)
 	runIdentity := e.buildCloudRunIdentity(ctx, bot, run, resolvedModel, models)
 	runReq := &loop.Run{
 		ID:             run.ID,
@@ -951,6 +952,15 @@ func (e *CloudExecutor) executeRun(
 		History:        history,
 		MaxSteps:       e.maxSteps,
 		Fence:          &fenceCopy,
+	}
+	if selMeta.SelectionID != "" || selMeta.SelectionMode != "" || selMeta.ProfileID != "" || selMeta.ReasoningEffort != "" {
+		loop.ApplyPinnedSelection(runReq, loop.PinnedSelection{
+			SelectionID:     selMeta.SelectionID,
+			SelectionMode:   selMeta.SelectionMode,
+			ProfileID:       selMeta.ProfileID,
+			ResolvedModel:   firstNonEmpty(selMeta.ResolvedModel, resolvedModel),
+			ReasoningEffort: selMeta.ReasoningEffort,
+		})
 	}
 	if run.ParentRun != nil {
 		runReq.ParentRunID = strings.TrimSpace(*run.ParentRun)
@@ -2984,6 +2994,17 @@ func (e *CloudExecutor) buildCloudRunIdentity(
 		}
 		if effort == "" {
 			effort = s.ReasoningEffort
+		}
+	}
+	// Per-run pinned selection metadata in run.Usage takes precedence over bot defaults.
+	if runSel := extractSelectionMetaFromUsage(run.Usage); runSel.SelectionMode != "" || runSel.ReasoningEffort != "" {
+		applySel(selShape{
+			SelectionMode:   string(runSel.SelectionMode),
+			Mode:            string(runSel.SelectionMode),
+			ReasoningEffort: string(runSel.ReasoningEffort),
+		})
+		if runSel.ResolvedModel != "" && id.Model == "" {
+			id.Model = runSel.ResolvedModel
 		}
 	}
 	if defaultSelJSON != "" {

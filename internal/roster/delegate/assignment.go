@@ -1619,9 +1619,10 @@ func (r *LoopAssigneeRunner) RunAssignment(ctx context.Context, in AssigneeTurnI
 		DisplayName:  interpolate.ResolveDisplayName("", in.Bot.Name, ""),
 		AccountID:    in.AccountID,
 		PlatformName: interpolate.DefaultPlatformName,
+		RoutingMode:  interpolate.ParseRoutingFromModelsJSON(string(in.Bot.Models), models.Main.Effort, models.Main.Model),
 		Model:        models.Main.Model,
 		Scenario:     "delegate",
-	}.Normalized()
+	}.WithClock(time.Now().UTC(), "UTC").Normalized()
 	res, err := r.Executor.Execute(ctx, &loop.Run{
 		ID:             in.RunID,
 		AccountID:      in.AccountID,
@@ -1672,9 +1673,10 @@ func (r *ParkAssigneeRunner) RunAssignment(ctx context.Context, in AssigneeTurnI
 		DisplayName:  interpolate.ResolveDisplayName("", in.Bot.Name, ""),
 		AccountID:    in.AccountID,
 		PlatformName: interpolate.DefaultPlatformName,
+		RoutingMode:  interpolate.ParseRoutingFromModelsJSON(string(in.Bot.Models), models.Main.Effort, models.Main.Model),
 		Model:        models.Main.Model,
 		Scenario:     "delegate",
-	}.Normalized()
+	}.WithClock(time.Now().UTC(), "UTC").Normalized()
 	res, err := r.Manager.Execute(ctx, &loop.Run{
 		ID:             in.RunID,
 		AccountID:      in.AccountID,

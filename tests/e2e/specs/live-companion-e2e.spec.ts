@@ -204,21 +204,30 @@ async function signInViaUI(page: Page, token: string): Promise<void> {
     const idInput = page.getByTestId('login-identifier-input');
     const pwInput = page.getByTestId('login-password-input');
     const submitBtn = page.getByTestId('login-password-submit');
-    if (await idInput.isVisible({ timeout: 10_000 }).catch(() => false)) {
+    const hasLoginForm = await idInput
+      .waitFor({ state: 'visible', timeout: 10_000 })
+      .then(() => true)
+      .catch(() => false);
+    if (hasLoginForm) {
       await idInput.fill(USER_EMAIL);
       await pwInput.fill(USER_PASSWORD);
       await submitBtn.click();
 
       const chooser = page.getByTestId('login-account-chooser');
-      if (await chooser.isVisible({ timeout: 3_000 }).catch(() => false)) {
+      const outcome = await Promise.race([
+        chooser.waitFor({ state: 'visible', timeout: 20_000 }).then(() => 'chooser' as const),
+        page
+          .waitForURL((url) => !url.pathname.startsWith('/login'), { timeout: 20_000 })
+          .then(() => 'navigated' as const),
+      ]);
+      if (outcome === 'chooser') {
         const picks = page.getByTestId('login-account-pick');
-        if ((await picks.count()) > 0) {
-          await picks.first().click();
-        }
+        await picks.first().waitFor({ state: 'visible', timeout: 10_000 });
+        await picks.first().click();
+        await page.waitForURL((url) => !url.pathname.startsWith('/login'), {
+          timeout: 20_000,
+        });
       }
-      await page.waitForURL((url) => !url.pathname.startsWith('/login'), {
-        timeout: 20_000,
-      });
       return;
     }
   }
@@ -520,11 +529,20 @@ test.describe.serial('0- LIVE E2E: Individual Companion + HuGo Inference AUTO Mo
       account_kind?: string;
     };
     evidence.account_id = me.account_id || me.account?.id || '';
-    evidence.account_kind = me.account_kind || me.account?.kind || 'personal';
-    evidence.membership_type = me.membership_type || 'individual';
+    evidence.account_kind = (me.account_kind || me.account?.kind || '').toLowerCase();
+    evidence.membership_type = (me.membership_type || '').toLowerCase();
+    const hasIndividualSignal =
+      evidence.membership_type === 'individual' ||
+      evidence.account_kind === 'personal' ||
+      evidence.account_kind === 'individual';
+    const hasOrgSignal =
+      evidence.membership_type === 'member' ||
+      evidence.account_kind === 'team' ||
+      evidence.account_kind === 'org' ||
+      evidence.account_kind === 'organization';
     expect(
-      evidence.membership_type === 'individual' || evidence.account_kind === 'personal',
-      `Expected individual/personal account, got membership_type=${evidence.membership_type} kind=${evidence.account_kind}`,
+      hasIndividualSignal && !hasOrgSignal,
+      `Expected explicit individual/personal account from /api/v1/me, got membership_type=${evidence.membership_type || '<missing>'} kind=${evidence.account_kind || '<missing>'}`,
     ).toBe(true);
 
     // Record starting balance before executing tasks.

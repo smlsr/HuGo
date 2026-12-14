@@ -1753,8 +1753,9 @@ func (p *HTTPCloudStatePuller) PullBotState(ctx context.Context, req PullRequest
 		return BotSnapshot{}, fmt.Errorf("companion: decode cloud pull /api/v1/bots/%s failed", botEsc)
 	}
 	var botExtras struct {
-		AccountID string          `json:"account_id"`
-		Models    json.RawMessage `json:"models"`
+		AccountID        string          `json:"account_id"`
+		Models           json.RawMessage `json:"models"`
+		DefaultSelection json.RawMessage `json:"default_selection"`
 	}
 	_ = json.Unmarshal(botRaw, &botExtras)
 
@@ -1766,6 +1767,22 @@ func (p *HTTPCloudStatePuller) PullBotState(ctx context.Context, req PullRequest
 	if modelsJSON == "" && botGen.Models != nil {
 		if encoded, mErr := json.Marshal(botGen.Models); mErr == nil {
 			modelsJSON = string(encoded)
+		}
+	}
+	// hugo-cloud's toGenBot strips `_default_selection` from `models` and emits
+	// it under top-level `default_selection`; preserve it inside ModelsJSON so
+	// companion identity and routing retain cloud AUTO/profile defaults.
+	if rawSel := strings.TrimSpace(string(botExtras.DefaultSelection)); rawSel != "" && rawSel != "null" {
+		mMap := make(map[string]any)
+		if modelsJSON != "" {
+			_ = json.Unmarshal([]byte(modelsJSON), &mMap)
+		}
+		var selAny any
+		if json.Unmarshal([]byte(rawSel), &selAny) == nil && selAny != nil {
+			mMap["_default_selection"] = selAny
+			if merged, mErr := json.Marshal(mMap); mErr == nil {
+				modelsJSON = string(merged)
+			}
 		}
 	}
 	var botCreatedAt time.Time
@@ -2759,6 +2776,10 @@ func handleCompanionSendMessageHTTP(w http.ResponseWriter, r *http.Request, a *a
 		parentRun = strings.TrimSpace(p)
 	}
 
+	if selMode := extractCompanionSelectionRoutingMode(body); selMode != "" {
+		ctx = context.WithValue(ctx, companionRoutingOverrideKey{}, selMode)
+	}
+
 	runID, userMsgID, enqErr := act.EnqueueConversationMessage(ctx, ident.AccountID, conv, blocks, origin, parentRun)
 	if enqErr != nil {
 		if errors.Is(enqErr, loop.ErrQueueClosed) {
@@ -2941,6 +2962,9 @@ func (a *Activator) EnqueueConversationMessage(
 	fenceCopy := entry.fence
 	parsedModels := parseBotModels(botRec.ModelsJSON, a.defaultModelRef)
 	compIdentity := a.buildCompanionRunIdentity(accountID, botRec, parsedModels, now, "companion")
+	if overrideMode, _ := ctx.Value(companionRoutingOverrideKey{}).(string); overrideMode != "" {
+		compIdentity.RoutingMode = overrideMode
+	}
 	runReq := &loop.Run{
 		ID:             runID,
 		AccountID:      accountID,
@@ -2981,6 +3005,30 @@ func (a *Activator) EnqueueConversationMessage(
 
 	a.logOutcome(acctCtx, accountID, botID, runID, "run_enqueued", "send_message", entry.fence)
 	return runID, userMsgID, nil
+}
+
+type companionRoutingOverrideKey struct{}
+
+func extractCompanionSelectionRoutingMode(body map[string]any) string {
+	for _, key := range []string{"selection_pin", "selection"} {
+		raw, ok := body[key].(map[string]any)
+		if !ok || raw == nil {
+			continue
+		}
+		str := func(k string) string {
+			v, _ := raw[k].(string)
+			return strings.TrimSpace(v)
+		}
+		if mode := interpolate.RoutingModeFromSelection(
+			str("selection_mode"),
+			str("mode"),
+			str("reasoning_effort"),
+			firstNonEmpty(str("resolved_model"), str("model_ref"), str("model")),
+		); mode != "" {
+			return mode
+		}
+	}
+	return ""
 }
 
 func (a *Activator) buildCompanionRunIdentity(

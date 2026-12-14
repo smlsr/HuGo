@@ -121,4 +121,24 @@ func TestAC6_NonNamespaceTimeAndUntrustedVarsNotFlattened(t *testing.T) {
 	if !ok || gotNote != note {
 		t.Fatalf("ExternalNote var corrupted during normalization: got %T (%#v), want render.Untrusted %+v", res.seen["ExternalNote"], res.seen["ExternalNote"], note)
 	}
+
+	// Scalar Bot string (e.g., router.engagement declaring .Bot as string) must
+	// never be overwritten with a map during normalization.
+	scalarPack, err := a.Assemble(context.Background(), assemble.Request{
+		Scenario: assemble.ScenarioSideCall,
+		SlotIDs:  []string{"router.engagement"},
+		Scope:    collab.PromptScope{BotID: "01J0SEED0000000000000B0T01"},
+		Clock:    assemble.ClockInput{Now: when},
+		Vars: map[string]any{
+			"Bot":     "Muse Companion Validator",
+			"Channel": "general",
+			"Message": render.Untrusted{Value: "Hey Muse, can you check this?", Source: "channel"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Assemble scalar Bot failed: %v", err)
+	}
+	if len(scalarPack.Blocks) == 0 || !strings.Contains(scalarPack.Blocks[0].Text, "Muse Companion Validator") || strings.Contains(scalarPack.Blocks[0].Text, "map[") {
+		t.Fatalf("scalar Bot was corrupted during normalization: %+v", scalarPack.Blocks)
+	}
 }

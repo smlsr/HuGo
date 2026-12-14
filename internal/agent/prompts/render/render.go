@@ -315,6 +315,9 @@ func Render(slot catalog.Slot, tmplStr string, vars map[string]any, layers []col
 	if err != nil {
 		return collab.RenderedSlot{}, err
 	}
+	if !strings.Contains(normalized, "<no value>") && strings.Contains(text, "<no value>") {
+		text = strings.ReplaceAll(text, "<no value>", "")
+	}
 
 	truncated := false
 	if slot.MaxBytes > 0 && len(text) > slot.MaxBytes {
@@ -952,13 +955,13 @@ func prepareRuntimeVars(slot catalog.Slot, in map[string]any) map[string]any {
 			applyUntrustedDeepAtPath(out, sv.Name)
 		}
 	}
-	scrubNilMapValues(out)
 	return out
 }
 
 var (
 	aliasDoubleBraceRe = regexp.MustCompile(`(?s)\{\{(.*?)\}\}`)
 	aliasSingleBraceRe = regexp.MustCompile(`(^|[^{])\{([a-zA-Z][a-zA-Z0-9_.-]{1,48})\}([^}]|$)`)
+	inlineCodeSpanRe   = regexp.MustCompile("`[^`]*`")
 	templateReserved   = map[string]bool{
 		"if": true, "else": true, "end": true, "range": true, "with": true,
 		"define": true, "template": true, "block": true, "nil": true,
@@ -1025,8 +1028,10 @@ func NormalizeTemplateAliases(slot catalog.Slot, tmplStr string) string {
 		return resolveExplicitAlias(t)
 	}
 
-	// Helper that rewrites explicit known single-brace aliases ONLY inside literal
-	// text outside `{{...}}` template actions and comments, respecting dot scope.
+	// Helper that rewrites explicit identity single-brace aliases ONLY inside
+	// literal text outside `{{...}}` template actions/comments and inline
+	// backtick code spans, respecting dot scope and leaving REST path params
+	// such as `{date}`, `{model}`, and `{username}` untouched.
 	rewriteLiteralSingleBraces := func(lit string, scoped bool) string {
 		if !strings.Contains(lit, "{") {
 			return lit
@@ -1035,25 +1040,47 @@ func NormalizeTemplateAliases(slot catalog.Slot, tmplStr string) string {
 		if scoped {
 			prefixRoot = "$"
 		}
-		out := lit
-		for {
-			next := aliasSingleBraceRe.ReplaceAllStringFunc(out, func(match string) string {
-				sub := aliasSingleBraceRe.FindStringSubmatch(match)
-				if len(sub) < 4 {
+		rewriteChunk := func(chunk string) string {
+			out := chunk
+			for {
+				next := aliasSingleBraceRe.ReplaceAllStringFunc(out, func(match string) string {
+					sub := aliasSingleBraceRe.FindStringSubmatch(match)
+					if len(sub) < 4 {
+						return match
+					}
+					prefix, token, suffix := sub[1], sub[2], sub[3]
+					if !interpolate.IsSingleBraceSafeAlias(token) {
+						return match
+					}
+					if canon, ok := resolveExplicitAlias(token); ok {
+						return prefix + "{{" + prefixRoot + canon + "}}" + suffix
+					}
 					return match
+				})
+				if next == out {
+					break
 				}
-				prefix, token, suffix := sub[1], sub[2], sub[3]
-				if canon, ok := resolveExplicitAlias(token); ok {
-					return prefix + "{{" + prefixRoot + canon + "}}" + suffix
-				}
-				return match
-			})
-			if next == out {
-				break
+				out = next
 			}
-			out = next
+			return out
 		}
-		return out
+		spans := inlineCodeSpanRe.FindAllStringIndex(lit, -1)
+		if len(spans) == 0 {
+			return rewriteChunk(lit)
+		}
+		var sb strings.Builder
+		last := 0
+		for _, sp := range spans {
+			if sp[0] > last {
+				sb.WriteString(rewriteChunk(lit[last:sp[0]]))
+			}
+			sb.WriteString(lit[sp[0]:sp[1]])
+			last = sp[1]
+		}
+		if last < len(lit) {
+			sb.WriteString(rewriteChunk(lit[last:]))
+		}
+		return sb.String()
 	}
 
 	// Track block nesting (`with`/`range` change dot `.` scope; `if`/`define`/`block` do not;
@@ -1161,27 +1188,6 @@ func isNilAtPath(root map[string]any, dotted string) bool {
 		cur = next
 	}
 	return cur == nil
-}
-
-func scrubNilMapValues(m map[string]any) {
-	for k, v := range m {
-		if v == nil {
-			m[k] = ""
-			continue
-		}
-		switch sub := v.(type) {
-		case map[string]any:
-			scrubNilMapValues(sub)
-		case []any:
-			for i, item := range sub {
-				if item == nil {
-					sub[i] = ""
-				} else if itemMap, ok := item.(map[string]any); ok {
-					scrubNilMapValues(itemMap)
-				}
-			}
-		}
-	}
 }
 
 // normalizeVar dereferences pointer chains (returning nil for typed-nil pointers

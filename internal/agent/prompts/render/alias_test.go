@@ -166,4 +166,29 @@ func TestAC4_NormalizeTemplateAliasesPreservesScopedDotAndProseSingleBrace(t *te
 	if !strings.Contains(normAction, "{{with .Items}}{{.Name}} {{$.Bot.DisplayName}}{{else}}{{.Bot.DisplayName}}{{end}}") {
 		t.Fatalf("else scope transition or scoped single-brace alias corrupted: %q", normAction)
 	}
+
+	// Nil nested list fields must remain iterable (zero iterations) instead of
+	// being converted to "" and crashing {{range}}, while nil scalar outputs still
+	// emit no "<no value>".
+	listSlot := catalog.Slot{
+		ID:       "test.nil.list",
+		MaxBytes: 4096,
+		Vars: []catalog.SlotVar{
+			{Name: ".Bot.DisplayName", Type: catalog.VarString, Trust: catalog.TrustTrusted},
+			{Name: ".Nested", Type: catalog.VarObject, Trust: catalog.TrustTrusted},
+		},
+	}
+	res, err := render.Render(listSlot, "Bot={{.Bot.DisplayName}};Items={{range .Nested.Items}}{{.}}{{end}};Empty={{.Nested.Opt}}", map[string]any{
+		"Bot": map[string]any{"DisplayName": "Muse"},
+		"Nested": map[string]any{
+			"Items": nil,
+			"Opt":   nil,
+		},
+	}, nil)
+	if err != nil {
+		t.Fatalf("Render with nil nested list failed: %v", err)
+	}
+	if res.Text != "Bot=Muse;Items=;Empty=" {
+		t.Fatalf("unexpected rendered text with nil nested list/scalar: %q", res.Text)
+	}
 }
