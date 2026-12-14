@@ -6,7 +6,7 @@ Stores atomic, file-locked execution state in:
 
 Subcommands:
   plan   --repo-root DIR --config FILE --state-file FILE --base-ref REF \
-         --phases CSV --force 0|1 [--] SEG [SEG ...]
+         --base-explicit 0|1 --phases CSV --force 0|1 [--] SEG [SEG ...]
          Prints tab-delimited rows:
            <seg>\t<phase>\t<action>\t<tag>\t<fingerprint>\t<cmd>
          where action is "skip" or "run", and tag is one of:
@@ -27,6 +27,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -186,14 +187,24 @@ def canonical_base_ref(base_ref: str) -> str:
     return base_ref
 
 
-def resolve_merge_base(repo_root: str, base_ref: str) -> tuple[str, str]:
-    base_res = git_run(repo_root, ["rev-parse", "--verify", "--quiet", f"{base_ref}^{{commit}}"])
-    base_sha = base_res.stdout.strip() if base_res.returncode == 0 else ""
-    if not base_sha:
-        return "", ""
-    mb_res = git_run(repo_root, ["merge-base", base_ref, "HEAD"])
-    merge_base = mb_res.stdout.strip() if mb_res.returncode == 0 else base_sha
-    return base_sha, merge_base
+def resolve_merge_base(repo_root: str, base_ref: str, base_explicit: bool) -> tuple[str, str, str]:
+    """Resolve base ref + merge-base, mirroring scripts/ci/affected.sh fallback order."""
+    candidates: list[str] = [base_ref]
+    if not base_explicit:
+        for fallback in ("origin/main", "main", "HEAD~1", "HEAD"):
+            if fallback not in candidates:
+                candidates.append(fallback)
+
+    for cand in candidates:
+        base_res = git_run(repo_root, ["rev-parse", "--verify", "--quiet", f"{cand}^{{commit}}"])
+        base_sha = base_res.stdout.strip() if base_res.returncode == 0 else ""
+        if not base_sha:
+            continue
+        mb_res = git_run(repo_root, ["merge-base", cand, "HEAD"])
+        merge_base = mb_res.stdout.strip() if mb_res.returncode == 0 else base_sha
+        return cand, base_sha, merge_base
+
+    return base_ref, "", ""
 
 
 def sha256_file(full_path: str) -> str:
@@ -210,11 +221,12 @@ def sha256_file(full_path: str) -> str:
 class RepoSnapshot:
     """Fast, racy-git-safe snapshot of tracked index entries, working-tree diffs, and untracked files."""
 
-    def __init__(self, repo_root: str, base_ref: str) -> None:
+    def __init__(self, repo_root: str, base_ref: str, base_explicit: bool = False) -> None:
         self.repo_root = repo_root
-        self.base_ref = base_ref
-        self.canonical_base = canonical_base_ref(base_ref)
-        self.base_sha, self.merge_base = resolve_merge_base(repo_root, base_ref)
+        self.base_ref, self.base_sha, self.merge_base = resolve_merge_base(
+            repo_root, base_ref, base_explicit
+        )
+        self.canonical_base = canonical_base_ref(self.base_ref)
 
         # index_entries[rel_path] = (mode, index_oid)
         self.index_entries: dict[str, tuple[str, str]] = {}
@@ -244,7 +256,6 @@ class RepoSnapshot:
                 rel = normalize_path(path_b.decode("utf-8", errors="surrogateescape"))
                 if is_ignored_path(rel):
                     continue
-                # Prefer stage 0; if unmerged, keep latest and force disk hash via dirty_tracked.
                 if stage != "0":
                     self.dirty_tracked.add(rel)
                 if rel not in self.index_entries or stage == "0":
@@ -289,20 +300,11 @@ class RepoSnapshot:
                 if not is_ignored_path(rel):
                     self.untracked.add(rel)
 
-        # 4. Changed files vs merge_base (working tree vs merge_base matches affected.sh/specsync;
-        # also include committed/cached diffs in changed_vs_merge_base for racy-git-safe disk hashing).
-        self.changed_for_spec: set[str] = set()
+        # 4. Union of committed, staged, working-tree, and untracked changes vs merge_base
+        # (matching scripts/ci/affected.sh, scripts/ci/spec-segment.sh, and scripts/specsync/check.sh).
         if self.merge_base:
-            wt_res = git_run(self.repo_root, ["diff", "--no-renames", "--name-only", "-z", self.merge_base], binary=True)
-            if wt_res.returncode == 0:
-                for p_b in wt_res.stdout.split(b"\0"):
-                    if not p_b:
-                        continue
-                    rel = normalize_path(p_b.decode("utf-8", errors="surrogateescape"))
-                    if not is_ignored_path(rel):
-                        self.changed_for_spec.add(rel)
-                        self.changed_vs_merge_base.add(rel)
             for diff_args in (
+                ["diff", "--no-renames", "--name-only", "-z", self.merge_base],
                 ["diff", "--no-renames", "--name-only", "-z", f"{self.merge_base}..HEAD"],
                 ["diff", "--no-renames", "--name-only", "-z", "--cached"],
             ):
@@ -314,7 +316,6 @@ class RepoSnapshot:
                         rel = normalize_path(p_b.decode("utf-8", errors="surrogateescape"))
                         if not is_ignored_path(rel):
                             self.changed_vs_merge_base.add(rel)
-        self.changed_for_spec.update(self.untracked)
         self.changed_vs_merge_base.update(self.dirty_tracked)
         self.changed_vs_merge_base.update(self.untracked)
 
@@ -336,7 +337,6 @@ class RepoSnapshot:
             or idx is None
         )
         if not must_hash_disk:
-            # Clean tracked file not modified vs merge_base or index: index blob == working tree.
             tok = f"{rel}\t{idx_mode}\t{idx_oid}\tIDX:{idx_oid}"
         else:
             full = os.path.join(self.repo_root, rel)
@@ -446,7 +446,6 @@ class RepoSnapshot:
                 if "(" in s and ")" not in s:
                     in_import_group = True
                 continue
-            # First top-level declaration after package/imports ends the import header.
             if re.match(r"^(?:func|type|var|const)\b", s):
                 break
         return "".join(lines)
@@ -533,15 +532,34 @@ class RepoSnapshot:
         for dep_dir in dep_dirs:
             for f in self._files_by_dir.get(dep_dir, ()):
                 extra_files.add(f)
-            # Include package-local testdata/ assets under imported dirs if any.
             td_prefix = f"{dep_dir}/testdata/"
             for d, files in self._files_by_dir.items():
                 if d == f"{dep_dir}/testdata" or d.startswith(td_prefix):
                     extra_files.update(files)
         return extra_files
 
+    def all_module_go_build_files(self) -> list[str]:
+        """All non-HUGO/non-vendor Go package files affecting `go build ./...` (`--build-all`)."""
+        self._ensure_go_graph()
+        assert self._go_files_by_dir is not None
+        assert self._files_by_dir is not None
 
-def extract_trailers(repo_root: str, merge_base: str, pattern: re.Pattern[str], env_keys: tuple[str, ...]) -> list[str]:
+        build_files: set[str] = set()
+        for go_meta_file in ("go.mod", "go.sum"):
+            if go_meta_file in self.index_entries or go_meta_file in self.untracked:
+                build_files.add(go_meta_file)
+        for pkg_dir in self._go_files_by_dir.keys():
+            for f in self._files_by_dir.get(pkg_dir, ()):
+                # Skip *_test.go since `go build ./...` does not compile test files.
+                if f.endswith("_test.go"):
+                    continue
+                build_files.add(f)
+        return sorted(build_files)
+
+
+def extract_trailers(
+    repo_root: str, merge_base: str, pattern: re.Pattern[str], env_keys: tuple[str, ...]
+) -> list[str]:
     lines: list[str] = []
     if merge_base:
         log_res = git_run(repo_root, ["log", "--format=%B", f"{merge_base}..HEAD"])
@@ -560,12 +578,11 @@ def compute_segment_fingerprints(
     snap: RepoSnapshot,
     cfg: dict[str, Any],
     segments: list[str],
-) -> dict[str, str]:
+) -> tuple[dict[str, str], str]:
+    """Return (per_segment_fingerprints, module_build_all_digest)."""
     all_segments_cfg = cfg.get("segments") or {}
     all_triggers = [normalize_path(g) for g in (cfg.get("all_triggers") or []) if normalize_path(g)]
 
-    # Shared control files: all_triggers (excluding segments.yaml, whose relevant slice is hashed
-    # structurally per segment) + core runner scripts.
     shared_globs = [g for g in all_triggers if g != "scripts/ci/segments.yaml"]
     shared_res = [glob_to_regex(g) for g in shared_globs]
     shared_control_files: set[str] = set()
@@ -573,7 +590,11 @@ def compute_segment_fingerprints(
         if any(rx.match(rel) for rx in shared_res):
             shared_control_files.add(rel)
     for sc in SHARED_CI_SCRIPTS:
-        if sc in snap.index_entries or sc in snap.untracked or os.path.lexists(os.path.join(snap.repo_root, sc)):
+        if (
+            sc in snap.index_entries
+            or sc in snap.untracked
+            or os.path.lexists(os.path.join(snap.repo_root, sc))
+        ):
             shared_control_files.add(sc)
 
     top_meta = {
@@ -588,6 +609,7 @@ def compute_segment_fingerprints(
     shared_tokens = [snap.file_token(p) for p in sorted(shared_control_files)]
 
     fingerprints: dict[str, str] = {}
+    need_build_all_digest = False
 
     for seg in segments:
         seg_cfg = all_segments_cfg.get(seg) or {}
@@ -605,25 +627,23 @@ def compute_segment_fingerprints(
         for cmd in cmds_cfg.values():
             if not isinstance(cmd, str):
                 continue
+            if "--build-all" in cmd:
+                need_build_all_digest = True
             for m in SCRIPT_REF_RE.finditer(cmd):
                 ref_script = normalize_path(m.group(0))
-                if ref_script in snap.index_entries or ref_script in snap.untracked or os.path.lexists(os.path.join(snap.repo_root, ref_script)):
+                if (
+                    ref_script in snap.index_entries
+                    or ref_script in snap.untracked
+                    or os.path.lexists(os.path.join(snap.repo_root, ref_script))
+                ):
                     matched_files.add(ref_script)
 
-        # Cross-segment Go reverse-dependency closure (pkg/, api/gen/, internal/, etc.)
-        if kind == "go":
-            for go_meta_file in ("go.mod", "go.sum"):
-                if go_meta_file in snap.index_entries or go_meta_file in snap.untracked:
-                    matched_files.add(go_meta_file)
-            matched_files.update(snap.go_transitive_dep_files(matched_files))
-
+        # Segment-specific extra paths before Go transitive import closure so Go tests
+        # executed by `openapi` and `infra` also capture their transitive Go dependencies.
         extra_kv: list[str] = []
-        if kind == "go":
-            extra_kv.append(f"env:GO={os.environ.get('GO', 'go')}")
-        elif seg == "spec" or kind == "spec":
-            # spec-segment depends on the complete set of changed file paths (specsync + HUGO guard),
-            # Spec-Impact trailers, and OpenAPI path specs checked by scripts/docs/check.sh.
-            extra_kv.append("changed_paths=" + json.dumps(sorted(snap.changed_for_spec)))
+        if seg == "spec" or kind == "spec":
+            # Union of committed, staged, unstaged, and untracked changed paths vs merge_base.
+            extra_kv.append("changed_paths=" + json.dumps(sorted(snap.changed_vs_merge_base)))
             spec_trailers = extract_trailers(
                 snap.repo_root,
                 snap.merge_base,
@@ -635,8 +655,11 @@ def compute_segment_fingerprints(
                 if rel == "api/openapi/hugo.v1.yaml" or rel.startswith("api/openapi/paths/"):
                     matched_files.add(rel)
         elif seg == "openapi" or kind == "contract":
-            # openapi breaking.sh compares against base_ref:api/openapi and checks CHANGES/DECISIONS + API-Breaking.
-            base_tree_res = git_run(snap.repo_root, ["rev-parse", "--verify", "--quiet", f"{snap.base_ref}:api/openapi"])
+            # openapi checks generated Go/TS/Dart clients (`make gen-check`), Casbin policy,
+            # `breaking.sh` against base_ref:api/openapi, and `tests/contract` / `scripts/openapi` Go tests.
+            base_tree_res = git_run(
+                snap.repo_root, ["rev-parse", "--verify", "--quiet", f"{snap.base_ref}:api/openapi"]
+            )
             base_openapi_oid = base_tree_res.stdout.strip() if base_tree_res.returncode == 0 else ""
             extra_kv.append(f"base_openapi_tree={base_openapi_oid}")
             api_trailers = extract_trailers(
@@ -649,7 +672,42 @@ def compute_segment_fingerprints(
             for rel in ("docs/spec/CHANGES.md", "docs/spec/DECISIONS.md", "config/casbin/policy.csv"):
                 if rel in snap.index_entries or rel in snap.untracked:
                     matched_files.add(rel)
+            for rel in snap.all_paths:
+                if rel.startswith(("packages/api-client-ts/", "packages/hugo_api/")):
+                    matched_files.add(rel)
+            strict_tools = (
+                os.environ.get("CI") == "true"
+                or os.environ.get("HUGO_CLOUDBUILD") == "1"
+                or os.environ.get("HUGO_REQUIRE_ALL_TOOLS") == "1"
+            )
+            extra_kv.append(f"strict_tools={int(strict_tools)}")
+            for bin_name in (
+                "redocly",
+                "oapi-codegen",
+                "openapi-typescript",
+                "openapi-generator-cli",
+                "dart",
+                "oasdiff",
+            ):
+                extra_kv.append(f"tool:{bin_name}={int(shutil.which(bin_name) is not None)}")
+        elif seg == "flutter" or kind == "flutter":
+            strict_tools = (
+                os.environ.get("CI") == "true"
+                or os.environ.get("HUGO_CLOUDBUILD") == "1"
+                or os.environ.get("HUGO_REQUIRE_ALL_TOOLS") == "1"
+            )
+            extra_kv.append(f"strict_tools={int(strict_tools)}")
+            for bin_name in ("flutter", "dart"):
+                extra_kv.append(f"tool:{bin_name}={int(shutil.which(bin_name) is not None)}")
         elif seg == "infra" or kind == "infra":
+            strict_tools = (
+                os.environ.get("CI") == "true"
+                or os.environ.get("HUGO_CLOUDBUILD") == "1"
+                or os.environ.get("HUGO_REQUIRE_ALL_TOOLS") == "1"
+            )
+            extra_kv.append(f"strict_tools={int(strict_tools)}")
+            for bin_name in ("terraform", "tflint", "helm", "kubeconform"):
+                extra_kv.append(f"tool:{bin_name}={int(shutil.which(bin_name) is not None)}")
             for env_k in (
                 "HUGO_CI_DOCKER_TESTS",
                 "HUGO_CI_SKIP_INFRA_TESTS",
@@ -660,6 +718,19 @@ def compute_segment_fingerprints(
                 extra_kv.append(f"env:{env_k}={os.environ.get(env_k, '')}")
             if "scripts/ci/shard.sh" in snap.index_entries or "scripts/ci/shard.sh" in snap.untracked:
                 matched_files.add("scripts/ci/shard.sh")
+
+        # Cross-segment Go transitive import closure for Go segments AND Go-executing segments
+        # (`openapi`/`contract` runs scripts/openapi, scripts/events, api/gen, tests/contract;
+        # `infra` runs tests/harness, tests/security, tests/e2e).
+        uses_go = kind in ("go", "contract", "infra") or any(
+            isinstance(c, str) and "go-segment.sh" in c for c in cmds_cfg.values()
+        )
+        if uses_go:
+            extra_kv.append(f"env:GO={os.environ.get('GO', 'go')}")
+            for go_meta_file in ("go.mod", "go.sum"):
+                if go_meta_file in snap.index_entries or go_meta_file in snap.untracked:
+                    matched_files.add(go_meta_file)
+            matched_files.update(snap.go_transitive_dep_files(matched_files))
 
         h = hashlib.sha256()
         h.update(top_meta_json.encode("utf-8"))
@@ -688,7 +759,15 @@ def compute_segment_fingerprints(
 
         fingerprints[seg] = h.hexdigest()
 
-    return fingerprints
+    build_all_digest = ""
+    if need_build_all_digest:
+        bh = hashlib.sha256()
+        for rel in snap.all_module_go_build_files():
+            bh.update(snap.file_token(rel).encode("utf-8", errors="surrogateescape"))
+            bh.update(b"\n")
+        build_all_digest = bh.hexdigest()
+
+    return fingerprints, build_all_digest
 
 
 def load_state_unlocked(state_file: str) -> dict[str, Any]:
@@ -725,9 +804,10 @@ def cmd_plan(args: argparse.Namespace) -> int:
     all_segments_cfg = cfg.get("segments") or {}
     phases = [p.strip() for p in args.phases.split(",") if p.strip()]
     force = str(args.force).strip() == "1"
+    base_explicit = str(args.base_explicit).strip() == "1"
 
-    snap = RepoSnapshot(args.repo_root, args.base_ref)
-    fingerprints = compute_segment_fingerprints(snap, cfg, args.segments)
+    snap = RepoSnapshot(args.repo_root, args.base_ref, base_explicit=base_explicit)
+    fingerprints, build_all_digest = compute_segment_fingerprints(snap, cfg, args.segments)
     state = load_state_unlocked(args.state_file)
     has_prior = state_has_any_step(state)
     saved_segments = state.get("segments") or {}
@@ -745,6 +825,17 @@ def cmd_plan(args: argparse.Namespace) -> int:
             cmd = str(cmds.get(phase, "") or "")
             if not cmd:
                 continue
+
+            # Commands running `--build-all` (`go build ./...`, e.g. go-core:contract) depend on
+            # every non-test Go package file across the module, while keeping lint/unit scoped
+            # to the segment's own paths + transitive imports.
+            if "--build-all" in cmd and build_all_digest:
+                step_fp = hashlib.sha256(
+                    f"{seg_fp}\n--build-all--\n{build_all_digest}".encode("utf-8")
+                ).hexdigest()
+            else:
+                step_fp = seg_fp
+
             prev_step = prev_steps.get(phase)
             if not isinstance(prev_step, dict):
                 prev_step = None
@@ -755,7 +846,7 @@ def cmd_plan(args: argparse.Namespace) -> int:
             elif (
                 prev_step is not None
                 and prev_step.get("status") == "pass"
-                and prev_step.get("fingerprint") == seg_fp
+                and prev_step.get("fingerprint") == step_fp
                 and prev_step.get("command") == cmd
             ):
                 action = "skip"
@@ -768,7 +859,7 @@ def cmd_plan(args: argparse.Namespace) -> int:
                 tag = "[continue]" if has_prior else "[run]"
 
             safe_cmd = cmd.replace("\t", " ").replace("\n", " ")
-            print(f"{seg}\t{phase}\t{action}\t{tag}\t{seg_fp}\t{safe_cmd}")
+            print(f"{seg}\t{phase}\t{action}\t{tag}\t{step_fp}\t{safe_cmd}")
 
     return 0
 
@@ -837,6 +928,7 @@ def main() -> int:
     p_plan.add_argument("--config", required=True)
     p_plan.add_argument("--state-file", default="")
     p_plan.add_argument("--base-ref", required=True)
+    p_plan.add_argument("--base-explicit", default="0")
     p_plan.add_argument("--phases", required=True)
     p_plan.add_argument("--force", default="0")
     p_plan.add_argument("segments", nargs="+")

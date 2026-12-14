@@ -14,14 +14,14 @@ FAIL_COUNT=0
 
 fail() {
   printf 'FAIL: %s\n' "$1" >&2
-  return 1
+  exit 1
 }
 
 assert_eq() {
   local want="$1" got="$2" msg="$3"
   if [ "$want" != "$got" ]; then
     printf 'FAIL: %s\n  want: %q\n  got:  %q\n' "$msg" "$want" "$got" >&2
-    return 1
+    exit 1
   fi
 }
 
@@ -29,7 +29,7 @@ assert_contains() {
   local haystack="$1" needle="$2" msg="$3"
   if [[ "$haystack" != *"$needle"* ]]; then
     printf 'FAIL: %s\n  expected substring: %q\n  in output:\n%s\n' "$msg" "$needle" "$haystack" >&2
-    return 1
+    exit 1
   fi
 }
 
@@ -37,17 +37,23 @@ assert_not_contains() {
   local haystack="$1" needle="$2" msg="$3"
   if [[ "$haystack" == *"$needle"* ]]; then
     printf 'FAIL: %s\n  unexpected substring: %q\n  in output:\n%s\n' "$msg" "$needle" "$haystack" >&2
-    return 1
+    exit 1
   fi
 }
 
 run_test() {
-  local name="$1"
-  if ( set -euo pipefail; "$name" ); then
+  local name="$1" rc=0
+  # Run outside `if` so `set -e` remains active inside the subshell (POSIX/Bash disables
+  # errexit inside an `if` condition list even when `set -e` is invoked inside the subshell).
+  set +e
+  ( set -euo pipefail; "$name" )
+  rc=$?
+  set -e
+  if [ "$rc" -eq 0 ]; then
     printf 'PASS %s\n' "$name"
     PASS_COUNT=$((PASS_COUNT + 1))
   else
-    printf 'FAIL %s\n' "$name" >&2
+    printf 'FAIL %s (exit %d)\n' "$name" "$rc" >&2
     FAIL_COUNT=$((FAIL_COUNT + 1))
   fi
 }
@@ -368,6 +374,36 @@ test_CR040_AC2_invalidation_per_segment_dirty_untracked_and_go_reverse_deps() {
   assert_contains "$calls" "go-bot:unit" "AC2c reverse-dependent go-bot ran"
   assert_not_contains "$calls" "go-box:" "AC2c non-importing go-box skipped"
   assert_not_contains "$calls" "web:" "AC2c unrelated web skipped"
+
+  # 2d: When a command carries `--build-all` (like real go-core:contract), editing a non-test Go file
+  # in an unrelated segment (`internal/box/box.go`) invalidates ONLY the `--build-all` step while
+  # keeping go-core:lint and go-core:unit cached.
+  sed -i 's|contract: "bash scripts/ci/fake-seg.sh go-core contract"|contract: "bash scripts/ci/fake-seg.sh go-core contract --build-all"|' \
+    "${repo}/scripts/ci/segments.yaml"
+  git -C "$repo" add scripts/ci/segments.yaml
+  git -C "$repo" commit -q -m "enable --build-all on go-core:contract"
+  (cd "$repo" && make --no-print-directory ci-local >/dev/null 2>&1)
+
+  : >"${repo}/.ci_calls.log"
+  printf '\nfunc BuildAllTrigger() bool { return true }\n' >>"${repo}/internal/box/box.go"
+  git -C "$repo" add internal/box/box.go
+  git -C "$repo" commit -q -m "modify go-box non-test Go file"
+  out="$(cd "$repo" && make --no-print-directory ci-local 2>&1)"
+  assert_contains "$out" "go-core:lint [cached-pass]" "AC2d --build-all keeps go-core:lint cached"
+  assert_contains "$out" "go-core:unit [cached-pass]" "AC2d --build-all keeps go-core:unit cached"
+  assert_contains "$out" "go-core:contract [re-run]" "AC2d --build-all invalidates go-core:contract on unrelated Go file change"
+  assert_contains "$out" "go-box:lint [re-run]" "AC2d go-box re-runs"
+
+  # 2e: When origin/main ref is absent (local-only clone without remotes), default base fallback
+  # resolves cleanly against main without crashing state.py or run.sh (re-running once for the
+  # changed base_ref fingerprint, then hitting [cached-pass] on the subsequent run).
+  git -C "$repo" update-ref -d refs/remotes/origin/main
+  : >"${repo}/.ci_calls.log"
+  out="$(cd "$repo" && env -u CI_BASE -u BASE_REF make --no-print-directory ci-local 2>&1)"
+  assert_contains "$out" "All 5 segment(s) passed." "AC2e missing origin/main falls back cleanly to main"
+  : >"${repo}/.ci_calls.log"
+  out="$(cd "$repo" && env -u CI_BASE -u BASE_REF make --no-print-directory ci-local 2>&1)"
+  assert_contains "$out" "go-core:contract [cached-pass]" "AC2e second run under main fallback hits [cached-pass]"
 }
 
 test_CR040_AC3_force_flag_bypasses_cache_and_reruns_all_affected() {
@@ -578,9 +614,12 @@ PYEOF
   assert_contains "$(cat "$out_oapi")" "run_openapi=true" "AC5 plan sets run_openapi=true when openapi affected"
   assert_contains "$(cat "$out_web")" "run_openapi=false" "AC5 plan sets run_openapi=false when openapi unaffected"
 
-  # 4. Run scripts/ci/precloud-openapi-check.sh on the live repo (positive) and negative drift/broken-$ref fixtures.
+  # 4. Run scripts/ci/precloud-openapi-check.sh on the live repo (both PyYAML and pure-stdlib modes)
+  # and negative drift/broken-$ref fixtures.
   out="$(cd "$REPO_ROOT" && bash scripts/ci/precloud-openapi-check.sh 2>&1)"
   assert_contains "$out" "[pre-cloud:openapi] OK" "AC5 precloud-openapi-check passes on live repo"
+  out="$(cd "$REPO_ROOT" && HUGO_PRECLOUD_DISABLE_PYYAML=1 bash scripts/ci/precloud-openapi-check.sh 2>&1)"
+  assert_contains "$out" "[pre-cloud:openapi] OK (parser=stdlib" "AC5 precloud-openapi-check passes on live repo in stdlib mode (ubuntu-slim)"
 
   local bad_repo="${TEST_ROOT}/bad_openapi_repo"
   mkdir -p "${bad_repo}/scripts/ci" "${bad_repo}/api/openapi/paths" "${bad_repo}/api/gen" "${bad_repo}/config/casbin"
@@ -619,8 +658,9 @@ var OperationAuthzTable = map[string]OperationAuthz{
 var PublicOperationAuthzTable = map[string]PublicOperationAuthz{}
 EOF
   (cd "$bad_repo" && bash scripts/ci/precloud-openapi-check.sh >/dev/null 2>&1) || fail "AC5 clean synthetic openapi fixture should pass"
+  (cd "$bad_repo" && HUGO_PRECLOUD_DISABLE_PYYAML=1 bash scripts/ci/precloud-openapi-check.sh >/dev/null 2>&1) || fail "AC5 clean synthetic openapi fixture should pass in stdlib mode"
 
-  # Introduce authz.gen.go drift (missing listBots) -> must fail pre-cloud check!
+  # Introduce authz.gen.go drift (missing listBots) -> must fail pre-cloud check in BOTH PyYAML and stdlib modes!
   cat >"${bad_repo}/api/gen/authz.gen.go" <<'EOF'
 package gen
 var OperationAuthzTable = map[string]OperationAuthz{}
@@ -630,8 +670,12 @@ EOF
   out="$(cd "$bad_repo" && bash scripts/ci/precloud-openapi-check.sh 2>&1)" || rc=$?
   assert_eq "1" "$rc" "AC5 precloud-openapi-check catches authz.gen.go drift"
   assert_contains "$out" "api/gen/authz.gen.go" "AC5 drift failure names authz.gen.go"
+  rc=0
+  out="$(cd "$bad_repo" && HUGO_PRECLOUD_DISABLE_PYYAML=1 bash scripts/ci/precloud-openapi-check.sh 2>&1)" || rc=$?
+  assert_eq "1" "$rc" "AC5 precloud-openapi-check catches authz.gen.go drift without PyYAML"
+  assert_contains "$out" "api/gen/authz.gen.go" "AC5 stdlib drift failure names authz.gen.go"
 
-  # Introduce broken $ref -> must fail pre-cloud check!
+  # Introduce broken $ref -> must fail pre-cloud check in BOTH PyYAML and stdlib modes!
   cat >"${bad_repo}/api/openapi/hugo.v1.yaml" <<'EOF'
 openapi: 3.1.0
 info:
@@ -645,12 +689,113 @@ EOF
   out="$(cd "$bad_repo" && bash scripts/ci/precloud-openapi-check.sh 2>&1)" || rc=$?
   assert_eq "1" "$rc" "AC5 precloud-openapi-check catches broken \$ref"
   assert_contains "$out" "broken \$ref" "AC5 broken \$ref failure clearly reported"
+  rc=0
+  out="$(cd "$bad_repo" && HUGO_PRECLOUD_DISABLE_PYYAML=1 bash scripts/ci/precloud-openapi-check.sh 2>&1)" || rc=$?
+  assert_eq "1" "$rc" "AC5 precloud-openapi-check catches broken \$ref without PyYAML"
+  assert_contains "$out" "broken \$ref" "AC5 stdlib broken \$ref failure clearly reported"
+}
+
+test_CR040_AC4_local_missing_toolchains_skip_and_ci_strict_fails() {
+  local work="${TEST_ROOT}/missing_tools_repo"
+  local minimal_bin="${TEST_ROOT}/minimal_bin"
+  mkdir -p "${work}/scripts/ci" "${work}/apps/hugo_app" "${work}/tests/infra" "${minimal_bin}"
+
+  # Build a minimal PATH directory exposing standard POSIX utilities + python3 + git + bash
+  # while excluding flutter, dart, terraform, tflint, helm, kubeconform, redocly.
+  for cmd in bash sh env dirname basename mkdir rm cp cat grep sed awk find sort tr head tail wc mktemp python3 git make; do
+    local resolved
+    resolved="$(command -v "$cmd" 2>/dev/null || true)"
+    if [ -n "$resolved" ]; then
+      ln -sf "$resolved" "${minimal_bin}/${cmd}"
+    fi
+  done
+
+  cp "${REPO_ROOT}/scripts/ci/flutter-segment.sh" "${work}/scripts/ci/flutter-segment.sh"
+  cp "${REPO_ROOT}/scripts/ci/infra-segment.sh" "${work}/scripts/ci/infra-segment.sh"
+  cp "${REPO_ROOT}/scripts/ci/shard.sh" "${work}/scripts/ci/shard.sh"
+  chmod +x "${work}/scripts/ci/flutter-segment.sh" "${work}/scripts/ci/infra-segment.sh" "${work}/scripts/ci/shard.sh"
+
+  cat >"${work}/apps/hugo_app/pubspec.yaml" <<'EOF'
+name: hugo_app
+dependencies:
+  flutter:
+    sdk: flutter
+EOF
+
+  # 1. flutter-segment.sh skips locally when flutter is absent, but fails hard when CI=true.
+  local out rc=0
+  out="$(cd "$work" && env -u CI -u HUGO_CLOUDBUILD -u HUGO_REQUIRE_ALL_TOOLS PATH="${minimal_bin}" bash scripts/ci/flutter-segment.sh lint 2>&1)"
+  assert_contains "$out" "SKIP (local): flutter not installed" "local flutter-segment skips missing flutter cleanly"
+
+  rc=0
+  out="$(cd "$work" && CI=true PATH="${minimal_bin}" bash scripts/ci/flutter-segment.sh lint 2>&1)" || rc=$?
+  assert_eq "1" "$rc" "CI=true flutter-segment MUST fail hard when flutter is missing"
+  assert_contains "$out" "flutter is required" "CI=true flutter-segment reports missing flutter error"
+
+  # 2. infra-segment.sh skips terraform/helm tests locally when missing, runs non-IaC tests, and fails hard when CI=true.
+  cat >"${work}/tests/infra/tf_data_test.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+terraform version
+EOF
+  cat >"${work}/tests/infra/helm_chart_test.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+helm version
+EOF
+  cat >"${work}/tests/infra/hermetic_check_test.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+echo "HERMETIC_CHECK_OK"
+EOF
+  chmod +x "${work}/tests/infra/"*.sh
+
+  out="$(cd "$work" && env -u CI -u HUGO_CLOUDBUILD -u HUGO_REQUIRE_ALL_TOOLS -u HUGO_CI_SKIP_INFRA_TESTS PATH="${minimal_bin}" bash scripts/ci/infra-segment.sh unit 2>&1)"
+  assert_contains "$out" "SKIP (local): tests/infra/tf_data_test.sh requires missing tool(s): terraform tflint" "local infra-segment skips tf_data_test.sh"
+  assert_contains "$out" "SKIP (local): tests/infra/helm_chart_test.sh requires missing tool(s): helm kubeconform" "local infra-segment skips helm_chart_test.sh"
+  assert_contains "$out" "HERMETIC_CHECK_OK" "local infra-segment still runs hermetic tests"
+
+  rc=0
+  out="$(cd "$work" && env -u HUGO_CI_SKIP_INFRA_TESTS CI=true PATH="${minimal_bin}" bash scripts/ci/infra-segment.sh unit 2>&1)" || rc=$?
+  if [ "$rc" -eq 0 ]; then
+    fail "CI=true infra-segment MUST fail hard when terraform/helm are missing"
+  fi
+  assert_not_contains "$out" "SKIP (local):" "CI=true infra-segment must never skip missing-tool tests"
+
+  # 3. state.py invalidates cached local-skip entries when CI=true is toggled on.
+  local fp_local fp_ci
+  git -C "$work" init -q -b main
+  git -C "$work" config user.email "test@acme.test"
+  git -C "$work" config user.name "Test"
+  cat >"${work}/scripts/ci/segments.yaml" <<'EOF'
+all_triggers: []
+segments:
+  infra:
+    kind: infra
+    paths: ["tests/infra/**"]
+    commands:
+      lint: "true"
+      unit: "bash scripts/ci/infra-segment.sh unit"
+      contract: "true"
+EOF
+  git -C "$work" add -A
+  git -C "$work" commit -q -m "seed"
+  fp_local="$(env -u CI -u HUGO_CLOUDBUILD -u HUGO_REQUIRE_ALL_TOOLS PATH="${minimal_bin}" python3 "${REPO_ROOT}/scripts/ci/state.py" plan \
+    --repo-root "$work" --config "${work}/scripts/ci/segments.yaml" --state-file "${work}/.state.json" \
+    --base-ref main --base-explicit 1 --phases unit --force 0 -- infra | cut -f5)"
+  fp_ci="$(CI=true PATH="${minimal_bin}" python3 "${REPO_ROOT}/scripts/ci/state.py" plan \
+    --repo-root "$work" --config "${work}/scripts/ci/segments.yaml" --state-file "${work}/.state.json" \
+    --base-ref main --base-explicit 1 --phases unit --force 0 -- infra | cut -f5)"
+  if [ "$fp_local" = "$fp_ci" ]; then
+    fail "state.py infra fingerprint must change between local mode and CI=true strict mode"
+  fi
 }
 
 run_test test_CR040_AC1_resumable_skip_rerun_continue_and_stamp
 run_test test_CR040_AC2_invalidation_per_segment_dirty_untracked_and_go_reverse_deps
 run_test test_CR040_AC3_force_flag_bypasses_cache_and_reruns_all_affected
 run_test test_CR040_AC4_prepush_hook_auto_install_blocks_failed_and_resumes_on_retry
+run_test test_CR040_AC4_local_missing_toolchains_skip_and_ci_strict_fails
 run_test test_CR040_AC5_precloud_gate_blocks_skip_ci_and_runs_preflight_checks
 
 printf '\nResults: %d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"

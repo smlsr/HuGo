@@ -264,6 +264,7 @@ python3 "${SCRIPT_DIR}/state.py" plan \
   --config "$CONFIG_PATH" \
   --state-file "$STATE_FILE" \
   --base-ref "$BASE_REF" \
+  --base-explicit "$BASE_EXPLICIT" \
   --phases "$PHASES_CSV" \
   --force "$FORCE_RUN" \
   "${SEGMENTS[@]}" >"$PLAN_MAP_FILE"

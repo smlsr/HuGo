@@ -48,6 +48,20 @@ run_go_dirs_if_present() {
   fi
 }
 
+openapi_strict_tools() {
+  [ "${CI:-}" = "true" ] || [ "${HUGO_CLOUDBUILD:-0}" = "1" ] || [ "${HUGO_REQUIRE_ALL_TOOLS:-0}" = "1" ]
+}
+
+openapi_missing_tools() {
+  local missing=() tool
+  for tool in "$@"; do
+    if ! command -v "$tool" >/dev/null 2>&1; then
+      missing+=("$tool")
+    fi
+  done
+  printf '%s' "${missing[*]}"
+}
+
 OPENAPI_TMP_WS=""
 OPENAPI_REPO_ROOT=""
 OPENAPI_WS_DIR=""
@@ -208,7 +222,16 @@ case "$phase" in
     if [ -f scripts/openapi/test.sh ]; then
       bash scripts/openapi/test.sh
     fi
-    GO_TEST_TIMEOUT="${GO_TEST_TIMEOUT:-20m}" run_go_dirs_if_present unit scripts/openapi scripts/events api/gen
+    missing_unit_tools="$(openapi_missing_tools redocly oapi-codegen openapi-typescript openapi-generator-cli dart)"
+    if [ -n "$missing_unit_tools" ] && ! openapi_strict_tools; then
+      GO_TEST_TIMEOUT="${GO_TEST_TIMEOUT:-20m}" run_go_dirs_if_present unit scripts/openapi scripts/events
+      if [ -f scripts/ci/precloud-openapi-check.sh ]; then
+        bash scripts/ci/precloud-openapi-check.sh
+      fi
+      printf '[openapi-segment:unit] SKIP (local): api/gen codegen tests require missing tool(s): %s (enforced when CI=true)\n' "$missing_unit_tools"
+    else
+      GO_TEST_TIMEOUT="${GO_TEST_TIMEOUT:-20m}" run_go_dirs_if_present unit scripts/openapi scripts/events api/gen
+    fi
     if [ -f api/openapi/hugo.v1.yaml ]; then
       python3 - api/openapi/hugo.v1.yaml <<'PYEOF'
 import sys
@@ -227,6 +250,17 @@ PYEOF
     fi
     ;;
   contract)
+    if [ -f make/gen/openapi.mk ] && grep -q 'openapi-lint' make/gen/openapi.mk && ! openapi_strict_tools; then
+      missing_contract_tools="$(openapi_missing_tools redocly oapi-codegen openapi-typescript openapi-generator-cli dart oasdiff)"
+      if [ -n "$missing_contract_tools" ]; then
+        if [ -f scripts/ci/precloud-openapi-check.sh ]; then
+          bash scripts/ci/precloud-openapi-check.sh
+        fi
+        make --no-print-directory openapi-routes-diff
+        printf '[openapi-segment:contract] SKIP (local): full openapi-sync & tests/contract require missing tool(s): %s (enforced when CI=true)\n' "$missing_contract_tools"
+        exit 0
+      fi
+    fi
     # Overlap read-only `tests/contract` Go harness with the isolated-worktree `openapi-sync`
     # run when both are present (CR-025): `openapi-sync` executes inside a separate temp worktree,
     # while `tests/contract` copies tracked files into its own `t.TempDir()`.
