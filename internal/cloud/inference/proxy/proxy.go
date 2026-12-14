@@ -860,22 +860,29 @@ func (h *Handler) proxyEndpoint(w http.ResponseWriter, r *http.Request, spec end
 			aliases = *resolved.CatalogModel.Aliases
 		}
 		if evalErr := orgEval.EvaluateOrgInferenceAccess(acctCtx, acctID, resolved.LogicalModel, aliases); evalErr != nil {
-			h.recordModelSelection(acctCtx, selectionMode, resolved.Provider, resolved.LogicalModel, "policy_denied")
-			h.recordModelFallback(acctCtx, resolved.Provider, resolved.LogicalModel, "policy_block")
 			switch {
 			case errors.Is(evalErr, inferencetiers.ErrTeamTokenDisabled):
+				h.recordModelSelection(acctCtx, selectionMode, resolved.Provider, resolved.LogicalModel, "policy_denied")
+				h.recordModelFallback(acctCtx, resolved.Provider, resolved.LogicalModel, "policy_block")
 				h.logEvent(acctCtx, slog.LevelWarn, acctID, attr.botID, attr.runID, attr.selectionID, resolved.LogicalModel, resolved.Provider, "org_model_denied", 0)
 				httpx.ErrorContext(w, acctCtx, http.StatusForbidden, "team_token_disabled", inferencetiers.ErrTeamTokenDisabled)
 			case errors.Is(evalErr, inferencetiers.ErrOrgRequired):
+				h.recordModelSelection(acctCtx, selectionMode, resolved.Provider, resolved.LogicalModel, "policy_denied")
+				h.recordModelFallback(acctCtx, resolved.Provider, resolved.LogicalModel, "policy_block")
 				h.logEvent(acctCtx, slog.LevelWarn, acctID, attr.botID, attr.runID, attr.selectionID, resolved.LogicalModel, resolved.Provider, "org_model_denied", 0)
 				httpx.ErrorContext(w, acctCtx, http.StatusForbidden, "team_inference_org_required", inferencetiers.ErrOrgRequired)
 			case errors.Is(evalErr, inferencetiers.ErrModelNotEnabledByOrgAdmin):
+				h.recordModelSelection(acctCtx, selectionMode, resolved.Provider, resolved.LogicalModel, "policy_denied")
+				h.recordModelFallback(acctCtx, resolved.Provider, resolved.LogicalModel, "policy_block")
 				h.logEvent(acctCtx, slog.LevelWarn, acctID, attr.botID, attr.runID, attr.selectionID, resolved.LogicalModel, resolved.Provider, "org_model_denied", 0)
 				httpx.ErrorContext(w, acctCtx, http.StatusForbidden, "model_not_enabled_by_org_admin", inferencetiers.ErrModelNotEnabledByOrgAdmin)
 			case errors.Is(evalErr, inferencetiers.ErrTeamByokDisabled):
+				h.recordModelSelection(acctCtx, selectionMode, resolved.Provider, resolved.LogicalModel, "policy_denied")
+				h.recordModelFallback(acctCtx, resolved.Provider, resolved.LogicalModel, "policy_block")
 				h.logEvent(acctCtx, slog.LevelWarn, acctID, attr.botID, attr.runID, attr.selectionID, resolved.LogicalModel, resolved.Provider, "org_model_denied", 0)
 				httpx.ErrorContext(w, acctCtx, http.StatusForbidden, "team_byok_disabled", inferencetiers.ErrTeamByokDisabled)
 			default:
+				h.recordModelSelection(acctCtx, selectionMode, resolved.Provider, resolved.LogicalModel, "error")
 				h.recordRuntimeError(acctCtx, "proxy", "internal")
 				h.logEvent(acctCtx, slog.LevelError, acctID, attr.botID, attr.runID, attr.selectionID, resolved.LogicalModel, resolved.Provider, "org_policy_error", 0)
 				httpx.ErrorContext(w, acctCtx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("failed to evaluate organization inference policy"))
