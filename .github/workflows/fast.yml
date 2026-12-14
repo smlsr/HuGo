@@ -1,6 +1,9 @@
 # Cloud CI fast path: consolidated <=4-lane required checks for HUGO (docs/spec/CICD.md, docs/ci/FAST-PATH.md).
-# Runs build version, affected-segment planning, HUGO_SKIP_CI notice, and `spec` inline in a single
-# lightweight `plan` job on `ubuntu-slim`. When `secrets.GCP_SA` is available (non-fork PRs,
+# Runs build version, affected-segment planning, pre-cloud local CI gate (blocking HUGO_SKIP_CI=1
+# pushes unless explicitly authorized via workflow_dispatch with inputs.hugo_skip_ci=true),
+# `spec` inline, and fast OpenAPI YAML/$ref/x-authz/authz-gen drift checks inline in a single
+# lightweight `plan` job on `ubuntu-slim` BEFORE `cloud-build` launches E2_HIGHCPU_32. When
+# `secrets.GCP_SA` is available (non-fork PRs,
 # `merge_group`, `workflow_dispatch`) and `vars.HUGO_CI_BACKEND != 'github'`, planned segments
 # execute in parallel on Google Cloud Build (`E2_HIGHCPU_32` in `hugo-517401`) triggered from one
 # `ubuntu-latest` `cloud-build` waiter job (`timeout-minutes: 65`, since `ubuntu-slim` enforces a
@@ -83,6 +86,7 @@ jobs:
       matrix: ${{ steps.plan.outputs.matrix }}
       has_segments: ${{ steps.plan.outputs.has_segments }}
       run_spec: ${{ steps.plan.outputs.run_spec }}
+      run_openapi: ${{ steps.plan.outputs.run_openapi }}
       changed_go_dirs: ${{ steps.plan.outputs.changed_go_dirs }}
       ci_backend: ${{ steps.plan.outputs.ci_backend }}
       local_ci_skipped: ${{ steps.plan.outputs.local_ci_skipped }}
@@ -163,6 +167,7 @@ jobs:
           base_ref, segs_json, out_path = sys.argv[1], sys.argv[2], sys.argv[3]
           segments = json.loads(segs_json)
           run_spec = "spec" in segments
+          run_openapi = "openapi" in segments
 
           # Select CI execution backend BEFORE planning lanes: Google Cloud Build by default on
           # non-fork runs unless HUGO_CI_BACKEND=github (or workflow_dispatch ci_backend=github);
@@ -275,6 +280,7 @@ jobs:
               out.write(f"matrix={json.dumps(matrix, separators=(',', ':'))}\n")
               out.write(f"has_segments={'true' if matrix else 'false'}\n")
               out.write(f"run_spec={'true' if run_spec else 'false'}\n")
+              out.write(f"run_openapi={'true' if run_openapi else 'false'}\n")
               out.write(f"changed_go_dirs={json.dumps(changed_go_dirs, separators=(',', ':'))}\n")
               out.write(f"ci_backend={ci_backend}\n")
               out.write(f"local_ci_skipped={local_ci_skipped}\n")
@@ -283,8 +289,8 @@ jobs:
           lane_names = [m["lane"] for m in matrix]
           print(
               f"[fast:plan] base_ref={base_ref} segments={segments} lanes={len(matrix)} ({lane_names}) "
-              f"ci_backend={ci_backend} inline_spec={run_spec} changed_go_dirs={len(changed_go_dirs)} "
-              f"local_ci_skipped={local_ci_skipped}"
+              f"ci_backend={ci_backend} inline_spec={run_spec} inline_openapi={run_openapi} "
+              f"changed_go_dirs={len(changed_go_dirs)} local_ci_skipped={local_ci_skipped}"
           )
           PYEOF
 
@@ -340,6 +346,27 @@ jobs:
               });
             }
 
+      - name: Enforce pre-cloud local CI gate
+        if: steps.plan.outputs.local_ci_skipped == 'true'
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_HUGO_SKIP_CI: ${{ inputs.hugo_skip_ci }}
+          SKIP_REASON: ${{ steps.plan.outputs.skip_ci_reason }}
+        run: |
+          set -euo pipefail
+          if [ "${EVENT_NAME:-}" = "workflow_dispatch" ] && [ "${INPUT_HUGO_SKIP_CI:-false}" = "true" ]; then
+            echo "[fast:pre-cloud-gate] workflow_dispatch override (inputs.hugo_skip_ci=true) explicitly authorized; proceeding to cloud-build."
+            exit 0
+          fi
+          echo "::error title=Pre-cloud gate blocked (HUGO_SKIP_CI=1)::Local CI was skipped (${SKIP_REASON:-HUGO_SKIP_CI=1}). Cloud Build (E2_HIGHCPU_32) is blocked until local CI passes. Run 'make ci-local' (or 'make ci-resume') locally and push without HUGO_SKIP_CI=1, or trigger manual workflow_dispatch with hugo_skip_ci=true." >&2
+          {
+            echo "### Pre-Cloud Gate Blocked (\`HUGO_SKIP_CI=1\`)"
+            echo ""
+            echo "Cloud CI (\`cloud-build\` / \`segment\`) will not start when local CI was skipped (${SKIP_REASON:-HUGO_SKIP_CI=1})."
+            echo "Run \`make ci-local\` (or \`make ci-resume\`) locally and push without \`HUGO_SKIP_CI=1\`, or trigger manual \`workflow_dispatch\` with \`hugo_skip_ci=true\` for an audited emergency override."
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit 1
+
       - name: Run spec segment inline (lint, spec-sync, contract)
         if: steps.plan.outputs.run_spec == 'true'
         env:
@@ -357,6 +384,14 @@ jobs:
           bash scripts/ci/spec-segment.sh lint
           bash scripts/ci/spec-segment.sh unit
           bash scripts/ci/spec-segment.sh contract
+          echo "::endgroup::"
+
+      - name: Run openapi pre-cloud drift and lint check
+        if: steps.plan.outputs.run_openapi == 'true'
+        run: |
+          set -euo pipefail
+          echo "::group::[openapi pre-cloud] (inline in plan job)"
+          bash scripts/ci/precloud-openapi-check.sh
           echo "::endgroup::"
 
   # Primary heavy segment execution offloaded to Google Cloud Build (E2_HIGHCPU_32 in hugo-517401)

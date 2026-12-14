@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
-# Parallel local CI runner for HUGO segments (invoked by make/ci/ci.mk).
-# Runs affected segments (or ALL=1 / SEGMENTS=...) in parallel inside a 10-minute budget.
+# Parallel resumable local CI runner for HUGO segments (invoked by make/ci/ci.mk).
+# Runs affected segments (or ALL=1 / SEGMENTS=...) in parallel inside a 10-minute budget,
+# persisting per-segment, per-step (lint/unit/contract) state in
+# $(git rev-parse --git-path .hugo-ci-local-state.json) so unchanged passing steps skip
+# ([cached-pass]), failed/changed steps re-run ([re-run]), and unrun steps continue ([continue]).
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -38,11 +41,12 @@ if [ -n "${CI_BASE:-}" ]; then
 fi
 RUN_ALL="${CI_ALL:-0}"
 EXPLICIT_SEGMENTS="${CI_SEGMENTS:-}"
+FORCE_RUN="${CI_FORCE:-${FORCE:-0}}"
 
 export GO="${GO:-go}"
 
-# Prevent outer Make flags/overrides (e.g. ALL=1, SEGMENTS=...) from leaking into child make calls.
-unset MAKEFLAGS MFLAGS MAKEOVERRIDES ALL SEGMENTS CI_ALL CI_SEGMENTS || true
+# Prevent outer Make flags/overrides (e.g. ALL=1, SEGMENTS=..., FORCE=1) from leaking into child make calls.
+unset MAKEFLAGS MFLAGS MAKEOVERRIDES ALL SEGMENTS CI_ALL CI_SEGMENTS FORCE CI_FORCE || true
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -67,12 +71,27 @@ while [ $# -gt 0 ]; do
       EXPLICIT_SEGMENTS="${2:?--segments requires comma-separated segment names}"
       shift 2
       ;;
+    --force)
+      FORCE_RUN=1
+      shift
+      ;;
     *)
       printf 'run.sh: unknown option: %s\n' "$1" >&2
       exit 2
       ;;
   esac
 done
+
+if [ "$FORCE_RUN" != "0" ] && [ "$FORCE_RUN" != "1" ]; then
+  case "$(printf '%s' "$FORCE_RUN" | tr '[:upper:]' '[:lower:]')" in
+    true|yes) FORCE_RUN=1 ;;
+    ""|false|no) FORCE_RUN=0 ;;
+    *)
+      printf 'run.sh: FORCE/CI_FORCE must be 0 or 1, got %q\n' "$FORCE_RUN" >&2
+      exit 2
+      ;;
+  esac
+fi
 
 if [ "$BASE_EXPLICIT" -eq 1 ]; then
   export CI_BASE="$BASE_REF"
@@ -83,10 +102,12 @@ fi
 case "$MODE" in
   full)
     PHASES=("lint" "unit" "contract")
+    PHASES_CSV="lint,unit,contract"
     MAKE_TARGET="ci-local"
     ;;
   fast)
     PHASES=("lint" "unit")
+    PHASES_CSV="lint,unit"
     MAKE_TARGET="ci-fast"
     ;;
   *)
@@ -204,61 +225,75 @@ if [ "${#SEGMENTS[@]}" -eq 0 ]; then
   exit 0
 fi
 
-# Extract commands for the selected segments into shell-safe tab-delimited rows.
-CMD_MAP_FILE="$(mktemp)"
+STATE_FILE=""
+if git -C "$REPO_ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  STATE_FILE="$(git -C "$REPO_ROOT" rev-parse --git-path .hugo-ci-local-state.json)"
+  case "$STATE_FILE" in
+    /*) ;;
+    *) STATE_FILE="${REPO_ROOT}/${STATE_FILE}" ;;
+  esac
+fi
+
+PLAN_MAP_FILE="$(mktemp)"
 WORK_DIR="$(mktemp -d)"
-trap 'rm -rf "$WORK_DIR" "$CMD_MAP_FILE"' EXIT
+PIDS=()
 
-python3 - "$CONFIG_PATH" "${SEGMENTS[@]}" >"$CMD_MAP_FILE" <<'PYEOF'
-import sys
+cleanup_runner() {
+  rm -rf "$WORK_DIR" "$PLAN_MAP_FILE"
+}
 
-config_path = sys.argv[1]
-wanted = sys.argv[2:]
+handle_signal() {
+  local pid
+  if [ "${#PIDS[@]}" -gt 0 ]; then
+    for pid in "${PIDS[@]}"; do
+      if [ -n "$pid" ]; then
+        kill -TERM "$pid" 2>/dev/null || true
+      fi
+    done
+  fi
+  cleanup_runner
+  exit 130
+}
 
-try:
-    import yaml  # type: ignore
-    with open(config_path, "r", encoding="utf-8") as fh:
-        cfg = yaml.safe_load(fh)
-except ModuleNotFoundError:
-    cfg = {"segments": {}}
-    in_seg = False
-    cur = None
-    in_cmd = False
-    with open(config_path, "r", encoding="utf-8") as fh:
-        for raw in fh:
-            s = raw.strip()
-            if not s or s.startswith("#"):
-                continue
-            indent = len(raw) - len(raw.lstrip(" "))
-            if indent == 0:
-                in_seg = s.startswith("segments:")
-                cur = None
-                in_cmd = False
-            elif in_seg and indent == 2 and s.endswith(":"):
-                cur = s[:-1].strip()
-                cfg["segments"][cur] = {"commands": {}}
-                in_cmd = False
-            elif in_seg and cur and indent == 4:
-                in_cmd = s == "commands:"
-            elif in_seg and cur and in_cmd and indent == 6 and ":" in s:
-                k, v = s.split(":", 1)
-                v = v.strip()
-                if len(v) >= 2 and v[0] in ('"', "'") and v[-1] == v[0]:
-                    v = v[1:-1]
-                cfg["segments"][cur]["commands"][k.strip()] = v
+trap cleanup_runner EXIT
+trap handle_signal INT TERM
 
-segments = cfg.get("segments") or {}
-for seg in wanted:
-    cmds = (segments.get(seg) or {}).get("commands") or {}
-    for phase in ("lint", "unit", "contract"):
-        cmd = cmds.get(phase, "")
-        print(f"{seg}\t{phase}\t{cmd}")
-PYEOF
+# Compute per-segment input fingerprints and per-step actions ([cached-pass], [re-run], [continue], [run]).
+python3 "${SCRIPT_DIR}/state.py" plan \
+  --repo-root "$REPO_ROOT" \
+  --config "$CONFIG_PATH" \
+  --state-file "$STATE_FILE" \
+  --base-ref "$BASE_REF" \
+  --phases "$PHASES_CSV" \
+  --force "$FORCE_RUN" \
+  "${SEGMENTS[@]}" >"$PLAN_MAP_FILE"
 
-get_segment_cmd() {
+get_segment_plan_row() {
   local seg="$1"
   local phase="$2"
-  awk -F'\t' -v s="$seg" -v p="$phase" '$1 == s && $2 == p { print $3; exit }' "$CMD_MAP_FILE"
+  awk -F'\t' -v s="$seg" -v p="$phase" '$1 == s && $2 == p { print $0; exit }' "$PLAN_MAP_FILE"
+}
+
+record_step_state() {
+  local seg="$1"
+  local phase="$2"
+  local step_status="$3"
+  local seg_fp="$4"
+  local cmd="$5"
+  local rc="$6"
+  local dur="$7"
+  if [ -z "$STATE_FILE" ]; then
+    return 0
+  fi
+  python3 "${SCRIPT_DIR}/state.py" record \
+    --state-file "$STATE_FILE" \
+    --segment "$seg" \
+    --phase "$phase" \
+    --status "$step_status" \
+    --fingerprint "$seg_fp" \
+    --command "$cmd" \
+    --exit-code "$rc" \
+    --duration "$dur"
 }
 
 run_with_budget() {
@@ -274,7 +309,11 @@ run_with_budget() {
 START_TS="$(date +%s)"
 DEADLINE_TS=$((START_TS + BUDGET))
 
-printf '[%s] mode=%s budget=%ss segments=%s\n' "$MAKE_TARGET" "$MODE" "$BUDGET" "${SEGMENTS[*]}"
+if [ "$FORCE_RUN" = "1" ]; then
+  printf '[%s] mode=%s budget=%ss force=1 segments=%s\n' "$MAKE_TARGET" "$MODE" "$BUDGET" "${SEGMENTS[*]}"
+else
+  printf '[%s] mode=%s budget=%ss segments=%s\n' "$MAKE_TARGET" "$MODE" "$BUDGET" "${SEGMENTS[*]}"
+fi
 
 run_one_segment() {
   local seg="$1"
@@ -285,57 +324,107 @@ run_one_segment() {
 
   : >"$log_file"
   local unit_ran_go_dirs=""
+  local saw_rerun=0 saw_continue=0 saw_run=0 saw_cached=0
+  local seg_tag="[cached-pass]"
+
+  compute_seg_tag() {
+    if [ "$saw_rerun" -eq 1 ]; then
+      seg_tag="[re-run]"
+    elif [ "$saw_continue" -eq 1 ]; then
+      seg_tag="[continue]"
+    elif [ "$saw_run" -eq 1 ]; then
+      seg_tag="[run]"
+    elif [ "$saw_cached" -eq 1 ]; then
+      seg_tag="[cached-pass]"
+    else
+      seg_tag="[run]"
+    fi
+  }
+
   for phase in "${PHASES[@]}"; do
-    local cmd now remaining rc exec_cmd
-    cmd="$(get_segment_cmd "$seg" "$phase")"
+    local row row_seg row_phase action tag seg_fp cmd now remaining rc exec_cmd phase_start phase_end phase_dur
+    row="$(get_segment_plan_row "$seg" "$phase")"
+    if [ -z "$row" ]; then
+      continue
+    fi
+    IFS=$'\t' read -r row_seg row_phase action tag seg_fp cmd <<< "$row"
     if [ -z "$cmd" ]; then
       continue
     fi
+
+    case "$tag" in
+      "[re-run]") saw_rerun=1 ;;
+      "[continue]") saw_continue=1 ;;
+      "[run]") saw_run=1 ;;
+      "[cached-pass]") saw_cached=1 ;;
+    esac
+    compute_seg_tag
+
+    if [ "$action" = "skip" ]; then
+      printf '[%s] %s:%s %s\n' "$MAKE_TARGET" "$seg" "$phase" "$tag"
+      printf '=== [%s:%s] %s (fingerprint=%s) ===\n' "$seg" "$phase" "$tag" "${seg_fp:0:12}" >>"$log_file"
+      if [ "$phase" = "unit" ] && [[ "$cmd" == *"scripts/ci/go-segment.sh unit "* ]]; then
+        unit_ran_go_dirs="${cmd#*scripts/ci/go-segment.sh unit }"
+      fi
+      continue
+    fi
+
     now="$(date +%s)"
     remaining=$((DEADLINE_TS - now))
     if [ "$remaining" -le 0 ]; then
       seg_end="$(date +%s)"
       seg_dur=$((seg_end - seg_start))
       printf '=== [%s:%s] TIMEOUT (budget %ss exceeded before starting) ===\n' "$seg" "$phase" "$BUDGET" >>"$log_file"
-      printf 'TIMEOUT\t124\t%s\t%s\t%s\n' "$phase" "$seg_dur" "$cmd" >"$meta_file"
+      record_step_state "$seg" "$phase" "timeout" "$seg_fp" "$cmd" 124 0 || true
+      printf 'TIMEOUT\t124\t%s\t%s\t%s\t%s\n' "$phase" "$seg_dur" "$cmd" "$seg_tag" >"$meta_file"
       return 124
     fi
+
+    printf '[%s] %s:%s %s\n' "$MAKE_TARGET" "$seg" "$phase" "$tag"
 
     exec_cmd="$cmd"
     if [ "$phase" = "contract" ] && [ -n "$unit_ran_go_dirs" ] && [[ "$cmd" == *"scripts/ci/go-segment.sh contract"* ]]; then
       exec_cmd="HUGO_GO_UNIT_ALREADY_RAN=1 HUGO_GO_UNIT_DIRS=$(printf '%q' "$unit_ran_go_dirs") ${cmd}"
     fi
 
-    printf '=== [%s:%s] %s ===\n' "$seg" "$phase" "$cmd" >>"$log_file"
+    printf '=== [%s:%s] %s %s ===\n' "$seg" "$phase" "$tag" "$cmd" >>"$log_file"
+    phase_start="$(date +%s)"
     set +e
     run_with_budget "$remaining" "$exec_cmd" >>"$log_file" 2>&1
     rc=$?
     set -e
+    phase_end="$(date +%s)"
+    phase_dur=$((phase_end - phase_start))
 
     if [ "$rc" -ne 0 ]; then
       seg_end="$(date +%s)"
       seg_dur=$((seg_end - seg_start))
       local status="FAIL"
+      local step_status="fail"
       if [ "$rc" -eq 124 ]; then
         status="TIMEOUT"
+        step_status="timeout"
         printf '=== [%s:%s] TIMEOUT after %ss ===\n' "$seg" "$phase" "$BUDGET" >>"$log_file"
       fi
-      printf '%s\t%s\t%s\t%s\t%s\n' "$status" "$rc" "$phase" "$seg_dur" "$cmd" >"$meta_file"
+      record_step_state "$seg" "$phase" "$step_status" "$seg_fp" "$cmd" "$rc" "$phase_dur" || true
+      printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$status" "$rc" "$phase" "$seg_dur" "$cmd" "$seg_tag" >"$meta_file"
       return "$rc"
     fi
+
+    record_step_state "$seg" "$phase" "pass" "$seg_fp" "$cmd" 0 "$phase_dur" || true
 
     if [ "$phase" = "unit" ] && [[ "$cmd" == *"scripts/ci/go-segment.sh unit "* ]]; then
       unit_ran_go_dirs="${cmd#*scripts/ci/go-segment.sh unit }"
     fi
   done
 
+  compute_seg_tag
   seg_end="$(date +%s)"
   seg_dur=$((seg_end - seg_start))
-  printf 'PASS\t0\t-\t%s\t-\n' "$seg_dur" >"$meta_file"
+  printf 'PASS\t0\t-\t%s\t-\t%s\n' "$seg_dur" "$seg_tag" >"$meta_file"
   return 0
 }
 
-PIDS=()
 for seg in "${SEGMENTS[@]}"; do
   run_one_segment "$seg" &
   PIDS+=("$!")
@@ -358,15 +447,16 @@ FAILED_SEGMENTS=()
 for seg in "${SEGMENTS[@]}"; do
   meta_file="${WORK_DIR}/${seg}.meta"
   if [ -f "$meta_file" ]; then
-    IFS=$'\t' read -r st rc phase dur cmd <"$meta_file"
+    IFS=$'\t' read -r st rc phase dur cmd seg_tag <"$meta_file"
   else
     st="FAIL"
     rc=1
     phase="unknown"
     dur=0
     cmd="make ${MAKE_TARGET} SEGMENTS=${seg}"
+    seg_tag="[re-run]"
   fi
-  printf '  %-12s %-8s (%ss)\n' "$seg" "$st" "$dur"
+  printf '  %-12s %-8s %-14s (%ss)\n' "$seg" "$st" "${seg_tag:-[run]}" "$dur"
   if [ "$st" != "PASS" ]; then
     FAILED_SEGMENTS+=("$seg")
   fi
@@ -378,7 +468,7 @@ if [ "${#FAILED_SEGMENTS[@]}" -gt 0 ]; then
     meta_file="${WORK_DIR}/${seg}.meta"
     log_file="${WORK_DIR}/${seg}.log"
     if [ -f "$meta_file" ]; then
-      IFS=$'\t' read -r st rc phase dur cmd <"$meta_file"
+      IFS=$'\t' read -r st rc phase dur cmd seg_tag <"$meta_file"
     else
       st="FAIL"
       rc=1
@@ -396,6 +486,7 @@ if [ "${#FAILED_SEGMENTS[@]}" -gt 0 ]; then
     printf 'Rerun segment: make %s SEGMENTS=%s\n' "$MAKE_TARGET" "$seg" >&2
     printf 'Rerun command: %s\n' "$cmd" >&2
   done
+  printf '\nResume after fix: make ci-resume (skips [cached-pass] steps, re-runs failed/changed, continues unrun; pass FORCE=1 for full run)\n' >&2
   if [ "$OVERALL_RC" -eq 0 ]; then
     OVERALL_RC=1
   fi
