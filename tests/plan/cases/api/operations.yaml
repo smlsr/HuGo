@@ -4180,3 +4180,218 @@ cases:
   - viewer
   - approver
   cross_tenant: '404'
+- operationId: getPlatformBifrostOverview
+  method: GET
+  path: /api/v1/platform/bifrost/overview
+  allow:
+  - operator
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: getTeamInferenceConfig
+  method: GET
+  path: /api/v1/team/inference
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: n/a
+- operationId: putTeamInferenceConfig
+  method: PUT
+  path: /api/v1/team/inference
+  allow:
+  - owner
+  - admin
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+  body:
+    team_token_enabled: true
+    team_byok_enabled: true
+    monthly_budget_micros: 250000000
+    enabled_models:
+    - hugo/fast
+    - hugo/smart
+- operationId: listTeamByokKeys
+  method: GET
+  path: /api/v1/team/inference/byok-keys
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: n/a
+- operationId: createTeamByokKey
+  method: POST
+  path: /api/v1/team/inference/byok-keys
+  allow:
+  - owner
+  - admin
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+  body:
+    provider: openai
+    label: Contract Probe Team Key
+    api_key: sk-contract-probe-team-key-0001
+- operationId: rotateTeamByokKey
+  method: POST
+  path: /api/v1/team/inference/byok-keys/{keyId}/rotate
+  allow:
+  - owner
+  - admin
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: '404'
+  path_params:
+    keyId: 01J0000000000000000TBK0001
+  body:
+    api_key: sk-contract-probe-team-key-rotated
+- operationId: revokeTeamByokKey
+  method: DELETE
+  path: /api/v1/team/inference/byok-keys/{keyId}
+  allow:
+  - owner
+  - admin
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: '404'
+  path_params:
+    keyId: 01J0000000000000000TBK0001
+- operationId: listMyByokKeys
+  method: GET
+  path: /api/v1/me/byok/keys
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: n/a
+- operationId: createMyByokKey
+  method: POST
+  path: /api/v1/me/byok/keys
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: n/a
+  body:
+    provider: anthropic
+    label: Contract Probe Personal Key
+    api_key: sk-ant-contract-probe-personal-0001
+- operationId: rotateMyByokKey
+  method: POST
+  path: /api/v1/me/byok/keys/{keyId}/rotate
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: '404'
+  path_params:
+    keyId: 01J0000000000000000PBK0001
+  body:
+    api_key: sk-ant-contract-probe-personal-rotated
+- operationId: revokeMyByokKey
+  method: DELETE
+  path: /api/v1/me/byok/keys/{keyId}
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: '404'
+  path_params:
+    keyId: 01J0000000000000000PBK0001
+- operationId: listMyByokModels
+  method: GET
+  path: /api/v1/me/byok/models
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: n/a
+- operationId: createMyByokModel
+  method: POST
+  path: /api/v1/me/byok/models
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: n/a
+  body:
+    key_id: 01J0000000000000000PBK0001
+    model_id: claude-haiku-4-5
+    display_name: Claude Haiku 4.5 (Personal)
+- operationId: updateMyByokModel
+  method: PATCH
+  path: /api/v1/me/byok/models/{modelId}
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: '404'
+  path_params:
+    modelId: 01J0000000000000000PBM0001
+  body:
+    display_name: Claude Sonnet 4.6 (Personal)
+    enabled: true
+- operationId: deleteMyByokModel
+  method: DELETE
+  path: /api/v1/me/byok/models/{modelId}
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: '404'
+  path_params:
+    modelId: 01J0000000000000000PBM0001
+- operationId: listMyAvailableModels
+  method: GET
+  path: /api/v1/me/available-models
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: n/a
