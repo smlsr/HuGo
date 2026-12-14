@@ -1813,6 +1813,20 @@ assert_contains "AC14 dev-deploy worker installs tflint in shared tools-infra ca
   "${ROOT_DIR}/scripts/cloud/cloudbuild-dev-deploy-worker.sh" "tflint_linux_amd64.zip"
 assert_not_contains "AC14 dev-deploy worker does not fall back to stale playwright-chromium-v1-latest cache" \
   "${ROOT_DIR}/scripts/cloud/cloudbuild-dev-deploy-worker.sh" "playwright-chromium-v1-latest"
+assert_contains "AC14c dev-deploy worker installs Debian 13 docker-cli package instead of daemon-only docker.io" \
+  "${ROOT_DIR}/scripts/cloud/cloudbuild-dev-deploy-worker.sh" "apt_pkgs+=(docker-cli)"
+assert_not_contains "AC14c dev-deploy worker never installs daemon-only docker.io under --no-install-recommends" \
+  "${ROOT_DIR}/scripts/cloud/cloudbuild-dev-deploy-worker.sh" "apt_pkgs+=(docker.io)"
+assert_contains "AC14c dev-deploy worker includes static Docker CLI binary fallback" \
+  "${ROOT_DIR}/scripts/cloud/cloudbuild-dev-deploy-worker.sh" "https://download.docker.com/linux/static/stable/x86_64/docker-"
+assert_contains "AC14c dev-deploy worker verifies host Docker daemon connectivity before Buildx setup" \
+  "${ROOT_DIR}/scripts/cloud/cloudbuild-dev-deploy-worker.sh" "docker info >/dev/null 2>&1"
+assert_contains "AC14c dev-deploy worker verifies docker-credential-gcloud in pre-flight CLI checks" \
+  "${ROOT_DIR}/scripts/cloud/cloudbuild-dev-deploy-worker.sh" "req_tools+=(docker docker-credential-gcloud cosign)"
+assert_contains "AC14c dev-deploy worker verifies Playwright Chromium executable after setup" \
+  "${ROOT_DIR}/scripts/cloud/cloudbuild-dev-deploy-worker.sh" "chromium.executablePath()"
+assert_not_contains "AC14c dev-deploy worker does not duplicate playwright --with-deps after install-deps" \
+  "${ROOT_DIR}/scripts/cloud/cloudbuild-dev-deploy-worker.sh" "playwright install chromium --with-deps"
 
 : > "$CB_FAKE_LOG"
 TEST_CB_FAKE_LOG="$CB_FAKE_LOG" TEST_CB_BUILD_STATUS="WORKING" GCLOUD_BIN="${CB_FAKE_BIN}/gcloud" \

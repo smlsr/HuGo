@@ -46,6 +46,7 @@ HELM_VERSION="${HUGO_HELM_VERSION:-3.17.1}"
 KUBECONFORM_VERSION="${HUGO_KUBECONFORM_VERSION:-0.6.7}"
 COSIGN_VERSION="${HUGO_COSIGN_VERSION:-2.4.3}"
 BUILDX_VERSION="${HUGO_BUILDX_VERSION:-0.22.0}"
+DOCKER_CLI_VERSION="${HUGO_DOCKER_CLI_VERSION:-26.1.5}"
 
 WORK_TMP="$(mktemp -d "${TMPDIR:-/tmp}/hugo-cb-dev-deploy.XXXXXX")"
 OUT_SUMMARY_DIR="${REPO_ROOT}/verification/dev-deploy"
@@ -293,6 +294,7 @@ setup_toolchains() {
 
   if command -v apt-get >/dev/null 2>&1; then
     local apt_pkgs=()
+    local need_docker_apt=0
     command -v python3 >/dev/null 2>&1 || apt_pkgs+=(python3)
     command -v gcc >/dev/null 2>&1 || apt_pkgs+=(build-essential)
     command -v make >/dev/null 2>&1 || apt_pkgs+=(make)
@@ -308,12 +310,19 @@ setup_toolchains() {
     command -v kubectl >/dev/null 2>&1 || apt_pkgs+=(kubectl)
     command -v gke-gcloud-auth-plugin >/dev/null 2>&1 || apt_pkgs+=(google-cloud-cli-gke-gcloud-auth-plugin)
     if [ "$SKIP_IMAGES" != "1" ] && ! command -v docker >/dev/null 2>&1; then
-      apt_pkgs+=(docker.io)
+      need_docker_apt=1
     fi
-    if [ "${#apt_pkgs[@]}" -gt 0 ]; then
-      printf '[dev-deploy-worker] installing OS packages: %s\n' "${apt_pkgs[*]}"
+    if [ "${#apt_pkgs[@]}" -gt 0 ] || [ "$need_docker_apt" -eq 1 ]; then
       DEBIAN_FRONTEND=noninteractive apt-get update -qq
-      DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "${apt_pkgs[@]}"
+      # Debian 13 (trixie) splits docker-cli out of docker.io's Recommends;
+      # Cloud Build mounts host /var/run/docker.sock so only docker-cli is needed.
+      if [ "$need_docker_apt" -eq 1 ] && apt-cache show docker-cli >/dev/null 2>&1; then
+        apt_pkgs+=(docker-cli)
+      fi
+      if [ "${#apt_pkgs[@]}" -gt 0 ]; then
+        printf '[dev-deploy-worker] installing OS packages: %s\n' "${apt_pkgs[*]}"
+        DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "${apt_pkgs[@]}"
+      fi
     fi
   fi
 
@@ -455,20 +464,49 @@ setup_toolchains() {
     chmod 0755 "${CACHE_DIR}/tools/deploy/bin/kubectl"
   fi
 
-  # Wire docker-buildx CLI plugin + Artifact Registry credentials + Buildx builder.
+  # Wire Docker CLI (with static binary fallback), docker-buildx plugin,
+  # Artifact Registry credentials, and Buildx builder.
   if [ "$SKIP_IMAGES" != "1" ]; then
-    mkdir -p /usr/libexec/docker/cli-plugins "${HOME}/.docker/cli-plugins"
-    cp "${CACHE_DIR}/tools/deploy/cli-plugins/docker-buildx" /usr/libexec/docker/cli-plugins/docker-buildx
-    cp "${CACHE_DIR}/tools/deploy/cli-plugins/docker-buildx" "${HOME}/.docker/cli-plugins/docker-buildx"
-    chmod 0755 /usr/libexec/docker/cli-plugins/docker-buildx "${HOME}/.docker/cli-plugins/docker-buildx"
-    "$GCLOUD_BIN" auth configure-docker "${REGION}-docker.pkg.dev" --quiet
-    if ! docker buildx inspect hugo-cb-builder >/dev/null 2>&1; then
-      docker buildx create --name hugo-cb-builder --driver docker-container --use --bootstrap >/dev/null || true
-    else
-      docker buildx use hugo-cb-builder >/dev/null || true
+    if ! command -v docker >/dev/null 2>&1; then
+      printf '[dev-deploy-worker] docker CLI missing after apt; installing static Docker CLI v%s\n' "$DOCKER_CLI_VERSION"
+      mkdir -p "${CACHE_DIR}/tools/deploy/bin" "${WORK_TMP}/docker-cli"
+      curl -fsSL "https://download.docker.com/linux/static/stable/x86_64/docker-${DOCKER_CLI_VERSION}.tgz" \
+        -o "${WORK_TMP}/docker-cli/docker.tgz"
+      tar -xzf "${WORK_TMP}/docker-cli/docker.tgz" -C "${WORK_TMP}/docker-cli" docker/docker
+      mv "${WORK_TMP}/docker-cli/docker/docker" "${CACHE_DIR}/tools/deploy/bin/docker"
+      chmod 0755 "${CACHE_DIR}/tools/deploy/bin/docker"
+      rm -rf "${WORK_TMP}/docker-cli"
     fi
+    if ! command -v docker >/dev/null 2>&1; then
+      printf '[dev-deploy-worker] ERROR: docker CLI not found on PATH after apt + static fallback\n' >&2
+      exit 1
+    fi
+    if ! docker version >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
+      printf '[dev-deploy-worker] ERROR: docker CLI cannot reach host Docker daemon (/var/run/docker.sock)\n' >&2
+      docker version >&2 || true
+      exit 1
+    fi
+    local docker_cfg_dir="${DOCKER_CONFIG:-${HOME}/.docker}"
+    mkdir -p /usr/libexec/docker/cli-plugins /usr/lib/docker/cli-plugins "${docker_cfg_dir}/cli-plugins"
+    cp "${CACHE_DIR}/tools/deploy/cli-plugins/docker-buildx" /usr/libexec/docker/cli-plugins/docker-buildx
+    cp "${CACHE_DIR}/tools/deploy/cli-plugins/docker-buildx" /usr/lib/docker/cli-plugins/docker-buildx
+    cp "${CACHE_DIR}/tools/deploy/cli-plugins/docker-buildx" "${docker_cfg_dir}/cli-plugins/docker-buildx"
+    chmod 0755 \
+      /usr/libexec/docker/cli-plugins/docker-buildx \
+      /usr/lib/docker/cli-plugins/docker-buildx \
+      "${docker_cfg_dir}/cli-plugins/docker-buildx"
+    "$GCLOUD_BIN" auth configure-docker "${REGION}-docker.pkg.dev" --quiet
     docker buildx version
-    cosign version || true
+    if ! docker buildx inspect hugo-cb-builder >/dev/null 2>&1; then
+      if ! docker buildx create --name hugo-cb-builder --driver docker-container --use --bootstrap >/dev/null; then
+        printf '[dev-deploy-worker] ERROR: failed to create/bootstrap Buildx builder hugo-cb-builder\n' >&2
+        exit 1
+      fi
+    else
+      docker buildx use hugo-cb-builder >/dev/null
+      docker buildx inspect --bootstrap >/dev/null
+    fi
+    cosign version >/dev/null
   fi
 
   if [ "$NEED_PLAYWRIGHT" -eq 1 ]; then
@@ -477,14 +515,24 @@ setup_toolchains() {
     pnpm --dir tests/playwright exec playwright install-deps chromium
     if [ ! -f "$pw_hit_flag" ] || [ -z "$(ls -A "$PLAYWRIGHT_BROWSERS_PATH" 2>/dev/null || true)" ]; then
       PW_BROWSERS_FRESH=1
-      pnpm --dir tests/playwright exec playwright install chromium --with-deps
+      pnpm --dir tests/playwright exec playwright install chromium
     fi
+    NODE_PATH="${REPO_ROOT}/tests/playwright/node_modules" node -e '
+      const fs = require("fs");
+      const { chromium } = require("@playwright/test");
+      const p = chromium.executablePath();
+      if (!p || !fs.existsSync(p)) {
+        console.error("[dev-deploy-worker] ERROR: Playwright Chromium executable missing:", p);
+        process.exit(1);
+      }
+      console.log("[dev-deploy-worker] verified Playwright Chromium:", p);
+    '
   fi
 
   # Pre-flight verification that every required deploy/E2E CLI is present on PATH.
-  local req_tools=(gcloud gke-gcloud-auth-plugin kubectl helm kubeconform terraform go node pnpm)
+  local req_tools=(gcloud gke-gcloud-auth-plugin kubectl helm kubeconform terraform go node pnpm python3 jq openssl)
   if [ "$SKIP_IMAGES" != "1" ]; then
-    req_tools+=(docker cosign)
+    req_tools+=(docker docker-credential-gcloud cosign)
   fi
   local tool
   for tool in "${req_tools[@]}"; do
