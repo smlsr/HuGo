@@ -16,7 +16,7 @@
 
 | File | Creates | Owner ticket |
 | --- | --- | --- |
-| `010-plans` | plans `free` (1 bot, 1 companion, 0 always-on, `small`, `docker`/`e2b`, 10 h/mo, 50 routines/bot, $5 credit), `pro` (10 bots, 3 companions, 1 always-on, `small`/`standard`, `docker`/`e2b`/`fly`, 100 h/mo, 50 routines/bot, $50 credit), and `team` (100 bots, 40 companions, 10 always-on, `small`/`standard`/`large`, `docker`/`e2b`/`fly`, 1000 h/mo, 50 routines/bot, $500 credit) | API-ENTITLEMENTS / SEED-CORE |
+| `010-plans` | plans `free` ($0/mo personal default: 1 bot, 1 seat, 1 companion, 0 always-on, `small`, `docker`/`e2b`, 10 h/mo, 50 routines/bot, 500k tokens/mo, $5 spend/credit, 5 GB storage, HuGo Inference enabled), `pro` ($29/mo personal: 10 bots, 5 seats, 3 companions, 1 always-on, `small`/`standard`, `docker`/`e2b`/`fly`, 100 h/mo, 50 routines/bot, 5M tokens/mo, $50 spend/credit, 50 GB storage, HuGo Inference enabled), and `team` ($149/mo org default: 100 bots, 50 seats, 40 companions, 10 always-on, `small`/`standard`/`large`, `docker`/`e2b`/`fly`, 1000 h/mo, 50 routines/bot, 50M tokens/mo, $500 spend/credit, 500 GB storage, HuGo Inference enabled) | API-ENTITLEMENTS / SEED-CORE / CR-033 |
 | `020-accounts`, `030-users`, `040-grants`, `050-oidc` | accounts, eleven personas, grants and group mappings, fake OIDC provider | SEED-CORE |
 | `110-bots` | atlas, scout, ledger, relay (acme); one bot (globex) | SEED-BOTS |
 | `120-conversations` | nine direct named-task conversations across all four `acme` bots (`atlas` 3, `scout` 2, `ledger` 2, `relay` 2) with completed runs (`task_name`/`task_slug`), multi-turn `user`/`tool`/`assistant` transcripts (35 messages total), and 18 recorded tool calls; plus channel `ops` (`CR-029`) | SEED-BOTS / CR-029 |

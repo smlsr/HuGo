@@ -5614,6 +5614,73 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/platform/plans": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Platform subscription plans
+         * @description Returns all global subscription plans (active and archived) with live
+         *     assigned `account_count`, pricing, quotas/limits, HuGo Inference
+         *     eligibility, and default/public flags (`CR-033`).
+         *
+         *     - Enforced strictly by Casbin (`x-authz: {obj: platform_plan, act: read}`).
+         *     - Non-Platform-Admin callers receive `403 forbidden`.
+         */
+        get: operations["listPlatformPlans"];
+        put?: never;
+        /**
+         * Create a Platform subscription plan
+         * @description Creates a new global subscription plan (`plans`) with unique slug/code,
+         *     human-readable display name, pricing, structured quotas, HuGo Inference
+         *     eligibility, and default/public flags, writing a hash-chained
+         *     `audit_events` row (`CR-033`). When `is_default: true`, clears `is_default`
+         *     on any other plan of the same `kind`.
+         *
+         *     - Enforced strictly by Casbin (`x-authz: {obj: platform_plan, act: write}`).
+         *     - Duplicate plan slugs return `409 Conflict`.
+         *     - Supports `Idempotency-Key` header deduplication.
+         */
+        post: operations["createPlatformPlan"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/platform/plans/{planId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Update a Platform subscription plan
+         * @description Updates an existing global subscription plan's display name, description,
+         *     pricing, quotas/limits, HuGo Inference eligibility, default/public flags,
+         *     or lifecycle status (`active` / `archived`), recording a hash-chained
+         *     `audit_events` row (`CR-033`). Plans referenced by accounts are never
+         *     destructively deleted and can be archived or reactivated cleanly. When
+         *     `is_default: true` is set, clears `is_default` on any other plan of the
+         *     same `kind`.
+         *
+         *     - Enforced strictly by Casbin (`x-authz: {obj: platform_plan, act: write}`).
+         *     - Unknown plan IDs return `404 Not Found`.
+         *     - Supports `Idempotency-Key` header deduplication.
+         */
+        patch: operations["updatePlatformPlan"];
+        trace?: never;
+    };
     "/api/v1/platform/maintenance": {
         parameters: {
             query?: never;
@@ -11322,6 +11389,109 @@ export interface components {
             };
         } & {
             [key: string]: unknown;
+        };
+        /**
+         * @description Account kind governed by a subscription plan (`personal` or `org`, `CR-033`).
+         * @enum {string}
+         */
+        PlatformPlanKind: "personal" | "org";
+        /**
+         * @description Billing cadence for a subscription plan (`CR-033`).
+         * @enum {string}
+         */
+        PlatformPlanBillingInterval: "month" | "year" | "custom";
+        /**
+         * @description Lifecycle status of a subscription plan (`active` or `archived`; referenced plans are archived rather than deleted, `CR-033`).
+         * @enum {string}
+         */
+        PlatformPlanStatus: "active" | "archived";
+        /** @description Structured resource quotas and HuGo Inference eligibility for a Platform Admin managed subscription plan (`CR-033`). */
+        PlatformPlanQuotas: {
+            max_bots: number;
+            max_seats: number;
+            max_companions: number;
+            max_always_on: number;
+            computer_hours_per_mo: number;
+            max_routines_per_bot: number;
+            /** Format: int64 */
+            monthly_token_limit: number;
+            /** Format: double */
+            monthly_spend_limit_usd: number;
+            /** Format: double */
+            inference_credit_usd: number;
+            storage_gb: number;
+            allowed_sizes: ("small" | "standard" | "large")[];
+            allowed_providers: ("docker" | "e2b" | "fly")[];
+            hugo_inference_enabled: boolean;
+        };
+        /** @description Rich Platform Admin subscription plan representation backed by `plans` + live account counts (`CR-033`). */
+        PlatformPlan: {
+            /** @description Stable canonical plan identifier / slug (e.g. `free`, `pro`, `team`, `enterprise`). */
+            id: string;
+            /** @description Lowercase URL-safe plan code matching `^[a-z0-9][a-z0-9_-]*$`. */
+            slug: string;
+            /** @description Human-readable plan title displayed in UI (never a raw UUID). */
+            display_name: string;
+            description?: string;
+            kind: components["schemas"]["PlatformPlanKind"];
+            tier: string;
+            /** Format: int64 */
+            price_cents: number;
+            currency: string;
+            billing_interval: components["schemas"]["PlatformPlanBillingInterval"];
+            status: components["schemas"]["PlatformPlanStatus"];
+            is_default: boolean;
+            is_public: boolean;
+            /** @description Live count of accounts currently assigned to this plan. */
+            account_count: number;
+            quotas: components["schemas"]["PlatformPlanQuotas"];
+            /** Format: date-time */
+            created_at?: string;
+            /** Format: date-time */
+            updated_at?: string;
+            /** @description Tamper-evident audit event ID recorded for create/edit mutations. */
+            audit_id?: string;
+        };
+        /** @description Paginated list of subscription plans returned by `GET /api/v1/platform/plans` (`CR-033`). */
+        PlatformPlanListResponse: {
+            items: components["schemas"]["PlatformPlan"][];
+            next_cursor?: string;
+            total_count?: number;
+            active_count?: number;
+            archived_count?: number;
+        };
+        /** @description Request payload to create a new subscription plan via `POST /api/v1/platform/plans` (`CR-033`). */
+        CreatePlatformPlanRequest: {
+            slug: string;
+            display_name: string;
+            description?: string;
+            kind: components["schemas"]["PlatformPlanKind"];
+            tier?: string;
+            /** Format: int64 */
+            price_cents?: number;
+            currency?: string;
+            billing_interval?: components["schemas"]["PlatformPlanBillingInterval"];
+            status?: components["schemas"]["PlatformPlanStatus"];
+            is_default?: boolean;
+            is_public?: boolean;
+            quotas: components["schemas"]["PlatformPlanQuotas"];
+            reason?: string;
+        };
+        /** @description Partial update payload for `PATCH /api/v1/platform/plans/{planId}` (`CR-033`). */
+        UpdatePlatformPlanRequest: {
+            display_name?: string;
+            description?: string;
+            kind?: components["schemas"]["PlatformPlanKind"];
+            tier?: string;
+            /** Format: int64 */
+            price_cents?: number;
+            currency?: string;
+            billing_interval?: components["schemas"]["PlatformPlanBillingInterval"];
+            status?: components["schemas"]["PlatformPlanStatus"];
+            is_default?: boolean;
+            is_public?: boolean;
+            quotas?: components["schemas"]["PlatformPlanQuotas"];
+            reason?: string;
         };
         /**
          * @description HuGo client or runtime platform governed by `client_version_policies` (`D-051`).
@@ -30078,6 +30248,310 @@ export interface operations {
                      *     }
                      */
                     "application/json": components["schemas"]["Plan"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listPlatformPlans: {
+        parameters: {
+            query?: {
+                /** @description Optional lifecycle filter (`all`, `active`, or `archived`; defaults to `all`). */
+                status?: "all" | "active" | "archived";
+                /** @description Optional account kind filter (`all`, `personal`, or `org`; defaults to `all`). */
+                kind?: "all" | "personal" | "org";
+                cursor?: components["parameters"]["Cursor"];
+                limit?: components["parameters"]["Limit"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Optional RFC 8288 next-page link header when additional pages exist. */
+                    Link?: string;
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "items": [
+                     *         {
+                     *           "id": "pro",
+                     *           "slug": "pro",
+                     *           "display_name": "Pro",
+                     *           "description": "Power-user plan with always-on companions and higher inference credit.",
+                     *           "kind": "personal",
+                     *           "tier": "pro",
+                     *           "price_cents": 2900,
+                     *           "currency": "USD",
+                     *           "billing_interval": "month",
+                     *           "status": "active",
+                     *           "is_default": false,
+                     *           "is_public": true,
+                     *           "account_count": 1,
+                     *           "quotas": {
+                     *             "max_bots": 10,
+                     *             "max_seats": 5,
+                     *             "max_companions": 3,
+                     *             "max_always_on": 1,
+                     *             "computer_hours_per_mo": 100,
+                     *             "max_routines_per_bot": 50,
+                     *             "monthly_token_limit": 5000000,
+                     *             "monthly_spend_limit_usd": 50,
+                     *             "inference_credit_usd": 50,
+                     *             "storage_gb": 50,
+                     *             "allowed_sizes": [
+                     *               "small",
+                     *               "standard"
+                     *             ],
+                     *             "allowed_providers": [
+                     *               "docker",
+                     *               "e2b",
+                     *               "fly"
+                     *             ],
+                     *             "hugo_inference_enabled": true
+                     *           }
+                     *         }
+                     *       ],
+                     *       "total_count": 3,
+                     *       "active_count": 3,
+                     *       "archived_count": 0
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformPlanListResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    createPlatformPlan: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "slug": "enterprise",
+                 *       "display_name": "Enterprise",
+                 *       "description": "High-volume organization plan with dedicated companion capacity.",
+                 *       "kind": "org",
+                 *       "tier": "enterprise",
+                 *       "price_cents": 49900,
+                 *       "currency": "USD",
+                 *       "billing_interval": "month",
+                 *       "status": "active",
+                 *       "is_default": false,
+                 *       "is_public": true,
+                 *       "quotas": {
+                 *         "max_bots": 500,
+                 *         "max_seats": 250,
+                 *         "max_companions": 100,
+                 *         "max_always_on": 25,
+                 *         "computer_hours_per_mo": 5000,
+                 *         "max_routines_per_bot": 200,
+                 *         "monthly_token_limit": 250000000,
+                 *         "monthly_spend_limit_usd": 2500,
+                 *         "inference_credit_usd": 2500,
+                 *         "storage_gb": 2000,
+                 *         "allowed_sizes": [
+                 *           "small",
+                 *           "standard",
+                 *           "large"
+                 *         ],
+                 *         "allowed_providers": [
+                 *           "docker",
+                 *           "e2b",
+                 *           "fly"
+                 *         ],
+                 *         "hugo_inference_enabled": true
+                 *       }
+                 *     }
+                 */
+                "application/json": components["schemas"]["CreatePlatformPlanRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Canonical path to the created plan resource. */
+                    Location?: string;
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "enterprise",
+                     *       "slug": "enterprise",
+                     *       "display_name": "Enterprise",
+                     *       "description": "High-volume organization plan with dedicated companion capacity.",
+                     *       "kind": "org",
+                     *       "tier": "enterprise",
+                     *       "price_cents": 49900,
+                     *       "currency": "USD",
+                     *       "billing_interval": "month",
+                     *       "status": "active",
+                     *       "is_default": false,
+                     *       "is_public": true,
+                     *       "account_count": 0,
+                     *       "quotas": {
+                     *         "max_bots": 500,
+                     *         "max_seats": 250,
+                     *         "max_companions": 100,
+                     *         "max_always_on": 25,
+                     *         "computer_hours_per_mo": 5000,
+                     *         "max_routines_per_bot": 200,
+                     *         "monthly_token_limit": 250000000,
+                     *         "monthly_spend_limit_usd": 2500,
+                     *         "inference_credit_usd": 2500,
+                     *         "storage_gb": 2000,
+                     *         "allowed_sizes": [
+                     *           "small",
+                     *           "standard",
+                     *           "large"
+                     *         ],
+                     *         "allowed_providers": [
+                     *           "docker",
+                     *           "e2b",
+                     *           "fly"
+                     *         ],
+                     *         "hugo_inference_enabled": true
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformPlan"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    updatePlatformPlan: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description Stable plan identifier / slug (e.g. `free`, `pro`, `team`).
+                 * @example pro
+                 */
+                planId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "display_name": "Pro Plus",
+                 *       "price_cents": 3900,
+                 *       "is_default": true,
+                 *       "reason": "Updated Pro pricing and set as personal default"
+                 *     }
+                 */
+                "application/json": components["schemas"]["UpdatePlatformPlanRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "pro",
+                     *       "slug": "pro",
+                     *       "display_name": "Pro Plus",
+                     *       "description": "Power-user plan with always-on companions and higher inference credit.",
+                     *       "kind": "personal",
+                     *       "tier": "pro",
+                     *       "price_cents": 3900,
+                     *       "currency": "USD",
+                     *       "billing_interval": "month",
+                     *       "status": "active",
+                     *       "is_default": true,
+                     *       "is_public": true,
+                     *       "account_count": 1,
+                     *       "quotas": {
+                     *         "max_bots": 10,
+                     *         "max_seats": 5,
+                     *         "max_companions": 3,
+                     *         "max_always_on": 1,
+                     *         "computer_hours_per_mo": 100,
+                     *         "max_routines_per_bot": 50,
+                     *         "monthly_token_limit": 5000000,
+                     *         "monthly_spend_limit_usd": 50,
+                     *         "inference_credit_usd": 50,
+                     *         "storage_gb": 50,
+                     *         "allowed_sizes": [
+                     *           "small",
+                     *           "standard"
+                     *         ],
+                     *         "allowed_providers": [
+                     *           "docker",
+                     *           "e2b",
+                     *           "fly"
+                     *         ],
+                     *         "hugo_inference_enabled": true
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformPlan"];
                 };
             };
             400: components["responses"]["BadRequest"];

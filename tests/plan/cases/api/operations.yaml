@@ -1496,6 +1496,72 @@ cases:
       max_bots: 10
       max_computers: 2
       always_on: true
+- operationId: listPlatformPlans
+  method: GET
+  path: /api/v1/platform/plans
+  allow: *id011
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: createPlatformPlan
+  method: POST
+  path: /api/v1/platform/plans
+  allow: *id012
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+  expected_statuses: [201, 409]
+  body:
+    slug: scale
+    display_name: Scale
+    description: High-throughput organization tier
+    kind: org
+    tier: scale
+    price_cents: 19900
+    currency: USD
+    billing_interval: month
+    status: active
+    is_default: false
+    is_public: true
+    quotas:
+      max_bots: 100
+      max_seats: 50
+      max_companions: 25
+      max_always_on: 10
+      computer_hours_per_mo: 1000
+      max_routines_per_bot: 150
+      monthly_token_limit: 50000000
+      monthly_spend_limit_usd: 500
+      inference_credit_usd: 500
+      storage_gb: 500
+      allowed_sizes: [small, standard, large]
+      allowed_providers: [docker, e2b, fly]
+      hugo_inference_enabled: true
+- operationId: updatePlatformPlan
+  method: PATCH
+  path: /api/v1/platform/plans/{planId}
+  allow: *id012
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+  path_params:
+    planId: pro
+  body:
+    display_name: Pro
+    price_cents: 2900
+    status: active
 - operationId: getPlatformMaintenance
   method: GET
   path: /api/v1/platform/maintenance

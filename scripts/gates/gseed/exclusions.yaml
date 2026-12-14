@@ -340,6 +340,7 @@ screen_tables:
   S29: [plans, price_list, accounts]
   S52: [accounts, users, memberships, grants, bots]
   S53: [platform_admin_audit, audit_events]
+  S56: [plans, accounts]
 
 # Explicit screen exclusions for stateless/live-probe/action-driven core screens
 # and planned CR screens whose backing manifests are listed in docs/spec/SEED.md.

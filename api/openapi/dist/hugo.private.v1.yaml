@@ -25592,6 +25592,396 @@ paths:
         obj: platform_otel
       x-status: implemented
       x-ticket: CAP-PLAT-OTEL-SUPERVISOR
+  /api/v1/platform/plans:
+    get:
+      description: |
+        Returns all global subscription plans (active and archived) with live
+        assigned `account_count`, pricing, quotas/limits, HuGo Inference
+        eligibility, and default/public flags (`CR-033`).
+
+        - Enforced strictly by Casbin (`x-authz: {obj: platform_plan, act: read}`).
+        - Non-Platform-Admin callers receive `403 forbidden`.
+      operationId: listPlatformPlans
+      parameters:
+        - description: Optional lifecycle filter (`all`, `active`, or `archived`;
+            defaults to `all`).
+          in: query
+          name: status
+          required: false
+          schema:
+            enum:
+              - all
+              - active
+              - archived
+            type: string
+        - description: Optional account kind filter (`all`, `personal`, or `org`;
+            defaults to `all`).
+          in: query
+          name: kind
+          required: false
+          schema:
+            enum:
+              - all
+              - personal
+              - org
+            type: string
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        "200":
+          content:
+            application/json:
+              example:
+                active_count: 3
+                archived_count: 0
+                items:
+                  - account_count: 1
+                    billing_interval: month
+                    currency: USD
+                    description: Power-user plan with always-on companions and higher
+                      inference credit.
+                    display_name: Pro
+                    id: pro
+                    is_default: false
+                    is_public: true
+                    kind: personal
+                    price_cents: 2900
+                    quotas:
+                      allowed_providers:
+                        - docker
+                        - e2b
+                        - fly
+                      allowed_sizes:
+                        - small
+                        - standard
+                      computer_hours_per_mo: 100
+                      hugo_inference_enabled: true
+                      inference_credit_usd: 50
+                      max_always_on: 1
+                      max_bots: 10
+                      max_companions: 3
+                      max_routines_per_bot: 50
+                      max_seats: 5
+                      monthly_spend_limit_usd: 50
+                      monthly_token_limit: 5000000
+                      storage_gb: 50
+                    slug: pro
+                    status: active
+                    tier: pro
+                total_count: 3
+              schema:
+                $ref: '#/components/schemas/PlatformPlanListResponse'
+          description: OK
+          headers:
+            Cache-Control:
+              description: Always `no-store`.
+              schema:
+                type: string
+            Link:
+              description: Optional RFC 8288 next-page link header when additional
+                pages exist.
+              schema:
+                type: string
+            X-Hugo-Commit:
+              description: 9-character lowercase commit short hash (or dev) of the
+                responding API instance.
+              schema:
+                type: string
+            X-Hugo-Version:
+              $ref: '#/components/headers/Version'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/RateRemaining'
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "404":
+          $ref: '#/components/responses/NotFound'
+        "422":
+          $ref: '#/components/responses/Validation'
+        "429":
+          $ref: '#/components/responses/RateLimited'
+        "500":
+          $ref: '#/components/responses/Internal'
+        "503":
+          $ref: '#/components/responses/Unavailable'
+      security:
+        - session: []
+        - apiKey: []
+      summary: List Platform subscription plans
+      tags:
+        - platform
+      x-audience: internal
+      x-authz:
+        act: read
+        obj: platform_plan
+      x-status: implemented
+      x-ticket: CR-033
+    post:
+      description: |
+        Creates a new global subscription plan (`plans`) with unique slug/code,
+        human-readable display name, pricing, structured quotas, HuGo Inference
+        eligibility, and default/public flags, writing a hash-chained
+        `audit_events` row (`CR-033`). When `is_default: true`, clears `is_default`
+        on any other plan of the same `kind`.
+
+        - Enforced strictly by Casbin (`x-authz: {obj: platform_plan, act: write}`).
+        - Duplicate plan slugs return `409 Conflict`.
+        - Supports `Idempotency-Key` header deduplication.
+      operationId: createPlatformPlan
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        content:
+          application/json:
+            example:
+              billing_interval: month
+              currency: USD
+              description: High-volume organization plan with dedicated companion
+                capacity.
+              display_name: Enterprise
+              is_default: false
+              is_public: true
+              kind: org
+              price_cents: 49900
+              quotas:
+                allowed_providers:
+                  - docker
+                  - e2b
+                  - fly
+                allowed_sizes:
+                  - small
+                  - standard
+                  - large
+                computer_hours_per_mo: 5000
+                hugo_inference_enabled: true
+                inference_credit_usd: 2500
+                max_always_on: 25
+                max_bots: 500
+                max_companions: 100
+                max_routines_per_bot: 200
+                max_seats: 250
+                monthly_spend_limit_usd: 2500
+                monthly_token_limit: 250000000
+                storage_gb: 2000
+              slug: enterprise
+              status: active
+              tier: enterprise
+            schema:
+              $ref: '#/components/schemas/CreatePlatformPlanRequest'
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              example:
+                account_count: 0
+                billing_interval: month
+                currency: USD
+                description: High-volume organization plan with dedicated companion
+                  capacity.
+                display_name: Enterprise
+                id: enterprise
+                is_default: false
+                is_public: true
+                kind: org
+                price_cents: 49900
+                quotas:
+                  allowed_providers:
+                    - docker
+                    - e2b
+                    - fly
+                  allowed_sizes:
+                    - small
+                    - standard
+                    - large
+                  computer_hours_per_mo: 5000
+                  hugo_inference_enabled: true
+                  inference_credit_usd: 2500
+                  max_always_on: 25
+                  max_bots: 500
+                  max_companions: 100
+                  max_routines_per_bot: 200
+                  max_seats: 250
+                  monthly_spend_limit_usd: 2500
+                  monthly_token_limit: 250000000
+                  storage_gb: 2000
+                slug: enterprise
+                status: active
+                tier: enterprise
+              schema:
+                $ref: '#/components/schemas/PlatformPlan'
+          description: Created
+          headers:
+            Cache-Control:
+              description: Always `no-store`.
+              schema:
+                type: string
+            Location:
+              description: Canonical path to the created plan resource.
+              schema:
+                type: string
+            X-Hugo-Commit:
+              description: 9-character lowercase commit short hash (or dev) of the
+                responding API instance.
+              schema:
+                type: string
+            X-Hugo-Version:
+              $ref: '#/components/headers/Version'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/RateRemaining'
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "404":
+          $ref: '#/components/responses/NotFound'
+        "409":
+          $ref: '#/components/responses/Conflict'
+        "422":
+          $ref: '#/components/responses/Validation'
+        "429":
+          $ref: '#/components/responses/RateLimited'
+        "500":
+          $ref: '#/components/responses/Internal'
+        "503":
+          $ref: '#/components/responses/Unavailable'
+      security:
+        - session: []
+        - apiKey: []
+      summary: Create a Platform subscription plan
+      tags:
+        - platform
+      x-audience: internal
+      x-authz:
+        act: write
+        obj: platform_plan
+      x-status: implemented
+      x-ticket: CR-033
+  /api/v1/platform/plans/{planId}:
+    patch:
+      description: |
+        Updates an existing global subscription plan's display name, description,
+        pricing, quotas/limits, HuGo Inference eligibility, default/public flags,
+        or lifecycle status (`active` / `archived`), recording a hash-chained
+        `audit_events` row (`CR-033`). Plans referenced by accounts are never
+        destructively deleted and can be archived or reactivated cleanly. When
+        `is_default: true` is set, clears `is_default` on any other plan of the
+        same `kind`.
+
+        - Enforced strictly by Casbin (`x-authz: {obj: platform_plan, act: write}`).
+        - Unknown plan IDs return `404 Not Found`.
+        - Supports `Idempotency-Key` header deduplication.
+      operationId: updatePlatformPlan
+      parameters:
+        - description: Stable plan identifier / slug (e.g. `free`, `pro`, `team`).
+          example: pro
+          in: path
+          name: planId
+          required: true
+          schema:
+            type: string
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        content:
+          application/json:
+            example:
+              display_name: Pro Plus
+              is_default: true
+              price_cents: 3900
+              reason: Updated Pro pricing and set as personal default
+            schema:
+              $ref: '#/components/schemas/UpdatePlatformPlanRequest'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              example:
+                account_count: 1
+                billing_interval: month
+                currency: USD
+                description: Power-user plan with always-on companions and higher
+                  inference credit.
+                display_name: Pro Plus
+                id: pro
+                is_default: true
+                is_public: true
+                kind: personal
+                price_cents: 3900
+                quotas:
+                  allowed_providers:
+                    - docker
+                    - e2b
+                    - fly
+                  allowed_sizes:
+                    - small
+                    - standard
+                  computer_hours_per_mo: 100
+                  hugo_inference_enabled: true
+                  inference_credit_usd: 50
+                  max_always_on: 1
+                  max_bots: 10
+                  max_companions: 3
+                  max_routines_per_bot: 50
+                  max_seats: 5
+                  monthly_spend_limit_usd: 50
+                  monthly_token_limit: 5000000
+                  storage_gb: 50
+                slug: pro
+                status: active
+                tier: pro
+              schema:
+                $ref: '#/components/schemas/PlatformPlan'
+          description: OK
+          headers:
+            Cache-Control:
+              description: Always `no-store`.
+              schema:
+                type: string
+            X-Hugo-Commit:
+              description: 9-character lowercase commit short hash (or dev) of the
+                responding API instance.
+              schema:
+                type: string
+            X-Hugo-Version:
+              $ref: '#/components/headers/Version'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/RateRemaining'
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "404":
+          $ref: '#/components/responses/NotFound'
+        "409":
+          $ref: '#/components/responses/Conflict'
+        "422":
+          $ref: '#/components/responses/Validation'
+        "429":
+          $ref: '#/components/responses/RateLimited'
+        "500":
+          $ref: '#/components/responses/Internal'
+        "503":
+          $ref: '#/components/responses/Unavailable'
+      security:
+        - session: []
+        - apiKey: []
+      summary: Update a Platform subscription plan
+      tags:
+        - platform
+      x-audience: internal
+      x-authz:
+        act: write
+        obj: platform_plan
+      x-status: implemented
+      x-ticket: CR-033
   /api/v1/platform/prompt-overrides:
     get:
       description: |
@@ -40446,6 +40836,53 @@ components:
         user_id:
           type: string
       type: object
+    CreatePlatformPlanRequest:
+      description: Request payload to create a new subscription plan via `POST /api/v1/platform/plans`
+        (`CR-033`).
+      properties:
+        billing_interval:
+          $ref: '#/components/schemas/PlatformPlanBillingInterval'
+        currency:
+          maxLength: 3
+          minLength: 3
+          type: string
+        description:
+          maxLength: 500
+          type: string
+        display_name:
+          maxLength: 128
+          minLength: 1
+          type: string
+        is_default:
+          type: boolean
+        is_public:
+          type: boolean
+        kind:
+          $ref: '#/components/schemas/PlatformPlanKind'
+        price_cents:
+          format: int64
+          minimum: 0
+          type: integer
+        quotas:
+          $ref: '#/components/schemas/PlatformPlanQuotas'
+        reason:
+          maxLength: 500
+          type: string
+        slug:
+          maxLength: 64
+          minLength: 1
+          type: string
+        status:
+          $ref: '#/components/schemas/PlatformPlanStatus'
+        tier:
+          maxLength: 64
+          type: string
+      required:
+        - slug
+        - display_name
+        - kind
+        - quotas
+      type: object
     CreatePlatformSecretRequest:
       additionalProperties: true
       description: Write-only request payload to create or replace a `platform_managed`
@@ -44756,6 +45193,187 @@ components:
         - path
         - message
       type: object
+    PlatformPlan:
+      description: Rich Platform Admin subscription plan representation backed by
+        `plans` + live account counts (`CR-033`).
+      properties:
+        account_count:
+          description: Live count of accounts currently assigned to this plan.
+          minimum: 0
+          type: integer
+        audit_id:
+          description: Tamper-evident audit event ID recorded for create/edit mutations.
+          type: string
+        billing_interval:
+          $ref: '#/components/schemas/PlatformPlanBillingInterval'
+        created_at:
+          format: date-time
+          type: string
+        currency:
+          maxLength: 3
+          minLength: 3
+          type: string
+        description:
+          maxLength: 500
+          type: string
+        display_name:
+          description: Human-readable plan title displayed in UI (never a raw UUID).
+          type: string
+        id:
+          description: Stable canonical plan identifier / slug (e.g. `free`, `pro`,
+            `team`, `enterprise`).
+          type: string
+        is_default:
+          type: boolean
+        is_public:
+          type: boolean
+        kind:
+          $ref: '#/components/schemas/PlatformPlanKind'
+        price_cents:
+          format: int64
+          minimum: 0
+          type: integer
+        quotas:
+          $ref: '#/components/schemas/PlatformPlanQuotas'
+        slug:
+          description: Lowercase URL-safe plan code matching `^[a-z0-9][a-z0-9_-]*$`.
+          type: string
+        status:
+          $ref: '#/components/schemas/PlatformPlanStatus'
+        tier:
+          maxLength: 64
+          type: string
+        updated_at:
+          format: date-time
+          type: string
+      required:
+        - id
+        - slug
+        - display_name
+        - kind
+        - tier
+        - price_cents
+        - currency
+        - billing_interval
+        - status
+        - is_default
+        - is_public
+        - account_count
+        - quotas
+      type: object
+    PlatformPlanBillingInterval:
+      description: Billing cadence for a subscription plan (`CR-033`).
+      enum:
+        - month
+        - year
+        - custom
+      type: string
+    PlatformPlanKind:
+      description: Account kind governed by a subscription plan (`personal` or `org`,
+        `CR-033`).
+      enum:
+        - personal
+        - org
+      type: string
+    PlatformPlanListResponse:
+      description: Paginated list of subscription plans returned by `GET /api/v1/platform/plans`
+        (`CR-033`).
+      properties:
+        active_count:
+          minimum: 0
+          type: integer
+        archived_count:
+          minimum: 0
+          type: integer
+        items:
+          items:
+            $ref: '#/components/schemas/PlatformPlan'
+          type: array
+        next_cursor:
+          type: string
+        total_count:
+          minimum: 0
+          type: integer
+      required:
+        - items
+      type: object
+    PlatformPlanQuotas:
+      description: Structured resource quotas and HuGo Inference eligibility for a
+        Platform Admin managed subscription plan (`CR-033`).
+      properties:
+        allowed_providers:
+          items:
+            enum:
+              - docker
+              - e2b
+              - fly
+            type: string
+          type: array
+        allowed_sizes:
+          items:
+            enum:
+              - small
+              - standard
+              - large
+            type: string
+          type: array
+        computer_hours_per_mo:
+          minimum: 0
+          type: integer
+        hugo_inference_enabled:
+          type: boolean
+        inference_credit_usd:
+          format: double
+          minimum: 0
+          type: number
+        max_always_on:
+          minimum: 0
+          type: integer
+        max_bots:
+          minimum: 0
+          type: integer
+        max_companions:
+          minimum: 0
+          type: integer
+        max_routines_per_bot:
+          minimum: 0
+          type: integer
+        max_seats:
+          minimum: 1
+          type: integer
+        monthly_spend_limit_usd:
+          format: double
+          minimum: 0
+          type: number
+        monthly_token_limit:
+          format: int64
+          minimum: 0
+          type: integer
+        storage_gb:
+          minimum: 0
+          type: integer
+      required:
+        - max_bots
+        - max_seats
+        - max_companions
+        - max_always_on
+        - computer_hours_per_mo
+        - max_routines_per_bot
+        - monthly_token_limit
+        - monthly_spend_limit_usd
+        - inference_credit_usd
+        - storage_gb
+        - allowed_sizes
+        - allowed_providers
+        - hugo_inference_enabled
+      type: object
+    PlatformPlanStatus:
+      description: Lifecycle status of a subscription plan (`active` or `archived`;
+        referenced plans are archived rather than deleted, `CR-033`).
+      enum:
+        - active
+        - archived
+      type: string
     PlatformSecretExternalStatus:
       description: Metadata-only probe indicating whether a known HuGo platform secret
         is externally present in GCP Secret Manager (`gsm:`) or process environment
@@ -50842,6 +51460,44 @@ components:
         status:
           description: Optional lifecycle status transition (`active` or `revoked`;
             revoking the last active admin fails with 409).
+          type: string
+      type: object
+    UpdatePlatformPlanRequest:
+      description: Partial update payload for `PATCH /api/v1/platform/plans/{planId}`
+        (`CR-033`).
+      properties:
+        billing_interval:
+          $ref: '#/components/schemas/PlatformPlanBillingInterval'
+        currency:
+          maxLength: 3
+          minLength: 3
+          type: string
+        description:
+          maxLength: 500
+          type: string
+        display_name:
+          maxLength: 128
+          minLength: 1
+          type: string
+        is_default:
+          type: boolean
+        is_public:
+          type: boolean
+        kind:
+          $ref: '#/components/schemas/PlatformPlanKind'
+        price_cents:
+          format: int64
+          minimum: 0
+          type: integer
+        quotas:
+          $ref: '#/components/schemas/PlatformPlanQuotas'
+        reason:
+          maxLength: 500
+          type: string
+        status:
+          $ref: '#/components/schemas/PlatformPlanStatus'
+        tier:
+          maxLength: 64
           type: string
       type: object
     UsageBudget:

@@ -103,6 +103,7 @@ import {
   PlatformMaintenancePage,
   PlatformOrgsPage,
   PlatformOtelPage,
+  PlatformPlansPage,
   PlatformSecretsPage,
 } from '../routes/platform-admin';
 import { PluginsRoute } from '../routes/plugins/route';
@@ -179,6 +180,7 @@ const DEDICATED_CAPABILITY_SCREEN_IDS = new Set<ScreenId>([
   'S43',
   'S52',
   'S53',
+  'S56',
 ]);
 
 const THEME_ORDER: readonly ShellTheme[] = ['dark', 'light', 'high-contrast'] as const;
@@ -1669,6 +1671,24 @@ export function createAppRouter({
     },
   });
 
+  const platformPlansRoute = createRoute({
+    getParentRoute: () => protectedLayoutRoute,
+    path: '/admin/platform/plans',
+    component: () => {
+      const Custom = screens?.S56;
+      return Custom ? <Custom /> : <PlatformPlansPage />;
+    },
+  });
+
+  const platformPlansAliasRoute = createRoute({
+    getParentRoute: () => protectedLayoutRoute,
+    path: '/platform/plans',
+    component: () => {
+      const Custom = screens?.S56;
+      return Custom ? <Custom /> : <PlatformPlansPage />;
+    },
+  });
+
   const routeTree = rootRoute.addChildren([
     loginRoute,
     healthRoute,
@@ -1693,6 +1713,8 @@ export function createAppRouter({
       platformBifrostRoute,
       platformOrgsRoute,
       platformAuditRoute,
+      platformPlansRoute,
+      platformPlansAliasRoute,
     ]),
   ]);
 

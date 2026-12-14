@@ -646,6 +646,386 @@
         $ref: '../hugo.v1.yaml#/components/responses/Internal'
       '503':
         $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/api/v1/platform/plans:
+  get:
+    operationId: listPlatformPlans
+    tags:
+    - platform
+    summary: List Platform subscription plans
+    description: |
+      Returns all global subscription plans (active and archived) with live
+      assigned `account_count`, pricing, quotas/limits, HuGo Inference
+      eligibility, and default/public flags (`CR-033`).
+
+      - Enforced strictly by Casbin (`x-authz: {obj: platform_plan, act: read}`).
+      - Non-Platform-Admin callers receive `403 forbidden`.
+    x-audience: internal
+    x-status: implemented
+    x-ticket: CR-033
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: platform_plan
+      act: read
+    parameters:
+    - name: status
+      in: query
+      required: false
+      description: Optional lifecycle filter (`all`, `active`, or `archived`; defaults to `all`).
+      schema:
+        type: string
+        enum:
+        - all
+        - active
+        - archived
+    - name: kind
+      in: query
+      required: false
+      description: Optional account kind filter (`all`, `personal`, or `org`; defaults to `all`).
+      schema:
+        type: string
+        enum:
+        - all
+        - personal
+        - org
+    - $ref: '../hugo.v1.yaml#/components/parameters/Cursor'
+    - $ref: '../hugo.v1.yaml#/components/parameters/Limit'
+    responses:
+      '200':
+        description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Link:
+            description: Optional RFC 8288 next-page link header when additional pages exist.
+            schema:
+              type: string
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/PlatformPlanListResponse'
+            example:
+              items:
+              - id: pro
+                slug: pro
+                display_name: Pro
+                description: Power-user plan with always-on companions and higher inference credit.
+                kind: personal
+                tier: pro
+                price_cents: 2900
+                currency: USD
+                billing_interval: month
+                status: active
+                is_default: false
+                is_public: true
+                account_count: 1
+                quotas:
+                  max_bots: 10
+                  max_seats: 5
+                  max_companions: 3
+                  max_always_on: 1
+                  computer_hours_per_mo: 100
+                  max_routines_per_bot: 50
+                  monthly_token_limit: 5000000
+                  monthly_spend_limit_usd: 50
+                  inference_credit_usd: 50
+                  storage_gb: 50
+                  allowed_sizes:
+                  - small
+                  - standard
+                  allowed_providers:
+                  - docker
+                  - e2b
+                  - fly
+                  hugo_inference_enabled: true
+              total_count: 3
+              active_count: 3
+              archived_count: 0
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+  post:
+    operationId: createPlatformPlan
+    tags:
+    - platform
+    summary: Create a Platform subscription plan
+    description: |
+      Creates a new global subscription plan (`plans`) with unique slug/code,
+      human-readable display name, pricing, structured quotas, HuGo Inference
+      eligibility, and default/public flags, writing a hash-chained
+      `audit_events` row (`CR-033`). When `is_default: true`, clears `is_default`
+      on any other plan of the same `kind`.
+
+      - Enforced strictly by Casbin (`x-authz: {obj: platform_plan, act: write}`).
+      - Duplicate plan slugs return `409 Conflict`.
+      - Supports `Idempotency-Key` header deduplication.
+    x-audience: internal
+    x-status: implemented
+    x-ticket: CR-033
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: platform_plan
+      act: write
+    parameters:
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/CreatePlatformPlanRequest'
+          example:
+            slug: enterprise
+            display_name: Enterprise
+            description: High-volume organization plan with dedicated companion capacity.
+            kind: org
+            tier: enterprise
+            price_cents: 49900
+            currency: USD
+            billing_interval: month
+            status: active
+            is_default: false
+            is_public: true
+            quotas:
+              max_bots: 500
+              max_seats: 250
+              max_companions: 100
+              max_always_on: 25
+              computer_hours_per_mo: 5000
+              max_routines_per_bot: 200
+              monthly_token_limit: 250000000
+              monthly_spend_limit_usd: 2500
+              inference_credit_usd: 2500
+              storage_gb: 2000
+              allowed_sizes:
+              - small
+              - standard
+              - large
+              allowed_providers:
+              - docker
+              - e2b
+              - fly
+              hugo_inference_enabled: true
+    responses:
+      '201':
+        description: Created
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Location:
+            description: Canonical path to the created plan resource.
+            schema:
+              type: string
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/PlatformPlan'
+            example:
+              id: enterprise
+              slug: enterprise
+              display_name: Enterprise
+              description: High-volume organization plan with dedicated companion capacity.
+              kind: org
+              tier: enterprise
+              price_cents: 49900
+              currency: USD
+              billing_interval: month
+              status: active
+              is_default: false
+              is_public: true
+              account_count: 0
+              quotas:
+                max_bots: 500
+                max_seats: 250
+                max_companions: 100
+                max_always_on: 25
+                computer_hours_per_mo: 5000
+                max_routines_per_bot: 200
+                monthly_token_limit: 250000000
+                monthly_spend_limit_usd: 2500
+                inference_credit_usd: 2500
+                storage_gb: 2000
+                allowed_sizes:
+                - small
+                - standard
+                - large
+                allowed_providers:
+                - docker
+                - e2b
+                - fly
+                hugo_inference_enabled: true
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/api/v1/platform/plans/{planId}:
+  patch:
+    operationId: updatePlatformPlan
+    tags:
+    - platform
+    summary: Update a Platform subscription plan
+    description: |
+      Updates an existing global subscription plan's display name, description,
+      pricing, quotas/limits, HuGo Inference eligibility, default/public flags,
+      or lifecycle status (`active` / `archived`), recording a hash-chained
+      `audit_events` row (`CR-033`). Plans referenced by accounts are never
+      destructively deleted and can be archived or reactivated cleanly. When
+      `is_default: true` is set, clears `is_default` on any other plan of the
+      same `kind`.
+
+      - Enforced strictly by Casbin (`x-authz: {obj: platform_plan, act: write}`).
+      - Unknown plan IDs return `404 Not Found`.
+      - Supports `Idempotency-Key` header deduplication.
+    x-audience: internal
+    x-status: implemented
+    x-ticket: CR-033
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: platform_plan
+      act: write
+    parameters:
+    - name: planId
+      in: path
+      required: true
+      description: Stable plan identifier / slug (e.g. `free`, `pro`, `team`).
+      schema:
+        type: string
+      example: pro
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/UpdatePlatformPlanRequest'
+          example:
+            display_name: Pro Plus
+            price_cents: 3900
+            is_default: true
+            reason: Updated Pro pricing and set as personal default
+    responses:
+      '200':
+        description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/PlatformPlan'
+            example:
+              id: pro
+              slug: pro
+              display_name: Pro Plus
+              description: Power-user plan with always-on companions and higher inference credit.
+              kind: personal
+              tier: pro
+              price_cents: 3900
+              currency: USD
+              billing_interval: month
+              status: active
+              is_default: true
+              is_public: true
+              account_count: 1
+              quotas:
+                max_bots: 10
+                max_seats: 5
+                max_companions: 3
+                max_always_on: 1
+                computer_hours_per_mo: 100
+                max_routines_per_bot: 50
+                monthly_token_limit: 5000000
+                monthly_spend_limit_usd: 50
+                inference_credit_usd: 50
+                storage_gb: 50
+                allowed_sizes:
+                - small
+                - standard
+                allowed_providers:
+                - docker
+                - e2b
+                - fly
+                hugo_inference_enabled: true
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
 /api/v1/platform/maintenance:
   get:
     operationId: getPlatformMaintenance

@@ -136,6 +136,7 @@ import 'package:hugo_api/src/model/create_conversation_run_request.dart';
 import 'package:hugo_api/src/model/create_credential_request.dart';
 import 'package:hugo_api/src/model/create_model_profile_request.dart';
 import 'package:hugo_api/src/model/create_platform_admin_request.dart';
+import 'package:hugo_api/src/model/create_platform_plan_request.dart';
 import 'package:hugo_api/src/model/create_platform_secret_request.dart';
 import 'package:hugo_api/src/model/create_research_bundle_request.dart';
 import 'package:hugo_api/src/model/create_run_transfer_request.dart';
@@ -320,6 +321,12 @@ import 'package:hugo_api/src/model/platform_otel_config.dart';
 import 'package:hugo_api/src/model/platform_otel_revision_summary.dart';
 import 'package:hugo_api/src/model/platform_otel_status.dart';
 import 'package:hugo_api/src/model/platform_otel_validation_error.dart';
+import 'package:hugo_api/src/model/platform_plan.dart';
+import 'package:hugo_api/src/model/platform_plan_billing_interval.dart';
+import 'package:hugo_api/src/model/platform_plan_kind.dart';
+import 'package:hugo_api/src/model/platform_plan_list_response.dart';
+import 'package:hugo_api/src/model/platform_plan_quotas.dart';
+import 'package:hugo_api/src/model/platform_plan_status.dart';
 import 'package:hugo_api/src/model/platform_secret_external_status.dart';
 import 'package:hugo_api/src/model/platform_secret_list_response.dart';
 import 'package:hugo_api/src/model/platform_secret_metadata.dart';
@@ -536,6 +543,7 @@ import 'package:hugo_api/src/model/update_browser_backend_request.dart';
 import 'package:hugo_api/src/model/update_credential_request.dart';
 import 'package:hugo_api/src/model/update_model_profile_request.dart';
 import 'package:hugo_api/src/model/update_platform_admin_request.dart';
+import 'package:hugo_api/src/model/update_platform_plan_request.dart';
 import 'package:hugo_api/src/model/usage_budget.dart';
 import 'package:hugo_api/src/model/usage_export.dart';
 import 'package:hugo_api/src/model/usage_summary.dart';
@@ -1100,6 +1108,8 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return CreateModelProfileRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'CreatePlatformAdminRequest':
           return CreatePlatformAdminRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'CreatePlatformPlanRequest':
+          return CreatePlatformPlanRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'CreatePlatformSecretRequest':
           return CreatePlatformSecretRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'CreateResearchBundleRequest':
@@ -1685,6 +1695,39 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return PlatformOtelStatus.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PlatformOtelValidationError':
           return PlatformOtelValidationError.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PlatformPlan':
+          return PlatformPlan.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PlatformPlanBillingInterval':
+          if (value is PlatformPlanBillingInterval) {
+            return value as ReturnType;
+          }
+          final raw = '$value';
+          return PlatformPlanBillingInterval.values.firstWhere(
+            (e) => e.value == raw || e.name == raw,
+            orElse: () => throw FormatException('Unknown PlatformPlanBillingInterval value: $value'),
+          ) as ReturnType;
+        case 'PlatformPlanKind':
+          if (value is PlatformPlanKind) {
+            return value as ReturnType;
+          }
+          final raw = '$value';
+          return PlatformPlanKind.values.firstWhere(
+            (e) => e.value == raw || e.name == raw,
+            orElse: () => throw FormatException('Unknown PlatformPlanKind value: $value'),
+          ) as ReturnType;
+        case 'PlatformPlanListResponse':
+          return PlatformPlanListResponse.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PlatformPlanQuotas':
+          return PlatformPlanQuotas.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PlatformPlanStatus':
+          if (value is PlatformPlanStatus) {
+            return value as ReturnType;
+          }
+          final raw = '$value';
+          return PlatformPlanStatus.values.firstWhere(
+            (e) => e.value == raw || e.name == raw,
+            orElse: () => throw FormatException('Unknown PlatformPlanStatus value: $value'),
+          ) as ReturnType;
         case 'PlatformSecretExternalStatus':
           return PlatformSecretExternalStatus.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PlatformSecretListResponse':
@@ -2313,6 +2356,8 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return UpdateModelProfileRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'UpdatePlatformAdminRequest':
           return UpdatePlatformAdminRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'UpdatePlatformPlanRequest':
+          return UpdatePlatformPlanRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'UsageBudget':
           return UsageBudget.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'UsageExport':

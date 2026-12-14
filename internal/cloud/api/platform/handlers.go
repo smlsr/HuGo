@@ -184,6 +184,7 @@ type Config struct {
 	IdempotencyRepo     ports.Repo[httpx.IdempotencyRecord]
 	DeviceAccountLookup func(ctx context.Context, deviceID string) (string, error)
 	AccountLookup       func(ctx context.Context, idOrSlug string) (string, error)
+	PlanAccountCounts   func(ctx context.Context) (map[string]int, error)
 	AllowLoopbackHTTP   bool
 	Clock               ports.Clock
 	Logger              *slog.Logger
@@ -209,6 +210,8 @@ type Handler struct {
 	forwarder           ports.Forwarder
 	deviceAccountLookup func(ctx context.Context, deviceID string) (string, error)
 	accountLookup       func(ctx context.Context, idOrSlug string) (string, error)
+	planAccountCounts   func(ctx context.Context) (map[string]int, error)
+	planMutationMu      sync.Mutex
 	idempotency         *httpx.IdempotencyMiddleware
 	allowLoopbackHTTP   bool
 	clock               ports.Clock
@@ -260,6 +263,7 @@ func NewHandler(cfg Config) *Handler {
 		forwarder:           cfg.Forwarder,
 		deviceAccountLookup: cfg.DeviceAccountLookup,
 		accountLookup:       cfg.AccountLookup,
+		planAccountCounts:   cfg.PlanAccountCounts,
 		idempotency: httpx.NewIdempotencyMiddleware(httpx.IdempotencyConfig{
 			Repo:  idemRepo,
 			Clock: clk,
@@ -416,6 +420,9 @@ func (h *Handler) PutPlan(w http.ResponseWriter, r *http.Request, planId string,
 			httpx.ErrorContext(w, r.Context(), http.StatusServiceUnavailable, httpx.CodeUnavailable, errors.New("audit log unavailable"))
 			return
 		}
+
+		h.planMutationMu.Lock()
+		defer h.planMutationMu.Unlock()
 
 		if txPlans, ok := h.plans.(planUpdateTxRepo); ok {
 			err = txPlans.RunPlanUpdateTx(r.Context(), func(txCtx context.Context, plansRepo ports.PlanRepo[computers.Plan], txAuditor AuditAppender) error {
@@ -2635,11 +2642,21 @@ type dbPlanRepo struct {
 	logger  *slog.Logger
 }
 
+// planMutationAdvisoryLockKey is a fixed 64-bit PostgreSQL transaction-scoped
+// advisory lock key serializing global subscription plan mutations (duplicate
+// slug checks and single-default-per-kind swaps) across API replicas.
+const planMutationAdvisoryLockKey int64 = 7384910256418293041
+
 func (r *dbPlanRepo) RunPlanUpdateTx(
 	ctx context.Context,
 	fn func(txCtx context.Context, txPlans ports.PlanRepo[computers.Plan], txAuditor AuditAppender) error,
 ) error {
 	return r.db.WithContext(ctx).Transaction(func(txDB *gorm.DB) error {
+		if r.dialect == computers.DialectPostgres {
+			if err := txDB.Exec("SELECT pg_advisory_xact_lock(?)", planMutationAdvisoryLockKey).Error; err != nil {
+				return fmt.Errorf("platform: acquire plan mutation lock: %w", err)
+			}
+		}
 		txCompStore, err := computers.NewStore(txDB, r.dialect, computers.WithLogger(r.logger))
 		if err != nil {
 			return err
@@ -3018,6 +3035,18 @@ func (s *platformServer) PutPlan(w http.ResponseWriter, r *http.Request, planId 
 	s.handler.PutPlan(w, r, planId, params)
 }
 
+func (s *platformServer) ListPlatformPlans(w http.ResponseWriter, r *http.Request, params gen.ListPlatformPlansParams) {
+	s.handler.ListPlatformPlans(w, r, params)
+}
+
+func (s *platformServer) CreatePlatformPlan(w http.ResponseWriter, r *http.Request, params gen.CreatePlatformPlanParams) {
+	s.handler.CreatePlatformPlan(w, r, params)
+}
+
+func (s *platformServer) UpdatePlatformPlan(w http.ResponseWriter, r *http.Request, planId string, params gen.UpdatePlatformPlanParams) {
+	s.handler.UpdatePlatformPlan(w, r, planId, params)
+}
+
 func (s *platformServer) GetClientVersionPolicy(w http.ResponseWriter, r *http.Request, params gen.GetClientVersionPolicyParams) {
 	s.handler.GetClientVersionPolicy(w, r, params)
 }
@@ -3275,6 +3304,31 @@ func WireApp(a *app.App) {
 					return "", ports.ErrNotFound
 				}
 			}
+			if cfg.PlanAccountCounts == nil {
+				db := cs.DB()
+				cfg.PlanAccountCounts = func(ctx context.Context) (map[string]int, error) {
+					var rows []struct {
+						PlanID string `gorm:"column:plan_id"`
+						Count  int    `gorm:"column:cnt"`
+					}
+					err := db.WithContext(ctx).
+						Table("accounts").
+						Select("plan_id, COUNT(*) AS cnt").
+						Group("plan_id").
+						Scan(&rows).Error
+					if err != nil {
+						return nil, err
+					}
+					counts := make(map[string]int, len(rows))
+					for _, row := range rows {
+						id := strings.TrimSpace(row.PlanID)
+						if id != "" {
+							counts[id] = row.Count
+						}
+					}
+					return counts, nil
+				}
+			}
 
 			prodcapDialect := prodcapstore.DialectPostgres
 			if cs.Dialect() == corestore.DialectSQLite {
@@ -3332,13 +3386,21 @@ func WireApp(a *app.App) {
 				}
 			}
 
+			compDialect := computers.DialectPostgres
+			if cs.Dialect() == corestore.DialectSQLite {
+				compDialect = computers.DialectSQLite
+			}
+			// wireCloudPolicy registers *approvals.AuditChain (backed by core.store)
+			// before platformapi.WireApp runs, so shareDBAudit is false in production.
+			// Wrapping *computers.PlanRepository when cfg.Auditor is backed by the
+			// same core.store DB keeps dbPlanRepo.RunPlanUpdateTx (SQL tx +
+			// pg_advisory_xact_lock + atomic txAuditAppender) active in production
+			// while avoiding non-transactional external auditors inside SQL txes.
+			_, isApprovalsAuditChain := cfg.Auditor.(*approvals.AuditChain)
+			usePlanTxAudit := shareDBAudit || isApprovalsAuditChain
 			if cfg.Plans == nil {
-				compDialect := computers.DialectPostgres
-				if cs.Dialect() == corestore.DialectSQLite {
-					compDialect = computers.DialectSQLite
-				}
 				if compStore, err := computers.NewStore(cs.DB(), compDialect, computers.WithLogger(a.Logger)); err == nil {
-					if shareDBAudit {
+					if usePlanTxAudit {
 						cfg.Plans = &dbPlanRepo{
 							PlanRepo: compStore.Plans(),
 							db:       cs.DB(),
@@ -3348,6 +3410,16 @@ func WireApp(a *app.App) {
 						}
 					} else {
 						cfg.Plans = compStore.Plans()
+					}
+				}
+			} else if usePlanTxAudit {
+				if _, isDBRepo := cfg.Plans.(*computers.PlanRepository); isDBRepo {
+					cfg.Plans = &dbPlanRepo{
+						PlanRepo: cfg.Plans,
+						db:       cs.DB(),
+						dialect:  compDialect,
+						clock:    a.Clock,
+						logger:   a.Logger,
 					}
 				}
 			}

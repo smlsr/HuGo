@@ -480,6 +480,10 @@ paths:
     $ref: paths/platform.yaml#/~1api~1v1~1admin~1plans
   /api/v1/admin/plans/{planId}:
     $ref: paths/platform.yaml#/~1api~1v1~1admin~1plans~1{planId}
+  /api/v1/platform/plans:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1plans
+  /api/v1/platform/plans/{planId}:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1plans~1{planId}
   /api/v1/platform/maintenance:
     $ref: paths/platform.yaml#/~1api~1v1~1platform~1maintenance
   /api/v1/platform/admins:
@@ -6868,6 +6872,264 @@ components:
         entitlements:
           type: object
           additionalProperties: true
+    PlatformPlanKind:
+      type: string
+      description: Account kind governed by a subscription plan (`personal` or `org`, `CR-033`).
+      enum:
+      - personal
+      - org
+    PlatformPlanBillingInterval:
+      type: string
+      description: Billing cadence for a subscription plan (`CR-033`).
+      enum:
+      - month
+      - year
+      - custom
+    PlatformPlanStatus:
+      type: string
+      description: Lifecycle status of a subscription plan (`active` or `archived`; referenced plans are archived rather than deleted, `CR-033`).
+      enum:
+      - active
+      - archived
+    PlatformPlanQuotas:
+      type: object
+      description: Structured resource quotas and HuGo Inference eligibility for a Platform Admin managed subscription plan (`CR-033`).
+      required:
+      - max_bots
+      - max_seats
+      - max_companions
+      - max_always_on
+      - computer_hours_per_mo
+      - max_routines_per_bot
+      - monthly_token_limit
+      - monthly_spend_limit_usd
+      - inference_credit_usd
+      - storage_gb
+      - allowed_sizes
+      - allowed_providers
+      - hugo_inference_enabled
+      properties:
+        max_bots:
+          type: integer
+          minimum: 0
+        max_seats:
+          type: integer
+          minimum: 1
+        max_companions:
+          type: integer
+          minimum: 0
+        max_always_on:
+          type: integer
+          minimum: 0
+        computer_hours_per_mo:
+          type: integer
+          minimum: 0
+        max_routines_per_bot:
+          type: integer
+          minimum: 0
+        monthly_token_limit:
+          type: integer
+          format: int64
+          minimum: 0
+        monthly_spend_limit_usd:
+          type: number
+          format: double
+          minimum: 0
+        inference_credit_usd:
+          type: number
+          format: double
+          minimum: 0
+        storage_gb:
+          type: integer
+          minimum: 0
+        allowed_sizes:
+          type: array
+          items:
+            type: string
+            enum:
+            - small
+            - standard
+            - large
+        allowed_providers:
+          type: array
+          items:
+            type: string
+            enum:
+            - docker
+            - e2b
+            - fly
+        hugo_inference_enabled:
+          type: boolean
+    PlatformPlan:
+      type: object
+      description: Rich Platform Admin subscription plan representation backed by `plans` + live account counts (`CR-033`).
+      required:
+      - id
+      - slug
+      - display_name
+      - kind
+      - tier
+      - price_cents
+      - currency
+      - billing_interval
+      - status
+      - is_default
+      - is_public
+      - account_count
+      - quotas
+      properties:
+        id:
+          type: string
+          description: Stable canonical plan identifier / slug (e.g. `free`, `pro`, `team`, `enterprise`).
+        slug:
+          type: string
+          description: Lowercase URL-safe plan code matching `^[a-z0-9][a-z0-9_-]*$`.
+        display_name:
+          type: string
+          description: Human-readable plan title displayed in UI (never a raw UUID).
+        description:
+          type: string
+          maxLength: 500
+        kind:
+          $ref: '#/components/schemas/PlatformPlanKind'
+        tier:
+          type: string
+          maxLength: 64
+        price_cents:
+          type: integer
+          format: int64
+          minimum: 0
+        currency:
+          type: string
+          minLength: 3
+          maxLength: 3
+        billing_interval:
+          $ref: '#/components/schemas/PlatformPlanBillingInterval'
+        status:
+          $ref: '#/components/schemas/PlatformPlanStatus'
+        is_default:
+          type: boolean
+        is_public:
+          type: boolean
+        account_count:
+          type: integer
+          minimum: 0
+          description: Live count of accounts currently assigned to this plan.
+        quotas:
+          $ref: '#/components/schemas/PlatformPlanQuotas'
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        audit_id:
+          type: string
+          description: Tamper-evident audit event ID recorded for create/edit mutations.
+    PlatformPlanListResponse:
+      type: object
+      description: Paginated list of subscription plans returned by `GET /api/v1/platform/plans` (`CR-033`).
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/PlatformPlan'
+        next_cursor:
+          type: string
+        total_count:
+          type: integer
+          minimum: 0
+        active_count:
+          type: integer
+          minimum: 0
+        archived_count:
+          type: integer
+          minimum: 0
+    CreatePlatformPlanRequest:
+      type: object
+      description: Request payload to create a new subscription plan via `POST /api/v1/platform/plans` (`CR-033`).
+      required:
+      - slug
+      - display_name
+      - kind
+      - quotas
+      properties:
+        slug:
+          type: string
+          minLength: 1
+          maxLength: 64
+        display_name:
+          type: string
+          minLength: 1
+          maxLength: 128
+        description:
+          type: string
+          maxLength: 500
+        kind:
+          $ref: '#/components/schemas/PlatformPlanKind'
+        tier:
+          type: string
+          maxLength: 64
+        price_cents:
+          type: integer
+          format: int64
+          minimum: 0
+        currency:
+          type: string
+          minLength: 3
+          maxLength: 3
+        billing_interval:
+          $ref: '#/components/schemas/PlatformPlanBillingInterval'
+        status:
+          $ref: '#/components/schemas/PlatformPlanStatus'
+        is_default:
+          type: boolean
+        is_public:
+          type: boolean
+        quotas:
+          $ref: '#/components/schemas/PlatformPlanQuotas'
+        reason:
+          type: string
+          maxLength: 500
+    UpdatePlatformPlanRequest:
+      type: object
+      description: Partial update payload for `PATCH /api/v1/platform/plans/{planId}` (`CR-033`).
+      properties:
+        display_name:
+          type: string
+          minLength: 1
+          maxLength: 128
+        description:
+          type: string
+          maxLength: 500
+        kind:
+          $ref: '#/components/schemas/PlatformPlanKind'
+        tier:
+          type: string
+          maxLength: 64
+        price_cents:
+          type: integer
+          format: int64
+          minimum: 0
+        currency:
+          type: string
+          minLength: 3
+          maxLength: 3
+        billing_interval:
+          $ref: '#/components/schemas/PlatformPlanBillingInterval'
+        status:
+          $ref: '#/components/schemas/PlatformPlanStatus'
+        is_default:
+          type: boolean
+        is_public:
+          type: boolean
+        quotas:
+          $ref: '#/components/schemas/PlatformPlanQuotas'
+        reason:
+          type: string
+          maxLength: 500
     ClientPlatform:
       type: string
       description: HuGo client or runtime platform governed by `client_version_policies` (`D-051`).

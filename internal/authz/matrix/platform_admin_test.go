@@ -48,6 +48,9 @@ func TestPlatformAdminOperationsMatrixCoverage(t *testing.T) {
 		{"validatePlatformOtelConfig", "platform_otel", "write"},
 		{"reloadPlatformOtelConfig", "platform_otel", "admin"},
 		{"restartPlatformOtel", "platform_otel", "admin"},
+		{"listPlatformPlans", "platform_plan", "read"},
+		{"createPlatformPlan", "platform_plan", "write"},
+		{"updatePlatformPlan", "platform_plan", "write"},
 	}
 
 	tenantRoles := []string{"owner", "admin", "member", "viewer", "approver"}

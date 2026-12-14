@@ -928,6 +928,24 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | `audit-export` | exports filtered Platform audit rows as CSV or JSON |
 | `audit-row-<id>` | opens `audit-detail-drawer` with metadata, actor, request/IP context, and hashes |
 
+## S56 Platform Plans (`CR-033`)
+
+- Route: `/admin/platform/plans` (alias `/platform/plans`) · Clients: W · Tickets: CR-033
+- Job: List, create, edit, and archive/activate subscription plans with human-readable display names (plus hover `ID: <id>` and click-to-pin monospace ID toggle), pricing, quotas/limits (bots, seats, companions, always-on, computer hours, routines/bot, monthly token/spend limits, storage, HuGo Inference eligibility), default/public flags, and live assigned account counts.
+- Binds to: `listPlatformPlans`, `createPlatformPlan`, `updatePlatformPlan`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `platform-plans-create` | opens the Create Plan form modal with slug, display name, description, tier/kind, pricing, quotas, HuGo Inference toggle, and default/public flags (hidden without `platform_plan:write`) |
+| `platform-plans-filter` | filters plans by display name, slug/code, tier, or description |
+| `platform-plans-status-filter` | filters plans by lifecycle status (`all`, `active`, `archived`) |
+| `platform-plan-edit-<id>` | opens the Edit Plan form pre-filled with the selected plan's display name, pricing, quotas, and status/default flags (hidden without `platform_plan:write`) |
+| `platform-plan-toggle-status-<id>` | archives or activates the selected plan via `updatePlatformPlan` without deleting plans referenced by accounts and updates its visible status pill (hidden without `platform_plan:write`) |
+| `platform-plan-id-toggle-<id>` | toggles and pins the monospace `ID: <id>` readout next to the plan's display name (reverts on second click, Escape, or outside click) |
+| `platform-plan-form-submit` | validates and saves the Create or Edit Plan form via `createPlatformPlan` or `updatePlatformPlan` and refreshes the plan catalog |
+| `platform-plan-form-cancel` | closes the Create or Edit Plan form without saving changes |
+
 ## Additive Clickables on Existing Screens (`CR-018`)
 
 | Screen | Clickable (test id) | Result |

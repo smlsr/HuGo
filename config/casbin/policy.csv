@@ -308,6 +308,8 @@ p, role:operator, *, platform_maintenance, write, allow
 p, role:operator, *, platform_otel, admin, allow
 p, role:operator, *, platform_otel, read, allow
 p, role:operator, *, platform_otel, write, allow
+p, role:operator, *, platform_plan, read, allow
+p, role:operator, *, platform_plan, write, allow
 p, role:operator, *, platform_secret, admin, allow
 p, role:operator, *, platform_secret, read, allow
 p, role:operator, *, platform_secret, write, allow

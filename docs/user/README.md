@@ -283,6 +283,12 @@ echo "Current build version: $(make version)"
 - **Screenshot (current build):** `verification/screenshots/s43-platform-bifrost-<hash>.png` (indexed in `verification/report.html`)
 - **What you can do:** Inspect live Bifrost router health and provider pools (`bifrost-provider-filter`), switch platform Gemini backend mode (`bifrost-google-mode-pick`: `google_vertex` vs. `google_ai_studio`), rotate platform upstream provider secrets (`bifrost-provider-secret-rotate`), probe upstream providers (`bifrost-provider-test`), validate config (`bifrost-config-validate`), and reload or restart Bifrost (`bifrost-reload`, `bifrost-restart`).
 
+### S52 Platform Plans
+
+- **Route:** `/admin/platform/plans` (alias `/platform/plans`) · **Clients:** Web (`W`, Platform Admins)
+- **Screenshot (current build):** `verification/screenshots/s52-platform-plans-<hash>.png` (indexed in `verification/report.html`)
+- **What you can do:** Inspect all active and archived subscription plans with human-readable display names, assigned account counts, pricing, quotas (bots, seats, companions, always-on, computer hours, routines/bot, monthly token and spend limits, storage, HuGo Inference eligibility), and status pills (`Active`, `Default`, `Archived`); create new plans (`platform-plans-create`, `platform-plan-form-submit`), edit existing plan pricing/quotas/default flags (`platform-plan-edit-<id>`), and archive or reactivate plans without deleting referenced plans (`platform-plan-toggle-status-<id>`).
+
 ### S44 User Profile, Linked Auth & Active Tokens
 
 - **Route:** `/settings/profile` · **Clients:** Flutter & Web (`FW`)

@@ -53,7 +53,8 @@ export type ScreenId =
   | 'S50'
   | 'S51'
   | 'S52'
-  | 'S53';
+  | 'S53'
+  | 'S56';
 
 export type ShellTheme = 'dark' | 'light' | 'high-contrast';
 
@@ -719,5 +720,13 @@ export const WEB_SCREEN_ROUTES: readonly ScreenRouteDefinition[] = [
     description: 'Search, filter, inspect, and export immutable platform and cross-organization audit logs.',
     testId: 'screen-platform-audit',
     requiredPermissions: [{ obj: 'platform_audit', act: 'read' }],
+  },
+  {
+    id: 'S56',
+    path: '/admin/platform/plans',
+    title: 'Platform Plans',
+    description: 'List, create, edit, and archive global subscription plans, pricing, quotas, and HuGo Inference eligibility.',
+    testId: 'screen-platform-plans',
+    requiredPermissions: [{ obj: 'platform_plan', act: 'read' }],
   },
 ] as const;
