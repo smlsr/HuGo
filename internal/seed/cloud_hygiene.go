@@ -504,7 +504,7 @@ func UpsertBootstrapAdminTx(ctx context.Context, tx *sql.Tx, isPostgres bool, op
 	if isPostgres {
 		if _, err := tx.ExecContext(ctx,
 			"SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
-			"hugo:bootstrap_admin",
+			bootstrapAdminAdvisoryLockKey,
 		); err != nil {
 			return false, fmt.Errorf("seed: bootstrap admin advisory lock: %w", err)
 		}
@@ -925,6 +925,33 @@ func ApplyCloudSeedHygieneTx(ctx context.Context, tx *sql.Tx, isPostgres bool, o
 	return changed, nil
 }
 
+// PlatformAdminAuditRecordFitsChain reports whether inserting a seed record
+// into `platform_admin_audit` preserves the ascending-ID SHA-256 hash chain.
+// When `hugo-cloud-api` startup bootstrap or runtime operator mutations already
+// established a chain before `270-platform-admin` runs, inserting out-of-chain
+// fixture rows would permanently break `PlatformAdminAuditRepo.VerifyChain`.
+func PlatformAdminAuditRecordFitsChain(ctx context.Context, q interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}, record Record) (bool, error) {
+	recID, _ := record["id"].(string)
+	recID = strings.TrimSpace(recID)
+	recHashPrev, _ := record["hash_prev"].(string)
+	recHashPrev = strings.TrimSpace(recHashPrev)
+
+	var latestID, latestHash string
+	err := q.QueryRowContext(ctx,
+		"SELECT id, hash FROM platform_admin_audit ORDER BY id DESC LIMIT 1",
+	).Scan(&latestID, &latestHash)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return recHashPrev == platformadmin.AuditGenesisHash, nil
+	case err != nil:
+		return false, err
+	default:
+		return recID != "" && recID > strings.TrimSpace(latestID) && recHashPrev == strings.TrimSpace(latestHash), nil
+	}
+}
+
 func ensureBootstrapAuditRowsTx(ctx context.Context, tx *sql.Tx, isPostgres bool, actorEmail string, now time.Time) (bool, error) {
 	changed := false
 	actor := strings.TrimSpace(actorEmail)
@@ -937,6 +964,37 @@ func ensureBootstrapAuditRowsTx(ctx context.Context, tx *sql.Tx, isPostgres bool
 		return false, err
 	}
 	if hasPAAudit {
+		// Serialize against concurrent PlatformAdminAuditRepo.Append and
+		// PostgresStore.Upsert (`hugo:bootstrap_admin` -> `hugo:platform_admin:audit`)
+		// so two genesis rows can never commit concurrently.
+		if isPostgres {
+			if _, err := tx.ExecContext(ctx,
+				"SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+				platformAdminAuditAdvisoryLockKey,
+			); err != nil {
+				return false, fmt.Errorf("lock platform_admin_audit chain: %w", err)
+			}
+		}
+
+		// Self-heal an out-of-order BootstrapPlatformAuditID row written when
+		// pre-existing rows already owned the genesis slot: if BootstrapPlatformAuditID
+		// sorts first yet its hash_prev is not AuditGenesisHash (and no row chains off
+		// it), VerifyChain is guaranteed broken and removing it restores chain integrity.
+		res, err := tx.ExecContext(ctx,
+			rebindSQL(`DELETE FROM platform_admin_audit
+				WHERE id = ?
+				  AND hash_prev <> ?
+				  AND NOT EXISTS (SELECT 1 FROM platform_admin_audit earlier WHERE earlier.id < platform_admin_audit.id)
+				  AND NOT EXISTS (SELECT 1 FROM platform_admin_audit child WHERE child.hash_prev = platform_admin_audit.hash)`, isPostgres),
+			BootstrapPlatformAuditID, platformadmin.AuditGenesisHash,
+		)
+		if err != nil {
+			return false, fmt.Errorf("prune out-of-order bootstrap platform_admin_audit row: %w", err)
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			changed = true
+		}
+
 		// Only seed a genesis bootstrap audit row when `platform_admin_audit` is
 		// empty (mirroring `audit_events` below). When `270-platform-admin` or
 		// runtime operator mutations already populated the table, inserting fixed
@@ -982,6 +1040,15 @@ func ensureBootstrapAuditRowsTx(ctx context.Context, tx *sql.Tx, isPostgres bool
 		return false, err
 	}
 	if hasAuditEvents {
+		// Serialize against concurrent AuditChain.Append for the `platform` account.
+		if isPostgres {
+			if _, err := tx.ExecContext(ctx,
+				"SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+				"hugo:audit_chain:"+seedPlatformAccountID,
+			); err != nil {
+				return false, fmt.Errorf("lock platform audit_events chain: %w", err)
+			}
+		}
 		var platRows int
 		if err := tx.QueryRowContext(ctx,
 			rebindSQL("SELECT COUNT(*) FROM audit_events WHERE account_id = ?", isPostgres),

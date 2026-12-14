@@ -33,9 +33,11 @@ import (
 )
 
 const (
-	redactedPostgresDSN         = "[REDACTED-DSN]"
-	casbinPolicyAdvisoryLockKey = int64(0x4855474f43415342) // matches internal/authz/load "HUGOCASB"
-	casbinGrantsBackfillLockKey = "hugo:casbin_g_backfill"  // matches internal/authz/grants
+	redactedPostgresDSN               = "[REDACTED-DSN]"
+	casbinPolicyAdvisoryLockKey       = int64(0x4855474f43415342) // matches internal/authz/load "HUGOCASB"
+	casbinGrantsBackfillLockKey       = "hugo:casbin_g_backfill"  // matches internal/authz/grants
+	bootstrapAdminAdvisoryLockKey     = "hugo:bootstrap_admin"
+	platformAdminAuditAdvisoryLockKey = "hugo:platform_admin:audit" // matches internal/store/platformadmin
 )
 
 var sqlStateRe = regexp.MustCompile(`^[0-9A-Z]{5}$`)
@@ -646,6 +648,24 @@ func (s *PostgresStore) Upsert(ctx context.Context, section Section, record Reco
 		whereArgs = append(whereArgs, val)
 	}
 
+	if section.Entity == "platform_admin_audit" {
+		// Serialize against concurrent EnsureBootstrapAdminOnStartup and
+		// PlatformAdminAuditRepo.Append using the canonical lock order
+		// (`hugo:bootstrap_admin` -> `hugo:platform_admin:audit`).
+		if _, err := s.querier(ctx).ExecContext(ctx,
+			"SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+			bootstrapAdminAdvisoryLockKey,
+		); err != nil {
+			return false, fmt.Errorf("lock bootstrap admin for platform_admin_audit: %w", classifyConnError(err))
+		}
+		if _, err := s.querier(ctx).ExecContext(ctx,
+			"SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+			platformAdminAuditAdvisoryLockKey,
+		); err != nil {
+			return false, fmt.Errorf("lock platform_admin_audit chain: %w", classifyConnError(err))
+		}
+	}
+
 	existsQuery := fmt.Sprintf("SELECT EXISTS (SELECT 1 FROM %s WHERE %s)", quoteIdent(section.Entity), strings.Join(whereClauses, " AND "))
 	var exists bool
 	if err := s.querier(ctx).QueryRowContext(ctx, existsQuery, whereArgs...).Scan(&exists); err != nil {
@@ -653,6 +673,15 @@ func (s *PostgresStore) Upsert(ctx context.Context, section Section, record Reco
 	}
 
 	if !exists {
+		if section.Entity == "platform_admin_audit" {
+			fits, err := PlatformAdminAuditRecordFitsChain(ctx, s.querier(ctx), record)
+			if err != nil {
+				return false, fmt.Errorf("verify platform_admin_audit chain fit: %w", classifyConnError(err))
+			}
+			if !fits {
+				return false, nil
+			}
+		}
 		return s.insertRecord(ctx, section, record, colsMeta)
 	}
 
