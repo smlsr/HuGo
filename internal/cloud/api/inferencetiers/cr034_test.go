@@ -268,6 +268,26 @@ func TestCR034_AC4_FourLayerCloudFunnelAndOrgPersonalByokEnforcement(t *testing.
 	if err := store.EvaluatePersonalByokAllowed(ctx, freshOrgID); !errors.Is(err, inferencetiers.ErrPersonalByokDisabledByOrg) {
 		t.Fatalf("fresh org with allow_personal_byok=false must deny Personal BYOK, got %v", err)
 	}
+	// Regression: GET /api/v1/team/inference on an unrestricted fresh org must return
+	// effective enabled_models matching available_catalog_models so a read-modify-write
+	// PUT touching another field does not accidentally send enabled_models=[] and wipe
+	// Cloud Inference access.
+	if _, err := enf.Synced().AddGroupingPolicy("user:01J00000000000000FRESHOWN", "role:owner", authzenforcer.DomainForAccount(freshOrgID)); err != nil {
+		t.Fatalf("AddGroupingPolicy(fresh): %v", err)
+	}
+	freshGetReq := withPrincipal(httptest.NewRequest(http.MethodGet, "/api/v1/team/inference", nil), freshOrgID, "01J00000000000000FRESHOWN")
+	freshGetRec := httptest.NewRecorder()
+	handler.GetTeamInferenceConfig(freshGetRec, freshGetReq)
+	if freshGetRec.Code != http.StatusOK {
+		t.Fatalf("fresh org GetTeamInferenceConfig status=%d want 200 body=%s", freshGetRec.Code, freshGetRec.Body.String())
+	}
+	var freshCfg gen.TeamInferenceConfig
+	if err := json.Unmarshal(freshGetRec.Body.Bytes(), &freshCfg); err != nil {
+		t.Fatalf("unmarshal fresh team config: %v", err)
+	}
+	if len(freshCfg.EnabledModels) == 0 {
+		t.Fatalf("expected unrestricted fresh org GET /api/v1/team/inference to populate effective enabled_models, got empty (catalog=%d)", len(freshCfg.AvailableCatalogModels))
+	}
 	// Regression: updating governance flags on an Org WITH an existing Org Admin
 	// allowlist must preserve its enabled_models intact.
 	if _, err := store.PutTeamPolicy(ctx, inferencetiers.TeamInferencePolicy{

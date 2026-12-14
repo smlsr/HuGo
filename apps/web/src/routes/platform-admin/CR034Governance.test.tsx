@@ -739,8 +739,22 @@ describe('CR-034 End-to-End Platform Governance, Plans, Bifrost Router, Org Poli
         return new Response(
           JSON.stringify({
             items: [
-              { id: 'hugo/fast', display_name: 'HuGo Fast', provider: 'openai', provider_display_name: 'OpenAI', enabled: true, configured: true },
-              { id: 'hugo/legacy', display_name: 'HuGo Legacy', provider: 'openai', provider_display_name: 'OpenAI', enabled: false, configured: true },
+              {
+                model_id: 'hugo/fast',
+                display_name: 'HuGo Fast',
+                provider: 'openai',
+                provider_display_name: 'OpenAI',
+                enabled_in_router: true,
+                catalog_enabled: true,
+              },
+              {
+                model_id: 'hugo/legacy',
+                display_name: 'HuGo Legacy',
+                provider: 'openai',
+                provider_display_name: 'OpenAI',
+                enabled_in_router: false,
+                catalog_enabled: true,
+              },
             ],
             enabled_models: ['hugo/fast'],
           }),

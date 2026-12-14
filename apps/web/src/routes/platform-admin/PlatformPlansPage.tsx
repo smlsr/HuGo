@@ -378,25 +378,32 @@ export function PlatformPlansPage() {
     return map;
   }, [bifrostModels]);
 
-  // Hydrate Create Plan model defaults once bifrostModelsQuery finishes loading
-  // if the operator opened the modal before the query resolved.
+  // Hydrate default enabled Bifrost models once bifrostModelsQuery finishes loading
+  // if the operator opened Create Plan (or Edit Plan on an unconstrained plan whose
+  // quotas.cloud_inference_models was null/omitted) before the query resolved.
   useEffect(() => {
     if (
-      modalMode === 'create' &&
+      (modalMode === 'create' || modalMode === 'edit') &&
       !formState.cloudInferenceModelsConfigured &&
+      formState.cloudInferenceModels.length === 0 &&
       enabledBifrostModelIds.length > 0
     ) {
       setFormState((prev) =>
-        prev.cloudInferenceModelsConfigured
+        prev.cloudInferenceModelsConfigured || prev.cloudInferenceModels.length > 0
           ? prev
           : {
               ...prev,
-              cloudInferenceModelsConfigured: true,
+              cloudInferenceModelsConfigured: modalMode === 'create',
               cloudInferenceModels: [...enabledBifrostModelIds],
             },
       );
     }
-  }, [modalMode, formState.cloudInferenceModelsConfigured, enabledBifrostModelIds]);
+  }, [
+    modalMode,
+    formState.cloudInferenceModelsConfigured,
+    formState.cloudInferenceModels.length,
+    enabledBifrostModelIds,
+  ]);
 
   // Include any persisted model that was later disabled on Bifrost Router so
   // operators can visibly inspect and uncheck stale entries instead of keeping

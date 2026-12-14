@@ -68,7 +68,8 @@ func (h *Handler) GetPlatformBifrostOverview(w http.ResponseWriter, r *http.Requ
 	cfgDoc, cfgErr := h.platformBifrost.GetConfig(r.Context())
 	var enabledModels []string
 	if cfgErr == nil && cfgDoc.EnabledModelsSet {
-		enabledModels = append([]string(nil), cfgDoc.EnabledModels...)
+		enabledModels = make([]string, 0, len(cfgDoc.EnabledModels))
+		enabledModels = append(enabledModels, cfgDoc.EnabledModels...)
 		enabledSet := make(map[string]bool, len(cfgDoc.EnabledModels))
 		for _, m := range cfgDoc.EnabledModels {
 			enabledSet[strings.ToLower(strings.TrimSpace(m))] = true

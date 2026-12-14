@@ -556,7 +556,21 @@ func (h *Handler) buildTeamInferenceConfigResponse(ctx context.Context, acct tie
 		u := pol.UpdatedBy
 		updatedBy = &u
 	}
-	enabledModelsOut := append([]string(nil), pol.EnabledModels...)
+	var enabledModelsOut []string
+	if pol.IsEnabledModelsRestricted() {
+		enabledModelsOut = append([]string(nil), pol.EnabledModels...)
+	} else {
+		// When the org has not yet restricted models via Team Policy, report the
+		// effective enabled models from catalogOut so a read-modify-write PUT
+		// touching another field (e.g. budget or allow_personal_byok) does not
+		// send an empty allowlist and inadvertently revoke Cloud Inference.
+		enabledModelsOut = make([]string, 0, len(catalogOut))
+		for _, m := range catalogOut {
+			if m.Enabled {
+				enabledModelsOut = append(enabledModelsOut, m.ModelRef)
+			}
+		}
+	}
 	if enabledModelsOut == nil {
 		enabledModelsOut = []string{}
 	}
@@ -579,7 +593,7 @@ func (h *Handler) buildTeamInferenceConfigResponse(ctx context.Context, acct tie
 		ByokKeys:                  keysOut,
 		Version:                   pol.Version,
 		UpdatedBy:                 updatedBy,
-		UpdatedAt:              pol.UpdatedAt.UTC(),
+		UpdatedAt:                 pol.UpdatedAt.UTC(),
 	}, nil
 }
 

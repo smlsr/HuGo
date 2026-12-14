@@ -76,7 +76,7 @@ func (p *ManifestCorpusProvider) CorpusRows(_ context.Context, refShort string) 
 	explicitComputerVersion := strings.TrimSpace(p.getenv("HUGO_COMPUTER_IMAGE_VERSION"))
 	computerVersion := firstNonEmpty(explicitComputerVersion, fallbackVersion)
 	explicitComputerHash := strings.TrimSpace(p.getenv("HUGO_COMPUTER_IMAGE_HASH"))
-	computerHash := firstNonEmpty(explicitComputerHash, fallbackHash)
+	computerHash := firstNonEmpty(explicitComputerHash, versionEmbeddedHash(explicitComputerVersion), fallbackHash)
 	computerShort := resolveCorpusShortHash(
 		strings.TrimSpace(p.getenv("HUGO_COMPUTER_IMAGE_SHORT_HASH")),
 		explicitComputerVersion,
@@ -91,7 +91,7 @@ func (p *ManifestCorpusProvider) CorpusRows(_ context.Context, refShort string) 
 	explicitPluginsVersion := strings.TrimSpace(p.getenv("HUGO_PLUGINS_BUNDLE_VERSION"))
 	pluginsVersion := firstNonEmpty(explicitPluginsVersion, fallbackVersion)
 	explicitPluginsHash := strings.TrimSpace(p.getenv("HUGO_PLUGINS_BUNDLE_HASH"))
-	pluginsHash := firstNonEmpty(explicitPluginsHash, fallbackHash)
+	pluginsHash := firstNonEmpty(explicitPluginsHash, versionEmbeddedHash(explicitPluginsVersion), fallbackHash)
 	pluginsShort := resolveCorpusShortHash(
 		strings.TrimSpace(p.getenv("HUGO_PLUGINS_BUNDLE_SHORT_HASH")),
 		explicitPluginsVersion,
@@ -170,10 +170,20 @@ func resolveCorpusShortHash(explicitShort, explicitVersion, explicitHash, versio
 	return fallback
 }
 
+func versionEmbeddedHash(version string) string {
+	if parts := strings.Split(strings.TrimSpace(version), "."); len(parts) == 5 {
+		return strings.TrimSpace(parts[4])
+	}
+	return ""
+}
+
 func shortHexFromHash(raw string) string {
 	cleaned := strings.TrimPrefix(strings.TrimSpace(raw), "sha256:")
 	if len(cleaned) >= 9 && isHexString(cleaned[:9]) {
 		return strings.ToLower(cleaned[:9])
+	}
+	if len(cleaned) >= 7 && isHexString(cleaned) {
+		return strings.ToLower(cleaned)
 	}
 	return ""
 }

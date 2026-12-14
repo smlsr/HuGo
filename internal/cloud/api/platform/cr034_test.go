@@ -1,6 +1,7 @@
 package platform_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -357,5 +358,20 @@ func TestCR034_AC3_BifrostEnabledModels(t *testing.T) {
 	}
 	if enabledCount != 1 {
 		t.Fatalf("expected 1 enabled model in overview offered_models, got %d (%+v)", enabledCount, ov.OfferedModels)
+	}
+
+	// Disabling all models must serialize enabled_models as [] (not null) in overview JSON.
+	_, emptyPutRec := bfEnv.do(http.MethodPut, "/api/v1/platform/bifrost/models", "operator@hugo.test", nil, map[string]any{
+		"enabled_models": []string{},
+	})
+	if emptyPutRec.Code != http.StatusOK {
+		t.Fatalf("PUT empty enabled_models status=%d want 200 body=%s", emptyPutRec.Code, emptyPutRec.Body.String())
+	}
+	_, emptyOvRec := bfEnv.do(http.MethodGet, "/api/v1/platform/bifrost/overview", "operator@hugo.test", nil, nil)
+	if emptyOvRec.Code != http.StatusOK {
+		t.Fatalf("GET /bifrost/overview (empty) status=%d want 200 body=%s", emptyOvRec.Code, emptyOvRec.Body.String())
+	}
+	if bytes.Contains(emptyOvRec.Body.Bytes(), []byte(`"enabled_models":null`)) {
+		t.Fatalf("overview enabled_models serialized as null instead of []: %s", emptyOvRec.Body.String())
 	}
 }

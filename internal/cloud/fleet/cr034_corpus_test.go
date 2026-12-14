@@ -191,4 +191,35 @@ func TestCR034_AC5_ManifestCorpusProviderAndProberParity(t *testing.T) {
 			t.Fatalf("expected plugins-bundle row")
 		}
 	})
+
+	t.Run("seven_char_hash_override_and_version_override_keep_hash_consistent", func(t *testing.T) {
+		envMap := map[string]string{
+			"HUGO_PLUGINS_BUNDLE_HASH":    "deadbee",
+			"HUGO_COMPUTER_IMAGE_VERSION": "0.1.0.209.123456789",
+		}
+		provider := fleet.NewManifestCorpusProvider(fleet.CorpusConfig{
+			ServiceName:       fleet.ServiceCloudAPI,
+			BuildIdentityFunc: func() fleet.BuildIdentity { return id },
+			Getenv:            func(k string) string { return envMap[k] },
+		})
+		rows, err := provider.CorpusRows(context.Background(), id.Version)
+		if err != nil {
+			t.Fatalf("CorpusRows() error: %v", err)
+		}
+		for _, r := range rows {
+			if r.Service == fleet.ServicePluginsBundle {
+				if r.ShortHash == nil || *r.ShortHash != "deadbee" {
+					t.Fatalf("expected 7-char shortHash=deadbee, got %v", r.ShortHash)
+				}
+			}
+			if r.Service == fleet.ServiceComputerImage {
+				if r.Hash == nil || *r.Hash != "123456789" {
+					t.Fatalf("expected computer-image hash=123456789 from version override, got %v", r.Hash)
+				}
+				if r.ShortHash == nil || *r.ShortHash != "123456789" {
+					t.Fatalf("expected computer-image shortHash=123456789, got %v", r.ShortHash)
+				}
+			}
+		}
+	})
 }
