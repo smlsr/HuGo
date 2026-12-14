@@ -279,3 +279,13 @@ screens:
   title: Platform Plans
   clients: W
   ready: root test id visible and no error state
+- id: S57
+  route: /admin/platform/model-routing
+  title: Auto & Routing Profiles (JEV)
+  clients: W
+  ready: root test id visible and no error state
+- id: S58
+  route: /portal/model-routing
+  title: Team Routing Profiles (JEV)
+  clients: W
+  ready: root test id visible and no error state

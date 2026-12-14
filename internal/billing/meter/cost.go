@@ -128,6 +128,16 @@ func CalculateCost(rec ports.UsageRecord, price *ports.PriceEntry, defaultMarkup
 		}
 		out.ImageMicros = mulDivRoundHalfUp(int64(rec.ImageCount), imgRate, 1)
 
+		// Per-decision router execution fee (CR-037 JEV dip SKU: unit_kind=execution
+		// combines a fixed per-dip fee with any classifier token inspection usage).
+		if rec.Kind == ports.UsageKindRouter && unitKind == ports.UsageUnitExecution && price.UnitPriceMicros > 0 {
+			qty := rec.Quantity
+			if qty == 0 && (rec.Outcome == "" || rec.Outcome == ports.UsageOutcomeOK) {
+				qty = 1
+			}
+			out.UnitMicros = mulDivRoundHalfUp(qty, price.UnitPriceMicros, 1)
+		}
+
 	default:
 		// Non-LLM SKUs: computer, browser, mcp, routine, storage.
 		out.UnitMicros = calculateNonLLMUnitMicros(rec, *price, unitKind)

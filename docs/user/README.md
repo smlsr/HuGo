@@ -349,17 +349,29 @@ echo "Current build version: $(make version)"
 - **Screenshot (current build):** `verification/screenshots/s54-team-inference-<hash>.png` (indexed in `verification/report.html`)
 - **What you can do:** Available to Organization accounts (`accounts.kind = "org"`, gated by Casbin `team_inference:read` / `team_inference:admin`). Toggle Team/Org Token availability (`team-token-toggle`) and Team BYOK usage (`team-byok-toggle`), set a monthly Org Token budget (`team-budget-input`), choose which HuGo Inference and Team BYOK models Org members may run (`team-model-toggle-*`, `team-inference-save`), and vault, rotate, or revoke write-only Team BYOK provider keys (`team-byok-key-provider`, `team-byok-key-label`, `team-byok-key-secret`, `team-byok-key-submit`, `team-byok-key-revoke-*`). Team BYOK traffic routes directly to the upstream provider and never enters Cloud Bifrost.
 
-### S55 Personal BYOK & Bot Models (`CR-031`)
+### S55 Personal BYOK, Bot Models & Personal JEV Routing Profiles (`CR-031`, `CR-037`)
 
 - **Route:** `/settings/models` · **Clients:** Web (`W`)
 - **Screenshot (current build):** `verification/screenshots/s55-personal-byok-models-<hash>.png` (indexed in `verification/report.html`)
-- **What you can do:** Browse all three tiers of models available to your bots (`available-tier-hugo`, `available-tier-team`, `available-tier-personal`), vault write-only personal BYOK provider keys isolated to your `(account_id, user_id)` (`my-byok-key-provider`, `my-byok-key-label`, `my-byok-key-secret`, `my-byok-key-submit`, `my-byok-key-revoke-*`), and register, enable/disable, or delete custom personal models (`my-byok-model-key`, `my-byok-model-name`, `my-byok-model-display`, `my-byok-model-submit`, `my-byok-model-toggle-*`, `my-byok-model-delete-*`). Personal BYOK traffic routes directly to the upstream provider and never enters Cloud Bifrost.
+- **What you can do:** Browse all three tiers of models available to your bots (`available-tier-hugo`, `available-tier-team`, `available-tier-personal`), vault write-only personal BYOK provider keys isolated to your `(account_id, user_id)` (`my-byok-key-provider`, `my-byok-key-label`, `my-byok-key-secret`, `my-byok-key-submit`, `my-byok-key-revoke-*`), register/enable/delete custom personal models (`my-byok-model-key`, `my-byok-model-name`, `my-byok-model-display`, `my-byok-model-submit`, `my-byok-model-toggle-*`, `my-byok-model-delete-*`), and create/maintain Personal Custom JEV Routing Profiles (`my-jev-profile-create`, `my-jev-profile-edit-<id>`, `my-jev-profile-delete-<id>`) when allowed by your account (`individual` users always have access; Org members have access when `allow_personal_routing_profiles` is enabled by their Team/Org Admin). Personal BYOK traffic routes directly to the upstream provider and never enters Cloud Bifrost; using `Auto (JEV)` or a custom JEV routing profile incurs the HuGo JEV dip fee even when JEV selects a Personal BYOK or Team BYOK model, while choosing a Direct model bypasses JEV with zero dip charge.
 
 ### S56 Platform Plans (`CR-033`)
 
 - **Route:** `/admin/platform/plans` (alias `/platform/plans`) · **Clients:** Web (`W`, Platform Admins)
 - **Screenshot (current build):** `verification/screenshots/s56-platform-plans-<hash>.png` (indexed in `verification/report.html`)
 - **What you can do:** Inspect all active and archived subscription plans with human-readable display names, assigned account counts, pricing, quotas (bots, seats, companions, always-on, computer hours, routines/bot, monthly token and spend limits, storage, HuGo Inference eligibility), and status pills (`Active`, `Default`, `Archived`); create new plans (`platform-plans-create`, `platform-plan-form-submit`), edit existing plan pricing/quotas/default flags (`platform-plan-edit-<id>`), and archive or reactivate plans without deleting referenced plans (`platform-plan-toggle-status-<id>`).
+
+### S57 Auto & Routing Profiles (JEV) (`CR-037`)
+
+- **Route:** `/admin/platform/model-routing` (aliases `/admin/jev-routing`, `/platform/model-routing`) · **Clients:** Web (`W`, Platform Admins)
+- **Screenshot (current build):** `verification/screenshots/s57-platform-jev-routing-<hash>.png` (indexed in `verification/report.html`)
+- **What you can do:** Configure the Platform JEV Prompt Decisioning Engine (`platform-jev-enabled-toggle`, `platform-jev-classifier-select`, `platform-jev-dip-fee-input`, `platform-jev-settings-save`) whose per-dip fee syncs to `price_list` SKU `jev-decision-dip`, monitor live dip metrics (total dips, BYOK dips billed, Cloud dips billed, total dip revenue), and maintain Platform Default Routing Profiles (`Auto`, `Cost Savings`, `Balanced`, `Deep Reasoning`, `Fast Triage`, plus custom Platform profiles) via `platform-jev-profile-create`, `platform-jev-profile-edit-<id>`, `platform-jev-profile-toggle-<id>`, and `platform-jev-profile-delete-<id>`.
+
+### S58 Team Routing Profiles (JEV) (`CR-037`)
+
+- **Route:** `/portal/model-routing` · **Clients:** Web Portal (`W`, Team / Org Admins)
+- **Screenshot (current build):** `verification/screenshots/s58-team-jev-routing-<hash>.png` (indexed in `verification/report.html`)
+- **What you can do:** Available to Organization accounts (`accounts.kind = "org"`). Choose which Platform default JEV profiles are enabled for Org members (`team-jev-platform-toggle-<id>`), toggle `allow_personal_routing_profiles` (`team-jev-allow-personal-toggle`, `team-jev-policy-save`) controlling whether Org members may create personal custom JEV routing profiles, and create, edit, or delete Team-Specific Custom Routing Profiles (`team-jev-profile-create`, `team-jev-profile-edit-<id>`, `team-jev-profile-delete-<id>`) targeting the Team's enabled Cloud Inference and Team BYOK models.
 
 ### Global Version Footer & About Surface
 

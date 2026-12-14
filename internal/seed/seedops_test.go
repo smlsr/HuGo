@@ -44,6 +44,7 @@ import (
 	devicesstore "github.com/hugo-ai/hugo/internal/store/devices"
 	dmsstore "github.com/hugo-ai/hugo/internal/store/dms"
 	tiersstore "github.com/hugo-ai/hugo/internal/store/inferencetiers"
+	jevstore "github.com/hugo-ai/hugo/internal/store/jevrouting"
 	mcpskillsstore "github.com/hugo-ai/hugo/internal/store/mcp-skills"
 	"github.com/hugo-ai/hugo/internal/store/migrate"
 	peerstore "github.com/hugo-ai/hugo/internal/store/peer"
@@ -102,6 +103,7 @@ const (
 	seedOpsKVCalendarRecords           = 18
 	seedOpsAttachmentsTransfersRecords = 8
 	seedOpsInferenceTiersRecords       = 8
+	seedOpsJevRoutingRecords           = 15
 	// Verbatim parent-FK repeats / no-op column defaults across standalone-runnable
 	// manifests (270: 1, 280: 3, 281: 1, 283: 4, 291: 1 globex kind='personal') are
 	// idempotent no-ops on Run #1; partial column updates (185: 1 bot, 282: 4 users,
@@ -109,7 +111,7 @@ const (
 	// existing rows rather than adding net-new rows on --reset.
 	seedOpsVerbatimRepeatRecords = 10
 	seedOpsPartialUpdateRecords  = 12
-	seedOpsFullTotal             = seedCoreExpectedTotalRecords + seedOpsXAIRecords + seedBotsExpectedRecords + seedOpsExpectedRecords + seedOpsKnowledgeRecords + seedOpsStorageRecords + seedOpsVersionPolicyRecords + seedOpsResearchRecords + seedOpsModelProfileRecords + seedOpsPlatformAdminRecords + seedOpsPlatformSecretRecs + seedOpsPlatformOtelRecords + seedOpsTokenPolicyRecords + seedOpsGoogleOIDCRecords + seedOpsUserProfileRecords + seedOpsNotificationRecords + seedOpsPasswordCredentialRecords + seedOpsShowcaseRecords + seedOpsPromptOverrideRecords + seedOpsBoardsRecords + seedOpsDmsPeerRecords + seedOpsKVCalendarRecords + seedOpsAttachmentsTransfersRecords + seedOpsInferenceTiersRecords
+	seedOpsFullTotal             = seedCoreExpectedTotalRecords + seedOpsXAIRecords + seedBotsExpectedRecords + seedOpsExpectedRecords + seedOpsKnowledgeRecords + seedOpsStorageRecords + seedOpsVersionPolicyRecords + seedOpsResearchRecords + seedOpsModelProfileRecords + seedOpsPlatformAdminRecords + seedOpsPlatformSecretRecs + seedOpsPlatformOtelRecords + seedOpsTokenPolicyRecords + seedOpsGoogleOIDCRecords + seedOpsUserProfileRecords + seedOpsNotificationRecords + seedOpsPasswordCredentialRecords + seedOpsShowcaseRecords + seedOpsPromptOverrideRecords + seedOpsBoardsRecords + seedOpsDmsPeerRecords + seedOpsKVCalendarRecords + seedOpsAttachmentsTransfersRecords + seedOpsInferenceTiersRecords + seedOpsJevRoutingRecords
 	seedOpsFullChanged           = seedOpsFullTotal - seedOpsVerbatimRepeatRecords
 	seedOpsFullDistinctRows      = seedOpsFullChanged - seedOpsPartialUpdateRecords
 )
@@ -1047,6 +1049,13 @@ func openSeedOpsSQLite(t *testing.T) (*corestore.Store, *seedOpsSQLiteStore, *fa
 	if err := tStore.EnsureSchema(ctx); err != nil {
 		t.Fatalf("tiersstore.EnsureSchema: %v", err)
 	}
+	jStore, err := jevstore.New(jevstore.DialectSQLite, store.DB())
+	if err != nil {
+		t.Fatalf("jevstore.New: %v", err)
+	}
+	if err := jStore.EnsureSchema(ctx); err != nil {
+		t.Fatalf("jevstore.EnsureSchema: %v", err)
+	}
 
 	return store, newSeedOpsSQLiteStore(store.SQLDB()), clk, logger
 }
@@ -1084,18 +1093,21 @@ func TestSEEDOPS_AC1_EmptyDBDevicesComputersApprovalsAuditBillingRegistry(t *tes
 	// Verify exact row counts for every SEED-OPS table (plus combined price_list
 	// and 5 human notification endpoints seeded by 283-notification-endpoints.yaml).
 	wantCounts := map[string]int{
-		"devices":           7,
-		"computers":         2,
-		"approvals":         7,
-		"audit_events":      50,
-		"price_list":        21 + seedOpsXAIRecords,
-		"credit_balances":   2,
-		"usage_budgets":     1,
-		"usage_ledger":      36,
-		"publishers":        1,
-		"publisher_keys":    1,
-		"registry_plugins":  1,
-		"registry_versions": 2,
+		"devices":               7,
+		"computers":             2,
+		"approvals":             7,
+		"audit_events":          50,
+		"price_list":            21 + seedOpsXAIRecords + 1,
+		"credit_balances":       2,
+		"usage_budgets":         1,
+		"usage_ledger":          36 + 3,
+		"platform_jev_settings": 1,
+		"jev_routing_profiles":  9,
+		"team_jev_policies":     1,
+		"publishers":            1,
+		"publisher_keys":        1,
+		"registry_plugins":      1,
+		"registry_versions":     2,
 	}
 	for table, want := range wantCounts {
 		var got int
@@ -1323,8 +1335,8 @@ func TestSEEDOPS_AC1_EmptyDBDevicesComputersApprovalsAuditBillingRegistry(t *tes
 	if err != nil {
 		t.Fatalf("meter.ListPrices: %v", err)
 	}
-	if len(prices) != 21+seedOpsXAIRecords {
-		t.Fatalf("price_list count = %d, want %d", len(prices), 21+seedOpsXAIRecords)
+	if len(prices) != 21+seedOpsXAIRecords+1 {
+		t.Fatalf("price_list count = %d, want %d", len(prices), 21+seedOpsXAIRecords+1)
 	}
 	priceByModel := make(map[string]ports.PriceEntry, len(prices))
 	seenSKUKinds := make(map[ports.UsageKind]bool)
@@ -1384,8 +1396,8 @@ func TestSEEDOPS_AC1_EmptyDBDevicesComputersApprovalsAuditBillingRegistry(t *tes
 	if err := store.DB().WithContext(ctx).Where("account_id = ?", seedCoreAcmeID).Order("at ASC, id ASC").Find(&ledgerRows).Error; err != nil {
 		t.Fatalf("query usage_ledger(acme): %v", err)
 	}
-	if len(ledgerRows) != 36 {
-		t.Fatalf("acme usage_ledger rows = %d, want 36", len(ledgerRows))
+	if len(ledgerRows) != 39 {
+		t.Fatalf("acme usage_ledger rows = %d, want 39", len(ledgerRows))
 	}
 	distinctDays := make(map[string]bool)
 	hostedCounts := make(map[ports.HostedBy]int)
@@ -1486,8 +1498,8 @@ func TestSEEDOPS_AC1_EmptyDBDevicesComputersApprovalsAuditBillingRegistry(t *tes
 	if len(distinctDays) != 30 {
 		t.Errorf("distinct usage days = %d, want 30", len(distinctDays))
 	}
-	if hostedCounts[ports.HostedByHugoCloud] != 30 || hostedCounts[ports.HostedByBYOK] != 4 || hostedCounts[ports.HostedByLocal] != 2 {
-		t.Errorf("hosted_by breakdown = %v, want hugo_cloud=30 byok=4 local=2", hostedCounts)
+	if hostedCounts[ports.HostedByHugoCloud] != 33 || hostedCounts[ports.HostedByBYOK] != 4 || hostedCounts[ports.HostedByLocal] != 2 {
+		t.Errorf("hosted_by breakdown = %v, want hugo_cloud=33 byok=4 local=2", hostedCounts)
 	}
 	daySummary, err := usageMeter.Summary(acmeCtx, ports.UsageQuery{GroupBy: ports.UsageGroupByDay})
 	if err != nil {

@@ -13,6 +13,7 @@ import {
 } from '../components/ui';
 import type { UiBuildInfo } from '../lib/buildinfo';
 import { PersonalByokModelsPanel } from '../routes/byok';
+import { PersonalJevRoutingPanel } from '../routes/jev-routing';
 import {
   formatAccountMembershipLabel,
   formatUserDisplayName,
@@ -409,6 +410,11 @@ export function UserSettingsDrawer({
               {canReadUserByok && (
                 <div className="border-t pt-3" style={{ borderColor: 'var(--hugo-fill-border)' }}>
                   <PersonalByokModelsPanel compact />
+                </div>
+              )}
+              {hasPermission('user_jev', 'read') && (
+                <div className="border-t pt-3" style={{ borderColor: 'var(--hugo-fill-border)' }}>
+                  <PersonalJevRoutingPanel compact />
                 </div>
               )}
             </div>

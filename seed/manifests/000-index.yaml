@@ -132,3 +132,6 @@ manifests:
   - file: 295-inference-tiers.yaml
     owner: CR-031
     description: Three-tier inference fixtures with Acme org Team/Org Token + Team BYOK key metadata + Org enabled-models allowlist and Personal BYOK keys/models (zero plaintext secrets).
+  - file: 296-jev-routing.yaml
+    owner: CR-037
+    description: Platform JEV engine settings, jev-decision-dip price_list SKU, Platform/Team/Individual routing profiles, Acme team JEV policy, and Cloud/Team-BYOK/Personal-BYOK metered dip rows.

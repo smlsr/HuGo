@@ -30,6 +30,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/bot/eventlog"
 	"github.com/hugo-ai/hugo/internal/buildinfo"
 	"github.com/hugo-ai/hugo/internal/calendar"
+	"github.com/hugo-ai/hugo/internal/cloud/jev"
 	googleengine "github.com/hugo-ai/hugo/internal/engine/google"
 	engregistry "github.com/hugo-ai/hugo/internal/engine/registry"
 	"github.com/hugo-ai/hugo/internal/engine/xai"
@@ -185,12 +186,34 @@ type CloudExecutor struct {
 
 	statusMu sync.Mutex
 
-	mu       sync.RWMutex
-	streams  map[string]*cloudLiveRun
-	closed   bool
-	baseCtx  context.Context
-	cancelFn context.CancelFunc
-	wg       sync.WaitGroup
+	mu         sync.RWMutex
+	streams    map[string]*cloudLiveRun
+	closed     bool
+	baseCtx    context.Context
+	cancelFn   context.CancelFunc
+	wg         sync.WaitGroup
+	jevDecider jev.Decider
+}
+
+// SetJevDecider attaches a JEV decisioning engine to CloudExecutor so Auto and
+// Custom Profile runs inspect the prompt and meter the mandatory JEV dip.
+func (e *CloudExecutor) SetJevDecider(d jev.Decider) {
+	if e == nil {
+		return
+	}
+	e.mu.Lock()
+	e.jevDecider = d
+	e.mu.Unlock()
+}
+
+func (e *CloudExecutor) getJevDecider() jev.Decider {
+	if e == nil {
+		return nil
+	}
+	e.mu.RLock()
+	d := e.jevDecider
+	e.mu.RUnlock()
+	return d
 }
 
 type cloudLiveRun struct {
@@ -931,6 +954,10 @@ func (e *CloudExecutor) executeRun(
 	if err != nil {
 		e.finishEarlyError(ctx, live, sink, run, fmt.Errorf("load conversation history: %w", err))
 		return
+	}
+
+	if resolvedModel == "" {
+		resolvedModel = e.resolveWithJevIfConfigured(ctx, bot, conv, run, history)
 	}
 
 	models := e.resolveCloudModels(bot, resolvedModel)
@@ -2935,6 +2962,12 @@ func parseModelRefString(raw string) (engregistry.ModelRef, bool) {
 	if trimmed == "" {
 		return engregistry.ModelRef{}, false
 	}
+	for _, prefix := range []string{"cloud:", "team-byok:", "personal-byok:", "local:"} {
+		if strings.HasPrefix(strings.ToLower(trimmed), prefix) {
+			trimmed = trimmed[len(prefix):]
+			break
+		}
+	}
 	if eng, model, ok := strings.Cut(trimmed, "/"); ok {
 		eng = strings.TrimSpace(eng)
 		model = strings.TrimSpace(model)
@@ -2943,6 +2976,81 @@ func parseModelRefString(raw string) (engregistry.ModelRef, bool) {
 		}
 	}
 	return engregistry.ModelRef{}, false
+}
+
+// resolveWithJevIfConfigured inspects bot.Models._default_selection at run dispatch.
+// Direct/manual selections bypass JEV with zero dip billing; Auto ("cloud") and
+// Profile ("profile") selections invoke JEV prompt inspection and bill the dip.
+func (e *CloudExecutor) resolveWithJevIfConfigured(
+	ctx context.Context,
+	bot bots.Bot,
+	conv bots.Conversation,
+	run bots.Run,
+	history []ports.Message,
+) string {
+	decider := e.getJevDecider()
+	if decider == nil {
+		return ""
+	}
+	raw := strings.TrimSpace(string(bot.Models))
+	if raw == "" {
+		return ""
+	}
+	var wrapper struct {
+		DefaultSelection *struct {
+			Mode      string `json:"mode"`
+			ModelRef  string `json:"model_ref"`
+			ProfileID string `json:"profile_id"`
+		} `json:"_default_selection"`
+	}
+	if err := json.Unmarshal([]byte(raw), &wrapper); err != nil || wrapper.DefaultSelection == nil {
+		return ""
+	}
+	sel := wrapper.DefaultSelection
+	mode := strings.ToLower(strings.TrimSpace(sel.Mode))
+	switch mode {
+	case "manual", "direct":
+		// Direct model explicitly chosen -> bypass JEV, ZERO dip charge.
+		return strings.TrimSpace(sel.ModelRef)
+	case "cloud", "auto", "profile":
+		prompt := latestUserPrompt(history)
+		jevMode := jev.SelectionModeAuto
+		if mode == "profile" && strings.TrimSpace(sel.ProfileID) != "" {
+			jevMode = jev.SelectionModeProfile
+		}
+		res, err := decider.Decide(ctx, jev.DecideInput{
+			AccountID:      run.AccountID,
+			SelectionMode:  jevMode,
+			ProfileID:      strings.TrimSpace(sel.ProfileID),
+			Prompt:         prompt,
+			BotID:          bot.ID,
+			RunID:          run.ID,
+			ConversationID: conv.ID,
+			IdempotencyKey: "run-jev-dip:" + run.ID,
+		})
+		if err == nil && strings.TrimSpace(res.ResolvedModel) != "" {
+			return res.ResolvedModel
+		}
+	}
+	return ""
+}
+
+func latestUserPrompt(history []ports.Message) string {
+	for i := len(history) - 1; i >= 0; i-- {
+		if !strings.EqualFold(string(history[i].Role), "user") {
+			continue
+		}
+		var parts []string
+		for _, b := range history[i].Blocks {
+			if strings.TrimSpace(b.Text) != "" {
+				parts = append(parts, strings.TrimSpace(b.Text))
+			}
+		}
+		if len(parts) > 0 {
+			return strings.Join(parts, "\n")
+		}
+	}
+	return ""
 }
 
 func resolveCloudPolicyMode(approvalMode string) ports.PolicyMode {

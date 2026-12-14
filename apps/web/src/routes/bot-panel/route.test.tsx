@@ -1093,4 +1093,181 @@ describe('WEB-BOT-PANEL (S05 Bot panel + CR-010 default_selection + CR-007 brows
     });
     expect(modelProfileBotIdQueries).toEqual([canonicalBotId]);
   });
+
+  it('CR-037: displays JEV Dip badge on Auto/Custom Profile, lists Cost Savings JEV profile, and shows Direct · No JEV dip model picker in manual mode', async () => {
+    const user = userEvent.setup();
+    const patchBodies: Array<Record<string, unknown>> = [];
+    let currentDefaultSelection: Record<string, unknown> = { mode: 'cloud' };
+
+    const stubFetch = vi.fn(async (input: Request): Promise<Response> => {
+      const url = new URL(input.url, 'http://localhost');
+      if (url.pathname === '/api/v1/healthz') {
+        return jsonResponse({ status: 'ok', version: STUB_BUILD_INFO.version, allUp: true });
+      }
+      if (url.pathname === '/api/v1/me') {
+        return jsonResponse({ id: 'usr_owner', email: 'owner@acme.test', name: 'Owner' });
+      }
+      if (url.pathname === '/api/v1/me/permissions') {
+        return jsonResponse({
+          permissions: [
+            ...OWNER_PERMS,
+            { obj: 'model_profile', act: 'read' },
+            { obj: 'user_jev', act: 'read' },
+            { obj: 'user_byok', act: 'read' },
+          ],
+        });
+      }
+      if (url.pathname === '/api/v1/bots/bot_atlas' && input.method === 'GET') {
+        return jsonResponse({
+          id: 'bot_atlas',
+          name: 'atlas',
+          instructions: 'Initial.',
+          approval_mode: 'ask',
+          default_selection: currentDefaultSelection,
+          placement: 'local',
+          version: patchBodies.length + 1,
+        });
+      }
+      if (url.pathname === '/api/v1/bots/bot_atlas' && input.method === 'PATCH') {
+        const body = (await input.json()) as Record<string, unknown>;
+        patchBodies.push(body);
+        if (body.default_selection && typeof body.default_selection === 'object') {
+          currentDefaultSelection = body.default_selection as Record<string, unknown>;
+        }
+        return jsonResponse({
+          id: 'bot_atlas',
+          name: 'atlas',
+          instructions: 'Initial.',
+          approval_mode: 'ask',
+          default_selection: currentDefaultSelection,
+          placement: 'local',
+          version: patchBodies.length + 1,
+        });
+      }
+      if (url.pathname === '/api/v1/bots/bot_atlas/grants') {
+        return jsonResponse({ grants: [] });
+      }
+      if (url.pathname === '/api/v1/model-profiles') {
+        return jsonResponse({ profiles: [] });
+      }
+      if (url.pathname === '/api/v1/me/jev') {
+        return jsonResponse({
+          account_id: 'acc_acme',
+          account_kind: 'org',
+          jev_enabled: true,
+          dip_fee_micros: 500,
+          dip_price_per_1k_usd: '$0.5000',
+          can_manage_personal_profiles: true,
+          personal_profiles_policy_notice: 'Allowed.',
+          platform_profiles: [
+            {
+              id: '01J0000000000000000JEV0002',
+              scope: 'platform',
+              slug: 'cost-savings',
+              display_name: 'Cost Savings',
+              description: 'Save cost with JEV.',
+              is_system: false,
+              enabled: true,
+              cost_weight: 85,
+              quality_weight: 10,
+              latency_weight: 5,
+              simple_max_chars: 800,
+              complex_min_chars: 4000,
+              max_cost_tier: 'standard',
+              candidate_models: [],
+              routing_rules: { prefer_byok: true },
+              version: 1,
+              created_at: '2026-12-14T00:00:00Z',
+              updated_at: '2026-12-14T00:00:00Z',
+            },
+          ],
+          team_profiles: [],
+          personal_profiles: [],
+        });
+      }
+      if (url.pathname === '/api/v1/me/available-models') {
+        return jsonResponse({
+          account_id: 'acc_acme',
+          account_name: 'Acme',
+          account_kind: 'org',
+          user_id: 'usr_owner',
+          user_display_name: 'Owner',
+          team_token_available: true,
+          team_byok_available: true,
+          bifrost_boundary_note: '',
+          hugo_inference: [
+            {
+              model_ref: 'cloud:google/gemini-2.5-flash',
+              display_name: 'Gemini 2.5 Flash',
+              provider: 'google',
+              provider_display_name: 'Google',
+              tier: 'hugo_inference',
+              routing_plane: 'cloud_bifrost',
+              enabled: true,
+              supports_tools: true,
+              supports_vision: true,
+              context_window: 1000000,
+            },
+          ],
+          team_org: [
+            {
+              model_ref: 'team_byok:openai/gpt-4o-mini',
+              display_name: 'GPT-4o Mini',
+              provider: 'openai',
+              provider_display_name: 'OpenAI',
+              tier: 'team_org',
+              routing_plane: 'direct_provider',
+              enabled: true,
+              supports_tools: true,
+              supports_vision: true,
+              context_window: 128000,
+            },
+          ],
+          personal_byok: [],
+        });
+      }
+      if (url.pathname === '/api/v1/inference/models') {
+        return jsonResponse({ models: [] });
+      }
+      return jsonResponse({});
+    });
+
+    const history = createMemoryHistory({ initialEntries: ['/bots/bot_atlas/panel'] });
+    render(
+      <WebAppShell
+        history={history}
+        buildInfo={STUB_BUILD_INFO}
+        queryClient={makeQueryClient()}
+        apiOptions={{ fetch: stubFetch }}
+      />,
+    );
+
+    const tabs = await screen.findAllByTestId('panel-tab');
+    await user.click(tabs.find((t) => t.getAttribute('data-tab') === 'models')!);
+
+    // In Auto (cloud) mode, JEV Dip pill is visible.
+    expect(await screen.findByTestId('bot-selection-dip-badge')).toHaveTextContent(
+      'JEV Dip · $0.5000 / 1k dips',
+    );
+
+    // Switch to Custom Routing Profile -> Cost Savings JEV profile is selectable.
+    const defaultSelect = await screen.findByTestId('bot-selection-default');
+    await user.selectOptions(defaultSelect, 'profile');
+    const profilePick = await screen.findByTestId('bot-selection-profile-pick');
+    expect(profilePick).toHaveTextContent('Cost Savings (Platform · JEV Dip)');
+
+    // Switch to Direct Model (manual) -> badge shows Direct · No JEV dip and direct model picker works.
+    await user.selectOptions(defaultSelect, 'manual');
+    expect(await screen.findByTestId('bot-selection-dip-badge')).toHaveTextContent(
+      'Direct · No JEV dip',
+    );
+    const directPick = await screen.findByTestId('bot-selection-direct-model-pick');
+    await user.selectOptions(directPick, 'team_byok:openai/gpt-4o-mini');
+    await waitFor(() =>
+      expect(patchBodies[patchBodies.length - 1]?.default_selection).toEqual({
+        mode: 'manual',
+        model_ref: 'team_byok:openai/gpt-4o-mini',
+      }),
+    );
+  });
 });

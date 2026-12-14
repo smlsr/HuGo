@@ -343,6 +343,8 @@ screen_tables:
   S54: [team_inference_policies, team_byok_keys, price_list]
   S55: [user_byok_keys, user_byok_models, price_list]
   S56: [plans, accounts]
+  S57: [platform_jev_settings, jev_routing_profiles, price_list, usage_ledger]
+  S58: [team_jev_policies, jev_routing_profiles, platform_jev_settings]
 
 # Explicit screen exclusions for stateless/live-probe/action-driven core screens
 # and planned CR screens whose backing manifests are listed in docs/spec/SEED.md.

@@ -979,7 +979,45 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | `platform-plan-form-submit` | validates and saves the Create or Edit Plan form via `createPlatformPlan` or `updatePlatformPlan` and refreshes the plan catalog |
 | `platform-plan-form-cancel` | closes the Create or Edit Plan form without saving changes |
 
-## Additive Clickables on Existing Screens (`CR-018`)
+## S57 Auto & Routing Profiles (JEV) (`CR-037`)
+
+- Route: `/admin/platform/model-routing` (aliases `/admin/jev-routing`, `/platform/model-routing`) · Clients: W · Tickets: CR-037
+- Job: Configure the Platform JEV Prompt Decisioning Engine (enabled toggle, classifier model, mandatory per-dip fee synced to `price_list` SKU `jev-decision-dip`, classifier token metering), monitor live JEV dip metrics (total dips, BYOK dips billed, Cloud dips billed, total dip revenue), and maintain Platform Default Routing Profiles (`Auto`, `Cost Savings`, `Balanced`, `Deep Reasoning`, `Fast Triage`, and custom Platform profiles) with human-readable `<EntityLabel />` names and symmetric control/pill padding.
+- Binds to: `getPlatformJevConfig`, `putPlatformJevSettings`, `listPlatformJevProfiles`, `createPlatformJevProfile`, `updatePlatformJevProfile`, `deletePlatformJevProfile`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `platform-jev-enabled-toggle` | toggles Platform JEV decisioning enabled status in the engine settings draft (disabled without `platform_jev:write`) |
+| `platform-jev-classifier-select` | selects the Platform JEV decisioning classifier model (e.g. `gemini-2.5-flash`, `gemini-3-flash`) |
+| `platform-jev-dip-fee-input` | edits the mandatory JEV dip fee in micro-dollars per dip (showing equivalent USD per 1,000 dips synced to `price_list`) |
+| `platform-jev-settings-save` | saves Platform JEV settings via `putPlatformJevSettings`, syncs `price_list` `jev-decision-dip`, and displays a confirmation banner (hidden without `platform_jev:write`) |
+| `platform-jev-profile-create` | opens the Create Platform Routing Profile form with display name, slug, weights, thresholds, max cost tier, and candidate models (hidden without `platform_jev:write`) |
+| `platform-jev-profile-edit-<id>` | opens the Edit Platform Routing Profile form pre-filled with the selected profile's routing weights, thresholds, and candidate models (hidden without `platform_jev:write`) |
+| `platform-jev-profile-toggle-<id>` | enables or disables the Platform routing profile via `updatePlatformJevProfile` (hidden without `platform_jev:write`) |
+| `platform-jev-profile-delete-<id>` | deletes a non-system Platform routing profile via `deletePlatformJevProfile` (hidden for system `Auto` or without `platform_jev:write`) |
+| `platform-jev-profile-submit` | validates and saves the Platform routing profile via `createPlatformJevProfile` or `updatePlatformJevProfile` |
+| `platform-jev-profile-cancel` | closes the Platform routing profile form without saving |
+
+## S58 Team Routing Profiles (JEV) (`CR-037`)
+
+- Route: `/portal/model-routing` · Clients: W · Tickets: CR-037
+- Job: Available to Organization accounts (`accounts.kind = "org"`). Toggle which Platform JEV profiles (`Auto`, `Cost Savings`, `Balanced`, `Deep Reasoning`, `Fast Triage`) are available to Org members, toggle `allow_personal_routing_profiles` governing whether Org members may create personal custom JEV routing profiles, create/edit/delete Team-Specific Custom Routing Profiles targeting the Team's enabled Cloud Inference and Team BYOK models, and test live JEV decisioning + dip billing preview.
+- Binds to: `getTeamJevConfig`, `putTeamJevPolicy`, `createTeamJevProfile`, `updateTeamJevProfile`, `deleteTeamJevProfile`, `decideJevModel`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `team-jev-allow-personal-toggle` | toggles `allow_personal_routing_profiles` controlling whether Org members can create and maintain personal custom JEV routing profiles (disabled without `team_jev:admin`) |
+| `team-jev-platform-toggle-<id>` | toggles whether a Platform default profile (such as `Auto` or `Cost Savings`) is enabled for Org members (disabled without `team_jev:admin`) |
+| `team-jev-policy-save` | saves Team JEV policy and Platform profile availability via `putTeamJevPolicy` (hidden without `team_jev:admin`) |
+| `team-jev-profile-create` | opens the Create Team Routing Profile form for Org-specific custom profiles (hidden without `team_jev:admin`) |
+| `team-jev-profile-edit-<id>` | opens the Edit Team Routing Profile form pre-filled with the selected Team profile (hidden without `team_jev:admin`) |
+| `team-jev-profile-delete-<id>` | deletes the selected Team routing profile via `deleteTeamJevProfile` (hidden without `team_jev:admin`) |
+| `team-jev-profile-submit` | validates and saves the Team routing profile via `createTeamJevProfile` or `updateTeamJevProfile` |
+| `team-jev-profile-cancel` | closes the Team routing profile form without saving |
+
+## Additive Clickables on Existing Screens (`CR-018`, `CR-037`)
 
 | Screen | Clickable (test id) | Result |
 | --- | --- | --- |
@@ -987,6 +1025,12 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | `S05` Bot panel | `bot-owner-select` | changes the bot owner via `setBotOwner` (hidden without `bot:admin`) |
 | `S05` Bot panel | `bot-peer-mode` | shows the inbound peer mode as text and opens `S49` peer settings |
 | `S05` Bot panel | `bot-tasks-open` | lists named tasks via `listBotTasks` |
+| `S05` Bot panel | `bot-selection-direct-model-pick` | picks a concrete direct model (`cloud:*`, `team_byok:*`, or `personal_byok:*`) labeled `Direct · No JEV dip` so JEV decisioning is bypassed with zero dip charge |
+| `S55` Personal BYOK & Bot Models | `my-jev-profile-create` | opens the Create Personal JEV Routing Profile form when `can_manage_personal_profiles` is true (disabled with Team policy notice when disabled by Team/Org Admin) |
+| `S55` Personal BYOK & Bot Models | `my-jev-profile-edit-<id>` | opens the Edit Personal JEV Routing Profile form for a caller-owned personal profile |
+| `S55` Personal BYOK & Bot Models | `my-jev-profile-delete-<id>` | deletes a caller-owned personal JEV routing profile via `deleteMyJevProfile` |
+| `S55` Personal BYOK & Bot Models | `my-jev-profile-submit` | saves a personal JEV routing profile via `createMyJevProfile` or `updateMyJevProfile` |
+| `S55` Personal BYOK & Bot Models | `my-jev-profile-cancel` | closes the personal JEV routing profile form without saving |
 | `S10` Approvals inbox | `approval-peer-request` | peer request cards (`@a wants to message @b`) open the decision buttons of `S49` |
 | `S11` Routines | `routine-run-output` | opens `S51` routine output for a fire |
 | Run view | `run-task-name` | names the run's task via `setRunTaskName` |

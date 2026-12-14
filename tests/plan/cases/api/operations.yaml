@@ -4395,3 +4395,239 @@ cases:
   - approver
   deny: []
   cross_tenant: n/a
+- operationId: getPlatformJevConfig
+  method: GET
+  path: /api/v1/platform/jev
+  allow:
+  - operator
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: putPlatformJevSettings
+  method: PUT
+  path: /api/v1/platform/jev/settings
+  allow:
+  - operator
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+  body:
+    enabled: true
+    classifier_model: gemini-2.5-flash
+    dip_fee_micros: 500
+    include_classifier_tokens: true
+- operationId: listPlatformJevProfiles
+  method: GET
+  path: /api/v1/platform/jev/profiles
+  allow:
+  - operator
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: createPlatformJevProfile
+  method: POST
+  path: /api/v1/platform/jev/profiles
+  allow:
+  - operator
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+  body:
+    slug: platform-test-profile
+    display_name: Platform Test Profile
+    cost_weight: 50
+    quality_weight: 30
+    latency_weight: 20
+    max_cost_tier: standard
+- operationId: updatePlatformJevProfile
+  method: PATCH
+  path: /api/v1/platform/jev/profiles/{profileId}
+  allow:
+  - operator
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+  path_params:
+    profileId: 01J0000000000000000JEV0002
+  body:
+    display_name: Cost Savings
+    cost_weight: 80
+- operationId: deletePlatformJevProfile
+  method: DELETE
+  path: /api/v1/platform/jev/profiles/{profileId}
+  allow:
+  - operator
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+  path_params:
+    profileId: 01J0000000000000000JEV0005
+- operationId: getTeamJevConfig
+  method: GET
+  path: /api/v1/team/jev
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: n/a
+- operationId: putTeamJevPolicy
+  method: PUT
+  path: /api/v1/team/jev/policy
+  allow:
+  - owner
+  - admin
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+  body:
+    allow_personal_routing_profiles: true
+    enabled_platform_profile_ids:
+    - 01J0000000000000000JEV0001
+    - 01J0000000000000000JEV0002
+- operationId: createTeamJevProfile
+  method: POST
+  path: /api/v1/team/jev/profiles
+  allow:
+  - owner
+  - admin
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+  body:
+    slug: acme-test-profile
+    display_name: Acme Test Profile
+    cost_weight: 60
+    quality_weight: 25
+    latency_weight: 15
+    max_cost_tier: standard
+- operationId: updateTeamJevProfile
+  method: PATCH
+  path: /api/v1/team/jev/profiles/{profileId}
+  allow:
+  - owner
+  - admin
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: '404'
+  path_params:
+    profileId: 01J0000000000000000JEV0101
+  body:
+    display_name: Acme Cost Savings
+- operationId: deleteTeamJevProfile
+  method: DELETE
+  path: /api/v1/team/jev/profiles/{profileId}
+  allow:
+  - owner
+  - admin
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: '404'
+  path_params:
+    profileId: 01J0000000000000000JEV0102
+- operationId: getMyJevRoutingConfig
+  method: GET
+  path: /api/v1/me/jev
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: n/a
+- operationId: createMyJevProfile
+  method: POST
+  path: /api/v1/me/jev/profiles
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: n/a
+  body:
+    slug: my-test-profile
+    display_name: My Test Profile
+    cost_weight: 50
+    quality_weight: 30
+    latency_weight: 20
+    max_cost_tier: standard
+- operationId: updateMyJevProfile
+  method: PATCH
+  path: /api/v1/me/jev/profiles/{profileId}
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: '404'
+  path_params:
+    profileId: 01J0000000000000000JEV0201
+  body:
+    display_name: Owner Personal Balanced
+- operationId: deleteMyJevProfile
+  method: DELETE
+  path: /api/v1/me/jev/profiles/{profileId}
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: '404'
+  path_params:
+    profileId: 01J0000000000000000JEV0201
+- operationId: decideJevModel
+  method: POST
+  path: /api/v1/inference/jev/decide
+  allow:
+  - owner
+  - admin
+  - member
+  - approver
+  deny:
+  - viewer
+  cross_tenant: n/a
+  body:
+    selection_mode: auto
+    prompt: Summarize our quarterly roadmap.
+    dry_run: true

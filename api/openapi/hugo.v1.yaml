@@ -698,6 +698,30 @@ paths:
     $ref: paths/inference_tiers.yaml#/~1api~1v1~1me~1byok~1models~1{modelId}
   /api/v1/me/available-models:
     $ref: paths/inference_tiers.yaml#/~1api~1v1~1me~1available-models
+  /api/v1/platform/jev:
+    $ref: paths/jev_routing.yaml#/~1api~1v1~1platform~1jev
+  /api/v1/platform/jev/settings:
+    $ref: paths/jev_routing.yaml#/~1api~1v1~1platform~1jev~1settings
+  /api/v1/platform/jev/profiles:
+    $ref: paths/jev_routing.yaml#/~1api~1v1~1platform~1jev~1profiles
+  /api/v1/platform/jev/profiles/{profileId}:
+    $ref: paths/jev_routing.yaml#/~1api~1v1~1platform~1jev~1profiles~1{profileId}
+  /api/v1/team/jev:
+    $ref: paths/jev_routing.yaml#/~1api~1v1~1team~1jev
+  /api/v1/team/jev/policy:
+    $ref: paths/jev_routing.yaml#/~1api~1v1~1team~1jev~1policy
+  /api/v1/team/jev/profiles:
+    $ref: paths/jev_routing.yaml#/~1api~1v1~1team~1jev~1profiles
+  /api/v1/team/jev/profiles/{profileId}:
+    $ref: paths/jev_routing.yaml#/~1api~1v1~1team~1jev~1profiles~1{profileId}
+  /api/v1/me/jev:
+    $ref: paths/jev_routing.yaml#/~1api~1v1~1me~1jev
+  /api/v1/me/jev/profiles:
+    $ref: paths/jev_routing.yaml#/~1api~1v1~1me~1jev~1profiles
+  /api/v1/me/jev/profiles/{profileId}:
+    $ref: paths/jev_routing.yaml#/~1api~1v1~1me~1jev~1profiles~1{profileId}
+  /api/v1/inference/jev/decide:
+    $ref: paths/jev_routing.yaml#/~1api~1v1~1inference~1jev~1decide
 components:
   securitySchemes:
     session:
@@ -15699,3 +15723,690 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/TieredSelectableModel'
+    JevProfileScope:
+      type: string
+      description: Ownership scope of a JEV routing profile (Platform Cloud, Team/Org, or Individual User).
+      enum:
+        - platform
+        - team
+        - individual
+      x-enum-varnames:
+        - JevProfileScopePlatform
+        - JevProfileScopeTeam
+        - JevProfileScopeIndividual
+    JevMaxCostTier:
+      type: string
+      description: Maximum model cost tier allowed when JEV scores candidate models under a routing profile.
+      enum:
+        - economy
+        - standard
+        - flagship
+      x-enum-varnames:
+        - JevMaxCostTierEconomy
+        - JevMaxCostTierStandard
+        - JevMaxCostTierFlagship
+    JevSelectionMode:
+      type: string
+      description: Model selection mode passed to JEV runtime decisioning (`direct` bypasses JEV with zero dip charge; `auto` and `profile` invoke JEV and always bill the dip).
+      enum:
+        - direct
+        - auto
+        - profile
+      x-enum-varnames:
+        - JevSelectionModeDirect
+        - JevSelectionModeAuto
+        - JevSelectionModeProfile
+    JevKeySource:
+      type: string
+      description: Credential plane backing the resolved completion model.
+      enum:
+        - cloud_bifrost
+        - team_byok
+        - personal_byok
+      x-enum-varnames:
+        - JevKeySourceCloudBifrost
+        - JevKeySourceTeamByok
+        - JevKeySourcePersonalByok
+    JevCompletionBillingSource:
+      type: string
+      description: Billing source for the target model completion (JEV dip is always billed to HuGo Cloud separately when `selection_mode` is `auto` or `profile`).
+      enum:
+        - hugo_cloud
+        - tenant_byok
+        - personal_byok
+      x-enum-varnames:
+        - JevCompletionBillingSourceHugoCloud
+        - JevCompletionBillingSourceTenantByok
+        - JevCompletionBillingSourcePersonalByok
+    JevReasoningTier:
+      type: string
+      description: Reasoning intensity tier selected by JEV prompt inspection.
+      enum:
+        - low
+        - medium
+        - high
+      x-enum-varnames:
+        - JevReasoningTierLow
+        - JevReasoningTierMedium
+        - JevReasoningTierHigh
+    JevPromptComplexityTier:
+      type: string
+      description: Complexity bucket inferred from prompt length and task cues.
+      enum:
+        - simple
+        - medium
+        - complex
+      x-enum-varnames:
+        - JevPromptComplexityTierSimple
+        - JevPromptComplexityTierMedium
+        - JevPromptComplexityTierComplex
+    JevRoutingRules:
+      type: object
+      description: Optional structured hints guiding JEV model selection within a routing profile.
+      properties:
+        prefer_byok:
+          type: boolean
+          description: Prefer eligible Team BYOK or Personal BYOK models when quality/cost scores tie.
+        prefer_tools_model:
+          type: boolean
+          description: Prefer models with tool-calling support when tool cues are detected.
+        prefer_reasoning_model:
+          type: boolean
+          description: Prefer higher-reasoning models when multi-step architecture or debugging cues are detected.
+        system_hint:
+          type: string
+          maxLength: 500
+          description: Short operator/team/user routing guidance for classifier tie-breaking.
+    JevRoutingProfile:
+      type: object
+      description: JEV Auto or Custom model routing profile maintained at Platform, Team, or Individual scope.
+      required:
+      - id
+      - scope
+      - slug
+      - display_name
+      - description
+      - is_system
+      - enabled
+      - cost_weight
+      - quality_weight
+      - latency_weight
+      - simple_max_chars
+      - complex_min_chars
+      - max_cost_tier
+      - candidate_models
+      - routing_rules
+      - version
+      - created_at
+      - updated_at
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        scope:
+          $ref: '#/components/schemas/JevProfileScope'
+        account_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        owner_user_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        slug:
+          type: string
+          minLength: 2
+          maxLength: 64
+        display_name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        description:
+          type: string
+          maxLength: 500
+        is_system:
+          type: boolean
+        enabled:
+          type: boolean
+        cost_weight:
+          type: integer
+          format: int32
+          minimum: 0
+          maximum: 100
+        quality_weight:
+          type: integer
+          format: int32
+          minimum: 0
+          maximum: 100
+        latency_weight:
+          type: integer
+          format: int32
+          minimum: 0
+          maximum: 100
+        simple_max_chars:
+          type: integer
+          format: int32
+          minimum: 0
+          maximum: 200000
+        complex_min_chars:
+          type: integer
+          format: int32
+          minimum: 0
+          maximum: 200000
+        max_cost_tier:
+          $ref: '#/components/schemas/JevMaxCostTier'
+        candidate_models:
+          type: array
+          items:
+            type: string
+        routing_rules:
+          $ref: '#/components/schemas/JevRoutingRules'
+        version:
+          type: integer
+          format: int64
+          minimum: 1
+        created_by:
+          type: string
+        updated_by:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    JevRoutingProfileListResponse:
+      type: object
+      description: List of JEV routing profiles.
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/JevRoutingProfile'
+    CreateJevRoutingProfileRequest:
+      type: object
+      description: Request body to create a Platform, Team, or Individual JEV routing profile.
+      required:
+      - slug
+      - display_name
+      properties:
+        slug:
+          type: string
+          minLength: 2
+          maxLength: 64
+        display_name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        description:
+          type: string
+          maxLength: 500
+        enabled:
+          type: boolean
+        cost_weight:
+          type: integer
+          format: int32
+          minimum: 0
+          maximum: 100
+        quality_weight:
+          type: integer
+          format: int32
+          minimum: 0
+          maximum: 100
+        latency_weight:
+          type: integer
+          format: int32
+          minimum: 0
+          maximum: 100
+        simple_max_chars:
+          type: integer
+          format: int32
+          minimum: 0
+          maximum: 200000
+        complex_min_chars:
+          type: integer
+          format: int32
+          minimum: 0
+          maximum: 200000
+        max_cost_tier:
+          $ref: '#/components/schemas/JevMaxCostTier'
+        candidate_models:
+          type: array
+          items:
+            type: string
+        routing_rules:
+          $ref: '#/components/schemas/JevRoutingRules'
+    UpdateJevRoutingProfileRequest:
+      type: object
+      description: Request body to update an existing JEV routing profile.
+      properties:
+        display_name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        description:
+          type: string
+          maxLength: 500
+        enabled:
+          type: boolean
+        cost_weight:
+          type: integer
+          format: int32
+          minimum: 0
+          maximum: 100
+        quality_weight:
+          type: integer
+          format: int32
+          minimum: 0
+          maximum: 100
+        latency_weight:
+          type: integer
+          format: int32
+          minimum: 0
+          maximum: 100
+        simple_max_chars:
+          type: integer
+          format: int32
+          minimum: 0
+          maximum: 200000
+        complex_min_chars:
+          type: integer
+          format: int32
+          minimum: 0
+          maximum: 200000
+        max_cost_tier:
+          $ref: '#/components/schemas/JevMaxCostTier'
+        candidate_models:
+          type: array
+          items:
+            type: string
+        routing_rules:
+          $ref: '#/components/schemas/JevRoutingRules'
+        expected_version:
+          type: integer
+          format: int64
+          minimum: 1
+    PlatformJevSettings:
+      type: object
+      description: Platform-wide JEV prompt decisioning settings and mandatory dip pricing.
+      required:
+      - enabled
+      - classifier_model
+      - dip_fee_micros
+      - dip_price_per_1k_usd
+      - dip_sku
+      - include_classifier_tokens
+      - version
+      - updated_by
+      - updated_at
+      properties:
+        enabled:
+          type: boolean
+        classifier_model:
+          type: string
+        dip_fee_micros:
+          type: integer
+          format: int64
+          minimum: 0
+        dip_price_per_1k_usd:
+          type: string
+        dip_sku:
+          type: string
+        include_classifier_tokens:
+          type: boolean
+        version:
+          type: integer
+          format: int64
+          minimum: 1
+        updated_by:
+          type: string
+        updated_at:
+          type: string
+          format: date-time
+    PutPlatformJevSettingsRequest:
+      type: object
+      description: Request body to update Platform JEV decisioning settings and dip fee.
+      required:
+      - enabled
+      - classifier_model
+      - dip_fee_micros
+      properties:
+        enabled:
+          type: boolean
+        classifier_model:
+          type: string
+          minLength: 1
+          maxLength: 160
+        dip_fee_micros:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 100000000
+        include_classifier_tokens:
+          type: boolean
+        expected_version:
+          type: integer
+          format: int64
+          minimum: 1
+        reason:
+          type: string
+          maxLength: 500
+    JevDipMetricsSummary:
+      type: object
+      description: Aggregated JEV dip billing metrics across HuGo Cloud, Team BYOK, and Personal BYOK completions.
+      required:
+      - total_dips
+      - cloud_dips_billed
+      - byok_dips_billed
+      - team_byok_dips_billed
+      - personal_byok_dips_billed
+      - total_dip_revenue_micros
+      properties:
+        total_dips:
+          type: integer
+          format: int64
+        cloud_dips_billed:
+          type: integer
+          format: int64
+        byok_dips_billed:
+          type: integer
+          format: int64
+        team_byok_dips_billed:
+          type: integer
+          format: int64
+        personal_byok_dips_billed:
+          type: integer
+          format: int64
+        total_dip_revenue_micros:
+          type: integer
+          format: int64
+    PlatformJevOverview:
+      type: object
+      description: Platform Admin JEV routing overview combining engine settings, dip metrics, and Platform Default profiles.
+      required:
+      - settings
+      - metrics
+      - classifier_candidates
+      - profiles
+      properties:
+        settings:
+          $ref: '#/components/schemas/PlatformJevSettings'
+        metrics:
+          $ref: '#/components/schemas/JevDipMetricsSummary'
+        classifier_candidates:
+          type: array
+          items:
+            type: string
+        profiles:
+          type: array
+          items:
+            $ref: '#/components/schemas/JevRoutingProfile'
+    JevPlatformProfileAvailability:
+      type: object
+      description: Platform default JEV profile annotated with whether a Team/Org enables it for Org members.
+      required:
+      - profile
+      - enabled_for_team
+      properties:
+        profile:
+          $ref: '#/components/schemas/JevRoutingProfile'
+        enabled_for_team:
+          type: boolean
+    TeamJevConfig:
+      type: object
+      description: Team/Org JEV routing governance, Platform profile toggles, and Team-specific custom profiles.
+      required:
+      - account_id
+      - account_name
+      - account_kind
+      - allow_personal_routing_profiles
+      - platform_profiles_configured
+      - enabled_platform_profile_ids
+      - dip_fee_micros
+      - jev_enabled
+      - platform_profiles
+      - team_profiles
+      - version
+      - updated_by
+      - updated_at
+      properties:
+        account_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        account_name:
+          type: string
+        account_kind:
+          type: string
+          enum:
+          - org
+          - personal
+        allow_personal_routing_profiles:
+          type: boolean
+        platform_profiles_configured:
+          type: boolean
+        enabled_platform_profile_ids:
+          type: array
+          items:
+            type: string
+            pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        default_profile_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        dip_fee_micros:
+          type: integer
+          format: int64
+        jev_enabled:
+          type: boolean
+        platform_profiles:
+          type: array
+          items:
+            $ref: '#/components/schemas/JevPlatformProfileAvailability'
+        team_profiles:
+          type: array
+          items:
+            $ref: '#/components/schemas/JevRoutingProfile'
+        version:
+          type: integer
+          format: int64
+          minimum: 1
+        updated_by:
+          type: string
+        updated_at:
+          type: string
+          format: date-time
+    PutTeamJevPolicyRequest:
+      type: object
+      description: Request body to update Team/Org JEV routing governance policy.
+      required:
+      - allow_personal_routing_profiles
+      - enabled_platform_profile_ids
+      properties:
+        allow_personal_routing_profiles:
+          type: boolean
+        enabled_platform_profile_ids:
+          type: array
+          items:
+            type: string
+            pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        default_profile_id:
+          type: string
+          description: Optional ULID of the default JEV routing profile for the Team (empty string clears default).
+        expected_version:
+          type: integer
+          format: int64
+          minimum: 1
+    MyJevRoutingConfig:
+      type: object
+      description: Caller's eligible JEV routing profiles across Platform, Team, and Personal scopes plus personal-profile policy status.
+      required:
+      - account_id
+      - account_name
+      - account_kind
+      - user_id
+      - user_display_name
+      - can_manage_personal_profiles
+      - personal_profiles_policy_notice
+      - jev_enabled
+      - dip_fee_micros
+      - platform_profiles
+      - team_profiles
+      - personal_profiles
+      properties:
+        account_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        account_name:
+          type: string
+        account_kind:
+          type: string
+          enum:
+          - org
+          - personal
+        user_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        user_display_name:
+          type: string
+        can_manage_personal_profiles:
+          type: boolean
+        personal_profiles_policy_notice:
+          type: string
+        jev_enabled:
+          type: boolean
+        dip_fee_micros:
+          type: integer
+          format: int64
+        platform_profiles:
+          type: array
+          items:
+            $ref: '#/components/schemas/JevRoutingProfile'
+        team_profiles:
+          type: array
+          items:
+            $ref: '#/components/schemas/JevRoutingProfile'
+        personal_profiles:
+          type: array
+          items:
+            $ref: '#/components/schemas/JevRoutingProfile'
+    JevPromptSignals:
+      type: object
+      description: Extracted prompt signals inspected by JEV during model decisioning.
+      required:
+      - char_count
+      - estimated_tokens
+      - complexity_tier
+      - cues
+      properties:
+        char_count:
+          type: integer
+          format: int32
+        estimated_tokens:
+          type: integer
+          format: int32
+        complexity_tier:
+          $ref: '#/components/schemas/JevPromptComplexityTier'
+        cues:
+          type: array
+          items:
+            type: string
+    JevDecideRequest:
+      type: object
+      description: Runtime JEV prompt decisioning request (`direct` avoids JEV and bills zero dip; `auto` and `profile` invoke JEV and always bill the dip).
+      required:
+      - selection_mode
+      properties:
+        selection_mode:
+          $ref: '#/components/schemas/JevSelectionMode'
+        prompt:
+          type: string
+          maxLength: 200000
+        direct_model_ref:
+          type: string
+          maxLength: 200
+        profile_id:
+          type: string
+          maxLength: 64
+        profile_slug:
+          type: string
+          maxLength: 64
+        bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        run_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        conversation_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        idempotency_key:
+          type: string
+          maxLength: 128
+        dry_run:
+          type: boolean
+    JevDecideResponse:
+      type: object
+      description: JEV model decisioning receipt with resolved target model, key source, and mandatory dip billing evidence.
+      required:
+      - decision_id
+      - selection_mode
+      - jev_invoked
+      - classifier_model
+      - resolved_model
+      - resolved_model_display_name
+      - resolved_provider
+      - reasoning_tier
+      - key_source
+      - completion_billing_source
+      - dip_billed
+      - dip_cost_micros
+      - dip_fee_micros
+      - classifier_token_cost_micros
+      - prompt_signals
+      - rationale
+      properties:
+        decision_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        selection_mode:
+          $ref: '#/components/schemas/JevSelectionMode'
+        jev_invoked:
+          type: boolean
+        classifier_model:
+          type: string
+        profile_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        profile_name:
+          type: string
+        profile_scope:
+          $ref: '#/components/schemas/JevProfileScope'
+        resolved_model:
+          type: string
+        resolved_model_display_name:
+          type: string
+        resolved_provider:
+          type: string
+        reasoning_tier:
+          $ref: '#/components/schemas/JevReasoningTier'
+        key_source:
+          $ref: '#/components/schemas/JevKeySource'
+        completion_billing_source:
+          $ref: '#/components/schemas/JevCompletionBillingSource'
+        dip_billed:
+          type: boolean
+        dip_cost_micros:
+          type: integer
+          format: int64
+        dip_fee_micros:
+          type: integer
+          format: int64
+        classifier_token_cost_micros:
+          type: integer
+          format: int64
+        usage_ledger_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        prompt_signals:
+          $ref: '#/components/schemas/JevPromptSignals'
+        rationale:
+          type: string
