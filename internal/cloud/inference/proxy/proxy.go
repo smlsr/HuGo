@@ -533,6 +533,10 @@ func (h *Handler) ListInferenceModels(w http.ResponseWriter, r *http.Request, pa
 				}
 				if errors.Is(evalErr, inferencetiers.ErrTeamTokenDisabled) ||
 					errors.Is(evalErr, inferencetiers.ErrTeamByokDisabled) ||
+					errors.Is(evalErr, inferencetiers.ErrPlanCloudInferenceDisabled) ||
+					errors.Is(evalErr, inferencetiers.ErrOrgCloudInferenceDisabled) ||
+					errors.Is(evalErr, inferencetiers.ErrModelNotEnabledInBifrost) ||
+					errors.Is(evalErr, inferencetiers.ErrModelNotEnabledInPlan) ||
 					errors.Is(evalErr, inferencetiers.ErrModelNotEnabledByOrgAdmin) ||
 					errors.Is(evalErr, inferencetiers.ErrOrgRequired) {
 					return false

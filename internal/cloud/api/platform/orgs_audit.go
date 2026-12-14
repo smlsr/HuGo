@@ -192,6 +192,11 @@ func (h *Handler) CreatePlatformOrg(w http.ResponseWriter, r *http.Request, _ ge
 				return err
 			}
 		}
+		if req.CloudInferenceEnabled != nil || req.AllowPersonalByok != nil {
+			if err := h.upsertOrgInferenceGovernanceTx(txCtx, acctID, req.CloudInferenceEnabled, req.AllowPersonalByok, principal.Subject); err != nil {
+				return err
+			}
+		}
 		return nil
 	})
 	if err != nil {
@@ -205,13 +210,6 @@ func (h *Handler) CreatePlatformOrg(w http.ResponseWriter, r *http.Request, _ ge
 
 	if ownerUserID != "" {
 		h.reloadCasbin(ctx)
-	}
-
-	if req.CloudInferenceEnabled != nil || req.AllowPersonalByok != nil {
-		if err := h.upsertOrgInferenceGovernance(ctx, acctID, req.CloudInferenceEnabled, req.AllowPersonalByok, principal.Subject); err != nil {
-			httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("failed to store organization inference governance"))
-			return
-		}
 	}
 
 	auditMeta := platformadmin.JSONMap{"name": name, "slug": slug, "kind": kind, "plan_id": planID}
@@ -341,6 +339,11 @@ func (h *Handler) UpdatePlatformOrg(w http.ResponseWriter, r *http.Request, acco
 				return err
 			}
 		}
+		if req.CloudInferenceEnabled != nil || req.AllowPersonalByok != nil {
+			if err := h.upsertOrgInferenceGovernanceTx(txCtx, acct.ID, req.CloudInferenceEnabled, req.AllowPersonalByok, principal.Subject); err != nil {
+				return err
+			}
+		}
 		return nil
 	})
 	if err != nil {
@@ -350,13 +353,6 @@ func (h *Handler) UpdatePlatformOrg(w http.ResponseWriter, r *http.Request, acco
 		}
 		httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("failed to update organization"))
 		return
-	}
-
-	if req.CloudInferenceEnabled != nil || req.AllowPersonalByok != nil {
-		if err := h.upsertOrgInferenceGovernance(ctx, acct.ID, req.CloudInferenceEnabled, req.AllowPersonalByok, principal.Subject); err != nil {
-			httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("failed to update organization inference governance"))
-			return
-		}
 	}
 
 	auditMeta := platformadmin.JSONMap{"name": acct.Name, "slug": acct.Slug, "plan_id": acct.PlanID, "kind": newKind}
@@ -1063,7 +1059,7 @@ func (h *Handler) setPostgresAccountRLS(db *gorm.DB, accountID string) error {
 	return nil
 }
 
-func (h *Handler) upsertOrgInferenceGovernance(ctx context.Context, accountID string, cloudInferenceEnabled, allowPersonalByok *bool, actor string) error {
+func (h *Handler) upsertOrgInferenceGovernanceTx(txCtx context.Context, accountID string, cloudInferenceEnabled, allowPersonalByok *bool, actor string) error {
 	if h.coreStore == nil || h.coreStore.DB() == nil {
 		return errors.New("core store unavailable")
 	}
@@ -1071,14 +1067,19 @@ func (h *Handler) upsertOrgInferenceGovernance(ctx context.Context, accountID st
 	if h.coreStore.Dialect() == corestore.DialectPostgres {
 		dialect = tiersstore.DialectPostgres
 	}
-	st, err := tiersstore.New(dialect, h.coreStore.DB())
+	txDB := h.coreStore.TxDB(txCtx)
+	st, err := tiersstore.New(dialect, txDB)
 	if err != nil {
 		return err
 	}
-	if err := st.EnsureSchema(ctx); err != nil {
-		return err
+	// Never run DDL on PostgreSQL inside HTTP request transactions; Goose
+	// migrations own Postgres schema while SQLite unit tests may boot minimal DBs.
+	if dialect == tiersstore.DialectSQLite {
+		if err := st.EnsureSchema(txCtx); err != nil {
+			return err
+		}
 	}
-	_, err = st.UpsertOrgGovernancePolicy(ctx, accountID, cloudInferenceEnabled, allowPersonalByok, actor)
+	_, err = st.UpsertOrgGovernancePolicyTx(txDB, accountID, cloudInferenceEnabled, allowPersonalByok, actor)
 	return err
 }
 

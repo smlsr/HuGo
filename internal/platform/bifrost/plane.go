@@ -502,19 +502,25 @@ func ValidateEnabledModels(raw []string) ([]string, error) {
 		if len(trimmed) > 128 {
 			return nil, fmt.Errorf("%w: model_id %q exceeds 128 characters", ErrInvalidInput, trimmed)
 		}
-		lower := strings.ToLower(trimmed)
-		if strings.HasPrefix(lower, "personal_byok:") ||
-			strings.HasPrefix(lower, "user_byok:") ||
-			strings.HasPrefix(lower, "team_byok:") ||
-			strings.HasPrefix(lower, "local:") {
-			return nil, fmt.Errorf("%w: BYOK/local model ref %q cannot be enabled on Cloud Bifrost Router", ErrCrossPlaneForbidden, trimmed)
+		canonical := trimmed
+		for len(canonical) >= len("cloud:") && strings.EqualFold(canonical[:len("cloud:")], "cloud:") {
+			canonical = strings.TrimSpace(canonical[len("cloud:"):])
 		}
-		canonical := strings.TrimPrefix(trimmed, "cloud:")
-		canonical = strings.TrimSpace(canonical)
 		if canonical == "" {
 			continue
 		}
-		key := strings.ToLower(canonical)
+		lower := strings.ToLower(canonical)
+		if strings.HasPrefix(lower, "personal_byok:") ||
+			strings.HasPrefix(lower, "user_byok:") ||
+			strings.HasPrefix(lower, "team_byok:") ||
+			strings.HasPrefix(lower, "org_byok:") ||
+			strings.HasPrefix(lower, "tenant_byok:") ||
+			strings.HasPrefix(lower, "byok:") ||
+			strings.HasPrefix(lower, "local:") ||
+			strings.Contains(lower, "byok:") {
+			return nil, fmt.Errorf("%w: BYOK/local model ref %q cannot be enabled on Cloud Bifrost Router", ErrCrossPlaneForbidden, trimmed)
+		}
+		key := lower
 		if _, dup := seen[key]; dup {
 			continue
 		}

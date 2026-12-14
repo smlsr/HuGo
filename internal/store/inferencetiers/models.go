@@ -278,17 +278,18 @@ type UserInfo struct {
 // when nil (preserving backwards compatibility for partial struct literals and
 // existing DB values during PutTeamPolicy updates).
 type TeamInferencePolicy struct {
-	AccountID             string
-	TeamTokenEnabled      bool
-	TeamByokEnabled       bool
-	CloudInferenceEnabled *bool
-	AllowPersonalByok     *bool
-	MonthlyBudgetMicros   int64
-	EnabledModels         []string
-	Version               int64
-	UpdatedBy             string
-	CreatedAt             time.Time
-	UpdatedAt             time.Time
+	AccountID               string
+	TeamTokenEnabled        bool
+	TeamByokEnabled         bool
+	CloudInferenceEnabled   *bool
+	AllowPersonalByok       *bool
+	EnabledModelsRestricted *bool
+	MonthlyBudgetMicros     int64
+	EnabledModels           []string
+	Version                 int64
+	UpdatedBy               string
+	CreatedAt               time.Time
+	UpdatedAt               time.Time
 }
 
 // IsCloudInferenceEnabled returns whether Org-level Cloud Inference is enabled (default true).
@@ -305,6 +306,17 @@ func (p TeamInferencePolicy) IsPersonalByokAllowed() bool {
 		return true
 	}
 	return *p.AllowPersonalByok
+}
+
+// IsEnabledModelsRestricted reports whether EnabledModels acts as an explicit
+// allowlist (true by default for Org Admin saved policies; false when a row was
+// created solely by Platform Admin Org governance defaults before an Org Admin
+// configured an explicit allowlist).
+func (p TeamInferencePolicy) IsEnabledModelsRestricted() bool {
+	if p.EnabledModelsRestricted == nil {
+		return true
+	}
+	return *p.EnabledModelsRestricted
 }
 
 // BoolPtr returns a pointer to v.

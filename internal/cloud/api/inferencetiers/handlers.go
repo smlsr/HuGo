@@ -467,7 +467,8 @@ func (h *Handler) buildTeamInferenceConfigResponse(ctx context.Context, acct tie
 			continue
 		}
 		planAllowedCloudModels = append(planAllowedCloudModels, m.Id)
-		enabled := !found || tiersstore.ModelMatchesAllowlist(m.Id, aliases, pol.EnabledModels)
+		orgRestrictsModels := found && pol.IsEnabledModelsRestricted()
+		enabled := !orgRestrictsModels || tiersstore.ModelMatchesAllowlist(m.Id, aliases, pol.EnabledModels)
 		provStr := string(m.Provider)
 		catalogOut = append(catalogOut, gen.TeamInferenceCatalogModel{
 			ModelRef:            tiersstore.CanonicalCloudModelRef(provStr, m.Id),
@@ -1246,7 +1247,8 @@ func (h *Handler) ListMyAvailableModels(w http.ResponseWriter, r *http.Request) 
 
 		bifrostAllows := !gov.BifrostModelsConfigured || tiersstore.ModelMatchesAllowlist(m.Id, aliases, gov.BifrostEnabledModels)
 		planAllows := gov.PlanHugoInferenceEnabled && (!gov.PlanModelsConfigured || tiersstore.ModelMatchesAllowlist(m.Id, aliases, gov.PlanCloudInferenceModels))
-		orgAllows := !isOrg || (gov.OrgCloudInferenceEnabled && (!polFound || tiersstore.ModelMatchesAllowlist(m.Id, aliases, pol.EnabledModels)))
+		orgRestrictsModels := polFound && pol.IsEnabledModelsRestricted()
+		orgAllows := !isOrg || (gov.OrgCloudInferenceEnabled && (!orgRestrictsModels || tiersstore.ModelMatchesAllowlist(m.Id, aliases, pol.EnabledModels)))
 		canUseHugoInference := gov.CloudInferenceEnabled && bifrostAllows && planAllows && ((!isOrg) || (teamTokenAvailable && orgAllows))
 
 		// Tier 1: Platform HuGo Inference (Cloud Bifrost)

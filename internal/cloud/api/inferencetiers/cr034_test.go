@@ -250,4 +250,43 @@ func TestCR034_AC4_FourLayerCloudFunnelAndOrgPersonalByokEnforcement(t *testing.
 	if soloRec.Code != http.StatusCreated {
 		t.Fatalf("Individual account CreateMyByokKey status=%d want 201 body=%s", soloRec.Code, soloRec.Body.String())
 	}
+
+	// Regression: UpsertOrgGovernancePolicy on a fresh Org with NO prior policy row
+	// must NOT block Plan∩Bifrost Cloud Inference models with an empty allowlist!
+	const freshOrgID = "01J0000000000000000FRESH01"
+	if err := db.Exec(`INSERT INTO accounts(id, slug, name, kind, plan_id, created_at) VALUES (?, 'fresh-org', 'Fresh Org', 'org', 'pro', CURRENT_TIMESTAMP)`, freshOrgID).Error; err != nil {
+		t.Fatalf("insert fresh org: %v", err)
+	}
+	allowPersonalFalse := false
+	cloudTrue := true
+	if _, err := store.UpsertOrgGovernancePolicy(ctx, freshOrgID, &cloudTrue, &allowPersonalFalse, "operator@hugo.test"); err != nil {
+		t.Fatalf("UpsertOrgGovernancePolicy(fresh): %v", err)
+	}
+	if err := store.EvaluateOrgInferenceAccess(ctx, freshOrgID, "cloud:hugo/fast", nil); err != nil {
+		t.Fatalf("fresh org with governance defaults must allow Plan∩Bifrost model hugo/fast, got %v", err)
+	}
+	if err := store.EvaluatePersonalByokAllowed(ctx, freshOrgID); !errors.Is(err, inferencetiers.ErrPersonalByokDisabledByOrg) {
+		t.Fatalf("fresh org with allow_personal_byok=false must deny Personal BYOK, got %v", err)
+	}
+	// Regression: updating governance flags on an Org WITH an existing Org Admin
+	// allowlist must preserve its enabled_models intact.
+	if _, err := store.PutTeamPolicy(ctx, inferencetiers.TeamInferencePolicy{
+		AccountID:             freshOrgID,
+		TeamTokenEnabled:      true,
+		TeamByokEnabled:       true,
+		CloudInferenceEnabled: inferencetiers.BoolPtr(true),
+		AllowPersonalByok:     inferencetiers.BoolPtr(false),
+		EnabledModels:         []string{"cloud:hugo/fast"},
+		UpdatedBy:             "org-admin@fresh.test",
+	}, nil); err != nil {
+		t.Fatalf("PutTeamPolicy(fresh): %v", err)
+	}
+	allowPersonalTrue := true
+	updatedGov, err := store.UpsertOrgGovernancePolicy(ctx, freshOrgID, nil, &allowPersonalTrue, "operator@hugo.test")
+	if err != nil {
+		t.Fatalf("UpsertOrgGovernancePolicy(update): %v", err)
+	}
+	if !updatedGov.IsPersonalByokAllowed() || !updatedGov.IsCloudInferenceEnabled() || len(updatedGov.EnabledModels) != 1 || updatedGov.EnabledModels[0] != "cloud:hugo/fast" {
+		t.Fatalf("expected preserved enabled_models=[cloud:hugo/fast] & updated allow_personal_byok=true, got %+v", updatedGov)
+	}
 }

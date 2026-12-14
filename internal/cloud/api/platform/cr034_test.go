@@ -191,6 +191,31 @@ func TestCR034_AC2_PlanCloudInferenceModels(t *testing.T) {
 	if !ent.HugoInferenceEnabled || !ent.CloudInferenceModelsConfigured || len(ent.CloudInferenceModels) != 1 || ent.CloudInferenceModels[0] != "hugo/fast" {
 		t.Fatalf("unexpected resolved entitlements: %+v", ent)
 	}
+	// Regression: ResolveForMember must preserve HugoInferenceEnabled & CloudInferenceModels.
+	entMember, err := entSvc.ResolveForMember(context.Background(), acmeAccountID, acmeOwnerID)
+	if err != nil {
+		t.Fatalf("entitlements.ResolveForMember: %v", err)
+	}
+	if !entMember.HugoInferenceEnabled || !entMember.CloudInferenceModelsConfigured || len(entMember.CloudInferenceModels) != 1 || entMember.CloudInferenceModels[0] != "hugo/fast" {
+		t.Fatalf("ResolveForMember dropped Cloud Inference fields: %+v", entMember)
+	}
+
+	// Regression: creating a legacy plan omitting cloud_inference_models must stay unconstrained.
+	legacyPayload := payload
+	legacyPayload.Slug = "legacy-unconstrained"
+	legacyPayload.DisplayName = "Legacy Unconstrained"
+	legacyPayload.Quotas.CloudInferenceModels = nil
+	_, legacyRec := env.do(http.MethodPost, "/api/v1/platform/plans", "operator@hugo.test", nil, legacyPayload)
+	if legacyRec.Code != http.StatusCreated {
+		t.Fatalf("POST legacy plan status=%d want 201 body=%s", legacyRec.Code, legacyRec.Body.String())
+	}
+	var legacyCreated gen.PlatformPlan
+	if err := json.Unmarshal(legacyRec.Body.Bytes(), &legacyCreated); err != nil {
+		t.Fatalf("unmarshal legacy plan: %v", err)
+	}
+	if legacyCreated.Quotas.CloudInferenceModels != nil {
+		t.Fatalf("expected omitted cloud_inference_models to remain nil (unconstrained), got %v", *legacyCreated.Quotas.CloudInferenceModels)
+	}
 
 	// Patch plan to explicit empty list [] ("none") and verify configured=true with 0 models.
 	emptyModels := []string{}
@@ -268,12 +293,29 @@ func TestCR034_AC3_BifrostEnabledModels(t *testing.T) {
 		t.Fatalf("expected non-empty catalog models in GET /bifrost/models")
 	}
 
-	// Reject BYOK plane smuggling on PUT /api/v1/platform/bifrost/models.
-	_, badRec := bfEnv.do(http.MethodPut, "/api/v1/platform/bifrost/models", "operator@hugo.test", nil, map[string]any{
-		"enabled_models": []string{"personal_byok:openai/gpt-4.1"},
+	// Reject BYOK/local plane smuggling (including nested/case-shifted cloud: prefixes)
+	// and omitted/null enabled_models on PUT /api/v1/platform/bifrost/models.
+	for _, smuggled := range []string{
+		"personal_byok:openai/gpt-4.1",
+		"cloud:personal_byok:openai/gpt-4.1",
+		"CLOUD:team_byok:openai/gpt-4.1",
+		"org_byok:openai/gpt-4.1",
+		"byok:openai/gpt-4.1",
+		"tenant_byok:openai/gpt-4.1",
+		"cloud:local:ollama/llama3",
+	} {
+		_, badRec := bfEnv.do(http.MethodPut, "/api/v1/platform/bifrost/models", "operator@hugo.test", nil, map[string]any{
+			"enabled_models": []string{smuggled},
+		})
+		if badRec.Code != http.StatusBadRequest && badRec.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("expected 400/422 for smuggled %q in Bifrost enabled_models, got %d body=%s", smuggled, badRec.Code, badRec.Body.String())
+		}
+	}
+	_, omittedRec := bfEnv.do(http.MethodPut, "/api/v1/platform/bifrost/models", "operator@hugo.test", nil, map[string]any{
+		"reason": "accidental omit must not wipe models",
 	})
-	if badRec.Code != http.StatusBadRequest && badRec.Code != http.StatusUnprocessableEntity {
-		t.Fatalf("expected 400/422 for BYOK model in Bifrost enabled_models, got %d body=%s", badRec.Code, badRec.Body.String())
+	if omittedRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when enabled_models is omitted, got %d body=%s", omittedRec.Code, omittedRec.Body.String())
 	}
 
 	// Restrict Bifrost Router to only the first catalog model.

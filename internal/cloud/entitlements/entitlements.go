@@ -1814,14 +1814,17 @@ func findMemberAllocation(allocs []MemberAllocation, userID string) (MemberAlloc
 
 func clampForMember(pool Entitlements, allocs []MemberAllocation, userID string) Entitlements {
 	out := Entitlements{
-		MaxBots:            pool.MaxBots,
-		MaxCompanions:      pool.MaxCompanions,
-		MaxAlwaysOn:        pool.MaxAlwaysOn,
-		AllowedSizes:       slices.Clone(pool.AllowedSizes),
-		AllowedProviders:   slices.Clone(pool.AllowedProviders),
-		ComputerHoursPerMo: pool.ComputerHoursPerMo,
-		MaxRoutinesPerBot:  pool.MaxRoutinesPerBot,
-		InferenceCreditUSD: pool.InferenceCreditUSD,
+		MaxBots:                        pool.MaxBots,
+		MaxCompanions:                  pool.MaxCompanions,
+		MaxAlwaysOn:                    pool.MaxAlwaysOn,
+		AllowedSizes:                   slices.Clone(pool.AllowedSizes),
+		AllowedProviders:               slices.Clone(pool.AllowedProviders),
+		ComputerHoursPerMo:             pool.ComputerHoursPerMo,
+		MaxRoutinesPerBot:              pool.MaxRoutinesPerBot,
+		InferenceCreditUSD:             pool.InferenceCreditUSD,
+		HugoInferenceEnabled:           pool.HugoInferenceEnabled,
+		CloudInferenceModels:           slices.Clone(pool.CloudInferenceModels),
+		CloudInferenceModelsConfigured: pool.CloudInferenceModelsConfigured,
 	}
 	alloc, ok := findMemberAllocation(allocs, userID)
 	if !ok {

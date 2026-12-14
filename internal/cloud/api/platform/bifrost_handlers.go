@@ -166,6 +166,11 @@ func (h *Handler) PutPlatformBifrostModels(w http.ResponseWriter, r *http.Reques
 			httpx.ErrorContext(w, r.Context(), http.StatusBadRequest, httpx.CodeInvalidRequest, errors.New("malformed JSON body"))
 			return
 		}
+		if req.EnabledModels == nil {
+			h.logOutcome(r.Context(), "invalid_request")
+			httpx.ErrorContext(w, r.Context(), http.StatusBadRequest, httpx.CodeInvalidRequest, errors.New("enabled_models array is required"))
+			return
+		}
 		doc, err := h.platformBifrost.PutEnabledModels(r.Context(), platformbifrost.PutEnabledModelsInput{
 			Actor:         actorFromPrincipal(principal),
 			EnabledModels: req.EnabledModels,

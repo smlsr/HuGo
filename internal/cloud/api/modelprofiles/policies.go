@@ -414,7 +414,12 @@ func (h *Handler) ListSelectableModels(w http.ResponseWriter, r *http.Request, p
 		return
 	}
 	if h.cloudModelFilter != nil && strings.TrimSpace(principal.AccountID) != "" {
-		if keepFn, filterErr := h.cloudModelFilter.BuildOrgCloudModelFilter(ctx, principal.AccountID); filterErr == nil && keepFn != nil {
+		keepFn, filterErr := h.cloudModelFilter.BuildOrgCloudModelFilter(ctx, principal.AccountID)
+		if filterErr != nil {
+			h.writeError(w, ctx, principal, botID, "", "listSelectableModels", filterErr)
+			return
+		}
+		if keepFn != nil {
 			filtered := make([]modelselect.SelectionCandidate, 0, len(cloudCatalog))
 			for _, c := range cloudCatalog {
 				if c.Scope != modelselect.ProviderScopeCloud {

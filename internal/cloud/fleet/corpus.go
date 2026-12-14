@@ -73,10 +73,14 @@ func (p *ManifestCorpusProvider) CorpusRows(_ context.Context, refShort string) 
 	fallbackBuild := strings.TrimSpace(id.Build)
 	fallbackDate := strings.TrimSpace(id.BuildDate)
 
-	computerVersion := firstNonEmpty(strings.TrimSpace(p.getenv("HUGO_COMPUTER_IMAGE_VERSION")), fallbackVersion)
-	computerHash := firstNonEmpty(strings.TrimSpace(p.getenv("HUGO_COMPUTER_IMAGE_HASH")), fallbackHash)
+	explicitComputerVersion := strings.TrimSpace(p.getenv("HUGO_COMPUTER_IMAGE_VERSION"))
+	computerVersion := firstNonEmpty(explicitComputerVersion, fallbackVersion)
+	explicitComputerHash := strings.TrimSpace(p.getenv("HUGO_COMPUTER_IMAGE_HASH"))
+	computerHash := firstNonEmpty(explicitComputerHash, fallbackHash)
 	computerShort := resolveCorpusShortHash(
 		strings.TrimSpace(p.getenv("HUGO_COMPUTER_IMAGE_SHORT_HASH")),
+		explicitComputerVersion,
+		explicitComputerHash,
 		computerVersion,
 		computerHash,
 		fallbackShort,
@@ -84,10 +88,14 @@ func (p *ManifestCorpusProvider) CorpusRows(_ context.Context, refShort string) 
 	computerDate := firstNonEmpty(strings.TrimSpace(p.getenv("HUGO_COMPUTER_IMAGE_BUILT_AT")), fallbackDate)
 	computerBase, computerBuild := parseVersionParts(computerVersion, fallbackBase, fallbackBuild)
 
-	pluginsVersion := firstNonEmpty(strings.TrimSpace(p.getenv("HUGO_PLUGINS_BUNDLE_VERSION")), fallbackVersion)
-	pluginsHash := firstNonEmpty(strings.TrimSpace(p.getenv("HUGO_PLUGINS_BUNDLE_HASH")), fallbackHash)
+	explicitPluginsVersion := strings.TrimSpace(p.getenv("HUGO_PLUGINS_BUNDLE_VERSION"))
+	pluginsVersion := firstNonEmpty(explicitPluginsVersion, fallbackVersion)
+	explicitPluginsHash := strings.TrimSpace(p.getenv("HUGO_PLUGINS_BUNDLE_HASH"))
+	pluginsHash := firstNonEmpty(explicitPluginsHash, fallbackHash)
 	pluginsShort := resolveCorpusShortHash(
 		strings.TrimSpace(p.getenv("HUGO_PLUGINS_BUNDLE_SHORT_HASH")),
+		explicitPluginsVersion,
+		explicitPluginsHash,
 		pluginsVersion,
 		pluginsHash,
 		fallbackShort,
@@ -135,20 +143,39 @@ func (p *ManifestCorpusProvider) SkillsBundleVersion(_ context.Context) (string,
 	return strings.TrimSpace(id.Version), nil
 }
 
-func resolveCorpusShortHash(explicitShort, version, fullHash, fallback string) string {
+func resolveCorpusShortHash(explicitShort, explicitVersion, explicitHash, version, fullHash, fallback string) string {
 	if explicitShort != "" {
 		return explicitShort
+	}
+	if explicitHash != "" {
+		if short := shortHexFromHash(explicitHash); short != "" {
+			return short
+		}
+	}
+	if explicitVersion != "" {
+		if parts := strings.Split(strings.TrimSpace(explicitVersion), "."); len(parts) == 5 {
+			if candidate := strings.TrimSpace(parts[4]); candidate != "" {
+				return candidate
+			}
+		}
 	}
 	if parts := strings.Split(strings.TrimSpace(version), "."); len(parts) == 5 {
 		if candidate := strings.TrimSpace(parts[4]); candidate != "" {
 			return candidate
 		}
 	}
-	cleaned := strings.TrimPrefix(strings.TrimSpace(fullHash), "sha256:")
+	if short := shortHexFromHash(fullHash); short != "" {
+		return short
+	}
+	return fallback
+}
+
+func shortHexFromHash(raw string) string {
+	cleaned := strings.TrimPrefix(strings.TrimSpace(raw), "sha256:")
 	if len(cleaned) >= 9 && isHexString(cleaned[:9]) {
 		return strings.ToLower(cleaned[:9])
 	}
-	return fallback
+	return ""
 }
 
 func parseVersionParts(version, fallbackBase, fallbackBuild string) (base, build string) {

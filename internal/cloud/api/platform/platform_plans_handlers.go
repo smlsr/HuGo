@@ -1083,9 +1083,14 @@ func (h *Handler) syncPlanCloudInferenceModelsColumn(ctx context.Context, planID
 	if h == nil || h.db == nil || strings.TrimSpace(planID) == "" {
 		return
 	}
-	list := []string{}
-	if models != nil {
-		list = *models
+	if models == nil {
+		_ = h.db.WithContext(ctx).
+			Exec("UPDATE plans SET cloud_inference_models = NULL WHERE id = ?", planID).Error
+		return
+	}
+	list := *models
+	if list == nil {
+		list = []string{}
 	}
 	raw, err := json.Marshal(list)
 	if err != nil {
@@ -1148,8 +1153,6 @@ func platformPlanToComputerPlan(p gen.PlatformPlan, existing map[string]any) (co
 			modelsCopy = []string{}
 		}
 		ent["cloud_inference_models"] = modelsCopy
-	} else if _, already := ent["cloud_inference_models"]; !already {
-		ent["cloud_inference_models"] = []string{}
 	}
 
 	sizes := make([]string, 0, len(p.Quotas.AllowedSizes))
@@ -1332,6 +1335,9 @@ func computerPlanToPlatformPlan(row computers.Plan, accountCount int, auditID st
 }
 
 func planCloudModelsPtr(ent map[string]any) *[]string {
+	if _, hasKey := ent["cloud_inference_models"]; !hasKey {
+		return nil
+	}
 	models := entStringSlice(ent, "cloud_inference_models")
 	if models == nil {
 		models = []string{}

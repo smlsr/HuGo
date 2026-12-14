@@ -79,6 +79,7 @@ func (s *Store) EnsureSchema(ctx context.Context) error {
 				team_byok_enabled boolean NOT NULL DEFAULT true,
 				cloud_inference_enabled boolean NOT NULL DEFAULT true,
 				allow_personal_byok boolean NOT NULL DEFAULT true,
+				enabled_models_restricted boolean NOT NULL DEFAULT true,
 				monthly_budget_micros bigint NOT NULL DEFAULT 0 CHECK (monthly_budget_micros >= 0),
 				enabled_models jsonb NOT NULL DEFAULT '[]'::jsonb,
 				version bigint NOT NULL DEFAULT 1 CHECK (version >= 1),
@@ -88,6 +89,7 @@ func (s *Store) EnsureSchema(ctx context.Context) error {
 			)`,
 			`ALTER TABLE team_inference_policies ADD COLUMN IF NOT EXISTS cloud_inference_enabled boolean NOT NULL DEFAULT true`,
 			`ALTER TABLE team_inference_policies ADD COLUMN IF NOT EXISTS allow_personal_byok boolean NOT NULL DEFAULT true`,
+			`ALTER TABLE team_inference_policies ADD COLUMN IF NOT EXISTS enabled_models_restricted boolean NOT NULL DEFAULT true`,
 			`CREATE TABLE IF NOT EXISTS team_byok_keys (
 				id char(26) PRIMARY KEY,
 				account_id char(26) NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
@@ -151,6 +153,7 @@ func (s *Store) EnsureSchema(ctx context.Context) error {
 				team_byok_enabled integer NOT NULL DEFAULT 1,
 				cloud_inference_enabled integer NOT NULL DEFAULT 1,
 				allow_personal_byok integer NOT NULL DEFAULT 1,
+				enabled_models_restricted integer NOT NULL DEFAULT 1,
 				monthly_budget_micros integer NOT NULL DEFAULT 0 CHECK (monthly_budget_micros >= 0),
 				enabled_models text NOT NULL DEFAULT '[]',
 				version integer NOT NULL DEFAULT 1 CHECK (version >= 1),
@@ -224,6 +227,7 @@ func (s *Store) EnsureSchema(ctx context.Context) error {
 		for _, alter := range []string{
 			`ALTER TABLE team_inference_policies ADD COLUMN cloud_inference_enabled integer NOT NULL DEFAULT 1`,
 			`ALTER TABLE team_inference_policies ADD COLUMN allow_personal_byok integer NOT NULL DEFAULT 1`,
+			`ALTER TABLE team_inference_policies ADD COLUMN enabled_models_restricted integer NOT NULL DEFAULT 1`,
 		} {
 			if err := s.db.WithContext(ctx).Exec(alter).Error; err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
 				return fmt.Errorf("inferencetiers: ensure schema alter: %w", err)
@@ -356,17 +360,18 @@ func (s *Store) LookupUser(ctx context.Context, userID string) (UserInfo, error)
 }
 
 type teamPolicyRow struct {
-	AccountID             string    `gorm:"column:account_id;primaryKey"`
-	TeamTokenEnabled      bool      `gorm:"column:team_token_enabled"`
-	TeamByokEnabled       bool      `gorm:"column:team_byok_enabled"`
-	CloudInferenceEnabled bool      `gorm:"column:cloud_inference_enabled"`
-	AllowPersonalByok     bool      `gorm:"column:allow_personal_byok"`
-	MonthlyBudgetMicros   int64     `gorm:"column:monthly_budget_micros"`
-	EnabledModels         string    `gorm:"column:enabled_models"`
-	Version               int64     `gorm:"column:version"`
-	UpdatedBy             string    `gorm:"column:updated_by"`
-	CreatedAt             time.Time `gorm:"column:created_at"`
-	UpdatedAt             time.Time `gorm:"column:updated_at"`
+	AccountID               string    `gorm:"column:account_id;primaryKey"`
+	TeamTokenEnabled        bool      `gorm:"column:team_token_enabled"`
+	TeamByokEnabled         bool      `gorm:"column:team_byok_enabled"`
+	CloudInferenceEnabled   bool      `gorm:"column:cloud_inference_enabled"`
+	AllowPersonalByok       bool      `gorm:"column:allow_personal_byok"`
+	EnabledModelsRestricted bool      `gorm:"column:enabled_models_restricted"`
+	MonthlyBudgetMicros     int64     `gorm:"column:monthly_budget_micros"`
+	EnabledModels           string    `gorm:"column:enabled_models"`
+	Version                 int64     `gorm:"column:version"`
+	UpdatedBy               string    `gorm:"column:updated_by"`
+	CreatedAt               time.Time `gorm:"column:created_at"`
+	UpdatedAt               time.Time `gorm:"column:updated_at"`
 }
 
 func (teamPolicyRow) TableName() string { return "team_inference_policies" }
@@ -381,18 +386,20 @@ func (r teamPolicyRow) toDomain() TeamInferencePolicy {
 	}
 	cloudInf := r.CloudInferenceEnabled
 	allowPersonal := r.AllowPersonalByok
+	restricted := r.EnabledModelsRestricted
 	return TeamInferencePolicy{
-		AccountID:             strings.TrimSpace(r.AccountID),
-		TeamTokenEnabled:      r.TeamTokenEnabled,
-		TeamByokEnabled:       r.TeamByokEnabled,
-		CloudInferenceEnabled: &cloudInf,
-		AllowPersonalByok:     &allowPersonal,
-		MonthlyBudgetMicros:   r.MonthlyBudgetMicros,
-		EnabledModels:         models,
-		Version:               r.Version,
-		UpdatedBy:             strings.TrimSpace(r.UpdatedBy),
-		CreatedAt:             r.CreatedAt.UTC(),
-		UpdatedAt:             r.UpdatedAt.UTC(),
+		AccountID:               strings.TrimSpace(r.AccountID),
+		TeamTokenEnabled:        r.TeamTokenEnabled,
+		TeamByokEnabled:         r.TeamByokEnabled,
+		CloudInferenceEnabled:   &cloudInf,
+		AllowPersonalByok:       &allowPersonal,
+		EnabledModelsRestricted: &restricted,
+		MonthlyBudgetMicros:     r.MonthlyBudgetMicros,
+		EnabledModels:           models,
+		Version:                 r.Version,
+		UpdatedBy:               strings.TrimSpace(r.UpdatedBy),
+		CreatedAt:               r.CreatedAt.UTC(),
+		UpdatedAt:               r.UpdatedAt.UTC(),
 	}
 }
 
@@ -468,18 +475,20 @@ func (s *Store) PutTeamPolicy(ctx context.Context, pol TeamInferencePolicy, expe
 			}
 			cloudInf := pol.IsCloudInferenceEnabled()
 			allowPersonal := pol.IsPersonalByokAllowed()
+			restricted := pol.IsEnabledModelsRestricted()
 			row := teamPolicyRow{
-				AccountID:             acctID,
-				TeamTokenEnabled:      pol.TeamTokenEnabled,
-				TeamByokEnabled:       pol.TeamByokEnabled,
-				CloudInferenceEnabled: cloudInf,
-				AllowPersonalByok:     allowPersonal,
-				MonthlyBudgetMicros:   pol.MonthlyBudgetMicros,
-				EnabledModels:         string(rawModels),
-				Version:               1,
-				UpdatedBy:             strings.TrimSpace(pol.UpdatedBy),
-				CreatedAt:             now,
-				UpdatedAt:             now,
+				AccountID:               acctID,
+				TeamTokenEnabled:        pol.TeamTokenEnabled,
+				TeamByokEnabled:         pol.TeamByokEnabled,
+				CloudInferenceEnabled:   cloudInf,
+				AllowPersonalByok:       allowPersonal,
+				EnabledModelsRestricted: restricted,
+				MonthlyBudgetMicros:     pol.MonthlyBudgetMicros,
+				EnabledModels:           string(rawModels),
+				Version:                 1,
+				UpdatedBy:               strings.TrimSpace(pol.UpdatedBy),
+				CreatedAt:               now,
+				UpdatedAt:               now,
 			}
 			if err := tx.Create(&row).Error; err != nil {
 				return err
@@ -498,19 +507,21 @@ func (s *Store) PutTeamPolicy(ctx context.Context, pol TeamInferencePolicy, expe
 		if pol.AllowPersonalByok != nil {
 			allowPersonal = *pol.AllowPersonalByok
 		}
+		restricted := pol.IsEnabledModelsRestricted()
 		nextVer := existing.Version + 1
 		upd := tx.Model(&teamPolicyRow{}).
 			Where("account_id = ? AND version = ?", acctID, existing.Version).
 			Updates(map[string]any{
-				"team_token_enabled":      pol.TeamTokenEnabled,
-				"team_byok_enabled":       pol.TeamByokEnabled,
-				"cloud_inference_enabled": cloudInf,
-				"allow_personal_byok":     allowPersonal,
-				"monthly_budget_micros":   pol.MonthlyBudgetMicros,
-				"enabled_models":          string(rawModels),
-				"version":                 nextVer,
-				"updated_by":              strings.TrimSpace(pol.UpdatedBy),
-				"updated_at":              now,
+				"team_token_enabled":        pol.TeamTokenEnabled,
+				"team_byok_enabled":         pol.TeamByokEnabled,
+				"cloud_inference_enabled":   cloudInf,
+				"allow_personal_byok":       allowPersonal,
+				"enabled_models_restricted": restricted,
+				"monthly_budget_micros":     pol.MonthlyBudgetMicros,
+				"enabled_models":            string(rawModels),
+				"version":                   nextVer,
+				"updated_by":                strings.TrimSpace(pol.UpdatedBy),
+				"updated_at":                now,
 			})
 		if upd.Error != nil {
 			return upd.Error
@@ -519,17 +530,18 @@ func (s *Store) PutTeamPolicy(ctx context.Context, pol TeamInferencePolicy, expe
 			return ports.ErrConflict
 		}
 		saved = TeamInferencePolicy{
-			AccountID:             acctID,
-			TeamTokenEnabled:      pol.TeamTokenEnabled,
-			TeamByokEnabled:       pol.TeamByokEnabled,
-			CloudInferenceEnabled: BoolPtr(cloudInf),
-			AllowPersonalByok:     BoolPtr(allowPersonal),
-			MonthlyBudgetMicros:   pol.MonthlyBudgetMicros,
-			EnabledModels:         cleanModels,
-			Version:               nextVer,
-			UpdatedBy:             strings.TrimSpace(pol.UpdatedBy),
-			CreatedAt:             existing.CreatedAt.UTC(),
-			UpdatedAt:             now,
+			AccountID:               acctID,
+			TeamTokenEnabled:        pol.TeamTokenEnabled,
+			TeamByokEnabled:         pol.TeamByokEnabled,
+			CloudInferenceEnabled:   BoolPtr(cloudInf),
+			AllowPersonalByok:       BoolPtr(allowPersonal),
+			EnabledModelsRestricted: BoolPtr(restricted),
+			MonthlyBudgetMicros:     pol.MonthlyBudgetMicros,
+			EnabledModels:           cleanModels,
+			Version:                 nextVer,
+			UpdatedBy:               strings.TrimSpace(pol.UpdatedBy),
+			CreatedAt:               existing.CreatedAt.UTC(),
+			UpdatedAt:               now,
 		}
 		return nil
 	})
@@ -539,9 +551,13 @@ func (s *Store) PutTeamPolicy(ctx context.Context, pol TeamInferencePolicy, expe
 	return saved, nil
 }
 
-// UpsertOrgGovernancePolicy updates only the Org-level Cloud Inference and
-// Personal BYOK switches on team_inference_policies while preserving existing
-// Team Token, Team BYOK, budget, and enabled_models settings (CR-034).
+// UpsertOrgGovernancePolicy atomically updates only the Org-level Cloud
+// Inference and Personal BYOK switches on team_inference_policies while
+// preserving existing Team Token, Team BYOK, budget, and enabled_models
+// settings (CR-034). When creating a brand-new governance row for an Org that
+// has never saved an Org Admin allowlist, enabled_models_restricted is set to
+// false so Plan ∩ Bifrost Cloud Inference models remain available instead of
+// being blocked by an empty allowlist.
 func (s *Store) UpsertOrgGovernancePolicy(
 	ctx context.Context,
 	accountID string,
@@ -553,29 +569,101 @@ func (s *Store) UpsertOrgGovernancePolicy(
 	if acctID == "" {
 		return TeamInferencePolicy{}, fmt.Errorf("%w: account_id is required", ErrInvalidInput)
 	}
-	existing, found, err := s.GetTeamPolicy(ctx, acctID)
+	var saved TeamInferencePolicy
+	err := s.withTenantTx(ctx, acctID, func(tx *gorm.DB) error {
+		var err error
+		saved, err = s.upsertOrgGovernancePolicyInTx(tx, acctID, cloudInferenceEnabled, allowPersonalByok, actor)
+		return err
+	})
 	if err != nil {
 		return TeamInferencePolicy{}, err
 	}
-	if !found {
-		existing = TeamInferencePolicy{
-			AccountID:             acctID,
-			TeamTokenEnabled:      true,
-			TeamByokEnabled:       true,
-			CloudInferenceEnabled: BoolPtr(true),
-			AllowPersonalByok:     BoolPtr(true),
-			MonthlyBudgetMicros:   0,
-			EnabledModels:         []string{},
+	return saved, nil
+}
+
+// UpsertOrgGovernancePolicyTx runs UpsertOrgGovernancePolicy inside a caller-managed
+// transaction (for atomic account + org governance creation/updates on PostgreSQL
+// and SQLite without running DDL in the request path).
+func (s *Store) UpsertOrgGovernancePolicyTx(
+	tx *gorm.DB,
+	accountID string,
+	cloudInferenceEnabled *bool,
+	allowPersonalByok *bool,
+	actor string,
+) (TeamInferencePolicy, error) {
+	if tx == nil {
+		return TeamInferencePolicy{}, fmt.Errorf("%w: tx is required", ErrInvalidInput)
+	}
+	acctID := strings.TrimSpace(accountID)
+	if acctID == "" {
+		return TeamInferencePolicy{}, fmt.Errorf("%w: account_id is required", ErrInvalidInput)
+	}
+	if s.dialect == DialectPostgres {
+		if err := tx.Exec("SELECT set_config('app.account_id', ?, true)", acctID).Error; err != nil {
+			return TeamInferencePolicy{}, err
 		}
 	}
+	return s.upsertOrgGovernancePolicyInTx(tx, acctID, cloudInferenceEnabled, allowPersonalByok, actor)
+}
+
+func (s *Store) upsertOrgGovernancePolicyInTx(
+	tx *gorm.DB,
+	acctID string,
+	cloudInferenceEnabled *bool,
+	allowPersonalByok *bool,
+	actor string,
+) (TeamInferencePolicy, error) {
+	now := s.clock.Now().UTC()
+	cleanActor := strings.TrimSpace(actor)
+	initCloudInf := true
 	if cloudInferenceEnabled != nil {
-		existing.CloudInferenceEnabled = BoolPtr(*cloudInferenceEnabled)
+		initCloudInf = *cloudInferenceEnabled
 	}
+	initAllowPersonal := true
 	if allowPersonalByok != nil {
-		existing.AllowPersonalByok = BoolPtr(*allowPersonalByok)
+		initAllowPersonal = *allowPersonalByok
 	}
-	existing.UpdatedBy = strings.TrimSpace(actor)
-	return s.PutTeamPolicy(ctx, existing, nil)
+
+	// Atomically insert or update ONLY the requested governance columns so
+	// concurrent Org Admin writes to enabled_models, budget, or Team Token/BYOK
+	// flags are never overwritten.
+	if s.dialect == DialectPostgres {
+		setClauses := []string{"version = team_inference_policies.version + 1", "updated_by = EXCLUDED.updated_by", "updated_at = EXCLUDED.updated_at"}
+		if cloudInferenceEnabled != nil {
+			setClauses = append(setClauses, "cloud_inference_enabled = EXCLUDED.cloud_inference_enabled")
+		}
+		if allowPersonalByok != nil {
+			setClauses = append(setClauses, "allow_personal_byok = EXCLUDED.allow_personal_byok")
+		}
+		stmt := fmt.Sprintf(`INSERT INTO team_inference_policies
+			(account_id, team_token_enabled, team_byok_enabled, cloud_inference_enabled, allow_personal_byok, enabled_models_restricted, monthly_budget_micros, enabled_models, version, updated_by, created_at, updated_at)
+			VALUES (?, true, true, ?, ?, false, 0, '[]'::jsonb, 1, ?, ?, ?)
+			ON CONFLICT (account_id) DO UPDATE SET %s`, strings.Join(setClauses, ", "))
+		if err := tx.Exec(stmt, acctID, initCloudInf, initAllowPersonal, cleanActor, now, now).Error; err != nil {
+			return TeamInferencePolicy{}, err
+		}
+	} else {
+		setClauses := []string{"version = team_inference_policies.version + 1", "updated_by = excluded.updated_by", "updated_at = excluded.updated_at"}
+		if cloudInferenceEnabled != nil {
+			setClauses = append(setClauses, "cloud_inference_enabled = excluded.cloud_inference_enabled")
+		}
+		if allowPersonalByok != nil {
+			setClauses = append(setClauses, "allow_personal_byok = excluded.allow_personal_byok")
+		}
+		stmt := fmt.Sprintf(`INSERT INTO team_inference_policies
+			(account_id, team_token_enabled, team_byok_enabled, cloud_inference_enabled, allow_personal_byok, enabled_models_restricted, monthly_budget_micros, enabled_models, version, updated_by, created_at, updated_at)
+			VALUES (?, 1, 1, ?, ?, 0, 0, '[]', 1, ?, ?, ?)
+			ON CONFLICT (account_id) DO UPDATE SET %s`, strings.Join(setClauses, ", "))
+		if err := tx.Exec(stmt, acctID, initCloudInf, initAllowPersonal, cleanActor, now, now).Error; err != nil {
+			return TeamInferencePolicy{}, err
+		}
+	}
+
+	var saved teamPolicyRow
+	if err := tx.Where("account_id = ?", acctID).Limit(1).Take(&saved).Error; err != nil {
+		return TeamInferencePolicy{}, err
+	}
+	return saved.toDomain(), nil
 }
 
 // MonthlyCloudTokenSpendMicros sums current-month HuGo Cloud usage_ledger spend for an account.
@@ -808,8 +896,10 @@ func (s *Store) BuildOrgCloudModelFilter(ctx context.Context, accountID string) 
 				return func(string, string, []string) bool { return false }, nil
 			}
 		}
-		orgEnabled = append([]string(nil), gov.OrgPolicy.EnabledModels...)
-		checkOrgAllowlist = true
+		if gov.OrgPolicy.IsEnabledModelsRestricted() {
+			orgEnabled = append([]string(nil), gov.OrgPolicy.EnabledModels...)
+			checkOrgAllowlist = true
+		}
 	}
 
 	bifrostConfigured := gov.BifrostModelsConfigured
@@ -912,7 +1002,7 @@ func (s *Store) EvaluateOrgInferenceAccess(ctx context.Context, accountID, model
 			return fmt.Errorf("%w: monthly Team/Org Token budget exhausted", ErrTeamTokenDisabled)
 		}
 	}
-	if !ModelMatchesAllowlist(modelRef, aliases, gov.OrgPolicy.EnabledModels) {
+	if gov.OrgPolicy.IsEnabledModelsRestricted() && !ModelMatchesAllowlist(modelRef, aliases, gov.OrgPolicy.EnabledModels) {
 		return ErrModelNotEnabledByOrgAdmin
 	}
 	return nil

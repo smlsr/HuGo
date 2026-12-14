@@ -164,4 +164,31 @@ func TestCR034_AC5_ManifestCorpusProviderAndProberParity(t *testing.T) {
 			t.Fatalf("expected status=degraded on corpus version drift, got %q", rep.Status)
 		}
 	})
+
+	t.Run("hash_override_without_version_override_surfaces_short_hash_drift", func(t *testing.T) {
+		envMap := map[string]string{
+			"HUGO_PLUGINS_BUNDLE_HASH": "sha256:cafe1234567890abcdef1234567890abcdef1234",
+		}
+		provider := fleet.NewManifestCorpusProvider(fleet.CorpusConfig{
+			ServiceName:       fleet.ServiceCloudAPI,
+			BuildIdentityFunc: func() fleet.BuildIdentity { return id },
+			Getenv:            func(k string) string { return envMap[k] },
+		})
+		rows, err := provider.CorpusRows(context.Background(), id.Version)
+		if err != nil {
+			t.Fatalf("CorpusRows() error: %v", err)
+		}
+		var found bool
+		for _, r := range rows {
+			if r.Service == fleet.ServicePluginsBundle {
+				found = true
+				if r.ShortHash == nil || *r.ShortHash != "cafe12345" {
+					t.Fatalf("expected plugins-bundle shortHash=cafe12345 from HUGO_PLUGINS_BUNDLE_HASH, got %v", r.ShortHash)
+				}
+			}
+		}
+		if !found {
+			t.Fatalf("expected plugins-bundle row")
+		}
+	})
 }

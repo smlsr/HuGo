@@ -401,6 +401,6 @@ Expand-only cloud Postgres 17 migration (`db/migrations/0031_platform_admin_gove
 
 | Table | Additive Columns |
 | --- | --- |
-| `team_inference_policies` | `cloud_inference_enabled` bool nn default `true` (Org-level HuGo Cloud Inference master toggle, constrained by plan entitlement); `allow_personal_byok` bool nn default `true` (controls whether Org members may configure/use Personal BYOK provider tokens) |
-| `plans` | `cloud_inference_models` jsonb nn default `'[]'` (explicit array of HuGo Cloud Inference model IDs included in the plan, synchronized with `plans.entitlements.cloud_inference_models`) |
+| `team_inference_policies` | `cloud_inference_enabled` bool nn default `true` (Org-level HuGo Cloud Inference master toggle, constrained by plan entitlement); `allow_personal_byok` bool nn default `true` (controls whether Org members may configure/use Personal BYOK provider tokens); `enabled_models_restricted` bool nn default `true` (`false` when created purely by Platform Admin Org governance defaults prior to an explicit Org Admin allowlist save so Cloud Inference models are not inadvertently blocked) |
+| `plans` | `cloud_inference_models` jsonb nullable default `NULL` (`NULL` = unconstrained legacy plan; JSON array = explicit HuGo Cloud Inference model allowlist, backfilled and kept synchronized with `plans.entitlements->'cloud_inference_models'` via `BEFORE INSERT OR UPDATE` trigger `trg_plans_sync_cloud_inference_models`) |
 
