@@ -1,7 +1,9 @@
 package telemetry
 
 import (
+	"bufio"
 	"context"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -252,6 +254,86 @@ func TestCR038_AC1_HTTPMiddlewareAPICategoriesAndSLAMonitoring(t *testing.T) {
 			t.Fatalf("SLA breaches got availability_5xx=%d latency_slo=%d, want 1 and 1", gotAvail, gotLatency)
 		}
 	})
+
+	t.Run("hijacked_websocket_and_sse_skip_latency_sla_breach", func(t *testing.T) {
+		reader := sdkmetric.NewManualReader()
+		mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+		defer func() { _ = mp.Shutdown(context.Background()) }()
+
+		r := chi.NewRouter()
+		r.Use(Middleware("hugo-cloud",
+			WithHTTPMeterProvider(mp),
+			WithHTTPSLAThreshold(func(string) float64 { return 5 }),
+		))
+		r.Get("/api/v1/tunnel", func(w http.ResponseWriter, _ *http.Request) {
+			hj, ok := w.(http.Hijacker)
+			if !ok {
+				t.Errorf("ResponseWriter does not implement http.Hijacker")
+				return
+			}
+			conn, _, err := hj.Hijack()
+			if err != nil {
+				t.Errorf("Hijack failed: %v", err)
+				return
+			}
+			_ = conn.Close()
+			time.Sleep(15 * time.Millisecond)
+		})
+		r.Get("/api/v1/events", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			time.Sleep(15 * time.Millisecond)
+		})
+
+		// Simulate WebSocket hijack with an http.Hijacker ResponseWriter.
+		c1, c2 := net.Pipe()
+		defer func() { _ = c2.Close() }()
+		hw := &hijackableRecorder{
+			ResponseRecorder: httptest.NewRecorder(),
+			conn:             c1,
+		}
+		r.ServeHTTP(hw, httptest.NewRequest(http.MethodGet, "/api/v1/tunnel", nil))
+		r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v1/events", nil))
+
+		metrics := collectMetricsByName(t, reader)
+		if breaches, ok := metrics[MetricHTTPServerSLABreaches]; ok {
+			for _, dp := range breaches.Data.(metricdata.Sum[int64]).DataPoints {
+				if dp.Value > 0 {
+					t.Errorf("unexpected SLA breach on hijacked/SSE stream: %v (val=%d)", dp.Attributes, dp.Value)
+				}
+			}
+		}
+
+		reqMetric, ok := metrics[MetricHTTPServerRequests]
+		if !ok {
+			t.Fatalf("missing %s", MetricHTTPServerRequests)
+		}
+		var saw101 bool
+		for _, dp := range reqMetric.Data.(metricdata.Sum[int64]).DataPoints {
+			rp, _ := dp.Attributes.Value("route_pattern")
+			sc, _ := dp.Attributes.Value("status_code")
+			cls, _ := dp.Attributes.Value("status_class")
+			if rp.AsString() == "/api/v1/tunnel" {
+				if sc.AsInt64() != http.StatusSwitchingProtocols || cls.AsString() != "1xx" {
+					t.Errorf("hijacked tunnel got status_code=%d status_class=%q, want 101/1xx", sc.AsInt64(), cls.AsString())
+				} else {
+					saw101 = true
+				}
+			}
+		}
+		if !saw101 {
+			t.Errorf("did not observe 101/1xx request metric for hijacked /api/v1/tunnel")
+		}
+	})
+}
+
+type hijackableRecorder struct {
+	*httptest.ResponseRecorder
+	conn net.Conn
+}
+
+func (h *hijackableRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	return h.conn, bufio.NewReadWriter(bufio.NewReader(h.conn), bufio.NewWriter(h.conn)), nil
 }
 
 func TestCR038_AC2_ModelSelectionsRoutingAndFallbacks(t *testing.T) {

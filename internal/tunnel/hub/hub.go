@@ -589,7 +589,7 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if removed && !sess.isSuperseded() && !sess.isEvicted() {
 			h.recordSessionGauge(bgCtx)
 			h.announceOfflineIfOnline(bgCtx, sess, "disconnected", "session_closed")
-		} else {
+		} else if !sess.isEvicted() {
 			h.endSessionMetrics(bgCtx, sess, "disconnected", "session_replaced")
 		}
 	}()

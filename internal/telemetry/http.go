@@ -315,6 +315,7 @@ type statusResponseWriter struct {
 	http.ResponseWriter
 	status      int
 	wroteHeader bool
+	hijacked    bool
 }
 
 func (w *statusResponseWriter) WriteHeader(code int) {
@@ -348,7 +349,15 @@ func (w *statusResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	if !ok {
 		return nil, nil, fmt.Errorf("telemetry: underlying ResponseWriter does not support hijacking")
 	}
-	return h.Hijack()
+	conn, rw, err := h.Hijack()
+	if err == nil {
+		w.hijacked = true
+		if !w.wroteHeader {
+			w.status = http.StatusSwitchingProtocols
+			w.wroteHeader = true
+		}
+	}
+	return conn, rw, err
 }
 
 func routePattern(r *http.Request) string {
@@ -578,16 +587,19 @@ func Middleware(service string, opts ...HTTPMiddlewareOption) func(http.Handler)
 							attribute.String("status_class", cls),
 						)
 					}
-					if threshold := slaThreshold(cat); threshold > 0 && durationMs > threshold {
-						slaBreaches.Add(
-							r.Context(),
-							1,
-							attribute.String("api_category", cat),
-							attribute.String("http_method", r.Method),
-							attribute.String("route_pattern", route),
-							attribute.String("sla_bucket", SLABucketLatencySLO),
-							attribute.String("status_class", cls),
-						)
+					isLongLivedStream := srw.hijacked || strings.HasPrefix(strings.ToLower(w.Header().Get("Content-Type")), "text/event-stream")
+					if !isLongLivedStream {
+						if threshold := slaThreshold(cat); threshold > 0 && durationMs > threshold {
+							slaBreaches.Add(
+								r.Context(),
+								1,
+								attribute.String("api_category", cat),
+								attribute.String("http_method", r.Method),
+								attribute.String("route_pattern", route),
+								attribute.String("sla_bucket", SLABucketLatencySLO),
+								attribute.String("status_class", cls),
+							)
+						}
 					}
 				}()
 
