@@ -43,6 +43,8 @@ class PlatformBifrostConfig {
 
      this.secretRevisions,
 
+     this.enabledModels,
+
      this.reason,
 
      this.updatedBy,
@@ -191,6 +193,19 @@ class PlatformBifrostConfig {
 
 
 
+      /// Explicit list of upstream catalog model IDs enabled on the Cloud Bifrost Router for HuGo Cloud Inference (`CR-034`).
+  @JsonKey(
+    
+    name: r'enabled_models',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final List<String>? enabledModels;
+
+
+
       /// Operator audit reason recorded before mutating Bifrost config.
   @JsonKey(
     
@@ -256,6 +271,7 @@ class PlatformBifrostConfig {
       other.vertexRegions == vertexRegions &&
       other.routing == routing &&
       other.secretRevisions == secretRevisions &&
+      other.enabledModels == enabledModels &&
       other.reason == reason &&
       other.updatedBy == updatedBy &&
       other.updatedAt == updatedAt &&
@@ -274,6 +290,7 @@ class PlatformBifrostConfig {
         vertexRegions.hashCode +
         routing.hashCode +
         secretRevisions.hashCode +
+        enabledModels.hashCode +
         reason.hashCode +
         updatedBy.hashCode +
         updatedAt.hashCode +

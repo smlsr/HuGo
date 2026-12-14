@@ -34,6 +34,14 @@ class TeamInferenceConfig {
 
     required  this.teamByokEnabled,
 
+     this.cloudInferenceEnabled,
+
+     this.allowPersonalByok,
+
+     this.planCloudInferenceEnabled,
+
+     this.planCloudInferenceModels,
+
     required  this.monthlyBudgetMicros,
 
     required  this.remainingBudgetMicros,
@@ -120,6 +128,58 @@ class TeamInferenceConfig {
 
 
   final bool teamByokEnabled;
+
+
+
+      /// Whether HuGo Cloud Inference (Bifrost) is enabled for this Organization (`CR-034`).
+  @JsonKey(
+    
+    name: r'cloud_inference_enabled',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final bool? cloudInferenceEnabled;
+
+
+
+      /// Whether Org members may configure/use Personal BYOK tokens (`CR-034`). When false, members must use company Team BYOK and/or HuGo Cloud Inference.
+  @JsonKey(
+    
+    name: r'allow_personal_byok',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final bool? allowPersonalByok;
+
+
+
+      /// Whether the Organization's active subscription plan enables HuGo Cloud Inference (`CR-034`).
+  @JsonKey(
+    
+    name: r'plan_cloud_inference_enabled',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final bool? planCloudInferenceEnabled;
+
+
+
+      /// Effective Cloud Inference model IDs permitted by both the Bifrost Router and the Organization's subscription plan (`CR-034`).
+  @JsonKey(
+    
+    name: r'plan_cloud_inference_models',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final List<String>? planCloudInferenceModels;
 
 
 
@@ -229,6 +289,10 @@ class TeamInferenceConfig {
       other.teamTokenEnabled == teamTokenEnabled &&
       other.teamTokenAvailable == teamTokenAvailable &&
       other.teamByokEnabled == teamByokEnabled &&
+      other.cloudInferenceEnabled == cloudInferenceEnabled &&
+      other.allowPersonalByok == allowPersonalByok &&
+      other.planCloudInferenceEnabled == planCloudInferenceEnabled &&
+      other.planCloudInferenceModels == planCloudInferenceModels &&
       other.monthlyBudgetMicros == monthlyBudgetMicros &&
       other.remainingBudgetMicros == remainingBudgetMicros &&
       other.enabledModels == enabledModels &&
@@ -246,6 +310,10 @@ class TeamInferenceConfig {
         teamTokenEnabled.hashCode +
         teamTokenAvailable.hashCode +
         teamByokEnabled.hashCode +
+        cloudInferenceEnabled.hashCode +
+        allowPersonalByok.hashCode +
+        planCloudInferenceEnabled.hashCode +
+        planCloudInferenceModels.hashCode +
         monthlyBudgetMicros.hashCode +
         remainingBudgetMicros.hashCode +
         enabledModels.hashCode +

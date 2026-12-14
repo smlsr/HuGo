@@ -167,7 +167,7 @@ export const MODE_NAV_ITEMS: Readonly<Record<WorkspaceMode, readonly ModeNavItem
     {
       id: 'operator',
       screenId: 'S29',
-      label: 'Teams / Orgs Manager',
+      label: 'Operator Console',
       to: '/operator',
       testId: 'nav-operator',
       mode: 'platform-admin',
@@ -176,9 +176,18 @@ export const MODE_NAV_ITEMS: Readonly<Record<WorkspaceMode, readonly ModeNavItem
     {
       id: 'platform-orgs',
       screenId: 'S52',
-      label: 'Organizations & Users',
+      label: 'Manage Organizations',
       to: '/admin/platform/orgs',
       testId: 'nav-platform-orgs',
+      mode: 'platform-admin',
+      requiredPermissions: [{ obj: 'platform_org', act: 'read' }],
+    },
+    {
+      id: 'platform-users',
+      screenId: 'S57',
+      label: 'Manage Users',
+      to: '/admin/platform/users',
+      testId: 'nav-platform-users',
       mode: 'platform-admin',
       requiredPermissions: [{ obj: 'platform_org', act: 'read' }],
     },
@@ -190,6 +199,24 @@ export const MODE_NAV_ITEMS: Readonly<Record<WorkspaceMode, readonly ModeNavItem
       testId: 'nav-platform-plans',
       mode: 'platform-admin',
       requiredPermissions: [{ obj: 'platform_plan', act: 'read' }],
+    },
+    {
+      id: 'platform-models',
+      screenId: 'S58',
+      label: 'Models & Keys',
+      to: '/admin/platform/models',
+      testId: 'nav-platform-models',
+      mode: 'platform-admin',
+      requiredPermissions: [{ obj: 'platform_bifrost', act: 'read' }],
+    },
+    {
+      id: 'platform-bifrost',
+      screenId: 'S43',
+      label: 'Bifrost Manager',
+      to: '/admin/platform/bifrost',
+      testId: 'nav-platform-bifrost',
+      mode: 'platform-admin',
+      requiredPermissions: [{ obj: 'platform_bifrost', act: 'read' }],
     },
     {
       id: 'platform-health',
@@ -229,15 +256,6 @@ export const MODE_NAV_ITEMS: Readonly<Record<WorkspaceMode, readonly ModeNavItem
       testId: 'nav-platform-secrets',
       mode: 'platform-admin',
       requiredPermissions: [{ obj: 'platform_secret', act: 'read' }],
-    },
-    {
-      id: 'platform-bifrost',
-      screenId: 'S43',
-      label: 'HuGo Inference & Bifrost Router',
-      to: '/admin/platform/bifrost',
-      testId: 'nav-platform-bifrost',
-      mode: 'platform-admin',
-      requiredPermissions: [{ obj: 'platform_bifrost', act: 'read' }],
     },
     {
       id: 'platform-otel',
@@ -713,9 +731,11 @@ export function inferModeForPath(
   // Platform Admin exclusive routes
   if (
     clean === '/operator' ||
+    clean === '/admin/operator' ||
     clean.startsWith('/admin/platform/') ||
     clean.startsWith('/platform/') ||
-    clean === '/admin/system/health'
+    clean === '/admin/system/health' ||
+    clean === '/admin/health'
   ) {
     return eligibleModes.includes('platform-admin') ? 'platform-admin' : null;
   }

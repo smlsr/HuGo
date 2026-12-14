@@ -56,7 +56,9 @@ export type ScreenId =
   | 'S53'
   | 'S54'
   | 'S55'
-  | 'S56';
+  | 'S56'
+  | 'S57'
+  | 'S58';
 
 export type ShellTheme = 'dark' | 'light' | 'high-contrast';
 
@@ -655,8 +657,8 @@ export const WEB_SCREEN_ROUTES: readonly ScreenRouteDefinition[] = [
   {
     id: 'S43',
     path: '/admin/platform/bifrost',
-    title: 'Platform Bifrost',
-    description: 'Inspect Bifrost router health, manage platform provider secrets, switch Gemini mode, and reload or restart.',
+    title: 'Bifrost Manager',
+    description: 'Inspect Cloud Bifrost Router health, toggle available router models, validate routing config, and reload or restart.',
     testId: 'screen-platform-bifrost',
     requiredPermissions: [{ obj: 'platform_bifrost', act: 'read' }],
   },
@@ -728,8 +730,8 @@ export const WEB_SCREEN_ROUTES: readonly ScreenRouteDefinition[] = [
   {
     id: 'S52',
     path: '/admin/platform/orgs',
-    title: 'Teams, Organizations & Users',
-    description: 'Manage Teams/Orgs, distinguish Individual vs Org Member accounts, and assign organization memberships.',
+    title: 'Manage Organizations',
+    description: 'Create and manage shared Organizations, assigned plans, and org-level inference policies.',
     testId: 'screen-platform-orgs',
     requiredPermissions: [{ obj: 'platform_org', act: 'read' }],
   },
@@ -761,8 +763,24 @@ export const WEB_SCREEN_ROUTES: readonly ScreenRouteDefinition[] = [
     id: 'S56',
     path: '/admin/platform/plans',
     title: 'Platform Plans',
-    description: 'List, create, edit, and archive global subscription plans, pricing, quotas, and HuGo Inference eligibility.',
+    description: 'List, create, edit, and archive global subscription plans, pricing, quotas, and Cloud Inference model allowlists.',
     testId: 'screen-platform-plans',
     requiredPermissions: [{ obj: 'platform_plan', act: 'read' }],
+  },
+  {
+    id: 'S57',
+    path: '/admin/platform/users',
+    title: 'Manage Users',
+    description: 'Create, edit, filter (Individual vs Org Users by Organization), and assign platform user memberships.',
+    testId: 'screen-platform-users',
+    requiredPermissions: [{ obj: 'platform_org', act: 'read' }],
+  },
+  {
+    id: 'S58',
+    path: '/admin/platform/models',
+    title: 'Models & Keys',
+    description: 'Manage platform upstream LLM provider keys, Google Gemini backend mode, and the upstream model catalog.',
+    testId: 'screen-platform-models',
+    requiredPermissions: [{ obj: 'platform_bifrost', act: 'read' }],
   },
 ] as const;

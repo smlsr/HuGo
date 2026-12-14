@@ -25,6 +25,8 @@ abstract class _$PlatformBifrostOverviewCWProxy {
 
   PlatformBifrostOverview offeredModels(List<InferenceModel> offeredModels);
 
+  PlatformBifrostOverview enabledModels(List<String>? enabledModels);
+
   PlatformBifrostOverview metering(PlatformInferenceMeteringSummary metering);
 
   /// This function **does support** nullification of nullable fields. All `null` values passed to `non-nullable` fields will be ignored. You can also use `PlatformBifrostOverview(...).copyWith.fieldName(...)` to override fields one at a time with nullification support.
@@ -42,6 +44,7 @@ abstract class _$PlatformBifrostOverviewCWProxy {
     List<String> activeProviderPools,
     List<PlatformBifrostProvider> upstreamProviders,
     List<InferenceModel> offeredModels,
+    List<String>? enabledModels,
     PlatformInferenceMeteringSummary metering,
   });
 }
@@ -88,6 +91,10 @@ class _$PlatformBifrostOverviewCWProxyImpl
       this(offeredModels: offeredModels);
 
   @override
+  PlatformBifrostOverview enabledModels(List<String>? enabledModels) =>
+      this(enabledModels: enabledModels);
+
+  @override
   PlatformBifrostOverview metering(PlatformInferenceMeteringSummary metering) =>
       this(metering: metering);
 
@@ -107,6 +114,7 @@ class _$PlatformBifrostOverviewCWProxyImpl
     Object? activeProviderPools = const $CopyWithPlaceholder(),
     Object? upstreamProviders = const $CopyWithPlaceholder(),
     Object? offeredModels = const $CopyWithPlaceholder(),
+    Object? enabledModels = const $CopyWithPlaceholder(),
     Object? metering = const $CopyWithPlaceholder(),
   }) {
     return PlatformBifrostOverview(
@@ -142,6 +150,10 @@ class _$PlatformBifrostOverviewCWProxyImpl
           ? _value.offeredModels
           // ignore: cast_nullable_to_non_nullable
           : offeredModels as List<InferenceModel>,
+      enabledModels: enabledModels == const $CopyWithPlaceholder()
+          ? _value.enabledModels
+          // ignore: cast_nullable_to_non_nullable
+          : enabledModels as List<String>?,
       metering: metering == const $CopyWithPlaceholder()
           ? _value.metering
           // ignore: cast_nullable_to_non_nullable
@@ -212,6 +224,10 @@ PlatformBifrostOverview _$PlatformBifrostOverviewFromJson(
             .map((e) => InferenceModel.fromJson(e as Map<String, dynamic>))
             .toList(),
       ),
+      enabledModels: $checkedConvert(
+        'enabled_models',
+        (v) => (v as List<dynamic>?)?.map((e) => e as String).toList(),
+      ),
       metering: $checkedConvert(
         'metering',
         (v) => PlatformInferenceMeteringSummary.fromJson(
@@ -230,6 +246,7 @@ PlatformBifrostOverview _$PlatformBifrostOverviewFromJson(
     'activeProviderPools': 'active_provider_pools',
     'upstreamProviders': 'upstream_providers',
     'offeredModels': 'offered_models',
+    'enabledModels': 'enabled_models',
   },
 );
 
@@ -246,6 +263,7 @@ Map<String, dynamic> _$PlatformBifrostOverviewToJson(
       .map((e) => e.toJson())
       .toList(),
   'offered_models': instance.offeredModels.map((e) => e.toJson()).toList(),
+  'enabled_models': ?instance.enabledModels,
   'metering': instance.metering.toJson(),
 };
 

@@ -16,6 +16,7 @@ import {
   PlatformAdminsPage,
   PlatformBifrostPage,
   PlatformMaintenancePage,
+  PlatformModelsKeysPage,
   PlatformOtelPage,
   PlatformSecretsPage,
 } from './index';
@@ -397,18 +398,28 @@ describe('CAP-PLAT-ADMIN-WEB S39-S43 Platform Admin Screens', () => {
     expect(await screen.findByTestId('otel-action-banner')).toHaveTextContent('supervised restart');
     otelView.unmount();
 
-    // S43 Bifrost
+    // S58 Models & Keys (Gemini backend mode + upstream provider probe)
+    const modelsKeysView = renderWithAuth({
+      permissions: ALL_PLATFORM_PERMS,
+      customFetch: stubFetch,
+      children: <PlatformModelsKeysPage />,
+    });
+    expect(await screen.findByTestId('models-google-mode-pill')).toHaveTextContent('Google Vertex AI');
+    const googleModePick = await screen.findByTestId('models-google-mode-pick');
+    await user.selectOptions(googleModePick, 'google_ai_studio');
+    expect(await screen.findByTestId('models-google-mode-pill')).toHaveTextContent('Google AI Studio');
+    await user.type(screen.getByTestId('models-provider-filter'), 'google');
+    await user.click(screen.getByTestId('models-provider-test'));
+    expect(await screen.findByTestId('models-probe-google')).toHaveTextContent('Probe healthy');
+    modelsKeysView.unmount();
+
+    // S43 Bifrost Manager (router config validate/save, reload, restart)
     renderWithAuth({
       permissions: ALL_PLATFORM_PERMS,
       customFetch: stubFetch,
       children: <PlatformBifrostPage />,
     });
-    expect(await screen.findByTestId('bifrost-google-mode-pill')).toHaveTextContent('Google Vertex AI');
-    await user.selectOptions(screen.getByTestId('bifrost-google-mode-pick'), 'google_ai_studio');
     expect(await screen.findByTestId('bifrost-google-mode-pill')).toHaveTextContent('Google AI Studio');
-    await user.type(screen.getByTestId('bifrost-provider-filter'), 'google');
-    await user.click(screen.getByTestId('bifrost-provider-test'));
-    expect(await screen.findByTestId('bifrost-probe-google')).toHaveTextContent('Probe healthy');
     await user.click(screen.getByTestId('bifrost-config-validate'));
     expect(await screen.findByTestId('bifrost-validation-result')).toHaveTextContent('Config valid');
     await user.click(screen.getByTestId('bifrost-config-save'));
@@ -562,18 +573,18 @@ describe('CAP-PLAT-ADMIN-WEB S39-S43 Platform Admin Screens', () => {
     expect(await screen.findByText('Revoked')).toBeInTheDocument();
     secretsView.unmount();
 
-    // Bifrost provider key rotate (masked write-only, zero plaintext in DOM)
+    // S58 Models & Keys provider key rotate (masked write-only, zero plaintext in DOM)
     renderWithAuth({
       permissions: ALL_PLATFORM_PERMS,
       customFetch: stubFetch,
-      children: <PlatformBifrostPage />,
+      children: <PlatformModelsKeysPage />,
     });
-    await user.click(await screen.findByTestId('bifrost-provider-secret-rotate'));
-    const provInput = screen.getByTestId('bifrost-provider-secret-input');
+    await user.click(await screen.findByTestId('models-provider-secret-rotate'));
+    const provInput = screen.getByTestId('models-provider-secret-input');
     expect(provInput).toHaveAttribute('type', 'password');
     await user.type(provInput, ROTATED_PROVIDER_KEY);
-    await user.click(screen.getByTestId('bifrost-provider-secret-submit'));
-    expect(await screen.findByTestId('bifrost-action-banner')).toHaveTextContent('sha256:af92');
+    await user.click(screen.getByTestId('models-provider-secret-submit'));
+    expect(await screen.findByTestId('models-action-banner')).toHaveTextContent('sha256:af92');
     expect(document.body.innerHTML).not.toContain(ROTATED_PROVIDER_KEY);
   });
 
@@ -847,26 +858,23 @@ describe('CAP-PLAT-ADMIN-WEB S39-S43 Platform Admin Screens', () => {
       }
       return new Response('{}', { status: 404 });
     };
-    const bfView = renderWithAuth({
+    const mkView = renderWithAuth({
       permissions: ALL_PLATFORM_PERMS,
       customFetch: bifrostFetch,
-      children: <PlatformBifrostPage />,
+      children: <PlatformModelsKeysPage />,
     });
-    expect(await screen.findByTestId('bifrost-provider-adc-google')).toHaveTextContent(
+    expect(await screen.findByTestId('models-provider-adc-google')).toHaveTextContent(
       'Uses Vertex AI ADC',
     );
-    expect(screen.queryByTestId('bifrost-provider-secret-rotate')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('models-provider-secret-rotate')).not.toBeInTheDocument();
 
-    // Unsaved textarea edit must NOT be sent on mode switch, and mode must revert on error
-    const textarea = screen.getByTestId('bifrost-config-textarea');
-    await user.type(textarea, '\nunsaved_draft: 1');
+    // Switching Gemini backend mode preserves persisted config_text and reverts cleanly on error
     failModePut = true;
-    await user.selectOptions(screen.getByTestId('bifrost-google-mode-pick'), 'google_ai_studio');
-    expect(await screen.findByTestId('bifrost-action-banner')).toHaveTextContent('Mode switch rejected');
+    await user.selectOptions(screen.getByTestId('models-google-mode-pick'), 'google_ai_studio');
+    expect(await screen.findByTestId('models-action-banner')).toHaveTextContent('Mode switch rejected');
     expect(capturedConfigPuts[0]?.config_text).toBe('persisted: true');
-    expect(screen.getByTestId('bifrost-google-mode-pick')).toHaveValue('google_vertex');
-    expect(textarea).toHaveValue('persisted: true\nunsaved_draft: 1');
-    bfView.unmount();
+    expect(screen.getByTestId('models-google-mode-pick')).toHaveValue('google_vertex');
+    mkView.unmount();
 
     // #5: Reachable empty states on Maintenance, OTel, and Bifrost
     const emptyFetch: typeof fetch = async (input) => {
@@ -958,23 +966,23 @@ describe('CAP-PLAT-ADMIN-WEB S39-S43 Platform Admin Screens', () => {
       return new Response('{}', { status: 404 });
     };
 
-    const bfModeView = renderWithAuth({
+    const mkModeView = renderWithAuth({
       permissions: ALL_PLATFORM_PERMS,
       customFetch: modeSwitchFetch,
-      children: <PlatformBifrostPage />,
+      children: <PlatformModelsKeysPage />,
     });
     expect(await screen.findByText('google_vertex')).toBeInTheDocument();
     expect(providersFetches).toBe(1);
 
-    await user.selectOptions(screen.getByTestId('bifrost-google-mode-pick'), 'google_ai_studio');
-    expect(await screen.findByTestId('bifrost-action-banner')).toHaveTextContent(
+    await user.selectOptions(screen.getByTestId('models-google-mode-pick'), 'google_ai_studio');
+    expect(await screen.findByTestId('models-action-banner')).toHaveTextContent(
       'Google AI Studio (API key)',
     );
     await waitFor(() => {
       expect(providersFetches).toBeGreaterThanOrEqual(2);
       expect(screen.getByText('gemini_ai_studio')).toBeInTheDocument();
     });
-    bfModeView.unmount();
+    mkModeView.unmount();
 
     // #2: OTel live status telemetry NEVER triggers empty state when no config revision exists yet
     const otelLiveNoRevView = renderWithAuth({
@@ -1072,6 +1080,35 @@ describe('CAP-PLAT-ADMIN-WEB S39-S43 Platform Admin Screens', () => {
                   credential_source: 'platform_managed',
                   health: 'ok',
                   fingerprint: 'adc',
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url.includes('/bifrost/models')) {
+          return new Response(
+            JSON.stringify({
+              revision: 'rev-1',
+              enabled_models: ['hugo/fast'],
+              items: [
+                {
+                  model_id: 'hugo/fast',
+                  display_name: 'HuGo Fast',
+                  provider: 'hugo',
+                  provider_display_name: 'HuGo Inference',
+                  upstream_model: 'gemini-2.5-flash',
+                  enabled_in_router: true,
+                  catalog_enabled: true,
+                },
+                {
+                  model_id: 'hugo/pro',
+                  display_name: 'HuGo Pro',
+                  provider: 'hugo',
+                  provider_display_name: 'HuGo Inference',
+                  upstream_model: 'gemini-2.5-pro',
+                  enabled_in_router: false,
+                  catalog_enabled: true,
                 },
               ],
             }),

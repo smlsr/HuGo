@@ -413,6 +413,26 @@ func (h *Handler) ListSelectableModels(w http.ResponseWriter, r *http.Request, p
 		h.writeError(w, ctx, principal, botID, "", "listSelectableModels", err)
 		return
 	}
+	if h.cloudModelFilter != nil && strings.TrimSpace(principal.AccountID) != "" {
+		keepFn, filterErr := h.cloudModelFilter.BuildOrgCloudModelFilter(ctx, principal.AccountID)
+		if filterErr != nil {
+			h.writeError(w, ctx, principal, botID, "", "listSelectableModels", filterErr)
+			return
+		}
+		if keepFn != nil {
+			filtered := make([]modelselect.SelectionCandidate, 0, len(cloudCatalog))
+			for _, c := range cloudCatalog {
+				if c.Scope != modelselect.ProviderScopeCloud {
+					filtered = append(filtered, c)
+					continue
+				}
+				if keepFn(c.Model, c.Ref, c.Aliases) {
+					filtered = append(filtered, c)
+				}
+			}
+			cloudCatalog = filtered
+		}
+	}
 
 	hints := modelselect.PromptHints{}
 	if params.RequiresTools != nil && *params.RequiresTools {

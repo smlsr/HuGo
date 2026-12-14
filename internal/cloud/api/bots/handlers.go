@@ -2265,6 +2265,19 @@ func (s *Server) enforceModelSelectionPolicy(
 	if sel.Mode == modelselect.SelectionModeManual && sel.ModelRef != "" {
 		if tiers := s.resolveInferenceTiers(); tiers != nil {
 			if inferencetiers.IsPersonalByokModelRef(sel.ModelRef) {
+				if err := tiers.EvaluatePersonalByokAllowed(ctx, accountID); err != nil {
+					if errors.Is(err, inferencetiers.ErrPersonalByokDisabledByOrg) {
+						s.recordPolicyViolationAudit(ctx, accountID, "personal_byok_disabled_by_org")
+						s.logOutcome(ctx, accountID, botID, "model_policy_violation")
+						httpx.ErrorContext(w, ctx, http.StatusForbidden, CodeModelPolicyViolation, &httpx.FieldError{
+							Field:   "/default_selection/model_ref",
+							Message: "personal BYOK tokens are disabled by Organization policy",
+						})
+						return false
+					}
+					s.writeStoreError(w, r, accountID, botID, "evaluate_personal_byok_allowed", err)
+					return false
+				}
 				principal, hasPrincipal := enforcer.PrincipalFromContext(ctx)
 				if !hasPrincipal || strings.TrimSpace(principal.UserID) == "" {
 					s.recordPolicyViolationAudit(ctx, accountID, "personal_byok_owner_required")
@@ -2324,6 +2337,34 @@ func (s *Server) enforceModelSelectionPolicy(
 			} else if !strings.HasPrefix(strings.ToLower(sel.ModelRef), "local:") {
 				if err := tiers.EvaluateOrgInferenceAccess(ctx, accountID, sel.ModelRef, nil); err != nil {
 					switch {
+					case errors.Is(err, inferencetiers.ErrPlanCloudInferenceDisabled):
+						s.recordPolicyViolationAudit(ctx, accountID, "plan_cloud_inference_disabled")
+						s.logOutcome(ctx, accountID, botID, "model_policy_violation")
+						httpx.ErrorContext(w, ctx, http.StatusForbidden, CodeModelPolicyViolation, &httpx.FieldError{
+							Field:   "/default_selection/model_ref",
+							Message: "HuGo Cloud Inference is disabled on the account subscription plan",
+						})
+					case errors.Is(err, inferencetiers.ErrOrgCloudInferenceDisabled):
+						s.recordPolicyViolationAudit(ctx, accountID, "org_cloud_inference_disabled")
+						s.logOutcome(ctx, accountID, botID, "model_policy_violation")
+						httpx.ErrorContext(w, ctx, http.StatusForbidden, CodeModelPolicyViolation, &httpx.FieldError{
+							Field:   "/default_selection/model_ref",
+							Message: "HuGo Cloud Inference is disabled by Organization policy",
+						})
+					case errors.Is(err, inferencetiers.ErrModelNotEnabledInBifrost):
+						s.recordPolicyViolationAudit(ctx, accountID, "bifrost_model_disabled")
+						s.logOutcome(ctx, accountID, botID, "model_policy_violation")
+						httpx.ErrorContext(w, ctx, http.StatusForbidden, CodeModelPolicyViolation, &httpx.FieldError{
+							Field:   "/default_selection/model_ref",
+							Message: "model is not enabled on the Cloud Bifrost Router",
+						})
+					case errors.Is(err, inferencetiers.ErrModelNotEnabledInPlan):
+						s.recordPolicyViolationAudit(ctx, accountID, "plan_model_not_enabled")
+						s.logOutcome(ctx, accountID, botID, "model_policy_violation")
+						httpx.ErrorContext(w, ctx, http.StatusForbidden, CodeModelPolicyViolation, &httpx.FieldError{
+							Field:   "/default_selection/model_ref",
+							Message: "model is not enabled on the account subscription plan",
+						})
 					case errors.Is(err, inferencetiers.ErrTeamTokenDisabled):
 						s.recordPolicyViolationAudit(ctx, accountID, "org_team_token_disabled")
 						s.logOutcome(ctx, accountID, botID, "model_policy_violation")

@@ -84,14 +84,17 @@ var (
 // Entitlements holds the resolved resource limits and allowed compute options
 // for an account (or a member after organization sub-allocation clamping).
 type Entitlements struct {
-	MaxBots            int      `json:"max_bots"`
-	MaxCompanions      int      `json:"max_companions"`
-	MaxAlwaysOn        int      `json:"max_always_on"`
-	AllowedSizes       []string `json:"allowed_sizes"`
-	AllowedProviders   []string `json:"allowed_providers"`
-	ComputerHoursPerMo int      `json:"computer_hours_per_mo"`
-	MaxRoutinesPerBot  int      `json:"max_routines_per_bot"`
-	InferenceCreditUSD float64  `json:"inference_credit_usd"`
+	MaxBots                        int      `json:"max_bots"`
+	MaxCompanions                  int      `json:"max_companions"`
+	MaxAlwaysOn                    int      `json:"max_always_on"`
+	AllowedSizes                   []string `json:"allowed_sizes"`
+	AllowedProviders               []string `json:"allowed_providers"`
+	ComputerHoursPerMo             int      `json:"computer_hours_per_mo"`
+	MaxRoutinesPerBot              int      `json:"max_routines_per_bot"`
+	InferenceCreditUSD             float64  `json:"inference_credit_usd"`
+	HugoInferenceEnabled           bool     `json:"hugo_inference_enabled"`
+	CloudInferenceModels           []string `json:"cloud_inference_models,omitempty"`
+	CloudInferenceModelsConfigured bool     `json:"-"`
 }
 
 // MemberAllocation defines a per-member sub-allocation cap within an
@@ -1329,14 +1332,16 @@ func (s *Service) log(ctx context.Context, accountID, botID, runID, outcome stri
 // --- Plan & override parsing ---
 
 type planEntitlementsDTO struct {
-	MaxBots            int      `json:"max_bots"`
-	MaxCompanions      int      `json:"max_companions"`
-	MaxAlwaysOn        int      `json:"max_always_on"`
-	AllowedSizes       []string `json:"allowed_sizes"`
-	AllowedProviders   []string `json:"allowed_providers"`
-	ComputerHoursPerMo int      `json:"computer_hours_per_mo"`
-	MaxRoutinesPerBot  *int     `json:"max_routines_per_bot"`
-	InferenceCreditUSD float64  `json:"inference_credit_usd"`
+	MaxBots              int       `json:"max_bots"`
+	MaxCompanions        int       `json:"max_companions"`
+	MaxAlwaysOn          int       `json:"max_always_on"`
+	AllowedSizes         []string  `json:"allowed_sizes"`
+	AllowedProviders     []string  `json:"allowed_providers"`
+	ComputerHoursPerMo   int       `json:"computer_hours_per_mo"`
+	MaxRoutinesPerBot    *int      `json:"max_routines_per_bot"`
+	InferenceCreditUSD   float64   `json:"inference_credit_usd"`
+	HugoInferenceEnabled *bool     `json:"hugo_inference_enabled"`
+	CloudInferenceModels *[]string `json:"cloud_inference_models"`
 }
 
 func parsePlanEntitlements(raw computers.JSON) (Entitlements, error) {
@@ -1368,28 +1373,57 @@ func parsePlanEntitlements(raw computers.JSON) (Entitlements, error) {
 	if err != nil {
 		return Entitlements{}, err
 	}
+	hugoInfEnabled := true
+	if dto.HugoInferenceEnabled != nil {
+		hugoInfEnabled = *dto.HugoInferenceEnabled
+	}
+	var cloudModels []string
+	cloudModelsConfigured := false
+	if dto.CloudInferenceModels != nil {
+		cloudModelsConfigured = true
+		seen := make(map[string]struct{}, len(*dto.CloudInferenceModels))
+		cloudModels = make([]string, 0, len(*dto.CloudInferenceModels))
+		for _, m := range *dto.CloudInferenceModels {
+			trimmed := strings.TrimSpace(m)
+			if trimmed == "" {
+				continue
+			}
+			key := strings.ToLower(trimmed)
+			if _, ok := seen[key]; ok {
+				continue
+			}
+			seen[key] = struct{}{}
+			cloudModels = append(cloudModels, trimmed)
+		}
+	}
 	return Entitlements{
-		MaxBots:            dto.MaxBots,
-		MaxCompanions:      dto.MaxCompanions,
-		MaxAlwaysOn:        dto.MaxAlwaysOn,
-		AllowedSizes:       sizes,
-		AllowedProviders:   providers,
-		ComputerHoursPerMo: dto.ComputerHoursPerMo,
-		MaxRoutinesPerBot:  maxRoutines,
-		InferenceCreditUSD: dto.InferenceCreditUSD,
+		MaxBots:                        dto.MaxBots,
+		MaxCompanions:                  dto.MaxCompanions,
+		MaxAlwaysOn:                    dto.MaxAlwaysOn,
+		AllowedSizes:                   sizes,
+		AllowedProviders:               providers,
+		ComputerHoursPerMo:             dto.ComputerHoursPerMo,
+		MaxRoutinesPerBot:              maxRoutines,
+		InferenceCreditUSD:             dto.InferenceCreditUSD,
+		HugoInferenceEnabled:           hugoInfEnabled,
+		CloudInferenceModels:           cloudModels,
+		CloudInferenceModelsConfigured: cloudModelsConfigured,
 	}, nil
 }
 
 func applyOverrides(defaults Entitlements, overrides []computers.EntitlementOverride) (Entitlements, []MemberAllocation, error) {
 	eff := Entitlements{
-		MaxBots:            defaults.MaxBots,
-		MaxCompanions:      defaults.MaxCompanions,
-		MaxAlwaysOn:        defaults.MaxAlwaysOn,
-		AllowedSizes:       slices.Clone(defaults.AllowedSizes),
-		AllowedProviders:   slices.Clone(defaults.AllowedProviders),
-		ComputerHoursPerMo: defaults.ComputerHoursPerMo,
-		MaxRoutinesPerBot:  defaults.MaxRoutinesPerBot,
-		InferenceCreditUSD: defaults.InferenceCreditUSD,
+		MaxBots:                        defaults.MaxBots,
+		MaxCompanions:                  defaults.MaxCompanions,
+		MaxAlwaysOn:                    defaults.MaxAlwaysOn,
+		AllowedSizes:                   slices.Clone(defaults.AllowedSizes),
+		AllowedProviders:               slices.Clone(defaults.AllowedProviders),
+		ComputerHoursPerMo:             defaults.ComputerHoursPerMo,
+		MaxRoutinesPerBot:              defaults.MaxRoutinesPerBot,
+		InferenceCreditUSD:             defaults.InferenceCreditUSD,
+		HugoInferenceEnabled:           defaults.HugoInferenceEnabled,
+		CloudInferenceModels:           slices.Clone(defaults.CloudInferenceModels),
+		CloudInferenceModelsConfigured: defaults.CloudInferenceModelsConfigured,
 	}
 	allocMap := make(map[string]MemberAllocation)
 	var singleMemberOverrides []computers.EntitlementOverride
@@ -1780,14 +1814,17 @@ func findMemberAllocation(allocs []MemberAllocation, userID string) (MemberAlloc
 
 func clampForMember(pool Entitlements, allocs []MemberAllocation, userID string) Entitlements {
 	out := Entitlements{
-		MaxBots:            pool.MaxBots,
-		MaxCompanions:      pool.MaxCompanions,
-		MaxAlwaysOn:        pool.MaxAlwaysOn,
-		AllowedSizes:       slices.Clone(pool.AllowedSizes),
-		AllowedProviders:   slices.Clone(pool.AllowedProviders),
-		ComputerHoursPerMo: pool.ComputerHoursPerMo,
-		MaxRoutinesPerBot:  pool.MaxRoutinesPerBot,
-		InferenceCreditUSD: pool.InferenceCreditUSD,
+		MaxBots:                        pool.MaxBots,
+		MaxCompanions:                  pool.MaxCompanions,
+		MaxAlwaysOn:                    pool.MaxAlwaysOn,
+		AllowedSizes:                   slices.Clone(pool.AllowedSizes),
+		AllowedProviders:               slices.Clone(pool.AllowedProviders),
+		ComputerHoursPerMo:             pool.ComputerHoursPerMo,
+		MaxRoutinesPerBot:              pool.MaxRoutinesPerBot,
+		InferenceCreditUSD:             pool.InferenceCreditUSD,
+		HugoInferenceEnabled:           pool.HugoInferenceEnabled,
+		CloudInferenceModels:           slices.Clone(pool.CloudInferenceModels),
+		CloudInferenceModelsConfigured: pool.CloudInferenceModelsConfigured,
 	}
 	alloc, ok := findMemberAllocation(allocs, userID)
 	if !ok {

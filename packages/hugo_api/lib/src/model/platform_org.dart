@@ -36,6 +36,14 @@ class PlatformOrg {
 
     required  this.ruleCount,
 
+     this.cloudInferenceEnabled,
+
+     this.allowPersonalByok,
+
+     this.planName,
+
+     this.maxSeats,
+
     required  this.createdAt,
   });
 
@@ -138,6 +146,59 @@ class PlatformOrg {
 
 
 
+      /// Whether HuGo Cloud Inference (Bifrost) is enabled at the Org level (`CR-034`, defaults to true).
+  @JsonKey(
+    
+    name: r'cloud_inference_enabled',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final bool? cloudInferenceEnabled;
+
+
+
+      /// Whether members of this Org may configure/use Personal BYOK tokens (`CR-034`, defaults to true; when false, members must use company Team BYOK and/or Bifrost).
+  @JsonKey(
+    
+    name: r'allow_personal_byok',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final bool? allowPersonalByok;
+
+
+
+      /// Human-readable display name of the assigned subscription plan.
+  @JsonKey(
+    
+    name: r'plan_name',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? planName;
+
+
+
+      /// Seat limit from the assigned subscription plan.
+          // minimum: 0
+  @JsonKey(
+    
+    name: r'max_seats',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final int? maxSeats;
+
+
+
   @JsonKey(
     
     name: r'created_at',
@@ -162,6 +223,10 @@ class PlatformOrg {
       other.memberCount == memberCount &&
       other.botCount == botCount &&
       other.ruleCount == ruleCount &&
+      other.cloudInferenceEnabled == cloudInferenceEnabled &&
+      other.allowPersonalByok == allowPersonalByok &&
+      other.planName == planName &&
+      other.maxSeats == maxSeats &&
       other.createdAt == createdAt;
 
     @override
@@ -174,6 +239,10 @@ class PlatformOrg {
         memberCount.hashCode +
         botCount.hashCode +
         ruleCount.hashCode +
+        cloudInferenceEnabled.hashCode +
+        allowPersonalByok.hashCode +
+        planName.hashCode +
+        maxSeats.hashCode +
         createdAt.hashCode;
 
   factory PlatformOrg.fromJson(Map<String, dynamic> json) => _$PlatformOrgFromJson(json);

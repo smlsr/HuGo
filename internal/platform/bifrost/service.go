@@ -322,6 +322,74 @@ func (s *Service) putConfigTx(txCtx context.Context, in PutConfigInput) (ConfigD
 	return persisted, nil, nil
 }
 
+// PutEnabledModels validates and atomically persists the explicit allowlist of
+// upstream models enabled on the Cloud Bifrost Router, writing an immutable
+// platform_admin_audit row before appending the next config revision (CR-034).
+func (s *Service) PutEnabledModels(ctx context.Context, in PutEnabledModelsInput) (ConfigDocument, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	normModels, valErr := ValidateEnabledModels(in.EnabledModels)
+	if valErr != nil {
+		if errors.Is(valErr, ErrCrossPlaneForbidden) {
+			_, _ = s.appendAudit(ctx, in.Actor, "bifrost.models.put", "platform_bifrost", ServiceName, "deny", valErr.Error(), platformadmin.JSONMap{
+				"plane":     PlanePlatformManaged,
+				"violation": "cross_plane_tenant_byok",
+			})
+		}
+		return ConfigDocument{}, valErr
+	}
+
+	var persisted ConfigDocument
+	err := s.store.InSerializedTx(ctx, advisoryLockBifrost, func(txCtx context.Context) error {
+		current, err := s.loadActiveConfig(txCtx)
+		if err != nil {
+			return err
+		}
+		actor := sanitizeActor(in.Actor)
+		reason := strings.TrimSpace(in.Reason)
+		if reason == "" {
+			reason = "update cloud bifrost enabled models"
+		}
+		auditRow, err := s.appendAudit(txCtx, actor, "bifrost.models.put", "platform_bifrost", ServiceName, "allow", reason, platformadmin.JSONMap{
+			"plane":          PlanePlatformManaged,
+			"enabled_models": normModels,
+			"enabled_count":  len(normModels),
+		})
+		if err != nil {
+			return err
+		}
+		nextDoc := current
+		nextDoc.EnabledModels = normModels
+		nextDoc.EnabledModelsSet = true
+		p, err := s.persistConfigRevision(txCtx, actor, reason, auditRow.ID, nextDoc)
+		if err != nil {
+			return err
+		}
+		persisted = p
+		return nil
+	})
+	if err != nil {
+		return ConfigDocument{}, err
+	}
+
+	revs, err := s.providerSecretRevisions(ctx, persisted.GoogleBackendMode)
+	if err == nil {
+		persisted.SecretRevisions = revs
+	}
+	s.mu.Lock()
+	s.lifecycle.LastAction = "models_update"
+	s.lifecycle.LastActionOutcome = "ok"
+	s.lifecycle.LastAuditID = persisted.AuditID
+	s.mu.Unlock()
+	s.logOutcome(ctx, slog.LevelInfo, "bifrost_models_updated",
+		slog.String("revision", persisted.Revision),
+		slog.Int("enabled_count", len(persisted.EnabledModels)),
+		slog.String("audit_id", persisted.AuditID),
+	)
+	return persisted, nil
+}
+
 // Status returns live platform-managed Bifrost status, active provider pools,
 // Vertex AI enablement/IAM readiness, routing policy, secret revisions, and `/healthz` evidence.
 func (s *Service) Status(ctx context.Context) (Status, error) {
@@ -962,6 +1030,13 @@ func (s *Service) persistConfigRevision(ctx context.Context, actor, summary, aud
 		"routing":                   doc.Routing,
 		"audit_id":                  auditID,
 	}
+	if doc.EnabledModelsSet {
+		modelsCopy := doc.EnabledModels
+		if modelsCopy == nil {
+			modelsCopy = []string{}
+		}
+		meta["enabled_models"] = modelsCopy
+	}
 
 	rev, err := s.store.ConfigRevisions().AppendNext(ctx, platformadmin.PlatformConfigRevision{
 		ID:         platformadmin.NewULID(s.clock),
@@ -1030,6 +1105,14 @@ func configDocumentFromRevision(rev platformadmin.PlatformConfigRevision, fallba
 					doc.Routing = parsed
 				}
 			}
+		}
+		if _, hasModels := rev.Metadata["enabled_models"]; hasModels {
+			parsedModels := stringSliceFromMap(rev.Metadata, "enabled_models")
+			if parsedModels == nil {
+				parsedModels = []string{}
+			}
+			doc.EnabledModels = parsedModels
+			doc.EnabledModelsSet = true
 		}
 	}
 	if strings.TrimSpace(doc.ConfigText) == "" {

@@ -533,6 +533,10 @@ func (h *Handler) ListInferenceModels(w http.ResponseWriter, r *http.Request, pa
 				}
 				if errors.Is(evalErr, inferencetiers.ErrTeamTokenDisabled) ||
 					errors.Is(evalErr, inferencetiers.ErrTeamByokDisabled) ||
+					errors.Is(evalErr, inferencetiers.ErrPlanCloudInferenceDisabled) ||
+					errors.Is(evalErr, inferencetiers.ErrOrgCloudInferenceDisabled) ||
+					errors.Is(evalErr, inferencetiers.ErrModelNotEnabledInBifrost) ||
+					errors.Is(evalErr, inferencetiers.ErrModelNotEnabledInPlan) ||
 					errors.Is(evalErr, inferencetiers.ErrModelNotEnabledByOrgAdmin) ||
 					errors.Is(evalErr, inferencetiers.ErrOrgRequired) {
 					return false
@@ -854,6 +858,18 @@ func (h *Handler) proxyEndpoint(w http.ResponseWriter, r *http.Request, spec end
 		}
 		if evalErr := orgEval.EvaluateOrgInferenceAccess(acctCtx, acctID, resolved.LogicalModel, aliases); evalErr != nil {
 			switch {
+			case errors.Is(evalErr, inferencetiers.ErrPlanCloudInferenceDisabled):
+				h.logEvent(acctCtx, slog.LevelWarn, acctID, attr.botID, attr.runID, attr.selectionID, resolved.LogicalModel, resolved.Provider, "plan_cloud_inference_disabled", 0)
+				httpx.ErrorContext(w, acctCtx, http.StatusForbidden, "plan_cloud_inference_disabled", inferencetiers.ErrPlanCloudInferenceDisabled)
+			case errors.Is(evalErr, inferencetiers.ErrOrgCloudInferenceDisabled):
+				h.logEvent(acctCtx, slog.LevelWarn, acctID, attr.botID, attr.runID, attr.selectionID, resolved.LogicalModel, resolved.Provider, "org_cloud_inference_disabled", 0)
+				httpx.ErrorContext(w, acctCtx, http.StatusForbidden, "org_cloud_inference_disabled", inferencetiers.ErrOrgCloudInferenceDisabled)
+			case errors.Is(evalErr, inferencetiers.ErrModelNotEnabledInBifrost):
+				h.logEvent(acctCtx, slog.LevelWarn, acctID, attr.botID, attr.runID, attr.selectionID, resolved.LogicalModel, resolved.Provider, "bifrost_model_disabled", 0)
+				httpx.ErrorContext(w, acctCtx, http.StatusForbidden, "model_not_enabled_in_bifrost", inferencetiers.ErrModelNotEnabledInBifrost)
+			case errors.Is(evalErr, inferencetiers.ErrModelNotEnabledInPlan):
+				h.logEvent(acctCtx, slog.LevelWarn, acctID, attr.botID, attr.runID, attr.selectionID, resolved.LogicalModel, resolved.Provider, "plan_model_denied", 0)
+				httpx.ErrorContext(w, acctCtx, http.StatusForbidden, "model_not_enabled_in_plan", inferencetiers.ErrModelNotEnabledInPlan)
 			case errors.Is(evalErr, inferencetiers.ErrTeamTokenDisabled):
 				h.logEvent(acctCtx, slog.LevelWarn, acctID, attr.botID, attr.runID, attr.selectionID, resolved.LogicalModel, resolved.Provider, "org_model_denied", 0)
 				httpx.ErrorContext(w, acctCtx, http.StatusForbidden, "team_token_disabled", inferencetiers.ErrTeamTokenDisabled)

@@ -40,6 +40,8 @@ class PlatformBifrostOverview {
 
     required  this.offeredModels,
 
+     this.enabledModels,
+
     required  this.metering,
   });
 
@@ -139,6 +141,19 @@ class PlatformBifrostOverview {
 
 
 
+      /// Model IDs currently enabled on the Cloud Bifrost Router (`CR-034`).
+  @JsonKey(
+    
+    name: r'enabled_models',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final List<String>? enabledModels;
+
+
+
   @JsonKey(
     
     name: r'metering',
@@ -163,6 +178,7 @@ class PlatformBifrostOverview {
       other.activeProviderPools == activeProviderPools &&
       other.upstreamProviders == upstreamProviders &&
       other.offeredModels == offeredModels &&
+      other.enabledModels == enabledModels &&
       other.metering == metering;
 
     @override
@@ -175,6 +191,7 @@ class PlatformBifrostOverview {
         activeProviderPools.hashCode +
         upstreamProviders.hashCode +
         offeredModels.hashCode +
+        enabledModels.hashCode +
         metering.hashCode;
 
   factory PlatformBifrostOverview.fromJson(Map<String, dynamic> json) => _$PlatformBifrostOverviewFromJson(json);

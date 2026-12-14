@@ -45,6 +45,8 @@ class PlatformPlanQuotas {
     required  this.allowedProviders,
 
     required  this.hugoInferenceEnabled,
+
+     this.cloudInferenceModels,
   });
 
           // minimum: 0
@@ -213,6 +215,19 @@ class PlatformPlanQuotas {
 
 
 
+      /// Optional explicit allowlist of Cloud Bifrost Router model IDs enabled for this plan (`CR-034`). Empty array means no Cloud Inference models are enabled on this plan.
+  @JsonKey(
+    
+    name: r'cloud_inference_models',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final List<String>? cloudInferenceModels;
+
+
+
 
 
     @override
@@ -229,7 +244,8 @@ class PlatformPlanQuotas {
       other.storageGb == storageGb &&
       other.allowedSizes == allowedSizes &&
       other.allowedProviders == allowedProviders &&
-      other.hugoInferenceEnabled == hugoInferenceEnabled;
+      other.hugoInferenceEnabled == hugoInferenceEnabled &&
+      other.cloudInferenceModels == cloudInferenceModels;
 
     @override
     int get hashCode =>
@@ -245,7 +261,8 @@ class PlatformPlanQuotas {
         storageGb.hashCode +
         allowedSizes.hashCode +
         allowedProviders.hashCode +
-        hugoInferenceEnabled.hashCode;
+        hugoInferenceEnabled.hashCode +
+        cloudInferenceModels.hashCode;
 
   factory PlatformPlanQuotas.fromJson(Map<String, dynamic> json) => _$PlatformPlanQuotasFromJson(json);
 
