@@ -447,7 +447,8 @@ export function PlatformUsersPage({
     const targetOrgId = assignOrgByUser[user.id] ?? fallbackOrgId;
     const targetRole: TenantRole =
       assignRoleByUser[user.id] ??
-      (TENANT_ROLES.includes(user.primary_role as TenantRole)
+      (user.primary_account_kind === 'org' &&
+      TENANT_ROLES.includes(user.primary_role as TenantRole)
         ? (user.primary_role as TenantRole)
         : 'member');
 
@@ -824,7 +825,8 @@ export function PlatformUsersPage({
                     const selectedOrgId = assignOrgByUser[u.id] ?? defaultOrgId;
                     const selectedRole: TenantRole =
                       assignRoleByUser[u.id] ??
-                      (TENANT_ROLES.includes(u.primary_role as TenantRole)
+                      (u.primary_account_kind === 'org' &&
+                      TENANT_ROLES.includes(u.primary_role as TenantRole)
                         ? (u.primary_role as TenantRole)
                         : 'member');
                     const isRowBusy =

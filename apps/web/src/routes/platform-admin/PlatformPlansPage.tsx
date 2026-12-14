@@ -378,6 +378,56 @@ export function PlatformPlansPage() {
     return map;
   }, [bifrostModels]);
 
+  // Hydrate Create Plan model defaults once bifrostModelsQuery finishes loading
+  // if the operator opened the modal before the query resolved.
+  useEffect(() => {
+    if (
+      modalMode === 'create' &&
+      !formState.cloudInferenceModelsConfigured &&
+      enabledBifrostModelIds.length > 0
+    ) {
+      setFormState((prev) =>
+        prev.cloudInferenceModelsConfigured
+          ? prev
+          : {
+              ...prev,
+              cloudInferenceModelsConfigured: true,
+              cloudInferenceModels: [...enabledBifrostModelIds],
+            },
+      );
+    }
+  }, [modalMode, formState.cloudInferenceModelsConfigured, enabledBifrostModelIds]);
+
+  // Include any persisted model that was later disabled on Bifrost Router so
+  // operators can visibly inspect and uncheck stale entries instead of keeping
+  // invisible ghost selections.
+  const pickerModels = useMemo(() => {
+    const seen = new Set(enabledBifrostModels.map((m) => m.model_id));
+    const list: Array<PlatformBifrostModel & { disabledInRouter?: boolean }> = [
+      ...enabledBifrostModels,
+    ];
+    const catalogById = new Map(bifrostModels.map((m) => [m.model_id, m]));
+    for (const selectedId of formState.cloudInferenceModels) {
+      if (seen.has(selectedId)) continue;
+      seen.add(selectedId);
+      const fromCatalog = catalogById.get(selectedId);
+      list.push(
+        fromCatalog
+          ? { ...fromCatalog, disabledInRouter: true }
+          : {
+              model_id: selectedId,
+              display_name: selectedId,
+              provider: 'unknown',
+              provider_display_name: 'Unknown',
+              enabled_in_router: false,
+              catalog_enabled: false,
+              disabledInRouter: true,
+            },
+      );
+    }
+    return list;
+  }, [enabledBifrostModels, bifrostModels, formState.cloudInferenceModels]);
+
   const createMutation = useMutation({
     mutationFn: async (payload: CreatePlatformPlanRequest): Promise<PlatformPlan> => {
       const { data, error, response } = await api.POST('/api/v1/platform/plans', {
@@ -1574,14 +1624,14 @@ export function PlatformPlansPage() {
                     )}
                   </div>
 
-                  {enabledBifrostModels.length === 0 ? (
+                  {pickerModels.length === 0 ? (
                     <p className="m-0" style={{ color: 'var(--hugo-ink-secondary)' }}>
                       No enabled Cloud Bifrost Router models found. Enable models under Bifrost
                       Manager first.
                     </p>
                   ) : (
                     <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                      {enabledBifrostModels.map((m) => {
+                      {pickerModels.map((m) => {
                         const checked = formState.cloudInferenceModels.includes(m.model_id);
                         return (
                           <label
@@ -1597,6 +1647,17 @@ export function PlatformPlansPage() {
                                 onChange={() => toggleCloudInferenceModel(m.model_id)}
                               />
                               <span className="font-medium">{m.display_name}</span>
+                              {m.disabledInRouter && (
+                                <span
+                                  className="rounded px-1.5 py-0.5 text-[10px] font-medium"
+                                  style={{
+                                    background: 'var(--hugo-fill-surface-alt)',
+                                    color: 'var(--hugo-ink-muted)',
+                                  }}
+                                >
+                                  Disabled on Bifrost
+                                </span>
+                              )}
                             </span>
                             <span
                               className="font-mono text-[11px]"

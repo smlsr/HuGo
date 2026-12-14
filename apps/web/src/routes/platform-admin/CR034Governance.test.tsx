@@ -16,7 +16,9 @@ import { HealthRoute } from '../health/route';
 import { TeamInferenceRoute } from '../team-inference/route';
 import { PlatformBifrostPage } from './PlatformBifrostPage';
 import { PlatformModelsKeysPage } from './PlatformModelsKeysPage';
+import { PlatformOrgsPage } from './PlatformOrgsPage';
 import { PlatformPlansPage } from './PlatformPlansPage';
+import { PlatformUsersPage } from './PlatformUsersPage';
 
 const PLATFORM_PERMS: readonly PermissionCheck[] = [
   { obj: 'platform_bifrost', act: 'read' },
@@ -24,6 +26,11 @@ const PLATFORM_PERMS: readonly PermissionCheck[] = [
   { obj: 'platform_bifrost', act: 'admin' },
   { obj: 'platform_plan', act: 'read' },
   { obj: 'platform_plan', act: 'write' },
+  { obj: 'platform_org', act: 'read' },
+  { obj: 'platform_org', act: 'write' },
+  { obj: 'platform_org', act: 'admin' },
+  { obj: 'platform_user', act: 'read' },
+  { obj: 'platform_user', act: 'write' },
   { obj: 'team_inference', act: 'read' },
   { obj: 'team_inference', act: 'admin' },
   { obj: 'user_byok', act: 'read' },
@@ -651,5 +658,222 @@ describe('CR-034 End-to-End Platform Governance, Plans, Bifrost Router, Org Poli
     const s43Second = renderWithAuth(fetchMock, <PlatformBifrostPage />, sharedQueryClient);
     expect(await screen.findByTestId('bifrost-model-toggle-hugo/fast')).toBeChecked();
     s43Second.unmount();
+  });
+
+  it('S57 regression: assigning an Individual user to an Org defaults role to member instead of owner', async () => {
+    const user = userEvent.setup();
+    const captured: { body: Record<string, unknown> | null } = { body: null };
+    const fetchMock: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const method = (input instanceof Request ? input.method : init?.method ?? 'GET').toUpperCase();
+      if (url.includes('/api/v1/platform/orgs')) {
+        return new Response(
+          JSON.stringify({
+            items: [
+              { id: 'org-acme', slug: 'acme', name: 'Acme Corp', kind: 'org', plan_id: 'pro', max_seats: 25, member_count: 1, bot_count: 1, policy_rule_count: 0, created_at: '2026-01-01T00:00:00Z' },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/membership') && method === 'PUT') {
+        const raw = input instanceof Request ? await input.clone().text() : String(init?.body ?? '{}');
+        captured.body = JSON.parse(raw || '{}') as Record<string, unknown>;
+        return new Response(
+          JSON.stringify({
+            id: 'usr-solo',
+            email: 'solo@example.test',
+            display_name: 'Solo User',
+            status: 'active',
+            membership_type: 'member',
+            primary_account_id: 'org-acme',
+            primary_account_name: 'Acme Corp',
+            primary_account_kind: 'org',
+            primary_role: String(captured.body.role ?? 'member'),
+            memberships: [],
+            created_at: '2026-01-01T00:00:00Z',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          items: [
+            {
+              id: 'usr-solo',
+              email: 'solo@example.test',
+              display_name: 'Solo User',
+              status: 'active',
+              membership_type: 'individual',
+              primary_account_id: 'acct-personal',
+              primary_account_name: 'Solo Personal',
+              primary_account_kind: 'personal',
+              primary_role: 'owner',
+              memberships: [],
+              created_at: '2026-01-01T00:00:00Z',
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    };
+
+    renderWithAuth(fetchMock, <PlatformUsersPage />);
+    const roleSelect = (await screen.findByTestId('platform-user-role-select-usr-solo')) as HTMLSelectElement;
+    expect(roleSelect.value).toBe('member');
+
+    await user.click(screen.getByTestId('platform-user-assign-save-usr-solo'));
+    await waitFor(() => {
+      expect(captured.body).not.toBeNull();
+    });
+    expect(captured.body?.role).toBe('member');
+  });
+
+  it('S56 regression: Edit Plan shows stale Bifrost-disabled models so admins can uncheck them', async () => {
+    const user = userEvent.setup();
+    const captured: { body: Record<string, unknown> | null } = { body: null };
+    const fetchMock: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const method = (input instanceof Request ? input.method : init?.method ?? 'GET').toUpperCase();
+      if (url.includes('/api/v1/platform/bifrost/models')) {
+        return new Response(
+          JSON.stringify({
+            items: [
+              { id: 'hugo/fast', display_name: 'HuGo Fast', provider: 'openai', provider_display_name: 'OpenAI', enabled: true, configured: true },
+              { id: 'hugo/legacy', display_name: 'HuGo Legacy', provider: 'openai', provider_display_name: 'OpenAI', enabled: false, configured: true },
+            ],
+            enabled_models: ['hugo/fast'],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/platform/plans') && method === 'PATCH') {
+        const raw = input instanceof Request ? await input.clone().text() : String(init?.body ?? '{}');
+        captured.body = JSON.parse(raw || '{}') as Record<string, unknown>;
+        return new Response(JSON.stringify({ id: 'plan-1', slug: 'pro', display_name: 'Pro', kind: 'org', tier: 'pro', price_cents: 2900, currency: 'USD', billing_interval: 'month', status: 'active', is_default: false, is_public: true, quotas: { max_bots: 5, max_seats: 10, max_companions: 2, max_always_on: 1, computer_hours_per_mo: 20, max_routines_per_bot: 10, monthly_token_limit: 1000000, monthly_spend_limit_usd: 10, inference_credit_usd: 10, storage_gb: 10, allowed_sizes: ['small'], allowed_providers: ['docker'], hugo_inference_enabled: true, cloud_inference_models: ['hugo/fast'] } }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return new Response(
+        JSON.stringify({
+          items: [
+            {
+              id: 'plan-1',
+              slug: 'pro',
+              display_name: 'Pro',
+              kind: 'org',
+              tier: 'pro',
+              price_cents: 2900,
+              currency: 'USD',
+              billing_interval: 'month',
+              status: 'active',
+              is_default: false,
+              is_public: true,
+              quotas: {
+                max_bots: 5,
+                max_seats: 10,
+                max_companions: 2,
+                max_always_on: 1,
+                computer_hours_per_mo: 20,
+                max_routines_per_bot: 10,
+                monthly_token_limit: 1000000,
+                monthly_spend_limit_usd: 10,
+                inference_credit_usd: 10,
+                storage_gb: 10,
+                allowed_sizes: ['small'],
+                allowed_providers: ['docker'],
+                hugo_inference_enabled: true,
+                cloud_inference_models: ['hugo/fast', 'hugo/legacy'],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    };
+
+    renderWithAuth(fetchMock, <PlatformPlansPage />);
+    await user.click(await screen.findByTestId('platform-plan-edit-plan-1'));
+
+    const legacyCheckbox = await screen.findByTestId('platform-plan-model-toggle-hugo/legacy');
+    expect(legacyCheckbox).toBeChecked();
+    expect(screen.getByTestId('platform-plan-models-picker')).toHaveTextContent('Disabled on Bifrost');
+
+    await user.click(legacyCheckbox);
+    await user.click(screen.getByTestId('platform-plan-form-submit'));
+    await waitFor(() => {
+      expect(captured.body).not.toBeNull();
+    });
+    const quotas = captured.body?.quotas as { cloud_inference_models?: string[] } | undefined;
+    expect(quotas?.cloud_inference_models).toEqual(['hugo/fast']);
+  });
+
+  it('S52 regression: Create Org submits an active plan from planOptions when pro is absent', async () => {
+    const user = userEvent.setup();
+    const captured: { body: Record<string, unknown> | null } = { body: null };
+    const fetchMock: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const method = (input instanceof Request ? input.method : init?.method ?? 'GET').toUpperCase();
+      if (url.includes('/api/v1/platform/plans')) {
+        return new Response(
+          JSON.stringify({
+            items: [
+              { id: 'enterprise', slug: 'enterprise', display_name: 'Enterprise', kind: 'org', tier: 'enterprise', price_cents: 9900, currency: 'USD', billing_interval: 'month', status: 'active', is_default: false, is_public: true, quotas: { max_bots: 50, max_seats: 100, max_companions: 10, max_always_on: 5, computer_hours_per_mo: 500, max_routines_per_bot: 100, monthly_token_limit: 50000000, monthly_spend_limit_usd: 500, inference_credit_usd: 500, storage_gb: 200, allowed_sizes: ['standard'], allowed_providers: ['docker'], hugo_inference_enabled: true } },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/platform/orgs') && method === 'POST') {
+        const raw = input instanceof Request ? await input.clone().text() : String(init?.body ?? '{}');
+        captured.body = JSON.parse(raw || '{}') as Record<string, unknown>;
+        return new Response(
+          JSON.stringify({ id: 'org-new', slug: 'beta', name: 'Beta Inc', kind: 'org', plan_id: 'enterprise', max_seats: 100, member_count: 1, bot_count: 0, policy_rule_count: 0, created_at: '2026-01-01T00:00:00Z' }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify({ items: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    };
+
+    renderWithAuth(fetchMock, <PlatformOrgsPage />);
+    await user.click(await screen.findByTestId('platform-org-create-open'));
+    const planSelect = (await screen.findByTestId('platform-org-create-plan')) as HTMLSelectElement;
+    await waitFor(() => {
+      expect(planSelect.value).toBe('enterprise');
+    });
+    await user.type(screen.getByTestId('platform-org-create-name'), 'Beta Inc');
+    await user.type(screen.getByTestId('platform-org-create-slug'), 'beta-inc');
+    await user.click(screen.getByTestId('platform-org-create-submit'));
+    await waitFor(() => {
+      expect(captured.body).not.toBeNull();
+    });
+    expect(captured.body?.plan_id).toBe('enterprise');
+  });
+
+  it('S55 regression: empty keys & models still displays Org Admin disabled banner and available models card', async () => {
+    const fetchMock: typeof fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/api/v1/me/available-models')) {
+        return new Response(
+          JSON.stringify({
+            account_id: 'org-acme',
+            account_name: 'Acme Corp',
+            account_kind: 'org',
+            cloud_inference_enabled: false,
+            personal_tokens_allowed: false,
+            hugo_inference: [],
+            team_org: [],
+            personal_byok: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify({ items: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    };
+
+    renderWithAuth(fetchMock, <PersonalByokModelsPanel />);
+    expect(await screen.findByTestId('personal-byok-disabled-banner')).toBeVisible();
+    expect(screen.getByTestId('my-available-models-card')).toBeVisible();
   });
 });

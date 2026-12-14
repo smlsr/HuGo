@@ -923,6 +923,21 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
     await clickVisible(page, 'audit-export');
     await expect(page.getByTestId('audit-export-notice')).toBeVisible();
   },
+  'S20:audit-scope-org': async ({ page }) => {
+    await clickVisible(page, 'audit-scope-org');
+    await expect(page.getByTestId('audit-events-table')).toBeVisible();
+  },
+  'S20:audit-scope-platform': async ({ page }) => {
+    const tab = page.getByTestId('audit-scope-platform');
+    if (await tab.isVisible()) {
+      await tab.click();
+    }
+    await expect(page.getByTestId('audit-events-table')).toBeVisible();
+  },
+  'S20:audit-row-<id>': async ({ page }) => {
+    await page.locator('[data-testid^="audit-row-"]').first().click();
+    await expect(page.getByTestId('audit-detail-drawer')).toBeVisible();
+  },
 
   // === S21 Health ===
   'S21:system-health-refresh': async ({ page }) => {
@@ -1066,6 +1081,11 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
     await expect(confirm).toBeVisible();
     await confirm.click();
     await expect(page.getByTestId('member-status-banner')).toBeVisible();
+  },
+  'S25:org-details-save': async ({ page }) => {
+    await clickVisible(page, 'org-details-edit');
+    await clickVisible(page, 'org-details-save');
+    await expect(page.getByTestId('org-details-card')).toBeVisible();
   },
 
   // === S26 SSO providers ===
@@ -1583,9 +1603,9 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
     await fillAndVerify(page, 'bifrost-models-search', 'fast');
     await expect(page.getByTestId('screen-platform-bifrost')).toContainText(/hugo\/fast/i);
   },
-  'S43:bifrost-model-toggle': async ({ page }) => {
+  'S43:bifrost-model-toggle-<modelId>': async ({ page }) => {
     await clickVisible(page, 'bifrost-model-toggle-hugo/fast');
-    await expect(page.getByTestId('bifrost-models-save')).toBeVisible();
+    await expect(page.getByTestId('bifrost-models-save')).toBeEnabled();
   },
   'S43:bifrost-models-select-all': async ({ page }) => {
     await clickVisible(page, 'bifrost-models-select-all');
@@ -1593,9 +1613,10 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
   },
   'S43:bifrost-models-disable-all': async ({ page }) => {
     await clickVisible(page, 'bifrost-models-disable-all');
-    await expect(page.getByTestId('bifrost-models-save')).toBeVisible();
+    await expect(page.getByTestId('bifrost-models-save')).toBeEnabled();
   },
   'S43:bifrost-models-save': async ({ page }) => {
+    await clickVisible(page, 'bifrost-model-toggle-hugo/pro');
     await clickVisible(page, 'bifrost-models-save');
     await expect(page.getByTestId('bifrost-action-banner')).toBeVisible();
   },
@@ -1614,6 +1635,192 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
   'S43:bifrost-restart': async ({ page }) => {
     await clickVisible(page, 'bifrost-restart');
     await expect(page.getByTestId('bifrost-action-banner')).toBeVisible();
+  },
+
+  // === S52 Manage Organizations ===
+  'S52:platform-org-create-open': async ({ page }) => {
+    await clickVisible(page, 'platform-org-create-open');
+    await expect(page.getByTestId('platform-org-create-card')).toBeVisible();
+  },
+  'S52:platform-orgs-search': async ({ page }) => {
+    await fillAndVerify(page, 'platform-orgs-search', 'Acme');
+    await expect(page.getByTestId('screen-platform-orgs')).toContainText('Acme Corp');
+  },
+  'S52:platform-orgs-kind-filter': async ({ page }) => {
+    await page.getByTestId('platform-orgs-kind-filter').selectOption('org');
+    await expect(page.getByTestId('screen-platform-orgs')).toContainText('Acme Corp');
+  },
+  'S52:platform-org-edit-<id>': async ({ page }) => {
+    await page.locator('[data-testid^="platform-org-edit-"]').first().click();
+    await expect(page.getByTestId('platform-org-edit-form')).toBeVisible();
+  },
+
+  // === S53 Platform Audit Logs ===
+  'S53:audit-filter': async ({ page }) => {
+    await clickVisible(page, 'audit-filter');
+    await expect(page.getByTestId('screen-platform-audit')).toBeVisible();
+  },
+  'S53:audit-export': async ({ page }) => {
+    await clickVisible(page, 'audit-export');
+    await expect(page.getByTestId('screen-platform-audit')).toBeVisible();
+  },
+  'S53:audit-row-<id>': async ({ page }) => {
+    await page.locator('[data-testid^="audit-row-"]').first().click();
+    await expect(page.getByTestId('audit-detail-drawer')).toBeVisible();
+  },
+
+  // === S54 Team / Org Inference & BYOK ===
+  'S54:team-cloud-inference-toggle': async ({ page }) => {
+    await clickVisible(page, 'team-cloud-inference-toggle');
+    await expect(page.getByTestId('team-inference-save')).toBeVisible();
+  },
+  'S54:team-personal-tokens-toggle': async ({ page }) => {
+    await clickVisible(page, 'team-personal-tokens-toggle');
+    await expect(page.getByTestId('team-inference-save')).toBeVisible();
+  },
+  'S54:team-token-toggle': async ({ page }) => {
+    await clickVisible(page, 'team-token-toggle');
+    await expect(page.getByTestId('team-inference-save')).toBeVisible();
+  },
+  'S54:team-byok-toggle': async ({ page }) => {
+    await clickVisible(page, 'team-byok-toggle');
+    await expect(page.getByTestId('team-inference-save')).toBeVisible();
+  },
+  'S54:team-model-toggle-<model>': async ({ page }) => {
+    await page.locator('[data-testid^="team-model-toggle-"]').first().click();
+    await expect(page.getByTestId('team-inference-save')).toBeVisible();
+  },
+  'S54:team-inference-save': async ({ page }) => {
+    await clickVisible(page, 'team-token-toggle');
+    await clickVisible(page, 'team-inference-save');
+    await expect(page.getByTestId('team-inference-banner')).toBeVisible();
+  },
+  'S54:team-byok-key-add': async ({ page }) => {
+    await clickVisible(page, 'team-byok-key-add');
+    await expect(page.getByTestId('team-byok-key-form')).toBeVisible();
+  },
+  'S54:team-byok-key-rotate-<keyId>': async ({ page }) => {
+    await page.locator('[data-testid^="team-byok-key-rotate-"]').first().click();
+    await expect(page.locator('[data-testid^="team-byok-key-rotate-input-"]').first()).toBeVisible();
+  },
+  'S54:team-byok-key-revoke-<keyId>': async ({ page }) => {
+    await page.locator('[data-testid^="team-byok-key-revoke-"]').first().click();
+    await expect(page.getByTestId('team-inference-banner')).toBeVisible();
+  },
+
+  // === S55 Personal BYOK & Models ===
+  'S55:my-byok-key-add': async ({ page }) => {
+    await clickVisible(page, 'my-byok-key-add');
+    await expect(page.getByTestId('my-byok-key-form')).toBeVisible();
+  },
+  'S55:my-byok-key-rotate-<keyId>': async ({ page }) => {
+    await page.locator('[data-testid^="my-byok-key-rotate-"]').first().click();
+    await expect(page.locator('[data-testid^="my-byok-key-rotate-input-"]').first()).toBeVisible();
+  },
+  'S55:my-byok-key-revoke-<keyId>': async ({ page }) => {
+    await page.locator('[data-testid^="my-byok-key-revoke-"]').first().click();
+    await expect(page.getByTestId('my-byok-banner')).toBeVisible();
+  },
+  'S55:my-byok-model-add': async ({ page }) => {
+    await clickVisible(page, 'my-byok-model-add');
+    await expect(page.getByTestId('my-byok-model-form')).toBeVisible();
+  },
+  'S55:my-byok-model-toggle-<modelId>': async ({ page }) => {
+    await page.locator('[data-testid^="my-byok-model-toggle-"]').first().click();
+    await expect(page.getByTestId('my-byok-banner')).toBeVisible();
+  },
+  'S55:my-byok-model-delete-<modelId>': async ({ page }) => {
+    await page.locator('[data-testid^="my-byok-model-delete-"]').first().click();
+    await expect(page.getByTestId('my-byok-banner')).toBeVisible();
+  },
+
+  // === S56 Platform Plans ===
+  'S56:platform-plans-create': async ({ page }) => {
+    await clickVisible(page, 'platform-plans-create');
+    await expect(page.getByTestId('platform-plan-modal')).toBeVisible();
+  },
+  'S56:platform-plans-filter': async ({ page }) => {
+    await fillAndVerify(page, 'platform-plans-filter', 'Pro');
+    await expect(page.getByTestId('screen-platform-plans')).toContainText('Pro Plan');
+  },
+  'S56:platform-plans-status-filter': async ({ page }) => {
+    await page.getByTestId('platform-plans-status-filter').selectOption('active');
+    await expect(page.getByTestId('screen-platform-plans')).toContainText('Pro Plan');
+  },
+  'S56:platform-plan-edit-<id>': async ({ page }) => {
+    await page.locator('[data-testid^="platform-plan-edit-"]').first().click();
+    await expect(page.getByTestId('platform-plan-modal')).toBeVisible();
+  },
+  'S56:platform-plan-toggle-status-<id>': async ({ page }) => {
+    await page.locator('[data-testid^="platform-plan-toggle-status-"]').first().click();
+    await expect(page.getByTestId('platform-plans-banner')).toBeVisible();
+  },
+  'S56:platform-plan-id-toggle-<id>': async ({ page }) => {
+    await page.locator('[data-testid^="platform-plan-id-toggle-"]').first().click();
+    await expect(page.locator('[data-testid^="platform-plan-id-readout-"]').first()).toBeVisible();
+  },
+  'S56:platform-plan-models-select-all': async ({ page }) => {
+    await clickVisible(page, 'platform-plans-create');
+    await clickVisible(page, 'platform-plan-models-select-all');
+    await expect(page.getByTestId('platform-plan-models-picker')).toBeVisible();
+  },
+  'S56:platform-plan-models-clear-all': async ({ page }) => {
+    await clickVisible(page, 'platform-plans-create');
+    await clickVisible(page, 'platform-plan-models-clear-all');
+    await expect(page.getByTestId('platform-plan-models-picker')).toBeVisible();
+  },
+  'S56:platform-plan-model-toggle-<modelId>': async ({ page }) => {
+    await clickVisible(page, 'platform-plans-create');
+    await page.locator('[data-testid^="platform-plan-model-toggle-"]').first().click();
+    await expect(page.getByTestId('platform-plan-models-picker')).toBeVisible();
+  },
+  'S56:platform-plan-form-submit': async ({ page }) => {
+    await page.locator('[data-testid^="platform-plan-edit-"]').first().click();
+    await clickVisible(page, 'platform-plan-form-submit');
+    await expect(page.getByTestId('platform-plans-banner')).toBeVisible();
+  },
+  'S56:platform-plan-form-cancel': async ({ page }) => {
+    await clickVisible(page, 'platform-plans-create');
+    await clickVisible(page, 'platform-plan-form-cancel');
+    await expect(page.getByTestId('platform-plan-modal')).toHaveCount(0);
+  },
+
+  // === S57 Manage Users ===
+  'S57:platform-user-create-open': async ({ page }) => {
+    await clickVisible(page, 'platform-user-create-open');
+    await expect(page.getByTestId('platform-user-create-card')).toBeVisible();
+  },
+  'S57:platform-users-search': async ({ page }) => {
+    await fillAndVerify(page, 'platform-users-search', 'Acme');
+    await expect(page.getByTestId('screen-platform-users')).toContainText('owner@acme.test');
+  },
+  'S57:platform-users-filter-all': async ({ page }) => {
+    await clickVisible(page, 'platform-users-filter-all');
+    await expect(page.getByTestId('platform-users-table')).toBeVisible();
+  },
+  'S57:platform-users-filter-individual': async ({ page }) => {
+    await clickVisible(page, 'platform-users-filter-individual');
+    await expect(page.getByTestId('screen-platform-users')).toContainText('solo@globex.test');
+  },
+  'S57:platform-users-filter-member': async ({ page }) => {
+    await clickVisible(page, 'platform-users-filter-member');
+    await expect(page.getByTestId('screen-platform-users')).toContainText('owner@acme.test');
+  },
+  'S57:platform-users-org-filter': async ({ page }) => {
+    await page.getByTestId('platform-users-org-filter').selectOption('01J0000000000000000000ACME');
+    await expect(page.getByTestId('screen-platform-users')).toContainText('owner@acme.test');
+  },
+  'S57:platform-user-edit-<id>': async ({ page }) => {
+    await page.locator('[data-testid^="platform-user-edit-"]').first().click();
+    await expect(page.getByTestId('platform-user-edit-form')).toBeVisible();
+  },
+  'S57:platform-user-assign-save-<id>': async ({ page }) => {
+    await page.locator('[data-testid^="platform-user-assign-save-"]').first().click();
+    await expect(page.getByTestId('platform-users-banner')).toBeVisible();
+  },
+  'S57:platform-user-set-individual-<id>': async ({ page }) => {
+    await page.locator('[data-testid^="platform-user-set-individual-"]').first().click();
+    await expect(page.getByTestId('platform-users-banner')).toBeVisible();
   },
 
   // === S58 Platform Models & Keys ===

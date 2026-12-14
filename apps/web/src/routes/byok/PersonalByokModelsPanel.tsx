@@ -142,7 +142,12 @@ export function PersonalByokModelsPanel({ compact = false }: PersonalByokModelsP
     if (keysQuery.isError || modelsQuery.isError || availableQuery.isError) {
       return 'error';
     }
+    const policyRestricted =
+      available !== undefined &&
+      (available.personal_tokens_allowed === false ||
+        available.cloud_inference_enabled === false);
     const allEmpty =
+      !policyRestricted &&
       keys.length === 0 &&
       models.length === 0 &&
       (available?.hugo_inference.length ?? 0) === 0 &&

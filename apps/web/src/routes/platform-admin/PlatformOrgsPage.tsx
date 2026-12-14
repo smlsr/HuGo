@@ -212,6 +212,13 @@ export function PlatformOrgsPage({
     }));
   }, [plansQuery.data]);
 
+  const effectiveCreatePlan = useMemo(() => {
+    if (planOptions.some((opt) => opt.slug === createPlan)) {
+      return createPlan;
+    }
+    return planOptions[0]?.slug ?? createPlan;
+  }, [planOptions, createPlan]);
+
   const createOrgMutation = useMutation({
     mutationFn: async (body: PlatformOrgCreateRequest): Promise<PlatformOrg> => {
       const { data, error, response } = await api.POST('/api/v1/platform/orgs', {
@@ -361,7 +368,7 @@ export function PlatformOrgsPage({
     createOrgMutation.mutate({
       name: trimmedName,
       slug: trimmedSlug,
-      plan_id: createPlan,
+      plan_id: effectiveCreatePlan,
       kind: createKind,
       cloud_inference_enabled: createCloudInference,
       allow_personal_byok: createAllowPersonalByok,
@@ -485,7 +492,7 @@ export function PlatformOrgsPage({
                   <span>Plan</span>
                   <select
                     data-testid="platform-org-create-plan"
-                    value={createPlan}
+                    value={effectiveCreatePlan}
                     onChange={(e) => setCreatePlan(e.target.value)}
                     className="hugo-focus-ring w-full border text-sm"
                     style={OVAL_SELECT_STYLE}
