@@ -937,22 +937,16 @@ func ensureBootstrapAuditRowsTx(ctx context.Context, tx *sql.Tx, isPostgres bool
 		return false, err
 	}
 	if hasPAAudit {
-		var exists int
-		if err := tx.QueryRowContext(ctx,
-			rebindSQL("SELECT COUNT(*) FROM platform_admin_audit WHERE id = ?", isPostgres),
-			BootstrapPlatformAuditID,
-		).Scan(&exists); err != nil {
-			return false, fmt.Errorf("check bootstrap platform_admin_audit row: %w", err)
+		// Only seed a genesis bootstrap audit row when `platform_admin_audit` is
+		// empty (mirroring `audit_events` below). When `270-platform-admin` or
+		// runtime operator mutations already populated the table, inserting fixed
+		// `BootstrapPlatformAuditID` (`01J0...`) would sort lexicographically
+		// before `01JPLAT...` / runtime ULIDs and break `VerifyChain`.
+		var paRows int
+		if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM platform_admin_audit").Scan(&paRows); err != nil {
+			return false, fmt.Errorf("check platform_admin_audit count: %w", err)
 		}
-		if exists == 0 {
-			hashPrev := platformadmin.AuditGenesisHash
-			var lastHash string
-			errLast := tx.QueryRowContext(ctx, "SELECT hash FROM platform_admin_audit ORDER BY id DESC LIMIT 1").Scan(&lastHash)
-			if errLast == nil && strings.TrimSpace(lastHash) != "" {
-				hashPrev = strings.TrimSpace(lastHash)
-			} else if errLast != nil && !errors.Is(errLast, sql.ErrNoRows) {
-				return false, fmt.Errorf("lookup last platform_admin_audit hash: %w", errLast)
-			}
+		if paRows == 0 {
 			meta := platformadmin.JSONMap{"source": "cloud_bootstrap", "ticket": "CR-030"}
 			ev := platformadmin.PlatformAdminAudit{
 				ID:           BootstrapPlatformAuditID,
@@ -964,7 +958,7 @@ func ensureBootstrapAuditRowsTx(ctx context.Context, tx *sql.Tx, isPostgres bool
 				Outcome:      "allow",
 				Reason:       "cloud bootstrap admin verified",
 				Metadata:     meta,
-				HashPrev:     hashPrev,
+				HashPrev:     platformadmin.AuditGenesisHash,
 			}
 			evHash, hashErr := platformadmin.ComputeAuditHash(ev)
 			if hashErr != nil {
