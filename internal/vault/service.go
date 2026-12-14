@@ -1303,6 +1303,9 @@ func WireCloud(a *app.App) {
 	if a == nil || a.Repos == nil || a.Secrets == nil {
 		return
 	}
+	if a.Config.Role == app.RoleHub || a.Config.Role == app.RoleScheduler {
+		return
+	}
 	rawRepo, ok := a.Repos.Lookup(capabilities.RepoNameCredentials)
 	if !ok {
 		return

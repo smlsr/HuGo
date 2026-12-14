@@ -1,6 +1,4 @@
 // Ticket: FL-DEVICE-LINK
-import 'dart:io';
-
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hugo_api/hugo_api.dart';
@@ -11,8 +9,9 @@ import 'package:hugo_app/app/version_footer.dart';
 import 'package:hugo_app/data/data.dart';
 import 'package:hugo_app/features/device_link/controller.dart';
 import 'package:hugo_app/platform/build_info.dart';
-import 'package:integration_test/integration_test.dart';
 import 'package:material_ui/material_ui.dart';
+
+import 'live_harness.dart';
 
 const UiBuildInfo _buildInfo = UiBuildInfo(
   version: '0.1.0.80.123456789',
@@ -22,10 +21,6 @@ const UiBuildInfo _buildInfo = UiBuildInfo(
   shortHash: '123456789',
   buildDate: '2026-12-12T12:00:00Z',
 );
-
-bool get _isLiveStack =>
-    const bool.fromEnvironment('INTEGRATION_LIVE') ||
-    Platform.environment['INTEGRATION_LIVE'] == '1';
 
 class _LiveEndpointController extends HugoEndpointController {
   _LiveEndpointController(this._baseUri);
@@ -55,7 +50,7 @@ class _FakeIntegrationDeviceLinkDataSource implements DeviceLinkDataSource {
 }
 
 void main() {
-  IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  ensureIntegrationBinding();
 
   testWidgets(
     'FL-DEVICE-LINK integration: deep-link /link?code=QR77-8899 prefills code and approves inside HugoAppShell',
@@ -67,17 +62,7 @@ void main() {
         tester.view.resetDevicePixelRatio();
       });
 
-      final baseUrl = Platform.environment['HUGO_BASE_URL'] ??
-          const String.fromEnvironment(
-            'HUGO_BASE_URL',
-            defaultValue: 'https://hugo.localtest.me',
-          );
-      final tokenStore = InMemoryAuthTokenStore(
-        AuthSessionTokens(
-          accessToken: Platform.environment['HUGO_ACCESS_TOKEN'] ?? 'tok_owner',
-          accountId: Platform.environment['HUGO_ACCOUNT_ID'] ?? 'acct_acme',
-        ),
-      );
+      final tokenStore = createIntegrationTokenStore();
       addTearDown(tokenStore.dispose);
       final ds = _FakeIntegrationDeviceLinkDataSource();
 
@@ -89,9 +74,9 @@ void main() {
             initialRouteLocationProvider.overrideWithValue(
               '${HugoRoutes.link}?code=qr77-8899',
             ),
-            if (_isLiveStack)
+            if (isLiveStackIntegration)
               hugoEndpointProvider.overrideWith(
-                () => _LiveEndpointController(Uri.parse(baseUrl)),
+                () => _LiveEndpointController(Uri.parse(liveStackBaseUrl)),
               )
             else ...[
               deviceLinkDataSourceProvider.overrideWithValue(ds),
@@ -124,11 +109,15 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      await pumpUntilFound(
+        tester,
+        find.byKey(const Key('link-device-page')),
+      );
 
       expect(find.byKey(const Key('link-device-page')), findsOneWidget);
       expect(find.text('QR77-8899'), findsOneWidget);
 
-      if (!_isLiveStack) {
+      if (!isLiveStackIntegration) {
         await tester.tap(find.byKey(const Key('link-code-submit')));
         await tester.pumpAndSettle();
 

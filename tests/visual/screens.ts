@@ -849,6 +849,89 @@ export async function navigateToVisualScreen(
   await page.getByTestId(screen.testId).waitFor({ state: 'visible' });
 }
 
+const VISUAL_BEARER_BYPASS_PATHS = new Set<string>([
+  '/api/v1/auth/refresh',
+  '/api/v1/auth/login',
+  '/api/v1/auth/sso/start',
+  '/api/v1/auth/sso/callback',
+  '/api/v1/auth/choose-account',
+  '/api/v1/auth/logout',
+  '/api/v1/auth/providers',
+  '/api/v1/healthz',
+]);
+
+function readVisualJwtExp(token: string): number | undefined {
+  try {
+    const parts = token.split('.');
+    if (parts.length !== 3 || !parts[1]) {
+      return undefined;
+    }
+    const payload = JSON.parse(
+      Buffer.from(parts[1], 'base64url').toString('utf8'),
+    ) as { exp?: unknown };
+    return typeof payload.exp === 'number' && Number.isFinite(payload.exp)
+      ? payload.exp
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function readVisualCachedAccessToken(statePath: string, origin: string): string | undefined {
+  if (!fs.existsSync(statePath)) {
+    return undefined;
+  }
+  try {
+    const parsed = JSON.parse(fs.readFileSync(statePath, 'utf8')) as {
+      origins?: Array<{ origin: string; localStorage?: Array<{ name: string; value: string }> }>;
+    };
+    const originEntry = parsed.origins?.find((o) => o.origin === origin);
+    const token = originEntry?.localStorage?.find((i) => i.name === 'hugo.auth.session')?.value;
+    if (typeof token !== 'string' || token.split('.').length !== 3) {
+      return undefined;
+    }
+    const jwtExp = readVisualJwtExp(token);
+    if (jwtExp !== undefined && jwtExp * 1000 <= Date.now() + 60_000) {
+      return undefined;
+    }
+    return token;
+  } catch {
+    return undefined;
+  }
+}
+
+async function installVisualBearerAuth(
+  ctx: BrowserContext,
+  accessToken: string | undefined,
+  baseURL: string,
+): Promise<void> {
+  if (!accessToken) {
+    return;
+  }
+  const targetOrigin = new URL(baseURL).origin;
+  await ctx.route('**/api/v1/**', async (route) => {
+    const req = route.request();
+    let parsed: URL;
+    try {
+      parsed = new URL(req.url());
+    } catch {
+      await route.continue();
+      return;
+    }
+    if (parsed.origin !== targetOrigin || VISUAL_BEARER_BYPASS_PATHS.has(parsed.pathname)) {
+      await route.continue();
+      return;
+    }
+    const headers = { ...req.headers() };
+    if (Object.keys(headers).some((k) => k.toLowerCase() === 'authorization')) {
+      await route.continue();
+      return;
+    }
+    headers.authorization = `Bearer ${accessToken}`;
+    await route.continue({ headers });
+  });
+}
+
 export async function openVisualPersonaContext(
   browser: Browser,
   persona: VisualPersona,
@@ -867,14 +950,20 @@ export async function openVisualPersonaContext(
 
   const authDir = path.join(REPO_ROOT, 'tests', 'playwright', '.auth');
   const statePath = path.join(authDir, `${visualPersonaSlug(persona)}.json`);
+  const targetOrigin = new URL(baseURL.replace(/\/+$/, '')).origin;
   if (isValidCachedStorageState(statePath, baseURL, persona)) {
-    return browser.newContext({
-      baseURL,
-      viewport,
-      reducedMotion: 'reduce',
-      ignoreHTTPSErrors: shouldIgnoreHTTPSErrors(),
-      storageState: statePath,
-    });
+    const cachedToken = readVisualCachedAccessToken(statePath, targetOrigin);
+    if (cachedToken) {
+      const cachedCtx = await browser.newContext({
+        baseURL,
+        viewport,
+        reducedMotion: 'reduce',
+        ignoreHTTPSErrors: shouldIgnoreHTTPSErrors(),
+        storageState: statePath,
+      });
+      await installVisualBearerAuth(cachedCtx, cachedToken, baseURL);
+      return cachedCtx;
+    }
   }
 
   const ctx = await browser.newContext({
@@ -904,12 +993,55 @@ export async function openVisualPersonaContext(
       `${cleanBase}/api/v1/auth/sso/start?idp=${encodeURIComponent(idpSlug)}` +
       `&return_to=${encodeURIComponent(`${cleanBase}/`)}` +
       `&login_hint=${encodeURIComponent(persona)}`;
+
+    let capturedAccessToken = '';
+    let refreshDone: Promise<void> = Promise.resolve();
+    loginPage.on('response', (response) => {
+      if (
+        response.request().method() === 'POST' &&
+        response.url().startsWith(`${cleanBase}/api/v1/auth/refresh`) &&
+        response.status() === 200
+      ) {
+        refreshDone = response
+          .json()
+          .then((body: { access_token?: string; token?: string }) => {
+            const tok = (body?.access_token || body?.token || '').trim();
+            if (tok.split('.').length === 3) {
+              capturedAccessToken = tok;
+            }
+          })
+          .catch(() => {});
+      }
+    });
+
     const resp = await loginPage.goto(startUrl, { waitUntil: 'domcontentloaded' });
     if (!resp || resp.status() >= 400) {
       throw new Error(
         `SSO sign-in for ${persona} failed at ${startUrl}: HTTP ${resp ? resp.status() : 'no-response'}`,
       );
     }
+    // Wait for the SPA's initial auth bootstrap (`POST /api/v1/auth/refresh`)
+    // to settle so we never race against it on the single-use `hugo_refresh` cookie.
+    await loginPage.waitForLoadState('networkidle', { timeout: 5000 }).catch(() => {});
+    await refreshDone;
+
+    let landedOrigin = '';
+    try {
+      landedOrigin = new URL(loginPage.url()).origin;
+    } catch {
+      landedOrigin = '';
+    }
+    if (landedOrigin !== targetOrigin) {
+      const homeResp = await loginPage.goto(`${cleanBase}/`, { waitUntil: 'domcontentloaded' });
+      if (!homeResp || homeResp.status() >= 400) {
+        throw new Error(
+          `Opening ${cleanBase}/ after SSO callback failed: HTTP ${homeResp ? homeResp.status() : 'no-response'}`,
+        );
+      }
+      await loginPage.waitForLoadState('networkidle', { timeout: 5000 }).catch(() => {});
+      await refreshDone;
+    }
+
     // Include both `/` (`hugo_session`) and `/api/v1/auth` (`hugo_refresh` HttpOnly cookie),
     // excluding unauthenticated flow cookies such as `hugo_chooser`.
     const minValidUntilMs = Date.now() + 60_000;
@@ -928,37 +1060,48 @@ export async function openVisualPersonaContext(
         `SSO sign-in for ${persona} completed at ${loginPage.url()} without setting valid hugo_refresh or hugo_session cookies on ${cleanBase}`,
       );
     }
-    let landedOrigin = '';
-    try {
-      landedOrigin = new URL(loginPage.url()).origin;
-    } catch {
-      landedOrigin = '';
-    }
-    if (landedOrigin !== targetOrigin) {
-      const homeResp = await loginPage.goto(`${cleanBase}/`, { waitUntil: 'domcontentloaded' });
-      if (!homeResp || homeResp.status() >= 400) {
+
+    let accessToken = capturedAccessToken;
+    if (!accessToken && primaryCookie.name === 'hugo_refresh') {
+      const refreshResp = await ctx.request.post(`${cleanBase}/api/v1/auth/refresh`, {
+        headers: {
+          'Idempotency-Key': `visual-refresh-${crypto.randomUUID()}`,
+        },
+        data: {},
+      });
+      if (refreshResp.status() === 200) {
+        const body = (await refreshResp.json()) as { access_token?: string; token?: string };
+        accessToken = (body.access_token || body.token || '').trim();
+      } else {
         throw new Error(
-          `Opening ${cleanBase}/ after SSO callback failed: HTTP ${homeResp ? homeResp.status() : 'no-response'}`,
+          `Exchanging hugo_refresh for ${persona} at POST /api/v1/auth/refresh failed: HTTP ${refreshResp.status()}`,
         );
       }
     }
     const nowSec = Math.floor(Date.now() / 1000);
-    const expiresSec =
+    const cookieExp =
       primaryCookie.expires > nowSec + 60
         ? Math.floor(primaryCookie.expires)
         : nowSec + 15 * 60;
+    const jwtExp = accessToken ? readVisualJwtExp(accessToken) : undefined;
+    const expiresSec =
+      jwtExp !== undefined && jwtExp > nowSec + 60
+        ? Math.min(Math.floor(jwtExp), cookieExp)
+        : cookieExp;
     await loginPage.evaluate(
-      ({ email, exp }) => {
-        if (!window.localStorage.getItem('hugo.auth.persona')) {
-          window.localStorage.setItem(
-            'hugo.auth.persona',
-            JSON.stringify({ email, exp, mode: 'oidc-sso' }),
-          );
-          window.localStorage.setItem('hugo.auth.mode', 'oidc-sso');
+      ({ email, exp, token }) => {
+        window.localStorage.setItem(
+          'hugo.auth.persona',
+          JSON.stringify({ email, exp, mode: 'oidc-sso' }),
+        );
+        window.localStorage.setItem('hugo.auth.mode', 'oidc-sso');
+        if (token) {
+          window.localStorage.setItem('hugo.auth.session', token);
         }
       },
-      { email: persona, exp: expiresSec },
+      { email: persona, exp: expiresSec, token: accessToken },
     );
+    await installVisualBearerAuth(ctx, accessToken || undefined, cleanBase);
     fs.mkdirSync(authDir, { recursive: true });
     const tmpPath = `${statePath}.${process.pid}.${Date.now()}.tmp`;
     try {

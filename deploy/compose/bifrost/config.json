@@ -1,8 +1,10 @@
 {
+  "$schema": "https://www.getbifrost.ai/schema",
   "client": {
     "enable_logging": true,
     "allow_direct_keys": false,
-    "enforce_auth_on_inference": true
+    "enforce_auth_on_inference": true,
+    "bifrost_url": "http://127.0.0.1:8081"
   },
   "auth_config": {
     "is_enabled": true,

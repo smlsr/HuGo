@@ -11,6 +11,7 @@ import {
   DialogClose,
   DialogContent,
   DialogRoot,
+  EntityLabel,
   Input,
   ScreenState,
   StatusPill,
@@ -573,7 +574,7 @@ export function BoardsScreen({ initialBoardId, onNavigateTopic }: BoardsScreenPr
                 aria-label="Board visibility"
                 value={newBoardVisibility}
                 onChange={(e) => setNewBoardVisibility(e.target.value as BoardVisibility)}
-                className="border px-2 py-1 text-xs"
+                className="border px-3.5 py-1.5 text-xs"
                 style={{
                   borderColor: 'var(--hugo-fill-border-strong)',
                   backgroundColor: 'var(--hugo-fill-control)',
@@ -726,7 +727,7 @@ export function BoardsScreen({ initialBoardId, onNavigateTopic }: BoardsScreenPr
                               aria-label="Posting policy"
                               value={editPosting}
                               onChange={(e) => setEditPosting(e.target.value as BoardPosting)}
-                              className="w-full border px-2 py-1 text-xs"
+                              className="w-full border px-3.5 py-1.5 text-xs"
                             >
                               <option value="members">Members</option>
                               <option value="bots_and_members">Bots and members</option>
@@ -740,7 +741,7 @@ export function BoardsScreen({ initialBoardId, onNavigateTopic }: BoardsScreenPr
                               aria-label="Bot access policy"
                               value={editBotAccess}
                               onChange={(e) => setEditBotAccess(e.target.value as BoardBotAccess)}
-                              className="w-full border px-2 py-1 text-xs"
+                              className="w-full border px-3.5 py-1.5 text-xs"
                             >
                               <option value="read_post">Read &amp; post</option>
                               <option value="read_post_with_approval">Read &amp; post with approval</option>
@@ -757,7 +758,7 @@ export function BoardsScreen({ initialBoardId, onNavigateTopic }: BoardsScreenPr
                               onChange={(e) =>
                                 setEditModeration(e.target.value as BoardModeration)
                               }
-                              className="w-full border px-2 py-1 text-xs"
+                              className="w-full border px-3.5 py-1.5 text-xs"
                             >
                               <option value="none">None</option>
                               <option value="pre">Pre-moderate</option>
@@ -791,7 +792,7 @@ export function BoardsScreen({ initialBoardId, onNavigateTopic }: BoardsScreenPr
                             aria-label="Topic kind"
                             value={newTopicKind}
                             onChange={(e) => setNewTopicKind(e.target.value as BoardTopicKind)}
-                            className="border px-2 py-1 text-xs"
+                            className="border px-3.5 py-1.5 text-xs"
                           >
                             {TOPIC_KINDS.map((kind) => (
                               <option key={kind} value={kind}>
@@ -812,7 +813,7 @@ export function BoardsScreen({ initialBoardId, onNavigateTopic }: BoardsScreenPr
                             aria-label="Assign to bot"
                             value={newTopicForBot}
                             onChange={(e) => setNewTopicForBot(e.target.value)}
-                            className="w-full border px-2 py-1 text-xs"
+                            className="w-full border px-3.5 py-1.5 text-xs"
                           >
                             <option value="">Unassigned (any eligible bot)</option>
                             {bots.map((bot) => (
@@ -868,7 +869,7 @@ export function BoardsScreen({ initialBoardId, onNavigateTopic }: BoardsScreenPr
                           aria-label="Filter by topic kind"
                           value={kindFilter}
                           onChange={(e) => setKindFilter(e.target.value)}
-                          className="border px-2 py-1 text-xs"
+                          className="border px-3.5 py-1.5 text-xs"
                         >
                           <option value="all">All kinds</option>
                           {TOPIC_KINDS.map((kind) => (
@@ -884,7 +885,7 @@ export function BoardsScreen({ initialBoardId, onNavigateTopic }: BoardsScreenPr
                           aria-label="Filter by topic state"
                           value={stateFilter}
                           onChange={(e) => setStateFilter(e.target.value)}
-                          className="border px-2 py-1 text-xs"
+                          className="border px-3.5 py-1.5 text-xs"
                         >
                           <option value="all">All states</option>
                           <option value="open">Open</option>
@@ -998,7 +999,7 @@ export function BoardsScreen({ initialBoardId, onNavigateTopic }: BoardsScreenPr
                               setJoinMemberId(bots[0]?.id ?? '');
                             }
                           }}
-                          className="border px-2 py-1 text-xs"
+                          className="border px-3.5 py-1.5 text-xs"
                         >
                           <option value="user">User</option>
                           <option value="bot">Bot</option>
@@ -1009,7 +1010,7 @@ export function BoardsScreen({ initialBoardId, onNavigateTopic }: BoardsScreenPr
                             data-testid="board-join-bot-select"
                             value={joinMemberId}
                             onChange={(e) => setJoinMemberId(e.target.value)}
-                            className="border px-2 py-1 text-xs"
+                            className="border px-3.5 py-1.5 text-xs"
                           >
                             <option value="">Select bot…</option>
                             {bots.map((bot) => (
@@ -1040,51 +1041,69 @@ export function BoardsScreen({ initialBoardId, onNavigateTopic }: BoardsScreenPr
                     )}
 
                     <ul className="m-0 list-none space-y-2 p-0">
-                      {members.map((member) => (
-                        <li
-                          key={`${member.member_kind}-${member.member_id}`}
-                          className="flex flex-wrap items-center justify-between gap-2 border p-2.5 text-sm"
-                          style={{
-                            borderColor: 'var(--hugo-fill-border)',
-                            borderRadius: 'var(--hugo-radius-sm)',
-                          }}
-                        >
-                          <div className="flex items-center gap-2">
-                            <StatusPill tone="idle" label={member.member_kind} />
-                            <span className="font-mono text-xs">{member.member_id}</span>
-                          </div>
-                          <div className="flex flex-wrap items-center gap-2">
-                            <select
-                              data-testid="board-member-subscription"
-                              aria-label={`Subscription for ${member.member_id}`}
-                              disabled={!canWrite}
-                              value={member.mode}
-                              onChange={(e) =>
-                                subscriptionMutation.mutate({
-                                  member,
-                                  mode: e.target.value as BoardMemberMode,
-                                  notify: member.notify ?? 'mentions',
-                                })
-                              }
-                              className="border px-2 py-1 text-xs"
-                            >
-                              <option value="subscribed">Subscribed</option>
-                              <option value="digest">Digest</option>
-                              <option value="muted">Muted</option>
-                            </select>
-                            {canWrite && (
-                              <Button
-                                data-testid="board-leave"
-                                variant="danger"
-                                size="sm"
-                                onClick={() => setLeaveTarget(member)}
+                      {members.map((member) => {
+                        const matchedBot =
+                          member.member_kind === 'bot'
+                            ? bots.find((b) => b.id === member.member_id)
+                            : undefined;
+                        const memberDisplayName = matchedBot
+                          ? matchedBot.name
+                          : member.member_kind === 'user' && member.member_id === auth.user?.id
+                            ? auth.user?.name || auth.user?.email
+                            : undefined;
+                        return (
+                          <li
+                            key={`${member.member_kind}-${member.member_id}`}
+                            className="flex flex-wrap items-center justify-between gap-2 border p-2.5 text-sm"
+                            style={{
+                              borderColor: 'var(--hugo-fill-border)',
+                              borderRadius: 'var(--hugo-radius-sm)',
+                            }}
+                          >
+                            <div className="flex items-center gap-2">
+                              <StatusPill tone="idle" label={member.member_kind} />
+                              <EntityLabel
+                                id={member.member_id}
+                                displayName={memberDisplayName}
+                                fallbackLabel={
+                                  member.member_kind === 'bot' ? 'Bot member' : 'Workspace member'
+                                }
+                                testId={`board-member-label-${member.member_id}`}
+                              />
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <select
+                                data-testid="board-member-subscription"
+                                aria-label={`Subscription for ${memberDisplayName ?? member.member_id}`}
+                                disabled={!canWrite}
+                                value={member.mode}
+                                onChange={(e) =>
+                                  subscriptionMutation.mutate({
+                                    member,
+                                    mode: e.target.value as BoardMemberMode,
+                                    notify: member.notify ?? 'mentions',
+                                  })
+                                }
+                                className="border px-3 py-1.5 text-xs"
                               >
-                                Leave
-                              </Button>
-                            )}
-                          </div>
-                        </li>
-                      ))}
+                                <option value="subscribed">Subscribed</option>
+                                <option value="digest">Digest</option>
+                                <option value="muted">Muted</option>
+                              </select>
+                              {canWrite && (
+                                <Button
+                                  data-testid="board-leave"
+                                  variant="danger"
+                                  size="sm"
+                                  onClick={() => setLeaveTarget(member)}
+                                >
+                                  Leave
+                                </Button>
+                              )}
+                            </div>
+                          </li>
+                        );
+                      })}
                     </ul>
                   </CardContent>
                 </Card>

@@ -1,9 +1,16 @@
-# Seeded conversations, tool activity, and ops channel (`SEED-BOTS`, docs/spec/SEED.md).
+# Seeded conversations, named tasks, multi-turn transcripts, tool activity, and ops channel
+# (`SEED-BOTS`, `CR-029`, docs/spec/SEED.md).
 # Creates:
 #   - channel `ops` in `acme` with three bot members (`atlas`, `scout`, `ledger`)
 #     and lead routing on `atlas`, plus its channel conversation and kickoff run
-#   - three direct conversations for `atlas` with historical runs, messages, and
-#     six recorded tool calls across browser, memory, and fixture MCP tools.
+#   - nine direct named-task conversations across all four `acme` bots:
+#       * `atlas`: 3 direct conversations (Weekly CRM lead export, Q1 revenue & pipeline digest, Fixture MCP note verification)
+#       * `scout`: 2 direct conversations (Enterprise Lead Qualification, Competitor Release Radar)
+#       * `ledger`: 2 direct conversations (Monthly Revenue Variance Audit, Renewal & Invoice Forecast)
+#       * `relay`: 2 direct conversations (Main Branch CI Failure Triage, Release Rollout Readiness Check)
+#     backed by 10 completed runs (9 carrying `task_name` + `task_slug`), 35 multi-turn
+#     `user`/`tool`/`assistant` messages, and 18 recorded tool calls across browser, memory,
+#     and fixture MCP tools.
 # Loaded after 020-accounts, 030-users, 110-bots; idempotent natural-key upserts.
 version: 1
 name: 120-conversations
@@ -83,6 +90,63 @@ sections:
         parent_id: null
         created_at: "2026-01-04T08:00:00Z"
 
+      # Two direct named-task conversations for scout (CR-029)
+      - id: 01J0SEED000000000000C0NV05
+        account_id: 01J0000000000000000000ACME
+        bot_id: 01J0SEED0000000000000B0T02
+        channel_id: null
+        kind: direct
+        title: Enterprise Lead Qualification
+        parent_id: null
+        created_at: "2026-01-08T10:00:00Z"
+
+      - id: 01J0SEED000000000000C0NV06
+        account_id: 01J0000000000000000000ACME
+        bot_id: 01J0SEED0000000000000B0T02
+        channel_id: null
+        kind: direct
+        title: Competitor Release Radar
+        parent_id: null
+        created_at: "2026-01-09T15:00:00Z"
+
+      # Two direct named-task conversations for ledger (CR-029)
+      - id: 01J0SEED000000000000C0NV07
+        account_id: 01J0000000000000000000ACME
+        bot_id: 01J0SEED0000000000000B0T03
+        channel_id: null
+        kind: direct
+        title: Monthly Revenue Variance Audit
+        parent_id: null
+        created_at: "2026-01-08T11:30:00Z"
+
+      - id: 01J0SEED000000000000C0NV08
+        account_id: 01J0000000000000000000ACME
+        bot_id: 01J0SEED0000000000000B0T03
+        channel_id: null
+        kind: direct
+        title: Renewal & Invoice Forecast
+        parent_id: null
+        created_at: "2026-01-09T16:15:00Z"
+
+      # Two direct named-task conversations for relay (CR-029)
+      - id: 01J0SEED000000000000C0NV09
+        account_id: 01J0000000000000000000ACME
+        bot_id: 01J0SEED0000000000000B0T04
+        channel_id: null
+        kind: direct
+        title: Main Branch CI Failure Triage
+        parent_id: null
+        created_at: "2026-01-08T13:45:00Z"
+
+      - id: 01J0SEED000000000000C0NV10
+        account_id: 01J0000000000000000000ACME
+        bot_id: 01J0SEED0000000000000B0T04
+        channel_id: null
+        kind: direct
+        title: Release Rollout Readiness Check
+        parent_id: null
+        created_at: "2026-01-09T17:00:00Z"
+
   - entity: runs
     natural_key: [account_id, id]
     tenant_scoped: true
@@ -99,6 +163,8 @@ sections:
           input_tokens: 36
           output_tokens: 21
           total_tokens: 57
+        task_name: Weekly CRM Lead Export
+        task_slug: weekly-crm-lead-export
         started_at: "2026-01-05T09:00:05Z"
         ended_at: "2026-01-05T09:00:12Z"
 
@@ -114,6 +180,8 @@ sections:
           input_tokens: 24
           output_tokens: 14
           total_tokens: 38
+        task_name: Q1 Revenue & Pipeline Digest
+        task_slug: q1-revenue-pipeline-digest
         started_at: "2026-01-06T14:00:05Z"
         ended_at: "2026-01-06T14:00:10Z"
 
@@ -129,6 +197,8 @@ sections:
           input_tokens: 24
           output_tokens: 14
           total_tokens: 38
+        task_name: Fixture MCP Note Verification
+        task_slug: fixture-mcp-note-verification
         started_at: "2026-01-07T16:30:05Z"
         ended_at: "2026-01-07T16:30:09Z"
 
@@ -147,11 +217,116 @@ sections:
         started_at: "2026-01-04T08:01:00Z"
         ended_at: "2026-01-04T08:01:04Z"
 
+      # Scout runs (CR-029)
+      - id: 01J0SEED000000000000RVN005
+        account_id: 01J0000000000000000000ACME
+        bot_id: 01J0SEED0000000000000B0T02
+        conversation_id: 01J0SEED000000000000C0NV05
+        origin: user
+        parent_run: null
+        status: done
+        fence: 1
+        usage:
+          input_tokens: 64
+          output_tokens: 48
+          total_tokens: 112
+        task_name: Enterprise Lead Qualification
+        task_slug: enterprise-lead-qualification
+        started_at: "2026-01-08T10:00:05Z"
+        ended_at: "2026-01-08T10:00:26Z"
+
+      - id: 01J0SEED000000000000RVN006
+        account_id: 01J0000000000000000000ACME
+        bot_id: 01J0SEED0000000000000B0T02
+        conversation_id: 01J0SEED000000000000C0NV06
+        origin: user
+        parent_run: null
+        status: done
+        fence: 1
+        usage:
+          input_tokens: 42
+          output_tokens: 31
+          total_tokens: 73
+        task_name: Competitor Release Radar
+        task_slug: competitor-release-radar
+        started_at: "2026-01-09T15:00:05Z"
+        ended_at: "2026-01-09T15:00:18Z"
+
+      # Ledger runs (CR-029)
+      - id: 01J0SEED000000000000RVN007
+        account_id: 01J0000000000000000000ACME
+        bot_id: 01J0SEED0000000000000B0T03
+        conversation_id: 01J0SEED000000000000C0NV07
+        origin: user
+        parent_run: null
+        status: done
+        fence: 1
+        usage:
+          input_tokens: 58
+          output_tokens: 44
+          total_tokens: 102
+        task_name: Monthly Revenue Variance Audit
+        task_slug: monthly-revenue-variance-audit
+        started_at: "2026-01-08T11:30:05Z"
+        ended_at: "2026-01-08T11:30:22Z"
+
+      - id: 01J0SEED000000000000RVN008
+        account_id: 01J0000000000000000000ACME
+        bot_id: 01J0SEED0000000000000B0T03
+        conversation_id: 01J0SEED000000000000C0NV08
+        origin: user
+        parent_run: null
+        status: done
+        fence: 1
+        usage:
+          input_tokens: 38
+          output_tokens: 29
+          total_tokens: 67
+        task_name: Renewal & Invoice Forecast
+        task_slug: renewal-invoice-forecast
+        started_at: "2026-01-09T16:15:05Z"
+        ended_at: "2026-01-09T16:15:16Z"
+
+      # Relay runs (CR-029)
+      - id: 01J0SEED000000000000RVN009
+        account_id: 01J0000000000000000000ACME
+        bot_id: 01J0SEED0000000000000B0T04
+        conversation_id: 01J0SEED000000000000C0NV09
+        origin: user
+        parent_run: null
+        status: done
+        fence: 1
+        usage:
+          input_tokens: 52
+          output_tokens: 39
+          total_tokens: 91
+        task_name: Main Branch CI Failure Triage
+        task_slug: main-branch-ci-triage
+        started_at: "2026-01-08T13:45:05Z"
+        ended_at: "2026-01-08T13:45:24Z"
+
+      - id: 01J0SEED000000000000RVN010
+        account_id: 01J0000000000000000000ACME
+        bot_id: 01J0SEED0000000000000B0T04
+        conversation_id: 01J0SEED000000000000C0NV10
+        origin: user
+        parent_run: null
+        status: done
+        fence: 1
+        usage:
+          input_tokens: 40
+          output_tokens: 27
+          total_tokens: 67
+        task_name: Release Rollout Readiness Check
+        task_slug: release-rollout-readiness
+        started_at: "2026-01-09T17:00:05Z"
+        ended_at: "2026-01-09T17:00:15Z"
+
   - entity: messages
     natural_key: [account_id, id]
     tenant_scoped: true
     records:
-      # Conversation 1: Weekly CRM lead export
+      # Conversation 1 (atlas): Weekly CRM lead export
       - id: 01J0SEED000000000000MSG001
         account_id: 01J0000000000000000000ACME
         conversation_id: 01J0SEED000000000000C0NV01
@@ -182,7 +357,7 @@ sections:
         run_id: 01J0SEED000000000000RVN001
         created_at: "2026-01-05T09:00:12Z"
 
-      # Conversation 2: Q1 revenue & pipeline digest
+      # Conversation 2 (atlas): Q1 revenue & pipeline digest
       - id: 01J0SEED000000000000MSG004
         account_id: 01J0000000000000000000ACME
         conversation_id: 01J0SEED000000000000C0NV02
@@ -213,7 +388,7 @@ sections:
         run_id: 01J0SEED000000000000RVN002
         created_at: "2026-01-06T14:00:10Z"
 
-      # Conversation 3: Fixture MCP note verification
+      # Conversation 3 (atlas): Fixture MCP note verification
       - id: 01J0SEED000000000000MSG007
         account_id: 01J0000000000000000000ACME
         conversation_id: 01J0SEED000000000000C0NV03
@@ -265,11 +440,257 @@ sections:
         run_id: 01J0SEED000000000000RVN004
         created_at: "2026-01-04T08:01:04Z"
 
+      # Conversation 5 (scout): Enterprise Lead Qualification (CR-029)
+      - id: 01J0SEED000000000000MSG012
+        account_id: 01J0000000000000000000ACME
+        conversation_id: 01J0SEED000000000000C0NV05
+        role: user
+        blocks:
+          - kind: text
+            text: Score the top 5 inbound enterprise robotics accounts from this week's CRM queue against our ICP rubric.
+        run_id: 01J0SEED000000000000RVN005
+        created_at: "2026-01-08T10:00:01Z"
+
+      - id: 01J0SEED000000000000MSG013
+        account_id: 01J0000000000000000000ACME
+        conversation_id: 01J0SEED000000000000C0NV05
+        role: tool
+        blocks:
+          - kind: text
+            text: "browser_navigate(https://hugo.localtest.me/fake/sites/crm): loaded 5 enterprise leads (Northstar Logistics, Apex Warehousing, Kestrel BioLabs, Harborline Freight, Redstone Fab)"
+        run_id: 01J0SEED000000000000RVN005
+        created_at: "2026-01-08T10:00:08Z"
+
+      - id: 01J0SEED000000000000MSG014
+        account_id: 01J0000000000000000000ACME
+        conversation_id: 01J0SEED000000000000C0NV05
+        role: assistant
+        blocks:
+          - kind: text
+            text: "Qualified all 5 accounts: Northstar Logistics (94/100, 4 warehouses, active RFx), Apex Warehousing (88/100), Kestrel BioLabs (82/100), Harborline Freight (76/100), and Redstone Fab (61/100, budget unconfirmed)."
+        run_id: 01J0SEED000000000000RVN005
+        created_at: "2026-01-08T10:00:14Z"
+
+      - id: 01J0SEED000000000000MSG015
+        account_id: 01J0000000000000000000ACME
+        conversation_id: 01J0SEED000000000000C0NV05
+        role: user
+        blocks:
+          - kind: text
+            text: Which two accounts should Atlas prioritize for executive outreach this week?
+        run_id: 01J0SEED000000000000RVN005
+        created_at: "2026-01-08T10:00:20Z"
+
+      - id: 01J0SEED000000000000MSG016
+        account_id: 01J0000000000000000000ACME
+        conversation_id: 01J0SEED000000000000C0NV05
+        role: assistant
+        blocks:
+          - kind: text
+            text: "Prioritize Northstar Logistics and Apex Warehousing: both have confirmed Q1 deployment windows and verified technical sponsors. I saved the summary for `@atlas/q3-report` handoff."
+        run_id: 01J0SEED000000000000RVN005
+        created_at: "2026-01-08T10:00:26Z"
+
+      # Conversation 6 (scout): Competitor Release Radar (CR-029)
+      - id: 01J0SEED000000000000MSG017
+        account_id: 01J0000000000000000000ACME
+        conversation_id: 01J0SEED000000000000C0NV06
+        role: user
+        blocks:
+          - kind: text
+            text: Summarize competitor release notes published in the past 7 days and highlight pricing or SLA shifts.
+        run_id: 01J0SEED000000000000RVN006
+        created_at: "2026-01-09T15:00:01Z"
+
+      - id: 01J0SEED000000000000MSG018
+        account_id: 01J0000000000000000000ACME
+        conversation_id: 01J0SEED000000000000C0NV06
+        role: tool
+        blocks:
+          - kind: text
+            text: "fixture__create_note: stored competitor brief id=note-radar-2026-w02 across 3 tracked vendors"
+        run_id: 01J0SEED000000000000RVN006
+        created_at: "2026-01-09T15:00:12Z"
+
+      - id: 01J0SEED000000000000MSG019
+        account_id: 01J0000000000000000000ACME
+        conversation_id: 01J0SEED000000000000C0NV06
+        role: assistant
+        blocks:
+          - kind: text
+            text: "Competitor radar complete (`note-radar-2026-w02`): Vendor A raised seat minimums by 15%, Vendor B shipped offline edge replay without audit chaining, and Vendor C held pricing flat."
+        run_id: 01J0SEED000000000000RVN006
+        created_at: "2026-01-09T15:00:18Z"
+
+      # Conversation 7 (ledger): Monthly Revenue Variance Audit (CR-029)
+      - id: 01J0SEED000000000000MSG020
+        account_id: 01J0000000000000000000ACME
+        conversation_id: 01J0SEED000000000000C0NV07
+        role: user
+        blocks:
+          - kind: text
+            text: Reconcile December actual ARR against forecast and flag any variance above 2%.
+        run_id: 01J0SEED000000000000RVN007
+        created_at: "2026-01-08T11:30:01Z"
+
+      - id: 01J0SEED000000000000MSG021
+        account_id: 01J0000000000000000000ACME
+        conversation_id: 01J0SEED000000000000C0NV07
+        role: tool
+        blocks:
+          - kind: text
+            text: "memory_read(shared/MEMORY.md): loaded Acme FY2026 ARR forecast ($4.80M) and December closed-won ledger ($4.93M)"
+        run_id: 01J0SEED000000000000RVN007
+        created_at: "2026-01-08T11:30:08Z"
+
+      - id: 01J0SEED000000000000MSG022
+        account_id: 01J0000000000000000000ACME
+        conversation_id: 01J0SEED000000000000C0NV07
+        role: assistant
+        blocks:
+          - kind: text
+            text: "December actual ARR closed at $4.93M vs. $4.80M forecast (+2.7% favorable variance). Two enterprise expansions (+$160k) offset one delayed mid-market renewal (-$30k)."
+        run_id: 01J0SEED000000000000RVN007
+        created_at: "2026-01-08T11:30:13Z"
+
+      - id: 01J0SEED000000000000MSG023
+        account_id: 01J0000000000000000000ACME
+        conversation_id: 01J0SEED000000000000C0NV07
+        role: user
+        blocks:
+          - kind: text
+            text: Does cloud inference COGS stay inside our 12% gross-margin guardrail?
+        run_id: 01J0SEED000000000000RVN007
+        created_at: "2026-01-08T11:30:18Z"
+
+      - id: 01J0SEED000000000000MSG024
+        account_id: 01J0000000000000000000ACME
+        conversation_id: 01J0SEED000000000000C0NV07
+        role: assistant
+        blocks:
+          - kind: text
+            text: "Yes — HuGo Cloud billed inference finished at 8.4% of revenue ($34.5k), well under the 12% guardrail, with BYOK/local workloads logged separately at $0 cloud charge."
+        run_id: 01J0SEED000000000000RVN007
+        created_at: "2026-01-08T11:30:22Z"
+
+      # Conversation 8 (ledger): Renewal & Invoice Forecast (CR-029)
+      - id: 01J0SEED000000000000MSG025
+        account_id: 01J0000000000000000000ACME
+        conversation_id: 01J0SEED000000000000C0NV08
+        role: user
+        blocks:
+          - kind: text
+            text: Build the 30-day renewal and invoice collection schedule for finance review.
+        run_id: 01J0SEED000000000000RVN008
+        created_at: "2026-01-09T16:15:01Z"
+
+      - id: 01J0SEED000000000000MSG026
+        account_id: 01J0000000000000000000ACME
+        conversation_id: 01J0SEED000000000000C0NV08
+        role: tool
+        blocks:
+          - kind: text
+            text: "fixture__create_note: logged finance schedule id=note-renewals-2026-01 (6 invoices, $185k total)"
+        run_id: 01J0SEED000000000000RVN008
+        created_at: "2026-01-09T16:15:10Z"
+
+      - id: 01J0SEED000000000000MSG027
+        account_id: 01J0000000000000000000ACME
+        conversation_id: 01J0SEED000000000000C0NV08
+        role: assistant
+        blocks:
+          - kind: text
+            text: "30-day renewal forecast ready (`note-renewals-2026-01`): 6 renewals totaling $185k ARR, 0 past-due accounts, and 2 auto-pay invoices settling on Jan 15."
+        run_id: 01J0SEED000000000000RVN008
+        created_at: "2026-01-09T16:15:16Z"
+
+      # Conversation 9 (relay): Main Branch CI Failure Triage (CR-029)
+      - id: 01J0SEED000000000000MSG028
+        account_id: 01J0000000000000000000ACME
+        conversation_id: 01J0SEED000000000000C0NV09
+        role: user
+        blocks:
+          - kind: text
+            text: Triage the failing `go-cloud` race shard from main build #418 and summarize the root cause.
+        run_id: 01J0SEED000000000000RVN009
+        created_at: "2026-01-08T13:45:01Z"
+
+      - id: 01J0SEED000000000000MSG029
+        account_id: 01J0000000000000000000ACME
+        conversation_id: 01J0SEED000000000000C0NV09
+        role: tool
+        blocks:
+          - kind: text
+            text: "fixture__echo(build-418-triage): isolated flake in TestTunnelLeaseExpiry caused by 5ms wall-clock sleep"
+        run_id: 01J0SEED000000000000RVN009
+        created_at: "2026-01-08T13:45:09Z"
+
+      - id: 01J0SEED000000000000MSG030
+        account_id: 01J0000000000000000000ACME
+        conversation_id: 01J0SEED000000000000C0NV09
+        role: assistant
+        blocks:
+          - kind: text
+            text: "Build #418 failed in `TestTunnelLeaseExpiry` under `-race` because the test slept 5ms on wall time instead of advancing `FakeClock`. All other 7 shards passed."
+        run_id: 01J0SEED000000000000RVN009
+        created_at: "2026-01-08T13:45:14Z"
+
+      - id: 01J0SEED000000000000MSG031
+        account_id: 01J0000000000000000000ACME
+        conversation_id: 01J0SEED000000000000C0NV09
+        role: user
+        blocks:
+          - kind: text
+            text: Did you notify Atlas and record a handoff note for the release captain?
+        run_id: 01J0SEED000000000000RVN009
+        created_at: "2026-01-08T13:45:19Z"
+
+      - id: 01J0SEED000000000000MSG032
+        account_id: 01J0000000000000000000ACME
+        conversation_id: 01J0SEED000000000000C0NV09
+        role: assistant
+        blocks:
+          - kind: text
+            text: "Yes — logged triage note `note-ci-418` and queued a peer notification request to `@atlas` awaiting owner approval."
+        run_id: 01J0SEED000000000000RVN009
+        created_at: "2026-01-08T13:45:24Z"
+
+      # Conversation 10 (relay): Release Rollout Readiness Check (CR-029)
+      - id: 01J0SEED000000000000MSG033
+        account_id: 01J0000000000000000000ACME
+        conversation_id: 01J0SEED000000000000C0NV10
+        role: user
+        blocks:
+          - kind: text
+            text: Verify fleet version parity and OTel health across all dev services before promoting the next release digest.
+        run_id: 01J0SEED000000000000RVN010
+        created_at: "2026-01-09T17:00:01Z"
+
+      - id: 01J0SEED000000000000MSG034
+        account_id: 01J0000000000000000000ACME
+        conversation_id: 01J0SEED000000000000C0NV10
+        role: tool
+        blocks:
+          - kind: text
+            text: "fixture__create_note: stored rollout checklist id=note-rollout-dev-01 (12/12 services MATCH, 0 unexpected WARN/ERROR)"
+        run_id: 01J0SEED000000000000RVN010
+        created_at: "2026-01-09T17:00:10Z"
+
+      - id: 01J0SEED000000000000MSG035
+        account_id: 01J0000000000000000000ACME
+        conversation_id: 01J0SEED000000000000C0NV10
+        role: assistant
+        blocks:
+          - kind: text
+            text: "Release readiness green (`note-rollout-dev-01`): 12/12 probed services report version `MATCH`, OTel collector healthy, and zero unexpected warnings in the last 15 minutes."
+        run_id: 01J0SEED000000000000RVN010
+        created_at: "2026-01-09T17:00:15Z"
+
   - entity: tool_calls
     natural_key: [account_id, id]
     tenant_scoped: true
     records:
-      # Run 1 tool calls (Weekly CRM lead export)
+      # Run 1 tool calls (atlas: Weekly CRM lead export)
       - id: 01J0SEED000000000000TC0001
         account_id: 01J0000000000000000000ACME
         run_id: 01J0SEED000000000000RVN001
@@ -292,7 +713,7 @@ sections:
         decision: allow
         duration_ms: 310
 
-      # Run 2 tool calls (Q1 revenue & pipeline digest)
+      # Run 2 tool calls (atlas: Q1 revenue & pipeline digest)
       - id: 01J0SEED000000000000TC0003
         account_id: 01J0000000000000000000ACME
         run_id: 01J0SEED000000000000RVN002
@@ -315,7 +736,7 @@ sections:
         decision: allow
         duration_ms: 42
 
-      # Run 3 tool calls (Fixture MCP note verification)
+      # Run 3 tool calls (atlas: Fixture MCP note verification)
       - id: 01J0SEED000000000000TC0005
         account_id: 01J0000000000000000000ACME
         run_id: 01J0SEED000000000000RVN003
@@ -338,3 +759,145 @@ sections:
         result_ref: "blob:note-ops-001"
         decision: allow
         duration_ms: 64
+
+      # Run 5 tool calls (scout: Enterprise Lead Qualification, CR-029; TC0011..TC0017 reserved by 230-approvals)
+      - id: 01J0SEED000000000000TC0021
+        account_id: 01J0000000000000000000ACME
+        run_id: 01J0SEED000000000000RVN005
+        tool: browser_navigate
+        kind: read
+        args:
+          url: https://hugo.localtest.me/fake/sites/crm
+        result_ref: "blob:scout-crm-queue-w02"
+        decision: allow
+        duration_ms: 132
+
+      - id: 01J0SEED000000000000TC0022
+        account_id: 01J0000000000000000000ACME
+        run_id: 01J0SEED000000000000RVN005
+        tool: memory_read
+        kind: read
+        args:
+          path: shared/MEMORY.md
+        result_ref: "blob:scout-icp-rubric"
+        decision: allow
+        duration_ms: 16
+
+      # Run 6 tool calls (scout: Competitor Release Radar, CR-029)
+      - id: 01J0SEED000000000000TC0023
+        account_id: 01J0000000000000000000ACME
+        run_id: 01J0SEED000000000000RVN006
+        tool: browser_navigate
+        kind: read
+        args:
+          url: https://hugo.localtest.me/fake/sites/crm
+        result_ref: "blob:scout-radar-sources"
+        decision: allow
+        duration_ms: 118
+
+      - id: 01J0SEED000000000000TC0024
+        account_id: 01J0000000000000000000ACME
+        run_id: 01J0SEED000000000000RVN006
+        tool: fixture__create_note
+        kind: change
+        args:
+          title: Competitor Radar 2026-W02
+          body: Tracked 3 vendors; flagged Vendor A 15% seat minimum increase.
+        result_ref: "blob:note-radar-2026-w02"
+        decision: allow
+        duration_ms: 54
+
+      # Run 7 tool calls (ledger: Monthly Revenue Variance Audit, CR-029)
+      - id: 01J0SEED000000000000TC0025
+        account_id: 01J0000000000000000000ACME
+        run_id: 01J0SEED000000000000RVN007
+        tool: memory_read
+        kind: read
+        args:
+          path: shared/MEMORY.md
+        result_ref: "blob:ledger-arr-forecast"
+        decision: allow
+        duration_ms: 14
+
+      - id: 01J0SEED000000000000TC0026
+        account_id: 01J0000000000000000000ACME
+        run_id: 01J0SEED000000000000RVN007
+        tool: fixture__echo
+        kind: read
+        args:
+          text: reconcile-december-arr-variance
+        result_ref: "blob:ledger-arr-variance"
+        decision: allow
+        duration_ms: 37
+
+      # Run 8 tool calls (ledger: Renewal & Invoice Forecast, CR-029)
+      - id: 01J0SEED000000000000TC0027
+        account_id: 01J0000000000000000000ACME
+        run_id: 01J0SEED000000000000RVN008
+        tool: memory_read
+        kind: read
+        args:
+          path: memory/release-cadence.md
+        result_ref: "blob:ledger-renewal-cadence"
+        decision: allow
+        duration_ms: 19
+
+      - id: 01J0SEED000000000000TC0028
+        account_id: 01J0000000000000000000ACME
+        run_id: 01J0SEED000000000000RVN008
+        tool: fixture__create_note
+        kind: change
+        args:
+          title: Renewal Schedule 2026-01
+          body: 6 upcoming renewals totaling $185k ARR; 0 overdue invoices.
+        result_ref: "blob:note-renewals-2026-01"
+        decision: allow
+        duration_ms: 51
+
+      # Run 9 tool calls (relay: Main Branch CI Failure Triage, CR-029)
+      - id: 01J0SEED000000000000TC0029
+        account_id: 01J0000000000000000000ACME
+        run_id: 01J0SEED000000000000RVN009
+        tool: fixture__echo
+        kind: read
+        args:
+          text: build-418-triage
+        result_ref: "blob:relay-ci-418"
+        decision: allow
+        duration_ms: 33
+
+      - id: 01J0SEED000000000000TC0030
+        account_id: 01J0000000000000000000ACME
+        run_id: 01J0SEED000000000000RVN009
+        tool: fixture__create_note
+        kind: change
+        args:
+          title: CI Build #418 Triage
+          body: TestTunnelLeaseExpiry flake isolated to 5ms wall-clock sleep; notified @atlas.
+        result_ref: "blob:note-ci-418"
+        decision: allow
+        duration_ms: 48
+
+      # Run 10 tool calls (relay: Release Rollout Readiness Check, CR-029)
+      - id: 01J0SEED000000000000TC0031
+        account_id: 01J0000000000000000000ACME
+        run_id: 01J0SEED000000000000RVN010
+        tool: memory_read
+        kind: read
+        args:
+          path: memory/release-cadence.md
+        result_ref: "blob:relay-release-checklist"
+        decision: allow
+        duration_ms: 15
+
+      - id: 01J0SEED000000000000TC0032
+        account_id: 01J0000000000000000000ACME
+        run_id: 01J0SEED000000000000RVN010
+        tool: fixture__create_note
+        kind: change
+        args:
+          title: Dev Rollout Readiness
+          body: 12/12 probed services MATCH; OTel healthy; 0 unexpected warnings.
+        result_ref: "blob:note-rollout-dev-01"
+        decision: allow
+        duration_ms: 46

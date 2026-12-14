@@ -66,8 +66,12 @@ func TestWireCloudPolicy_ZeroStartupWarningsAcrossRoles(t *testing.T) {
 			if a.Policy == nil {
 				t.Fatalf("role %s: expected wireCloudPolicy to set a.Policy", role)
 			}
-			if browserrouter.ForCloudApp(a) == nil {
-				t.Fatalf("role %s: expected browserrouter.WireCloud to register router cleanly", role)
+			if role == app.RoleAPI || role == app.RoleWorker {
+				if browserrouter.ForCloudApp(a) == nil {
+					t.Fatalf("role %s: expected browserrouter.WireCloud to register router cleanly", role)
+				}
+			} else if browserrouter.ForCloudApp(a) != nil {
+				t.Fatalf("role %s: expected browserrouter.WireCloud to skip non-browser role", role)
 			}
 			if role.UsesPostgres() {
 				if _, ok := a.Repos.Lookup("approvals.audit_chain"); !ok {
@@ -76,8 +80,12 @@ func TestWireCloudPolicy_ZeroStartupWarningsAcrossRoles(t *testing.T) {
 				if _, ok := a.Repos.Lookup("policy.audit_recorder"); !ok {
 					t.Fatalf("role %s: expected policy.audit_recorder registered", role)
 				}
-				if _, ok := a.Repos.Lookup(vault.CloudRepoKeyCredentialVault); !ok {
-					t.Fatalf("role %s: expected vault.WireCloud to register credential_vault cleanly", role)
+				if role == app.RoleAPI || role == app.RoleWorker {
+					if _, ok := a.Repos.Lookup(vault.CloudRepoKeyCredentialVault); !ok {
+						t.Fatalf("role %s: expected vault.WireCloud to register credential_vault cleanly", role)
+					}
+				} else if _, ok := a.Repos.Lookup(vault.CloudRepoKeyCredentialVault); ok {
+					t.Fatalf("role %s: expected vault.WireCloud to skip non-vault role", role)
 				}
 			}
 

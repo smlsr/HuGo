@@ -620,7 +620,7 @@ export function PlatformBifrostPage() {
                     setDraftGoogleMode(nextMode);
                     saveConfigMutation.mutate({ kind: 'mode', mode: nextMode });
                   }}
-                  className="hugo-focus-ring border py-2 text-sm"
+                  className="hugo-focus-ring border px-3.5 py-2 text-sm"
                   style={{
                     ...OVAL_INPUT_STYLE,
                     backgroundColor: 'var(--hugo-surface-panel)',

@@ -346,16 +346,24 @@ func Wire(a *app.App) error {
 	if a.Store == nil && a.Repos.Bots == nil {
 		return nil
 	}
+	events := eventlog.FromApp(a)
+	rt := BuildAppRuntime(a, events)
 	srv, err := NewServer(context.Background(), Config{
-		Store:        a.Store,
-		Tx:           a.Tx,
-		Repos:        a.Repos,
-		Events:       eventlog.FromApp(a),
-		InstallToken: a.InstallToken(),
-		MaxBodyBytes: a.Config.MaxBodyBytes,
-		Clock:        a.Clock,
-		Logger:       a.Logger,
-		Telemetry:    a.Telemetry,
+		Store:          a.Store,
+		Tx:             a.Tx,
+		Repos:          a.Repos,
+		Events:         events,
+		DriverResolver: rt.DriverResolver,
+		Tools:          rt.Tools,
+		Policy:         rt.Policy,
+		Approvals:      rt.Approvals,
+		Audit:          rt.Audit,
+		Hydrator:       rt.Hydrator,
+		InstallToken:   a.InstallToken(),
+		MaxBodyBytes:   a.Config.MaxBodyBytes,
+		Clock:          a.Clock,
+		Logger:         a.Logger,
+		Telemetry:      a.Telemetry,
 	})
 	if err != nil {
 		return err

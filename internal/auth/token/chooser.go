@@ -110,7 +110,7 @@ func (h *Handler) chooseAccountOnce(w http.ResponseWriter, r *http.Request) {
 
 	targetAccount := strings.TrimSpace(derefString(req.AccountId))
 	if targetAccount == "" {
-		h.logEvent(ctx, slog.LevelWarn, "", "chooser_missing_account_id")
+		h.logEvent(ctx, slog.LevelInfo, "", "chooser_missing_account_id")
 		httpx.ErrorContext(w, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, httpx.Problem{
 			Status:  http.StatusUnprocessableEntity,
 			Code:    httpx.CodeValidationFailed,

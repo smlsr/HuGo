@@ -10,6 +10,7 @@ import {
   CardDescription,
   CardHeader,
   CardTitle,
+  EntityLabel,
   Input,
   ScreenState,
   StatusPill,
@@ -292,9 +293,15 @@ export function PlatformAdminsPage() {
               <Card key={adminId} data-testid={`platform-admin-row-${adminId}`}>
                 <CardHeader className="flex flex-wrap flex-row items-center justify-between gap-2">
                   <div>
-                    <CardTitle>{admin.email ?? adminId}</CardTitle>
+                    <CardTitle>
+                      <EntityLabel
+                        id={adminId}
+                        displayName={admin.email}
+                        fallbackLabel="Platform Admin"
+                      />
+                    </CardTitle>
                     <CardDescription>
-                      ID: {adminId} · Last active: {admin.last_active_at ?? '—'}
+                      Last active: {admin.last_active_at ?? '—'}
                     </CardDescription>
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -345,7 +352,12 @@ export function PlatformAdminsPage() {
             </CardHeader>
             <CardContent className="text-xs space-y-1">
               <div>
-                <strong>Admin ID:</strong> {selectedAuditAdmin.id ?? '—'}
+                <strong>Admin:</strong>{' '}
+                <EntityLabel
+                  id={selectedAuditAdmin.id ?? ''}
+                  displayName={selectedAuditAdmin.email}
+                  fallbackLabel="Platform Admin"
+                />
               </div>
               <div>
                 <strong>Role label:</strong> {selectedAuditAdmin.role_label ?? 'Platform Admin'}

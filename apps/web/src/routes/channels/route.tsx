@@ -8,6 +8,7 @@ import {
   CardFooter,
   CardHeader,
   CardTitle,
+  EntityLabel,
   Input,
   ScreenState,
   StatusPill,
@@ -392,7 +393,7 @@ export function ChannelRoute({ channelId: propChannelId }: ChannelRouteProps = {
                     setManualChannelId(nextId);
                   }
                 }}
-                className="hugo-focus-ring border px-2.5 py-1.5 text-sm"
+                className="hugo-focus-ring border px-3.5 py-2 text-sm"
                 style={{
                   backgroundColor: 'var(--hugo-fill-subtle)',
                   borderColor: 'var(--hugo-fill-border-strong)',
@@ -572,7 +573,7 @@ export function ChannelRoute({ channelId: propChannelId }: ChannelRouteProps = {
                           onChange={(e) =>
                             void handleRoutingChange(normalizeRouting(e.target.value))
                           }
-                          className="hugo-focus-ring w-full border px-2.5 py-2 text-sm"
+                          className="hugo-focus-ring w-full border px-3.5 py-2 text-sm"
                           style={{
                             backgroundColor: 'var(--hugo-fill-subtle)',
                             borderColor: 'var(--hugo-fill-border-strong)',
@@ -594,7 +595,7 @@ export function ChannelRoute({ channelId: propChannelId }: ChannelRouteProps = {
                             value={selectedLeadBotId}
                             disabled={updateChannelMutation.isPending}
                             onChange={(e) => void handleRoutingChange('lead', e.target.value)}
-                            className="hugo-focus-ring w-full border px-2.5 py-2 text-sm"
+                            className="hugo-focus-ring w-full border px-3.5 py-2 text-sm"
                             style={{
                               backgroundColor: 'var(--hugo-fill-subtle)',
                               borderColor: 'var(--hugo-fill-border-strong)',
@@ -658,7 +659,14 @@ export function ChannelRoute({ channelId: propChannelId }: ChannelRouteProps = {
                               checked={isMember}
                               onChange={() => handleToggleBotMember(botId)}
                             />
-                            <span className="font-medium">@{bot.name ?? botId}</span>
+                            <span className="font-medium">
+                              <EntityLabel
+                                id={botId}
+                                displayName={bot.name ? `@${bot.name}` : undefined}
+                                fallbackLabel="Bot"
+                                nested
+                              />
+                            </span>
                           </span>
                           <StatusPill
                             tone={isMember ? 'ok' : 'idle'}

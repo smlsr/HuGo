@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hugo-ai/hugo/internal/agent/loop"
 	"github.com/hugo-ai/hugo/internal/policy/audit"
 	"github.com/hugo-ai/hugo/internal/store/approvals"
 	storecal "github.com/hugo-ai/hugo/internal/store/calendar"
@@ -60,6 +61,9 @@ type ToolContext struct {
 	Mode            ports.PolicyMode
 	Tainted         bool
 	DefaultTimezone string
+	// PolicyApproved is true when loop.Runner already ran Policy.Decide,
+	// awaited any required human approval, and recorded the audit row.
+	PolicyApproved bool
 }
 
 // ToolboxConfig configures the policy-gated calendar_* agent tools.
@@ -129,6 +133,55 @@ func (tb *Toolbox) ToolSpecs() []ports.ToolSpec {
 			InputSchema: calCancelSchema,
 		},
 	}
+}
+
+// Register registers calendar_now, calendar_list, calendar_add, calendar_update,
+// and calendar_cancel onto reg, propagating PolicyApproved from loop.Runner so
+// human approvals are never prompted twice.
+func (tb *Toolbox) Register(reg *loop.ToolRegistry) error {
+	if reg == nil || tb == nil {
+		return fmt.Errorf("%w: tool registry and calendar toolbox are required", ports.ErrInvalidInput)
+	}
+	specs := tb.ToolSpecs()
+	for _, spec := range specs {
+		spec := spec
+		var (
+			ann  *ports.ToolAnnotations
+			opts = []loop.ToolOption{
+				loop.WithDescription(spec.Description),
+				loop.WithInputSchema(spec.InputSchema),
+				loop.WithClass(loop.ToolClassBuiltin),
+			}
+		)
+		switch spec.Name {
+		case ToolCalendarNow, ToolCalendarList:
+			ann = &ports.ToolAnnotations{ReadOnlyHint: true}
+		case ToolCalendarCancel:
+			opts = append(opts, loop.WithActionKind(ports.ActionKindDelete))
+		default:
+			opts = append(opts, loop.WithActionKind(ports.ActionKindChange))
+		}
+		if err := reg.Register(spec.Name, func(ctx context.Context, ltc loop.ToolContext) (loop.ToolResult, error) {
+			out := tb.Execute(ctx, ToolContext{
+				AccountID:      ltc.AccountID,
+				BotID:          ltc.BotID,
+				ConversationID: ltc.ConversationID,
+				RunID:          ltc.RunID,
+				Origin:         ltc.Origin,
+				Mode:           ltc.Mode,
+				Tainted:        ltc.Tainted,
+				PolicyApproved: ltc.PolicyApproved,
+			}, ltc.Call)
+			return loop.ToolResult{
+				Content: out.Content,
+				IsError: out.IsError,
+				Summary: spec.Name,
+			}, nil
+		}, ann, opts...); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Execute dispatches one calendar_* tool call after policy evaluation and
@@ -217,22 +270,84 @@ func (tb *Toolbox) execList(ctx context.Context, tc ToolContext, call ports.Tool
 	return calToolJSON(out, page)
 }
 
+func (tb *Toolbox) resolveEventTimezone(ctx context.Context, tc ToolContext, explicit *string) string {
+	if explicit != nil && strings.TrimSpace(*explicit) != "" {
+		return strings.TrimSpace(*explicit)
+	}
+	if strings.TrimSpace(tc.DefaultTimezone) != "" {
+		return strings.TrimSpace(tc.DefaultTimezone)
+	}
+	if tb != nil && tb.service != nil && strings.TrimSpace(tc.BotID) != "" {
+		if clk, err := tb.service.Clock(ctx, tc.BotID, tc.TaskSlug, tc.UserID, time.Now().UTC()); err == nil && strings.TrimSpace(clk.Timezone) != "" {
+			return strings.TrimSpace(clk.Timezone)
+		}
+	}
+	return "UTC"
+}
+
+func parseCalendarTimestamp(raw, tzName string) (time.Time, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return time.Time{}, fmt.Errorf("%w: timestamp is required", ports.ErrInvalidInput)
+	}
+	if ts, err := time.Parse(time.RFC3339Nano, s); err == nil {
+		return ts, nil
+	}
+	if ts, err := time.Parse(time.RFC3339, s); err == nil {
+		return ts, nil
+	}
+	loc := time.UTC
+	if strings.TrimSpace(tzName) != "" {
+		loaded, err := time.LoadLocation(strings.TrimSpace(tzName))
+		if err != nil {
+			return time.Time{}, fmt.Errorf("%w: invalid timezone %q: %v", ports.ErrInvalidInput, tzName, err)
+		}
+		loc = loaded
+	}
+	wallLayouts := []string{
+		"2006-01-02T15:04:05",
+		"2006-01-02T15:04",
+		"2006-01-02 15:04:05",
+		"2006-01-02 15:04",
+		"2006-01-02",
+	}
+	for _, layout := range wallLayouts {
+		if ts, err := time.ParseInLocation(layout, s, loc); err == nil {
+			return ts, nil
+		}
+	}
+	return time.Time{}, fmt.Errorf("%w: invalid timestamp %q (expected RFC3339 or YYYY-MM-DDTHH:MM[:SS])", ports.ErrInvalidInput, s)
+}
+
 func (tb *Toolbox) execAdd(ctx context.Context, tc ToolContext, call ports.ToolCall, out ports.ToolOutput) ports.ToolOutput {
 	var args struct {
-		Kind                string     `json:"kind"`
-		Title               string     `json:"title"`
-		Notes               *string    `json:"notes,omitempty"`
-		StartsAt            time.Time  `json:"starts_at"`
-		EndsAt              *time.Time `json:"ends_at,omitempty"`
-		AllDay              bool       `json:"all_day,omitempty"`
-		Timezone            *string    `json:"timezone,omitempty"`
-		RRule               *string    `json:"rrule,omitempty"`
-		Wake                bool       `json:"wake,omitempty"`
-		RemindBeforeMinutes []int      `json:"remind_before_minutes,omitempty"`
-		Attendees           []string   `json:"attendees,omitempty"`
+		Kind                string   `json:"kind"`
+		Title               string   `json:"title"`
+		Notes               *string  `json:"notes,omitempty"`
+		StartsAt            string   `json:"starts_at"`
+		EndsAt              *string  `json:"ends_at,omitempty"`
+		AllDay              bool     `json:"all_day,omitempty"`
+		Timezone            *string  `json:"timezone,omitempty"`
+		RRule               *string  `json:"rrule,omitempty"`
+		Wake                bool     `json:"wake,omitempty"`
+		RemindBeforeMinutes []int    `json:"remind_before_minutes,omitempty"`
+		Attendees           []string `json:"attendees,omitempty"`
 	}
 	if err := decodeCalToolArgs(call.Arguments, &args); err != nil {
 		return calToolError(out, "invalid_arguments", err.Error())
+	}
+	resolvedTZ := tb.resolveEventTimezone(ctx, tc, args.Timezone)
+	startsAt, err := parseCalendarTimestamp(args.StartsAt, resolvedTZ)
+	if err != nil {
+		return calToolError(out, "invalid_arguments", err.Error())
+	}
+	var endsAt *time.Time
+	if args.EndsAt != nil && strings.TrimSpace(*args.EndsAt) != "" {
+		parsedEnd, endErr := parseCalendarTimestamp(*args.EndsAt, resolvedTZ)
+		if endErr != nil {
+			return calToolError(out, "invalid_arguments", endErr.Error())
+		}
+		endsAt = &parsedEnd
 	}
 	target := fmt.Sprintf("calendar:%s:%s", strings.TrimSpace(args.Kind), strings.TrimSpace(tc.BotID))
 	if err := tb.authorizeAndAudit(ctx, tc, call, ports.ActionKindChange, target); err != nil {
@@ -248,8 +363,8 @@ func (tb *Toolbox) execAdd(ctx context.Context, tc ToolContext, call ports.ToolC
 		convPtr = &c
 	}
 	tz := args.Timezone
-	if (tz == nil || strings.TrimSpace(*tz) == "") && strings.TrimSpace(tc.DefaultTimezone) != "" {
-		d := strings.TrimSpace(tc.DefaultTimezone)
+	if (tz == nil || strings.TrimSpace(*tz) == "") && resolvedTZ != "" {
+		d := resolvedTZ
 		tz = &d
 	}
 	actorID := strings.TrimSpace(tc.BotID)
@@ -262,8 +377,8 @@ func (tb *Toolbox) execAdd(ctx context.Context, tc ToolContext, call ports.ToolC
 		Title:                args.Title,
 		Notes:                args.Notes,
 		BotID:                botPtr,
-		StartsAt:             args.StartsAt,
-		EndsAt:               args.EndsAt,
+		StartsAt:             startsAt,
+		EndsAt:               endsAt,
 		AllDay:               args.AllDay,
 		Timezone:             tz,
 		RRule:                args.RRule,
@@ -283,22 +398,39 @@ func (tb *Toolbox) execAdd(ctx context.Context, tc ToolContext, call ports.ToolC
 
 func (tb *Toolbox) execUpdate(ctx context.Context, tc ToolContext, call ports.ToolCall, out ports.ToolOutput) ports.ToolOutput {
 	var args struct {
-		EventID             string     `json:"event_id"`
-		ExpectedVersion     *int64     `json:"expected_version,omitempty"`
-		Title               *string    `json:"title,omitempty"`
-		Notes               *string    `json:"notes,omitempty"`
-		StartsAt            *time.Time `json:"starts_at,omitempty"`
-		EndsAt              *time.Time `json:"ends_at,omitempty"`
-		AllDay              *bool      `json:"all_day,omitempty"`
-		Timezone            *string    `json:"timezone,omitempty"`
-		RRule               *string    `json:"rrule,omitempty"`
-		Wake                *bool      `json:"wake,omitempty"`
-		RemindBeforeMinutes *[]int     `json:"remind_before_minutes,omitempty"`
-		Attendees           *[]string  `json:"attendees,omitempty"`
-		Status              *string    `json:"status,omitempty"`
+		EventID             string    `json:"event_id"`
+		ExpectedVersion     *int64    `json:"expected_version,omitempty"`
+		Title               *string   `json:"title,omitempty"`
+		Notes               *string   `json:"notes,omitempty"`
+		StartsAt            *string   `json:"starts_at,omitempty"`
+		EndsAt              *string   `json:"ends_at,omitempty"`
+		AllDay              *bool     `json:"all_day,omitempty"`
+		Timezone            *string   `json:"timezone,omitempty"`
+		RRule               *string   `json:"rrule,omitempty"`
+		Wake                *bool     `json:"wake,omitempty"`
+		RemindBeforeMinutes *[]int    `json:"remind_before_minutes,omitempty"`
+		Attendees           *[]string `json:"attendees,omitempty"`
+		Status              *string   `json:"status,omitempty"`
 	}
 	if err := decodeCalToolArgs(call.Arguments, &args); err != nil {
 		return calToolError(out, "invalid_arguments", err.Error())
+	}
+	resolvedTZ := tb.resolveEventTimezone(ctx, tc, args.Timezone)
+	var startsAt *time.Time
+	if args.StartsAt != nil && strings.TrimSpace(*args.StartsAt) != "" {
+		parsedStart, startErr := parseCalendarTimestamp(*args.StartsAt, resolvedTZ)
+		if startErr != nil {
+			return calToolError(out, "invalid_arguments", startErr.Error())
+		}
+		startsAt = &parsedStart
+	}
+	var endsAt *time.Time
+	if args.EndsAt != nil && strings.TrimSpace(*args.EndsAt) != "" {
+		parsedEnd, endErr := parseCalendarTimestamp(*args.EndsAt, resolvedTZ)
+		if endErr != nil {
+			return calToolError(out, "invalid_arguments", endErr.Error())
+		}
+		endsAt = &parsedEnd
 	}
 	target := "calendar:event:" + strings.TrimSpace(args.EventID)
 	if err := tb.authorizeAndAudit(ctx, tc, call, ports.ActionKindChange, target); err != nil {
@@ -309,8 +441,8 @@ func (tb *Toolbox) execUpdate(ctx context.Context, tc ToolContext, call ports.To
 		ExpectedVersion:     args.ExpectedVersion,
 		Title:               args.Title,
 		Notes:               args.Notes,
-		StartsAt:            args.StartsAt,
-		EndsAt:              args.EndsAt,
+		StartsAt:            startsAt,
+		EndsAt:              endsAt,
 		AllDay:              args.AllDay,
 		Timezone:            args.Timezone,
 		RRule:               args.RRule,
@@ -356,6 +488,11 @@ func (tb *Toolbox) authorizeAndAudit(
 	kind ports.ActionKind,
 	target string,
 ) error {
+	if tc.PolicyApproved {
+		// loop.Runner already evaluated Policy.Decide, awaited any required
+		// human approval, and durably wrote the pre-dispatch audit row.
+		return nil
+	}
 	if tb == nil || tb.policy == nil {
 		return fmt.Errorf("%w: policy engine unavailable", ErrPolicyDenied)
 	}

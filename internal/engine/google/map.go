@@ -2,6 +2,7 @@ package google
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -166,12 +167,21 @@ func mapContentBlock(b ports.ContentBlock, toolCallNames map[string]string) (*ge
 		if b.ToolCall.ID != "" {
 			toolCallNames[b.ToolCall.ID] = b.ToolCall.Name
 		}
+		var thoughtSig []byte
+		if sig := strings.TrimSpace(b.ToolCall.ThoughtSignature); sig != "" {
+			if decoded, decErr := base64.StdEncoding.DecodeString(sig); decErr == nil {
+				thoughtSig = decoded
+			} else {
+				thoughtSig = []byte(sig)
+			}
+		}
 		return &genai.Part{
 			FunctionCall: &genai.FunctionCall{
 				ID:   b.ToolCall.ID,
 				Name: b.ToolCall.Name,
 				Args: args,
 			},
+			ThoughtSignature: thoughtSig,
 		}, nil
 
 	case ports.BlockKindToolResult:
@@ -375,6 +385,10 @@ func supportsGenerateContent(actions []string) bool {
 func knownGeminiPricing(modelID string) (inputPerMTok, outputPerMTok float64) {
 	id := strings.ToLower(modelID)
 	switch {
+	case strings.HasPrefix(id, "gemini-3.1-pro"):
+		return 2.00, 12.00
+	case strings.HasPrefix(id, "gemini-3-flash"):
+		return 0.50, 3.00
 	case strings.HasPrefix(id, "gemini-2.5-pro"):
 		return 1.25, 10.00
 	case strings.HasPrefix(id, "gemini-2.5-flash-lite"):

@@ -545,6 +545,11 @@ func isTaintEscalated(req ports.PolicyRequest, act cel.Action) bool {
 	if matchAnyPhrase(toolTokens, taintOutboundPhrases) {
 		return true
 	}
+	exactTool := strings.ToLower(strings.TrimSpace(act.Tool))
+	if exactTool == "fetch_page" || exactTool == "web_fetch" || exactTool == "http_fetch" ||
+		(kind != ports.ActionKindRead && matchAnyPhrase(toolTokens, [][]string{{"fetch", "page"}, {"web", "fetch"}, {"http", "fetch"}})) {
+		return true
+	}
 	if hasAnyToken(toolTokens, "webhook", "upload", "export", "curl", "wget", "exfil", "email", "mail", "sms", "slack", "discord", "teams", "notify", "broadcast") {
 		if kind != ports.ActionKindRead {
 			return true

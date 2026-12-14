@@ -18,7 +18,7 @@ export type ClickHandler = (ctx: ClickHandlerContext) => Promise<void>;
 
 /** Optional query/hash suffix appended when navigating before exercising a specific clickable. */
 export function resolveClickNavigationSuffix(screen: string, testid: string): string {
-  if (screen === 'S01' && testid === 'login-error-retry') {
+  if (screen === 'S01' && (testid === 'login-error-retry' || testid === 'login-google-retry')) {
     return '?error=access_denied';
   }
   if (screen === 'S01' && testid === 'login-account-pick') {
@@ -115,9 +115,12 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
   'S01:login-password-submit': async ({ page }) => {
     await fillAndVerify(page, 'login-identifier-input', 'owner@acme.test');
     await fillAndVerify(page, 'login-password-input', 'correct-horse-battery-staple');
+    const submitBtn = locateClickable(page, 'login-password-submit');
+    await expect(submitBtn).toBeVisible();
+    await expect(submitBtn).toBeEnabled();
     await Promise.all([
       page.waitForResponse((r) => r.url().includes('/api/v1/auth/password/login') && r.ok()),
-      clickVisible(page, 'login-password-submit'),
+      submitBtn.click(),
     ]);
     await expect(page.getByTestId('screen-roster')).toBeVisible();
   },
@@ -224,7 +227,7 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
   'S03:composer-send': async ({ page }) => {
     await fillAndVerify(page, 'composer-input', 'Ping from suite');
     await clickVisible(page, 'composer-send');
-    await expect(page.getByText('Ping from suite')).toBeVisible();
+    await expect(page.getByTestId('message-list').getByText('Ping from suite').first()).toBeVisible();
   },
   'S03:run-cancel': async ({ page }) => {
     await fillAndVerify(page, 'composer-input', 'Long running task');

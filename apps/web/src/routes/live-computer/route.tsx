@@ -20,6 +20,7 @@ import {
   CardFooter,
   CardHeader,
   CardTitle,
+  EntityLabel,
   ScreenState,
   StatusPill,
   type ScreenLifecycleState,
@@ -662,7 +663,12 @@ export function LiveComputerScreen({
             {computer?.name ? `Live computer · ${computer.name}` : 'Live computer'}
           </h1>
           <p className="mt-1 text-sm" style={{ color: 'var(--hugo-ink-secondary)' }}>
-            Computer <span className="font-mono">{computerId}</span>
+            Computer{' '}
+            <EntityLabel
+              id={computerId}
+              displayName={computer?.name}
+              fallbackLabel="Companion computer"
+            />
             {computer?.provider ? ` · Provider: ${computer.provider}` : ''}
             {leaseFence !== null ? ` · Fence #${leaseFence}` : ''}
           </p>

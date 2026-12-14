@@ -1333,7 +1333,7 @@ func matchesPrincipalAccount(p authzenforcer.Principal, raw string) bool {
 }
 
 func (h *Handler) recordForbiddenRefusal(ctx context.Context, principal authzenforcer.Principal, operation, obj, act string) {
-	h.logEvent(ctx, slog.LevelWarn, principal.AccountID, "", "", operation, "forbidden")
+	h.logEvent(ctx, slog.LevelInfo, principal.AccountID, "", "", operation, "forbidden")
 	if h.refusalAuditor == nil {
 		return
 	}

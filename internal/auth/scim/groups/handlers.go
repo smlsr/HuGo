@@ -412,12 +412,12 @@ func (h *Handler) ScimListGroups(w http.ResponseWriter, r *http.Request, params 
 	if params.Filter != nil && strings.TrimSpace(*params.Filter) != "" {
 		attr, val, err := scim.ParseEq(*params.Filter)
 		if err != nil {
-			h.logEvent(r.Context(), slog.LevelWarn, p.AccountID, "invalid_filter")
+			h.logEvent(r.Context(), slog.LevelInfo, p.AccountID, "invalid_filter")
 			writeSCIMError(w, r, err)
 			return
 		}
 		if err := validateGroupFilterAttr(attr); err != nil {
-			h.logEvent(r.Context(), slog.LevelWarn, p.AccountID, "invalid_filter")
+			h.logEvent(r.Context(), slog.LevelInfo, p.AccountID, "invalid_filter")
 			writeSCIMError(w, r, err)
 			return
 		}
@@ -572,7 +572,7 @@ func (h *Handler) ScimCreateGroup(w http.ResponseWriter, r *http.Request, params
 
 	displayName, err := validateDisplayName(scim.Scalar(scim.Lookup(payload, "displayName")))
 	if err != nil {
-		h.logEvent(r.Context(), slog.LevelWarn, p.AccountID, "invalid_display_name")
+		h.logEvent(r.Context(), slog.LevelInfo, p.AccountID, "invalid_display_name")
 		writeSCIMError(w, r, err)
 		return
 	}
@@ -934,7 +934,7 @@ func (h *Handler) ScimPatchGroup(w http.ResponseWriter, r *http.Request, id stri
 		return
 	}
 	if len(patchReq.Operations) == 0 {
-		h.logEvent(r.Context(), slog.LevelWarn, p.AccountID, "empty_patch")
+		h.logEvent(r.Context(), slog.LevelInfo, p.AccountID, "empty_patch")
 		writeSCIMError(w, r, scim.Bad(scim.InvalidSyntax, "a PATCH names at least one operation"))
 		return
 	}
@@ -1720,9 +1720,9 @@ func (h *Handler) handleMissingOrCrossTenantGroup(w http.ResponseWriter, r *http
 	ctx := r.Context()
 	if h.groupExistsInOtherTenant(ctx, p.AccountID, groupID) {
 		h.recordRefusalAudit(ctx, p, opName, "cross_tenant", http.StatusNotFound)
-		h.logEvent(ctx, slog.LevelWarn, p.AccountID, "cross_tenant_not_found")
+		h.logEvent(ctx, slog.LevelInfo, p.AccountID, "cross_tenant_not_found")
 	} else {
-		h.logEvent(ctx, slog.LevelWarn, p.AccountID, "not_found")
+		h.logEvent(ctx, slog.LevelInfo, p.AccountID, "not_found")
 	}
 	writeSCIMError(w, r, scim.Err(http.StatusNotFound, "", "resource not found"))
 }

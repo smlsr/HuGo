@@ -2369,6 +2369,94 @@ func TestWireAppRegistersHandlerOnCloudApp(t *testing.T) {
 	}
 }
 
+// TestBugbotR1_CanceledLookupReturns408AndIsNotCachedByIdempotency verifies
+// that a client-canceled lookup in handleLookupError writes HTTP 408
+// (request_canceled) instead of returning implicitly as 200 OK, so
+// httpx.IdempotencyMiddleware never caches an empty 200 OK response on retries
+// carrying the same Idempotency-Key.
+func TestBugbotR1_CanceledLookupReturns408AndIsNotCachedByIdempotency(t *testing.T) {
+	t.Parallel()
+	env := setupTestEnv(t, envOptions{})
+	const idemKey = "idem-canceled-lookup-r1-001"
+	body := []byte(`{"title":"Retry After Cancel"}`)
+
+	idempRepo := fakes.NewMemoryRepo(httpx.IdempotencyRecordID, fakes.WithClone(httpx.CloneIdempotencyRecord))
+	idempMW := httpx.Idempotency(httpx.IdempotencyConfig{
+		Repo:  idempRepo,
+		Clock: env.clock,
+	})
+
+	principal := authzenforcer.Principal{
+		Subject:   authzenforcer.SubjectForUser(acmeOwnerID),
+		UserID:    acmeOwnerID,
+		AccountID: acmeAccountID,
+	}
+
+	var cancelNext atomic.Bool
+	r := chi.NewRouter()
+	r.Use(httpx.RequestID)
+	r.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			ctx := authzenforcer.WithPrincipal(req.Context(), principal)
+			ctx = ports.WithAccount(ctx, acmeAccountID)
+			next.ServeHTTP(w, req.WithContext(ctx))
+		})
+	})
+	r.Use(idempMW)
+	// Simulate client disconnect occurring after Idempotency-Key lookup and authz
+	// have started, right before CreateConversation runs its bot lookup (`h.bots.Get`).
+	r.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			if cancelNext.Swap(false) {
+				cctx, cancel := context.WithCancel(req.Context())
+				cancel()
+				req = req.WithContext(cctx)
+			}
+			next.ServeHTTP(w, req)
+		})
+	})
+	gen.HandlerFromMux(conversations.WrapServer(nil, env.handler), r)
+
+	// First request disconnects mid-lookup -> handleLookupError receives context.Canceled
+	// and MUST write HTTP 408 (never implicit 200 OK).
+	cancelNext.Store(true)
+	req1 := httptest.NewRequest(http.MethodPost, "/api/v1/bots/"+atlasBotID+"/conversations", bytes.NewReader(body))
+	req1.Header.Set("Content-Type", "application/json")
+	req1.Header.Set("Idempotency-Key", idemKey)
+	rec1 := httptest.NewRecorder()
+	r.ServeHTTP(rec1, req1)
+
+	if rec1.Code != http.StatusRequestTimeout {
+		t.Fatalf("canceled request status = %d, want 408 (never implicit 200); body=%s", rec1.Code, rec1.Body.String())
+	}
+	var prob gen.Problem
+	if err := json.Unmarshal(rec1.Body.Bytes(), &prob); err != nil {
+		t.Fatalf("decode 408 problem: %v (body=%s)", err, rec1.Body.String())
+	}
+	if prob.Code != httpx.CodeRequestCanceled {
+		t.Fatalf("canceled problem code = %q, want %q", prob.Code, httpx.CodeRequestCanceled)
+	}
+
+	// Retry with the exact same Idempotency-Key and a live context must execute
+	// normally and return 200 with a created conversation (not replay an empty 200).
+	req2 := httptest.NewRequest(http.MethodPost, "/api/v1/bots/"+atlasBotID+"/conversations", bytes.NewReader(body))
+	req2.Header.Set("Content-Type", "application/json")
+	req2.Header.Set("Idempotency-Key", idemKey)
+	rec2 := httptest.NewRecorder()
+	r.ServeHTTP(rec2, req2)
+
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("retry after canceled lookup status = %d, want 200; body=%s", rec2.Code, rec2.Body.String())
+	}
+	var created gen.Conversation
+	if err := json.Unmarshal(rec2.Body.Bytes(), &created); err != nil {
+		t.Fatalf("decode retry conversation: %v (body=%s)", err, rec2.Body.String())
+	}
+	if created.Id == nil || *created.Id == "" {
+		t.Fatalf("retry conversation missing id: %+v", created)
+	}
+}
+
 // TestWireAppSkipsNonAPIRolesWithoutWarning verifies G-076: scheduler and
 // worker roles (which use Postgres but do not mount authz.enforcer) skip
 // conversations.WireApp cleanly without emitting an enforcer_missing warning.
@@ -2394,5 +2482,96 @@ func TestWireAppSkipsNonAPIRolesWithoutWarning(t *testing.T) {
 				t.Fatalf("role %s: unexpected warning from conversations.WireApp: %s", role, buf.String())
 			}
 		})
+	}
+}
+
+func TestCR029_ListMessagesExtractsDMMessageBodyAndToolRefBlocks(t *testing.T) {
+	env := setupTestEnv(t, envOptions{})
+	ctx := ports.WithAccount(context.Background(), acmeAccountID)
+
+	dmMsgID := "01J00000000000000000000591"
+	toolRefMsgID := "01J00000000000000000000592"
+	if err := env.botsStore.Messages().Put(ctx, bots.Message{
+		ID:             dmMsgID,
+		ConversationID: seededAcmeConv,
+		Role:           "assistant",
+		Blocks:         bots.JSON(`[{"kind":"dm_message","from_address":"@atlas/q3-report","to_address":"@scout/source-scan","body":"Please share Q3 ARR sources."}]`),
+		CreatedAt:      env.clock.Now().UTC().Add(time.Minute),
+	}); err != nil {
+		t.Fatalf("put dm_message: %v", err)
+	}
+	if err := env.botsStore.Messages().Put(ctx, bots.Message{
+		ID:             toolRefMsgID,
+		ConversationID: seededAcmeConv,
+		Role:           "tool",
+		Blocks:         bots.JSON(`[{"kind":"tool_call","ref":"mcp.crm.export_leads"}]`),
+		CreatedAt:      env.clock.Now().UTC().Add(2 * time.Minute),
+	}); err != nil {
+		t.Fatalf("put tool_call ref: %v", err)
+	}
+	imageAttMsgID := "01J00000000000000000000593"
+	if err := env.botsStore.Messages().Put(ctx, bots.Message{
+		ID:             imageAttMsgID,
+		ConversationID: seededAcmeConv,
+		Role:           "user",
+		Blocks:         bots.JSON(`[{"kind":"text","text":"Screenshot attached"},{"kind":"image","ref":"sha256:deadbeef0123456789abcdef0123456789abcdef0123456789abcdef01234567"}]`),
+		CreatedAt:      env.clock.Now().UTC().Add(3 * time.Minute),
+	}); err != nil {
+		t.Fatalf("put image attachment message: %v", err)
+	}
+	imageOnlyMsgID := "01J00000000000000000000594"
+	if err := env.botsStore.Messages().Put(ctx, bots.Message{
+		ID:             imageOnlyMsgID,
+		ConversationID: seededAcmeConv,
+		Role:           "user",
+		Blocks:         bots.JSON(`[{"kind":"image","ref":"sha256:abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"}]`),
+		CreatedAt:      env.clock.Now().UTC().Add(4 * time.Minute),
+	}); err != nil {
+		t.Fatalf("put image-only message: %v", err)
+	}
+	runtimeDMEnvID := "01J00000000000000000000595"
+	if err := env.botsStore.Messages().Put(ctx, bots.Message{
+		ID:             runtimeDMEnvID,
+		ConversationID: seededAcmeConv,
+		Role:           "assistant",
+		Blocks:         bots.JSON(`{"from_address":"@scout/source-scan","to_address":"@atlas/q3-report","intent":"result","text":"Runtime DM envelope delivered with 3 sources.","hop":1,"tainted":true,"delivery":"delivered"}`),
+		CreatedAt:      env.clock.Now().UTC().Add(5 * time.Minute),
+	}); err != nil {
+		t.Fatalf("put runtime dmMessageEnvelope: %v", err)
+	}
+
+	tok := env.mintToken(t, "owner@acme.test", "acme")
+	res, raw := env.doJSON(t, http.MethodGet, "/api/v1/conversations/"+seededAcmeConv+"/messages", tok, nil, nil)
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("ListMessages status=%d body=%s", res.StatusCode, string(raw))
+	}
+	var payload struct {
+		Items []gen.Conversation `json:"items"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		t.Fatalf("decode messages: %v", err)
+	}
+	byID := make(map[string]string, len(payload.Items))
+	for _, item := range payload.Items {
+		if item.Id != nil && item.Title != nil {
+			byID[*item.Id] = *item.Title
+		}
+	}
+	wantDM := "[@atlas/q3-report -> @scout/source-scan] Please share Q3 ARR sources."
+	if got := byID[dmMsgID]; got != wantDM {
+		t.Errorf("dm_message extracted text = %q, want %q", got, wantDM)
+	}
+	if got := byID[toolRefMsgID]; got != "mcp.crm.export_leads" {
+		t.Errorf("tool_call ref extracted text = %q, want %q", got, "mcp.crm.export_leads")
+	}
+	if got := byID[imageAttMsgID]; got != "Screenshot attached" {
+		t.Errorf("image attachment message text = %q, want %q (must not leak image ref)", got, "Screenshot attached")
+	}
+	if got, hasTitle := byID[imageOnlyMsgID]; hasTitle {
+		t.Errorf("image-only message unexpectedly extracted text %q (must not leak image ref)", got)
+	}
+	wantRuntimeDM := "[@scout/source-scan -> @atlas/q3-report] Runtime DM envelope delivered with 3 sources."
+	if got := byID[runtimeDMEnvID]; got != wantRuntimeDM {
+		t.Errorf("runtime dmMessageEnvelope extracted text = %q, want %q", got, wantRuntimeDM)
 	}
 }
