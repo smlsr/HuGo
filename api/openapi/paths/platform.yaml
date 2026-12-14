@@ -2724,3 +2724,675 @@
         $ref: '../hugo.v1.yaml#/components/responses/Internal'
       '503':
         $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/api/v1/platform/orgs:
+  get:
+    operationId: listPlatformOrgs
+    tags:
+    - platform
+    summary: List Teams/Orgs and Personal Workspaces (Platform Admin)
+    description: |
+      Lists all Teams/Orgs (`kind=org`) and optionally standalone personal accounts
+      (`kind=personal` or `kind=all`) along with member counts, bot counts, and
+      active policy rule counts (`CR-030`). Enforced strictly by Casbin
+      `x-authz: {obj: platform_org, act: read}` in domain `*`.
+    x-audience: internal
+    x-status: implemented
+    x-ticket: CR-030
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: platform_org
+      act: read
+    parameters:
+    - name: kind
+      in: query
+      required: false
+      description: Filter accounts by kind (`org`, `personal`, or `all`; defaults to `all`).
+      schema:
+        type: string
+        enum:
+        - org
+        - personal
+        - all
+    - name: q
+      in: query
+      required: false
+      description: Case-insensitive substring filter on account name or slug.
+      schema:
+        type: string
+    responses:
+      '200':
+        description: List of accounts with resource and rule counts.
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/PlatformOrgList'
+            example:
+              items:
+              - id: 01J0000000000000000000ACME
+                name: Acme Robotics
+                slug: acme
+                kind: org
+                plan_id: pro
+                member_count: 5
+                bot_count: 4
+                rule_count: 1
+                created_at: '2026-01-01T00:00:00Z'
+              total: 1
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+  post:
+    operationId: createPlatformOrg
+    tags:
+    - platform
+    summary: Create a Team/Org (Platform Admin)
+    description: |
+      Creates a new Team/Org (`kind: org` by default), optionally assigning an initial
+      owner by `owner_user_id` or `owner_email`, syncing Casbin `g` policy, and writing
+      an immutable `platform_admin_audit` record (`CR-030`).
+    x-audience: internal
+    x-status: implemented
+    x-ticket: CR-030
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: platform_org
+      act: write
+    parameters:
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/PlatformOrgCreateRequest'
+          example:
+            name: Platform Engineering
+            slug: platform-eng
+            plan_id: team
+            kind: org
+    responses:
+      '201':
+        description: Team/Org created.
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/PlatformOrg'
+            example:
+              id: 01J0000000000000000NEW0RG1
+              name: Platform Engineering
+              slug: platform-eng
+              kind: org
+              plan_id: team
+              member_count: 1
+              bot_count: 0
+              rule_count: 0
+              created_at: '2026-12-13T18:00:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/api/v1/platform/orgs/{accountId}:
+  patch:
+    operationId: updatePlatformOrg
+    tags:
+    - platform
+    summary: Update a Team/Org (Platform Admin)
+    description: |
+      Updates a Team/Org's `name`, `slug`, `plan_id`, or `kind` (`org` | `personal`)
+      and records an immutable `platform_admin_audit` entry (`CR-030`).
+    x-audience: internal
+    x-status: implemented
+    x-ticket: CR-030
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: platform_org
+      act: write
+    parameters:
+    - name: accountId
+      in: path
+      required: true
+      description: Target account ULID.
+      schema:
+        type: string
+      example: 01J0000000000000000000ACME
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/PlatformOrgUpdateRequest'
+          example:
+            name: Acme Robotics Global
+            plan_id: team
+    responses:
+      '200':
+        description: Team/Org updated.
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/PlatformOrg'
+            example:
+              id: 01J0000000000000000000ACME
+              name: Acme Robotics Global
+              slug: acme
+              kind: org
+              plan_id: team
+              member_count: 5
+              bot_count: 4
+              rule_count: 1
+              created_at: '2026-01-01T00:00:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/api/v1/platform/users:
+  get:
+    operationId: listPlatformUsers
+    tags:
+    - platform
+    summary: List all users with individual vs Org member classification (Platform Admin)
+    description: |
+      Lists every user across the platform with explicit `membership_type`
+      (`individual` vs `member`), primary account/org metadata, and full memberships
+      list (`CR-030`). Enforced strictly by Casbin `platform_org:read`.
+    x-audience: internal
+    x-status: implemented
+    x-ticket: CR-030
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: platform_org
+      act: read
+    parameters:
+    - name: membership_type
+      in: query
+      required: false
+      description: Filter users by tenancy classification (`individual`, `member`, or `all`).
+      schema:
+        type: string
+        enum:
+        - individual
+        - member
+        - all
+    - name: q
+      in: query
+      required: false
+      description: Case-insensitive substring filter on email or display name.
+      schema:
+        type: string
+    responses:
+      '200':
+        description: Platform user directory.
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/PlatformUserList'
+            example:
+              items:
+              - id: 01J00000000000000000ACME01
+                email: owner@acme.test
+                display_name: Acme Owner
+                status: active
+                auth_type: sso
+                membership_type: member
+                primary_account_id: 01J0000000000000000000ACME
+                primary_account_name: Acme Robotics
+                primary_account_slug: acme
+                primary_account_kind: org
+                primary_role: owner
+                memberships:
+                - account_id: 01J0000000000000000000ACME
+                  account_name: Acme Robotics
+                  account_slug: acme
+                  account_kind: org
+                  membership_type: member
+                  role: owner
+                created_at: '2026-01-01T00:00:00Z'
+              total: 1
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/api/v1/platform/users/{userId}/membership:
+  put:
+    operationId: assignPlatformUserMembership
+    tags:
+    - platform
+    summary: Assign user to a Team/Org or revert to standalone Individual (Platform Admin)
+    description: |
+      Assigns or moves a user into a Team/Org (`membership_type: member`) with a
+      canonical role (`owner`, `admin`, `member`, `viewer`, `approver`), or removes
+      them from shared Org memberships back to a standalone `individual` personal
+      workspace (`membership_type: individual`), protecting against removing the
+      last owner of an Org (`409 conflict`), syncing Casbin `g` policy, and writing
+      immutable audit entries (`CR-030`).
+    x-audience: internal
+    x-status: implemented
+    x-ticket: CR-030
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: platform_org
+      act: admin
+    parameters:
+    - name: userId
+      in: path
+      required: true
+      description: Target user ULID.
+      schema:
+        type: string
+      example: 01J00000000000000000ACME03
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/PlatformUserMembershipAssignRequest'
+          example:
+            membership_type: member
+            account_id: 01J0000000000000000000ACME
+            role: admin
+    responses:
+      '200':
+        description: Updated user membership view.
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/PlatformUser'
+            example:
+              id: 01J00000000000000000ACME03
+              email: member@acme.test
+              display_name: Acme Member
+              status: active
+              auth_type: sso
+              membership_type: member
+              primary_account_id: 01J0000000000000000000ACME
+              primary_account_name: Acme Robotics
+              primary_account_slug: acme
+              primary_account_kind: org
+              primary_role: admin
+              memberships:
+              - account_id: 01J0000000000000000000ACME
+                account_name: Acme Robotics
+                account_slug: acme
+                account_kind: org
+                membership_type: member
+                role: admin
+              created_at: '2026-01-01T00:00:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/api/v1/platform/audit/events:
+  get:
+    operationId: listPlatformAuditEvents
+    tags:
+    - platform
+    summary: List Platform / System and Cross-Org Audit Events (Platform Admin)
+    description: |
+      Returns immutable hash-chained audit events from `platform_admin_audit`
+      (`scope=platform`), cross-org `audit_events` (`scope=org`), or a merged
+      chronological view (`scope=all`, default) with search and filters (`CR-030`).
+      Enforced strictly by Casbin `x-authz: {obj: platform_audit, act: read}`.
+    x-audience: internal
+    x-status: implemented
+    x-ticket: CR-030
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: platform_audit
+      act: read
+    parameters:
+    - $ref: '../hugo.v1.yaml#/components/parameters/Cursor'
+    - $ref: '../hugo.v1.yaml#/components/parameters/Limit'
+    - name: scope
+      in: query
+      required: false
+      description: Audit log source scope (`all`, `platform`, or `org`; defaults to `all`).
+      schema:
+        type: string
+        enum:
+        - all
+        - platform
+        - org
+    - name: account_id
+      in: query
+      required: false
+      description: Optional tenant account ULID filter when querying `org` or `all` scope.
+      schema:
+        type: string
+    - name: actor
+      in: query
+      required: false
+      description: Filter by exact actor identifier or email.
+      schema:
+        type: string
+    - name: action
+      in: query
+      required: false
+      description: Filter by exact action name.
+      schema:
+        type: string
+    - name: resource_type
+      in: query
+      required: false
+      description: Filter by resource type or kind.
+      schema:
+        type: string
+    - name: outcome
+      in: query
+      required: false
+      description: Filter by event outcome (`allow`, `deny`, `ok`, `error`, `ask`, `rejected`).
+      schema:
+        type: string
+    - name: q
+      in: query
+      required: false
+      description: Case-insensitive substring search across actor, action, resource_type, resource_id, reason, and outcome.
+      schema:
+        type: string
+    - name: since
+      in: query
+      required: false
+      description: Inclusive RFC 3339 lower bound on timestamp.
+      schema:
+        type: string
+    - name: until
+      in: query
+      required: false
+      description: Inclusive RFC 3339 upper bound on timestamp.
+      schema:
+        type: string
+    responses:
+      '200':
+        description: Platform and cross-org audit events page.
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/PlatformAuditEventList'
+            example:
+              items:
+              - id: 01J00000000000000000PAUD01
+                at: '2026-12-13T18:00:00Z'
+                scope: platform
+                actor: platform-admin@hugo.test
+                action: platform.org.created
+                resource_type: account
+                resource_id: 01J0000000000000000000ACME
+                outcome: allow
+                reason: Created Team/Org Acme Robotics
+                hash_prev: '0000000000000000000000000000000000000000000000000000000000000000'
+                hash: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+              chain_valid: true
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/api/v1/platform/audit/export:
+  get:
+    operationId: exportPlatformAuditEvents
+    tags:
+    - platform
+    summary: Export Platform / System and Cross-Org Audit Events (Platform Admin)
+    description: |
+      Exports filtered Platform/System and cross-org audit events as CSV, JSON,
+      or NDJSON (`CR-030`). Enforced strictly by Casbin `platform_audit:read`.
+    x-audience: internal
+    x-status: implemented
+    x-ticket: CR-030
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: platform_audit
+      act: read
+    parameters:
+    - $ref: '../hugo.v1.yaml#/components/parameters/Cursor'
+    - $ref: '../hugo.v1.yaml#/components/parameters/Limit'
+    - name: format
+      in: query
+      required: false
+      description: Export format (`csv`, `json`, or `ndjson`; defaults to `csv`).
+      schema:
+        type: string
+        enum:
+        - csv
+        - json
+        - ndjson
+    - name: scope
+      in: query
+      required: false
+      description: Audit log source scope (`all`, `platform`, or `org`; defaults to `all`).
+      schema:
+        type: string
+        enum:
+        - all
+        - platform
+        - org
+    - name: account_id
+      in: query
+      required: false
+      description: Optional tenant account ULID filter.
+      schema:
+        type: string
+    - name: actor
+      in: query
+      required: false
+      description: Filter by actor.
+      schema:
+        type: string
+    - name: action
+      in: query
+      required: false
+      description: Filter by action.
+      schema:
+        type: string
+    - name: resource_type
+      in: query
+      required: false
+      description: Filter by resource type or kind.
+      schema:
+        type: string
+    - name: outcome
+      in: query
+      required: false
+      description: Filter by outcome.
+      schema:
+        type: string
+    - name: q
+      in: query
+      required: false
+      description: Case-insensitive substring search.
+      schema:
+        type: string
+    - name: since
+      in: query
+      required: false
+      description: Inclusive RFC 3339 lower bound on timestamp.
+      schema:
+        type: string
+    - name: until
+      in: query
+      required: false
+      description: Inclusive RFC 3339 upper bound on timestamp.
+      schema:
+        type: string
+    responses:
+      '200':
+        description: Exported platform audit stream.
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
+          Content-Disposition:
+            description: Attachment filename hint.
+            schema:
+              type: string
+        content:
+          text/csv:
+            schema:
+              type: string
+            example: |
+              id,at,scope,account_id,actor,action,resource_type,resource_id,outcome,reason,hash_prev,hash
+              01J00000000000000000PAUD01,2026-12-13T18:00:00Z,platform,,platform-admin@hugo.test,platform.org.created,account,01J0000000000000000000ACME,allow,Created Team/Org,0000000000000000000000000000000000000000000000000000000000000000,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+          application/x-ndjson:
+            schema:
+              type: string
+            example: |
+              {"id":"01J00000000000000000PAUD01","at":"2026-12-13T18:00:00Z","scope":"platform","actor":"platform-admin@hugo.test","action":"platform.org.created","outcome":"allow","hash_prev":"0000000000000000000000000000000000000000000000000000000000000000","hash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/PlatformAuditEventExport'
+            example:
+              items:
+              - id: 01J00000000000000000PAUD01
+                at: '2026-12-13T18:00:00Z'
+                scope: platform
+                actor: platform-admin@hugo.test
+                action: platform.org.created
+                resource_type: account
+                resource_id: 01J0000000000000000000ACME
+                outcome: allow
+                reason: Created Team/Org
+                hash_prev: '0000000000000000000000000000000000000000000000000000000000000000'
+                hash: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+              count: 1
+              exported_at: '2026-12-13T18:05:00Z'
+              chain_valid: true
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'

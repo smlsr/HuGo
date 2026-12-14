@@ -1,4 +1,4 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider, onlineManager } from '@tanstack/react-query';
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -57,6 +57,8 @@ afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
+  onlineManager.setOnline(true);
+  window.dispatchEvent(new Event('online'));
 });
 
 describe('WEB-ORG-MEMBERS (S25 /portal/members)', () => {
@@ -439,5 +441,123 @@ describe('WEB-ORG-MEMBERS (S25 /portal/members)', () => {
       window.dispatchEvent(new Event('offline'));
     });
     expect(document.querySelector('[data-state="offline"]')).toBeInTheDocument();
+  });
+
+  it('CR-030 AC2: renders Org summary, shared bots, inherited policy rules, edits org details, and toggles member display name <-> raw ID', async () => {
+    const user = userEvent.setup();
+    let orgName = 'Acme Robotics';
+
+    const stubFetch = vi.fn(async (input: Request): Promise<Response> => {
+      const url = new URL(input.url, 'http://localhost');
+      if (url.pathname === `/api/v1/accounts/${ACME_ACCOUNT_ID}/members` && input.method === 'GET') {
+        return new Response(
+          JSON.stringify({
+            items: [
+              {
+                id: '01J00000000000000000ACME01',
+                user_id: '01J00000000000000000ACME01',
+                email: 'owner@acme.test',
+                display_name: 'Acme Owner',
+                role: 'owner',
+                status: 'active',
+                auth_type: 'oidc',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.pathname === `/api/v1/accounts/${ACME_ACCOUNT_ID}/summary` && input.method === 'GET') {
+        return new Response(
+          JSON.stringify({
+            account: {
+              id: ACME_ACCOUNT_ID,
+              name: orgName,
+              slug: 'acme',
+              plan_id: 'pro',
+              kind: 'org',
+              membership_type: 'member',
+            },
+            account_kind: 'org',
+            membership_type: 'member',
+            member_count: 5,
+            bot_count: 1,
+            channel_count: 2,
+            connector_count: 1,
+            rule_count: 1,
+            shared_bots: [
+              {
+                id: '01J00000000000000000B0T001',
+                name: 'Atlas',
+                description: 'Executive assistant bot',
+                approval_mode: 'ask_before_acting',
+              },
+            ],
+            policy_rules: [
+              {
+                id: '01J00000000000000000PRL001',
+                scope: 'account',
+                rule_id: 'acme.send.ask',
+                when_cel: 'action.kind == "send"',
+                then: 'ask',
+                reason: 'Require org manager approval before sending mail',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.pathname === `/api/v1/accounts/${ACME_ACCOUNT_ID}` && input.method === 'PATCH') {
+        const body = (await input.json()) as { name?: string };
+        orgName = body.name ?? orgName;
+        return new Response(
+          JSON.stringify({
+            id: ACME_ACCOUNT_ID,
+            name: orgName,
+            slug: 'acme',
+            plan_id: 'pro',
+            kind: 'org',
+            membership_type: 'member',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify({ detail: 'not found' }), { status: 404 });
+    });
+
+    renderMembersRoute({
+      fetch: stubFetch as unknown as typeof globalThis.fetch,
+      permissions: ['member:read', 'member:admin', 'account:admin'],
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('org-details-card')).toBeInTheDocument();
+    });
+
+    expect(screen.getByTestId('org-kind-badge')).toHaveTextContent('Organization · Shared Team');
+    expect(screen.getByTestId('org-resources-panel')).toHaveTextContent('Atlas');
+    expect(screen.getByTestId('org-rules-panel')).toHaveTextContent('acme.send.ask');
+
+    // Member display name reveals raw ID on click and reverts on outside click (CR-032).
+    const memberLabel = screen.getByTestId('member-display-name-01J00000000000000000ACME01');
+    expect(memberLabel).toHaveTextContent('Acme Owner');
+    expect(memberLabel).toHaveAttribute('title', 'ID: 01J00000000000000000ACME01');
+    await user.click(memberLabel);
+    expect(memberLabel).toHaveTextContent('01J00000000000000000ACME01');
+    await user.click(screen.getByTestId('member-invite-email'));
+    expect(memberLabel).toHaveTextContent('Acme Owner');
+
+    // Edit organization name via PATCH /api/v1/accounts/{accountId}.
+    await user.click(screen.getByTestId('org-details-edit'));
+    const orgInput = screen.getByTestId('org-details-name');
+    expect(orgInput.style.paddingLeft).toBe('14px');
+    expect(orgInput.style.paddingRight).toBe('14px');
+    await user.clear(orgInput);
+    await user.type(orgInput, 'Acme Robotics Team');
+    await user.click(screen.getByTestId('org-details-save'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('org-details-display-name')).toHaveTextContent('Acme Robotics Team');
+    });
   });
 });

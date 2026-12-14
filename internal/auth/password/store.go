@@ -516,6 +516,79 @@ func (s *Store) appendAuditActionTx(tx *gorm.DB, accountID, actor, userID, actio
 	return nil
 }
 
+// RecordLoginAudit appends a hash-chained `audit_events` row for password
+// authentication outcomes (`allow` or `deny`, never recording email addresses or
+// raw credentials; `CR-030`). Best-effort when `audit_events` is absent.
+func (s *Store) RecordLoginAudit(ctx context.Context, accountID, actor, target, outcome string, at time.Time) error {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	accountID = strings.TrimSpace(accountID)
+	actor = strings.TrimSpace(actor)
+	outcome = strings.TrimSpace(outcome)
+	if accountID == "" || actor == "" || outcome == "" {
+		return nil
+	}
+	if at.IsZero() {
+		at = time.Now().UTC()
+	}
+	at = at.UTC().Truncate(time.Microsecond)
+
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		hasAudit, err := hasTable(tx, s.isPostgres, "audit_events")
+		if err != nil || !hasAudit {
+			return nil
+		}
+		if s.isPostgres {
+			if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", "hugo:audit_chain:"+accountID).Error; err != nil {
+				return fmt.Errorf("password: lock audit chain: %w", err)
+			}
+		}
+		var tip struct {
+			ID   string `gorm:"column:id"`
+			Hash string `gorm:"column:hash"`
+		}
+		prevID := ""
+		hashPrev := approvals.GenesisHash
+		tipErr := tx.Table("audit_events").
+			Select("id, hash").
+			Where("account_id = ?", accountID).
+			Order("id DESC").
+			Limit(1).
+			Take(&tip).Error
+		switch {
+		case errors.Is(tipErr, gorm.ErrRecordNotFound):
+		case tipErr != nil:
+			return fmt.Errorf("password: read audit tip: %w", tipErr)
+		default:
+			prevID = strings.TrimSpace(tip.ID)
+			hashPrev = tip.Hash
+		}
+		id, err := approvals.NextMonotonicULID(at, prevID)
+		if err != nil {
+			return fmt.Errorf("password: next audit ulid: %w", err)
+		}
+		kind := "auth"
+		var targetPtr *string
+		if t := strings.TrimSpace(target); t != "" {
+			targetPtr = &t
+		}
+		row := approvals.AuditEvent{
+			ID:        id,
+			AccountID: accountID,
+			At:        at,
+			Actor:     actor,
+			Action:    "auth.password.login",
+			Kind:      &kind,
+			Target:    targetPtr,
+			Outcome:   outcome,
+			HashPrev:  hashPrev,
+		}
+		row.Hash = approvals.ComputeAuditHash(hashPrev, row)
+		return tx.Create(&row).Error
+	})
+}
+
 func isPostgresDB(db *gorm.DB) bool {
 	return db != nil && db.Dialector != nil && strings.EqualFold(db.Dialector.Name(), string(corestore.DialectPostgres))
 }

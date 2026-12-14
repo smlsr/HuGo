@@ -331,6 +331,18 @@ echo "Current build version: $(make version)"
 - **Screenshot (current build):** `verification/screenshots/s51-run-transfer-<hash>.png` (indexed in `verification/report.html`)
 - **What you can do:** Move a running task or all open bot tasks between host and companion in checkpoint or live mode (`run-transfer-open`, `run-transfer-confirm`, `run-transfer-cancel`, `bot-transfer-all`), upload and download run and standing routine attachments (`run-attachment-add-file`, `run-attachment-add`, `run-attachment-open`), and inspect scheduled routine run outputs and reply sentinels.
 
+### S52 Platform Teams, Orgs & Users Manager (`CR-030`)
+
+- **Route:** `/admin/platform/orgs` · **Clients:** Web (`W`, Platform Admins)
+- **Screenshot (current build):** `verification/screenshots/s52-platform-orgs-<hash>.png` (indexed in `verification/report.html`)
+- **What you can do:** Create and edit Organizations / Teams (`platform-org-create`, `platform-org-edit-save`) with shared `org` vs. `personal` workspace kinds, filter platform users across `All`, `Individual`, and `Org Members` (`platform-user-filter-all`, `platform-user-filter-individual`, `platform-user-filter-member`, `platform-user-search`), and assign or move users into an organization with a Casbin role or convert them to individual (`platform-user-assign-save`, guarded against removing the last active owner of an organization).
+
+### S53 Platform Audit Logs (`CR-030`)
+
+- **Route:** `/admin/platform/audit` · **Clients:** Web (`W`, Platform Admins)
+- **Screenshot (current build):** `verification/screenshots/s53-platform-audit-<hash>.png` (indexed in `verification/report.html`)
+- **What you can do:** Inspect cross-tenant platform and organization audit trails (`audit-scope-platform`, `audit-scope-org`, `audit-platform-subscope`), search and filter by actor, action, resource type, outcome, and time window (`audit-filter-search`, `audit-filter-resource-type`, `audit-filter`), open the event detail drawer for metadata JSON, request ID, IP, and hash-chain verification (`audit-detail-drawer`), and export logs as CSV, JSON, or NDJSON (`audit-export-csv`, `audit-export-json`, `audit-export-ndjson`).
+
 ### Global Version Footer & About Surface
 
 - **Route:** Persistent on every Web, Flutter, and Extension screen

@@ -338,6 +338,8 @@ screen_tables:
   S26: [oidc_providers, sso_group_mappings]
   S28: [publishers, publisher_keys, registry_plugins, registry_versions]
   S29: [plans, price_list, accounts]
+  S52: [accounts, users, memberships, grants, bots]
+  S53: [platform_admin_audit, audit_events]
 
 # Explicit screen exclusions for stateless/live-probe/action-driven core screens
 # and planned CR screens whose backing manifests are listed in docs/spec/SEED.md.

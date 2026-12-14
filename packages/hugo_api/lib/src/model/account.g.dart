@@ -15,6 +15,16 @@ abstract class _$AccountCWProxy {
 
   Account planId(String? planId);
 
+  Account kind(AccountKindEnum? kind);
+
+  Account membershipType(AccountMembershipTypeEnum? membershipType);
+
+  Account memberCount(int? memberCount);
+
+  Account botCount(int? botCount);
+
+  Account ruleCount(int? ruleCount);
+
   Account userId(String? userId);
 
   Account membershipId(String? membershipId);
@@ -44,6 +54,11 @@ abstract class _$AccountCWProxy {
     String? name,
     String? slug,
     String? planId,
+    AccountKindEnum? kind,
+    AccountMembershipTypeEnum? membershipType,
+    int? memberCount,
+    int? botCount,
+    int? ruleCount,
     String? userId,
     String? membershipId,
     String? email,
@@ -73,6 +88,22 @@ class _$AccountCWProxyImpl implements _$AccountCWProxy {
 
   @override
   Account planId(String? planId) => this(planId: planId);
+
+  @override
+  Account kind(AccountKindEnum? kind) => this(kind: kind);
+
+  @override
+  Account membershipType(AccountMembershipTypeEnum? membershipType) =>
+      this(membershipType: membershipType);
+
+  @override
+  Account memberCount(int? memberCount) => this(memberCount: memberCount);
+
+  @override
+  Account botCount(int? botCount) => this(botCount: botCount);
+
+  @override
+  Account ruleCount(int? ruleCount) => this(ruleCount: ruleCount);
 
   @override
   Account userId(String? userId) => this(userId: userId);
@@ -114,6 +145,11 @@ class _$AccountCWProxyImpl implements _$AccountCWProxy {
     Object? name = const $CopyWithPlaceholder(),
     Object? slug = const $CopyWithPlaceholder(),
     Object? planId = const $CopyWithPlaceholder(),
+    Object? kind = const $CopyWithPlaceholder(),
+    Object? membershipType = const $CopyWithPlaceholder(),
+    Object? memberCount = const $CopyWithPlaceholder(),
+    Object? botCount = const $CopyWithPlaceholder(),
+    Object? ruleCount = const $CopyWithPlaceholder(),
     Object? userId = const $CopyWithPlaceholder(),
     Object? membershipId = const $CopyWithPlaceholder(),
     Object? email = const $CopyWithPlaceholder(),
@@ -141,6 +177,26 @@ class _$AccountCWProxyImpl implements _$AccountCWProxy {
           ? _value.planId
           // ignore: cast_nullable_to_non_nullable
           : planId as String?,
+      kind: kind == const $CopyWithPlaceholder()
+          ? _value.kind
+          // ignore: cast_nullable_to_non_nullable
+          : kind as AccountKindEnum?,
+      membershipType: membershipType == const $CopyWithPlaceholder()
+          ? _value.membershipType
+          // ignore: cast_nullable_to_non_nullable
+          : membershipType as AccountMembershipTypeEnum?,
+      memberCount: memberCount == const $CopyWithPlaceholder()
+          ? _value.memberCount
+          // ignore: cast_nullable_to_non_nullable
+          : memberCount as int?,
+      botCount: botCount == const $CopyWithPlaceholder()
+          ? _value.botCount
+          // ignore: cast_nullable_to_non_nullable
+          : botCount as int?,
+      ruleCount: ruleCount == const $CopyWithPlaceholder()
+          ? _value.ruleCount
+          // ignore: cast_nullable_to_non_nullable
+          : ruleCount as int?,
       userId: userId == const $CopyWithPlaceholder()
           ? _value.userId
           // ignore: cast_nullable_to_non_nullable
@@ -200,6 +256,17 @@ Account _$AccountFromJson(Map<String, dynamic> json) => $checkedCreate(
       name: $checkedConvert('name', (v) => v as String?),
       slug: $checkedConvert('slug', (v) => v as String?),
       planId: $checkedConvert('plan_id', (v) => v as String?),
+      kind: $checkedConvert(
+        'kind',
+        (v) => $enumDecodeNullable(_$AccountKindEnumEnumMap, v),
+      ),
+      membershipType: $checkedConvert(
+        'membership_type',
+        (v) => $enumDecodeNullable(_$AccountMembershipTypeEnumEnumMap, v),
+      ),
+      memberCount: $checkedConvert('member_count', (v) => (v as num?)?.toInt()),
+      botCount: $checkedConvert('bot_count', (v) => (v as num?)?.toInt()),
+      ruleCount: $checkedConvert('rule_count', (v) => (v as num?)?.toInt()),
       userId: $checkedConvert('user_id', (v) => v as String?),
       membershipId: $checkedConvert('membership_id', (v) => v as String?),
       email: $checkedConvert('email', (v) => v as String?),
@@ -231,6 +298,10 @@ Account _$AccountFromJson(Map<String, dynamic> json) => $checkedCreate(
   },
   fieldKeyMap: const {
     'planId': 'plan_id',
+    'membershipType': 'membership_type',
+    'memberCount': 'member_count',
+    'botCount': 'bot_count',
+    'ruleCount': 'rule_count',
     'userId': 'user_id',
     'membershipId': 'membership_id',
     'displayName': 'display_name',
@@ -244,6 +315,12 @@ Map<String, dynamic> _$AccountToJson(Account instance) => <String, dynamic>{
   'name': ?instance.name,
   'slug': ?instance.slug,
   'plan_id': ?instance.planId,
+  'kind': ?_$AccountKindEnumEnumMap[instance.kind],
+  'membership_type':
+      ?_$AccountMembershipTypeEnumEnumMap[instance.membershipType],
+  'member_count': ?instance.memberCount,
+  'bot_count': ?instance.botCount,
+  'rule_count': ?instance.ruleCount,
   'user_id': ?instance.userId,
   'membership_id': ?instance.membershipId,
   'email': ?instance.email,
@@ -253,6 +330,16 @@ Map<String, dynamic> _$AccountToJson(Account instance) => <String, dynamic>{
   'status': ?_$AccountStatusEnumEnumMap[instance.status],
   'auth_type': ?_$AccountAuthTypeEnumEnumMap[instance.authType],
   'created_at': ?instance.createdAt?.toIso8601String(),
+};
+
+const _$AccountKindEnumEnumMap = {
+  AccountKindEnum.personal: 'personal',
+  AccountKindEnum.org: 'org',
+};
+
+const _$AccountMembershipTypeEnumEnumMap = {
+  AccountMembershipTypeEnum.individual: 'individual',
+  AccountMembershipTypeEnum.member: 'member',
 };
 
 const _$AccountRoleEnumEnumMap = {

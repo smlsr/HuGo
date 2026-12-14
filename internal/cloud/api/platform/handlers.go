@@ -166,6 +166,9 @@ type directoryUpdateTxRepo interface {
 // Config configures a platform API Handler.
 type Config struct {
 	Enforcer            app.Enforcer
+	CoreStore           *corestore.Store
+	PlatformAdminStore  *platformadmin.Store
+	PolicyReloader      PolicyReloader
 	Prober              FleetProber
 	Plans               ports.PlanRepo[computers.Plan]
 	VersionPolicies     portprodcap.VersionPolicyStore
@@ -190,6 +193,9 @@ type Config struct {
 // operations on gen.ServerInterface.
 type Handler struct {
 	enforcer            app.Enforcer
+	coreStore           *corestore.Store
+	platformAdminStore  *platformadmin.Store
+	policyReloader      PolicyReloader
 	prober              FleetProber
 	plans               ports.PlanRepo[computers.Plan]
 	versionPolicies     portprodcap.VersionPolicyStore
@@ -226,8 +232,21 @@ func NewHandler(cfg Config) *Handler {
 			fakes.WithClone(httpx.CloneIdempotencyRecord),
 		)
 	}
+	paStore := cfg.PlatformAdminStore
+	if paStore == nil && cfg.PlatformAdmin != nil {
+		paStore = cfg.PlatformAdmin.Store()
+	}
+	reloader := cfg.PolicyReloader
+	if reloader == nil {
+		if r, ok := cfg.Enforcer.(PolicyReloader); ok {
+			reloader = r
+		}
+	}
 	return &Handler{
 		enforcer:            cfg.Enforcer,
+		coreStore:           cfg.CoreStore,
+		platformAdminStore:  paStore,
+		policyReloader:      reloader,
 		prober:              cfg.Prober,
 		plans:               cfg.Plans,
 		versionPolicies:     cfg.VersionPolicies,
@@ -3055,6 +3074,34 @@ func (s *platformServer) RevokePlatformSecret(w http.ResponseWriter, r *http.Req
 	s.handler.RevokePlatformSecret(w, r, secretId, params)
 }
 
+func (s *platformServer) ListPlatformOrgs(w http.ResponseWriter, r *http.Request, params gen.ListPlatformOrgsParams) {
+	s.handler.ListPlatformOrgs(w, r, params)
+}
+
+func (s *platformServer) CreatePlatformOrg(w http.ResponseWriter, r *http.Request, params gen.CreatePlatformOrgParams) {
+	s.handler.CreatePlatformOrg(w, r, params)
+}
+
+func (s *platformServer) UpdatePlatformOrg(w http.ResponseWriter, r *http.Request, accountId string, params gen.UpdatePlatformOrgParams) {
+	s.handler.UpdatePlatformOrg(w, r, accountId, params)
+}
+
+func (s *platformServer) ListPlatformUsers(w http.ResponseWriter, r *http.Request, params gen.ListPlatformUsersParams) {
+	s.handler.ListPlatformUsers(w, r, params)
+}
+
+func (s *platformServer) AssignPlatformUserMembership(w http.ResponseWriter, r *http.Request, userId string, params gen.AssignPlatformUserMembershipParams) {
+	s.handler.AssignPlatformUserMembership(w, r, userId, params)
+}
+
+func (s *platformServer) ListPlatformAuditEvents(w http.ResponseWriter, r *http.Request, params gen.ListPlatformAuditEventsParams) {
+	s.handler.ListPlatformAuditEvents(w, r, params)
+}
+
+func (s *platformServer) ExportPlatformAuditEvents(w http.ResponseWriter, r *http.Request, params gen.ExportPlatformAuditEventsParams) {
+	s.handler.ExportPlatformAuditEvents(w, r, params)
+}
+
 func (s *platformServer) GetPlatformBifrostStatus(w http.ResponseWriter, r *http.Request) {
 	s.handler.GetPlatformBifrostStatus(w, r)
 }
@@ -3188,6 +3235,9 @@ func WireApp(a *app.App) {
 
 	if rawCore, ok := a.Repos.Lookup("core.store"); ok {
 		if cs, ok := rawCore.(*corestore.Store); ok && cs != nil && cs.DB() != nil {
+			if cfg.CoreStore == nil {
+				cfg.CoreStore = cs
+			}
 			if cfg.Auditor == nil {
 				if appStore, err := approvals.OpenGORM(cs.DB(), approvals.WithLogger(a.Logger), approvals.WithClock(a.Clock)); err == nil {
 					cfg.Auditor = appStore.AuditChain()
@@ -3357,6 +3407,9 @@ func WireApp(a *app.App) {
 			}
 		}
 		if paStore != nil {
+			if cfg.PlatformAdminStore == nil {
+				cfg.PlatformAdminStore = paStore
+			}
 			var cipher *vault.EnvelopeCipher
 			if a.Secrets != nil {
 				kmsCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

@@ -1,6 +1,9 @@
 import 'package:hugo_api/src/model/account.dart';
 import 'package:hugo_api/src/model/account_model_policy.dart';
 import 'package:hugo_api/src/model/account_model_policy_bundle.dart';
+import 'package:hugo_api/src/model/account_policy_rule_summary.dart';
+import 'package:hugo_api/src/model/account_resource_bot.dart';
+import 'package:hugo_api/src/model/account_summary.dart';
 import 'package:hugo_api/src/model/add_attachment_request.dart';
 import 'package:hugo_api/src/model/address_directory.dart';
 import 'package:hugo_api/src/model/address_directory_entry.dart';
@@ -298,6 +301,9 @@ import 'package:hugo_api/src/model/pipeline_stage_trace.dart';
 import 'package:hugo_api/src/model/plan.dart';
 import 'package:hugo_api/src/model/platform_admin_list_response.dart';
 import 'package:hugo_api/src/model/platform_admin_record.dart';
+import 'package:hugo_api/src/model/platform_audit_event.dart';
+import 'package:hugo_api/src/model/platform_audit_event_export.dart';
+import 'package:hugo_api/src/model/platform_audit_event_list.dart';
 import 'package:hugo_api/src/model/platform_bifrost_circuit_breaker.dart';
 import 'package:hugo_api/src/model/platform_bifrost_config.dart';
 import 'package:hugo_api/src/model/platform_bifrost_provider.dart';
@@ -306,6 +312,10 @@ import 'package:hugo_api/src/model/platform_bifrost_routing_policy.dart';
 import 'package:hugo_api/src/model/platform_bifrost_status.dart';
 import 'package:hugo_api/src/model/platform_config_validation_result.dart';
 import 'package:hugo_api/src/model/platform_maintenance_state.dart';
+import 'package:hugo_api/src/model/platform_org.dart';
+import 'package:hugo_api/src/model/platform_org_create_request.dart';
+import 'package:hugo_api/src/model/platform_org_list.dart';
+import 'package:hugo_api/src/model/platform_org_update_request.dart';
 import 'package:hugo_api/src/model/platform_otel_config.dart';
 import 'package:hugo_api/src/model/platform_otel_revision_summary.dart';
 import 'package:hugo_api/src/model/platform_otel_status.dart';
@@ -316,6 +326,9 @@ import 'package:hugo_api/src/model/platform_secret_metadata.dart';
 import 'package:hugo_api/src/model/platform_token_policy.dart';
 import 'package:hugo_api/src/model/platform_token_policy_list.dart';
 import 'package:hugo_api/src/model/platform_token_policy_put_request.dart';
+import 'package:hugo_api/src/model/platform_user.dart';
+import 'package:hugo_api/src/model/platform_user_list.dart';
+import 'package:hugo_api/src/model/platform_user_membership_assign_request.dart';
 import 'package:hugo_api/src/model/plugin_install.dart';
 import 'package:hugo_api/src/model/policy_rule.dart';
 import 'package:hugo_api/src/model/policy_rule_input.dart';
@@ -528,6 +541,7 @@ import 'package:hugo_api/src/model/usage_export.dart';
 import 'package:hugo_api/src/model/usage_summary.dart';
 import 'package:hugo_api/src/model/usage_summary_group.dart';
 import 'package:hugo_api/src/model/usage_token_counts.dart';
+import 'package:hugo_api/src/model/user_membership_summary.dart';
 import 'package:hugo_api/src/model/user_profile.dart';
 import 'package:hugo_api/src/model/user_profile_update_request.dart';
 import 'package:hugo_api/src/model/user_token_list.dart';
@@ -571,6 +585,12 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return AccountModelPolicy.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'AccountModelPolicyBundle':
           return AccountModelPolicyBundle.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'AccountPolicyRuleSummary':
+          return AccountPolicyRuleSummary.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'AccountResourceBot':
+          return AccountResourceBot.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'AccountSummary':
+          return AccountSummary.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'AddAttachmentRequest':
           return AddAttachmentRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'AddressDirectory':
@@ -1627,6 +1647,12 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return PlatformAdminListResponse.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PlatformAdminRecord':
           return PlatformAdminRecord.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PlatformAuditEvent':
+          return PlatformAuditEvent.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PlatformAuditEventExport':
+          return PlatformAuditEventExport.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PlatformAuditEventList':
+          return PlatformAuditEventList.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PlatformBifrostCircuitBreaker':
           return PlatformBifrostCircuitBreaker.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PlatformBifrostConfig':
@@ -1643,6 +1669,14 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return PlatformConfigValidationResult.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PlatformMaintenanceState':
           return PlatformMaintenanceState.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PlatformOrg':
+          return PlatformOrg.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PlatformOrgCreateRequest':
+          return PlatformOrgCreateRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PlatformOrgList':
+          return PlatformOrgList.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PlatformOrgUpdateRequest':
+          return PlatformOrgUpdateRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PlatformOtelConfig':
           return PlatformOtelConfig.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PlatformOtelRevisionSummary':
@@ -1663,6 +1697,12 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return PlatformTokenPolicyList.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PlatformTokenPolicyPutRequest':
           return PlatformTokenPolicyPutRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PlatformUser':
+          return PlatformUser.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PlatformUserList':
+          return PlatformUserList.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PlatformUserMembershipAssignRequest':
+          return PlatformUserMembershipAssignRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PluginInstall':
           return PluginInstall.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PolicyRule':
@@ -2283,6 +2323,8 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return UsageSummaryGroup.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'UsageTokenCounts':
           return UsageTokenCounts.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'UserMembershipSummary':
+          return UserMembershipSummary.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'UserProfile':
           return UserProfile.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'UserProfileUpdateRequest':

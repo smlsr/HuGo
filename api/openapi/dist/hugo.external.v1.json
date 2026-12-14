@@ -402,6 +402,11 @@
               "Scim"
             ]
           },
+          "bot_count": {
+            "description": "Total bots belonging to the account when summarized.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "created_at": {
             "format": "date-time",
             "type": "string"
@@ -417,8 +422,29 @@
             "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
             "type": "string"
           },
+          "kind": {
+            "description": "Account tenancy kind (`personal` individual workspace vs `org` shared Team/Org).",
+            "enum": [
+              "personal",
+              "org"
+            ],
+            "type": "string"
+          },
+          "member_count": {
+            "description": "Total active/invited members in the account when summarized.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "membership_id": {
             "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+            "type": "string"
+          },
+          "membership_type": {
+            "description": "Explicit user classification (`individual` vs `member` of a shared Team/Org).",
+            "enum": [
+              "individual",
+              "member"
+            ],
             "type": "string"
           },
           "name": {
@@ -449,6 +475,11 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "rule_count": {
+            "description": "Total active policy/approval rules belonging to the account when summarized.",
+            "minimum": 0,
+            "type": "integer"
           },
           "slug": {
             "type": "string"
@@ -564,6 +595,126 @@
         },
         "required": [
           "items"
+        ],
+        "type": "object"
+      },
+      "AccountPolicyRuleSummary": {
+        "description": "Lightweight summary of an Org policy/approval rule inherited by Org members.",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "rule_id": {
+            "type": "string"
+          },
+          "scope": {
+            "type": "string"
+          },
+          "then": {
+            "type": "string"
+          },
+          "when_cel": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "scope",
+          "rule_id",
+          "when_cel",
+          "then"
+        ],
+        "type": "object"
+      },
+      "AccountResourceBot": {
+        "description": "Lightweight summary of an Org-shared bot visible to Org members.",
+        "properties": {
+          "approval_mode": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "type": "object"
+      },
+      "AccountSummary": {
+        "description": "Team/Org overview including tenancy kind, counts, shared bots/resources, and active Org policy/approval rules (`CR-030`).",
+        "properties": {
+          "account": {
+            "$ref": "#/components/schemas/Account"
+          },
+          "account_kind": {
+            "enum": [
+              "personal",
+              "org"
+            ],
+            "type": "string"
+          },
+          "bot_count": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "channel_count": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "connector_count": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "member_count": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "membership_type": {
+            "enum": [
+              "individual",
+              "member"
+            ],
+            "type": "string"
+          },
+          "policy_rules": {
+            "items": {
+              "$ref": "#/components/schemas/AccountPolicyRuleSummary"
+            },
+            "type": "array"
+          },
+          "rule_count": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "shared_bots": {
+            "items": {
+              "$ref": "#/components/schemas/AccountResourceBot"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "account",
+          "account_kind",
+          "membership_type",
+          "member_count",
+          "bot_count",
+          "channel_count",
+          "connector_count",
+          "rule_count",
+          "shared_bots",
+          "policy_rules"
         ],
         "type": "object"
       },
@@ -7795,6 +7946,14 @@
             "description": "Canonical active tenant account ULID.",
             "type": "string"
           },
+          "account_kind": {
+            "description": "Active account kind (`personal` standalone workspace vs `org` shared Team/Org).",
+            "enum": [
+              "personal",
+              "org"
+            ],
+            "type": "string"
+          },
           "account_slug": {
             "description": "Active tenant account slug (e.g. `acme`).",
             "type": "string"
@@ -7820,8 +7979,39 @@
             "description": "Canonical user ULID (or subject identifier when unresolved).",
             "type": "string"
           },
+          "membership_type": {
+            "description": "Explicit tenancy classification (`individual` standalone user vs `member` belonging to a shared Team/Org).",
+            "enum": [
+              "individual",
+              "member"
+            ],
+            "type": "string"
+          },
+          "memberships": {
+            "description": "All accounts (personal and shared Teams/Orgs) the authenticated user belongs to.",
+            "items": {
+              "$ref": "#/components/schemas/UserMembershipSummary"
+            },
+            "type": "array"
+          },
           "name": {
             "description": "Optional human-readable display name alias for web clients.",
+            "type": "string"
+          },
+          "org_id": {
+            "description": "Active Team/Org ULID when `membership_type` is `member`.",
+            "type": "string"
+          },
+          "org_name": {
+            "description": "Active Team/Org display name when `membership_type` is `member`.",
+            "type": "string"
+          },
+          "org_role": {
+            "description": "Caller's canonical role in the active Team/Org (`owner`, `admin`, `member`, `viewer`, `approver`).",
+            "type": "string"
+          },
+          "org_slug": {
+            "description": "Active Team/Org slug when `membership_type` is `member`.",
             "type": "string"
           },
           "session_id": {
@@ -16545,6 +16735,46 @@
         ],
         "type": "object"
       },
+      "UserMembershipSummary": {
+        "description": "Summary of one account membership (standalone personal workspace or shared Team/Org).",
+        "properties": {
+          "account_id": {
+            "type": "string"
+          },
+          "account_kind": {
+            "enum": [
+              "personal",
+              "org"
+            ],
+            "type": "string"
+          },
+          "account_name": {
+            "type": "string"
+          },
+          "account_slug": {
+            "type": "string"
+          },
+          "membership_type": {
+            "enum": [
+              "individual",
+              "member"
+            ],
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "account_id",
+          "account_name",
+          "account_slug",
+          "account_kind",
+          "membership_type",
+          "role"
+        ],
+        "type": "object"
+      },
       "UserProfile": {
         "description": "Authenticated user profile projection (`S44`); `email` is the canonical verified login identifier and is read-only.",
         "properties": {
@@ -17451,6 +17681,113 @@
           }
         ],
         "summary": "Update member role",
+        "tags": [
+          "accounts"
+        ],
+        "x-audience": "external",
+        "x-status": "implemented"
+      }
+    },
+    "/api/v1/accounts/{accountId}/summary": {
+      "get": {
+        "description": "Returns the Team/Org or personal workspace metadata (`kind`, `membership_type`),\ncounts (`member_count`, `bot_count`, `channel_count`, `connector_count`, `rule_count`),\nshared Org bots, and active Org policy/approval rules inherited by Org members (`CR-030`).\nCross-tenant requests fail closed with `404 not_found`.\n",
+        "operationId": "getAccountSummary",
+        "parameters": [
+          {
+            "description": "Target tenant account ULID (or slug resolved to the caller's account).",
+            "example": "01J0000000000000000000ACME",
+            "in": "path",
+            "name": "accountId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "account": {
+                    "id": "01J0000000000000000000ACME",
+                    "kind": "org",
+                    "name": "Acme Robotics",
+                    "plan_id": "pro",
+                    "slug": "acme"
+                  },
+                  "account_kind": "org",
+                  "bot_count": 4,
+                  "channel_count": 1,
+                  "connector_count": 2,
+                  "member_count": 5,
+                  "membership_type": "member",
+                  "policy_rules": [
+                    {
+                      "id": "01J0SEED000000000000POL001",
+                      "reason": "External sends require org approval",
+                      "rule_id": "org-approve-external-send",
+                      "scope": "account",
+                      "then": "ask",
+                      "when_cel": "kind == 'send'"
+                    }
+                  ],
+                  "rule_count": 1,
+                  "shared_bots": [
+                    {
+                      "approval_mode": "ask",
+                      "description": "Executive assistant bot",
+                      "id": "01J0SEED0000000000000B0T01",
+                      "name": "atlas"
+                    }
+                  ]
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/AccountSummary"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "X-Hugo-Version": {
+                "$ref": "#/components/headers/Version"
+              },
+              "X-RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateRemaining"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "apiKey": []
+          }
+        ],
+        "summary": "Get Team/Org summary, shared resources, and active policy rules",
         "tags": [
           "accounts"
         ],
@@ -19514,6 +19851,34 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "Case-insensitive substring search across actor, action, kind, target, rule_id, and outcome.",
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Filter events by resource type or kind (`kind` or `target` resource prefix).",
+            "in": "query",
+            "name": "resource_type",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Sort order by ULID (`asc` or `desc`; defaults to `desc` newest-first when specified, or `asc` when omitted for cursor compatibility).",
+            "in": "query",
+            "name": "order",
+            "schema": {
+              "enum": [
+                "asc",
+                "desc"
+              ],
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -19734,6 +20099,22 @@
             "description": "Inclusive RFC 3339 upper bound on event timestamp (`at \u003c= until`).",
             "in": "query",
             "name": "until",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Case-insensitive substring search across actor, action, kind, target, rule_id, and outcome.",
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Filter events by resource type or kind (`kind` or `target` resource prefix).",
+            "in": "query",
+            "name": "resource_type",
             "schema": {
               "type": "string"
             }

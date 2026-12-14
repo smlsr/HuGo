@@ -19,12 +19,18 @@ import 'package:hugo_api/src/model/list_plans200_response.dart';
 import 'package:hugo_api/src/model/plan.dart';
 import 'package:hugo_api/src/model/platform_admin_list_response.dart';
 import 'package:hugo_api/src/model/platform_admin_record.dart';
+import 'package:hugo_api/src/model/platform_audit_event_export.dart';
+import 'package:hugo_api/src/model/platform_audit_event_list.dart';
 import 'package:hugo_api/src/model/platform_bifrost_config.dart';
 import 'package:hugo_api/src/model/platform_bifrost_provider.dart';
 import 'package:hugo_api/src/model/platform_bifrost_provider_list_response.dart';
 import 'package:hugo_api/src/model/platform_bifrost_status.dart';
 import 'package:hugo_api/src/model/platform_config_validation_result.dart';
 import 'package:hugo_api/src/model/platform_maintenance_state.dart';
+import 'package:hugo_api/src/model/platform_org.dart';
+import 'package:hugo_api/src/model/platform_org_create_request.dart';
+import 'package:hugo_api/src/model/platform_org_list.dart';
+import 'package:hugo_api/src/model/platform_org_update_request.dart';
 import 'package:hugo_api/src/model/platform_otel_config.dart';
 import 'package:hugo_api/src/model/platform_otel_status.dart';
 import 'package:hugo_api/src/model/platform_secret_list_response.dart';
@@ -32,6 +38,9 @@ import 'package:hugo_api/src/model/platform_secret_metadata.dart';
 import 'package:hugo_api/src/model/platform_token_policy.dart';
 import 'package:hugo_api/src/model/platform_token_policy_list.dart';
 import 'package:hugo_api/src/model/platform_token_policy_put_request.dart';
+import 'package:hugo_api/src/model/platform_user.dart';
+import 'package:hugo_api/src/model/platform_user_list.dart';
+import 'package:hugo_api/src/model/platform_user_membership_assign_request.dart';
 import 'package:hugo_api/src/model/price_list_entry.dart';
 import 'package:hugo_api/src/model/problem.dart';
 import 'package:hugo_api/src/model/prompt_override.dart';
@@ -54,6 +63,112 @@ class PlatformApi {
   final Dio _dio;
 
   const PlatformApi(this._dio);
+
+  /// Assign user to a Team/Org or revert to standalone Individual (Platform Admin)
+  /// Assigns or moves a user into a Team/Org (&#x60;membership_type: member&#x60;) with a canonical role (&#x60;owner&#x60;, &#x60;admin&#x60;, &#x60;member&#x60;, &#x60;viewer&#x60;, &#x60;approver&#x60;), or removes them from shared Org memberships back to a standalone &#x60;individual&#x60; personal workspace (&#x60;membership_type: individual&#x60;), protecting against removing the last owner of an Org (&#x60;409 conflict&#x60;), syncing Casbin &#x60;g&#x60; policy, and writing immutable audit entries (&#x60;CR-030&#x60;). 
+  ///
+  /// Parameters:
+  /// * [userId] - Target user ULID.
+  /// * [platformUserMembershipAssignRequest] 
+  /// * [idempotencyKey] 
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [PlatformUser] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<PlatformUser>> assignPlatformUserMembership({ 
+    required String userId,
+    required PlatformUserMembershipAssignRequest platformUserMembershipAssignRequest,
+    String? idempotencyKey,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/platform/users/{userId}/membership'.replaceAll('{' r'userId' '}', Uri.encodeComponent(userId.toString()),);
+    final _options = Options(
+      method: r'PUT',
+      headers: <String, dynamic>{
+        if (idempotencyKey != null) r'Idempotency-Key': idempotencyKey,
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      contentType: 'application/json',
+      validateStatus: validateStatus,
+    );
+
+    dynamic _bodyData;
+
+    try {
+      _bodyData = jsonEncode(platformUserMembershipAssignRequest);
+
+    } catch(error, stackTrace) {
+      throw DioException(
+         requestOptions: _options.compose(
+          _dio.options,
+          _path,
+        ),
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    final _response = await _dio.request<Object>(
+      _path,
+      data: _bodyData,
+      options: _options,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    PlatformUser? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<PlatformUser, PlatformUser>(rawData, 'PlatformUser', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<PlatformUser>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
 
   /// Create or promote a Platform Admin
   /// Creates or promotes a Platform Admin backed by the canonical &#x60;operator&#x60; grant in Casbin domain &#x60;*&#x60;, recording an immutable platform admin audit row BEFORE applying the grant and reloading Casbin policy post-commit.  - Enforced strictly by Casbin (&#x60;x-authz: {obj: platform_admin, act: write}&#x60;). - Supports optional &#x60;Idempotency-Key&#x60; header deduplication. 
@@ -159,6 +274,110 @@ _responseData = rawData == null ? null : deserialize<PlatformAdminRecord, Platfo
     );
   }
 
+  /// Create a Team/Org (Platform Admin)
+  /// Creates a new Team/Org (&#x60;kind: org&#x60; by default), optionally assigning an initial owner by &#x60;owner_user_id&#x60; or &#x60;owner_email&#x60;, syncing Casbin &#x60;g&#x60; policy, and writing an immutable &#x60;platform_admin_audit&#x60; record (&#x60;CR-030&#x60;). 
+  ///
+  /// Parameters:
+  /// * [platformOrgCreateRequest] 
+  /// * [idempotencyKey] 
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [PlatformOrg] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<PlatformOrg>> createPlatformOrg({ 
+    required PlatformOrgCreateRequest platformOrgCreateRequest,
+    String? idempotencyKey,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/platform/orgs';
+    final _options = Options(
+      method: r'POST',
+      headers: <String, dynamic>{
+        if (idempotencyKey != null) r'Idempotency-Key': idempotencyKey,
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      contentType: 'application/json',
+      validateStatus: validateStatus,
+    );
+
+    dynamic _bodyData;
+
+    try {
+      _bodyData = jsonEncode(platformOrgCreateRequest);
+
+    } catch(error, stackTrace) {
+      throw DioException(
+         requestOptions: _options.compose(
+          _dio.options,
+          _path,
+        ),
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    final _response = await _dio.request<Object>(
+      _path,
+      data: _bodyData,
+      options: _options,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    PlatformOrg? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<PlatformOrg, PlatformOrg>(rawData, 'PlatformOrg', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<PlatformOrg>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
   /// Create or replace a Platform secret ref
   /// Creates or replaces a &#x60;platform_managed&#x60; secret in &#x60;platform_secrets&#x60; and appends a &#x60;platform_secret_versions&#x60; row, sealing write-only &#x60;secret_value&#x60; with a fresh per-version AES-256-GCM DEK wrapped by KMS (&#x60;KMS_KEY_DATA&#x60;) under platform-only AAD. Records an immutable platform admin audit row BEFORE persistence and returns metadata/fingerprint/version/timestamps only.  - Enforced strictly by Casbin (&#x60;x-authz: {obj: platform_secret, act: write}&#x60;). - Rejects tenant/user BYOK plane values (&#x60;tenant_byok&#x60;, tenant credential references) with &#x60;422&#x60;. 
   ///
@@ -252,6 +471,126 @@ _responseData = rawData == null ? null : deserialize<PlatformSecretMetadata, Pla
     }
 
     return Response<PlatformSecretMetadata>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
+  /// Export Platform / System and Cross-Org Audit Events (Platform Admin)
+  /// Exports filtered Platform/System and cross-org audit events as CSV, JSON, or NDJSON (&#x60;CR-030&#x60;). Enforced strictly by Casbin &#x60;platform_audit:read&#x60;. 
+  ///
+  /// Parameters:
+  /// * [cursor] 
+  /// * [limit] 
+  /// * [format] - Export format (`csv`, `json`, or `ndjson`; defaults to `csv`).
+  /// * [scope] - Audit log source scope (`all`, `platform`, or `org`; defaults to `all`).
+  /// * [accountId] - Optional tenant account ULID filter.
+  /// * [actor] - Filter by actor.
+  /// * [action] - Filter by action.
+  /// * [resourceType] - Filter by resource type or kind.
+  /// * [outcome] - Filter by outcome.
+  /// * [q] - Case-insensitive substring search.
+  /// * [since] - Inclusive RFC 3339 lower bound on timestamp.
+  /// * [until] - Inclusive RFC 3339 upper bound on timestamp.
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [String] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<String>> exportPlatformAuditEvents({ 
+    String? cursor,
+    int? limit = 50,
+    String? format,
+    String? scope,
+    String? accountId,
+    String? actor,
+    String? action,
+    String? resourceType,
+    String? outcome,
+    String? q,
+    String? since,
+    String? until,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/platform/audit/export';
+    final _options = Options(
+      method: r'GET',
+      headers: <String, dynamic>{
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      validateStatus: validateStatus,
+    );
+
+    final _queryParameters = <String, dynamic>{
+      if (cursor != null) r'cursor': cursor,
+      if (limit != null) r'limit': limit,
+      if (format != null) r'format': format,
+      if (scope != null) r'scope': scope,
+      if (accountId != null) r'account_id': accountId,
+      if (actor != null) r'actor': actor,
+      if (action != null) r'action': action,
+      if (resourceType != null) r'resource_type': resourceType,
+      if (outcome != null) r'outcome': outcome,
+      if (q != null) r'q': q,
+      if (since != null) r'since': since,
+      if (until != null) r'until': until,
+    };
+
+    final _response = await _dio.request<Object>(
+      _path,
+      options: _options,
+      queryParameters: _queryParameters,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    String? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<String, String>(rawData, 'String', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<String>(
       data: _responseData,
       headers: _response.headers,
       isRedirect: _response.isRedirect,
@@ -1163,6 +1502,123 @@ _responseData = rawData == null ? null : deserialize<PlatformAdminListResponse, 
     );
   }
 
+  /// List Platform / System and Cross-Org Audit Events (Platform Admin)
+  /// Returns immutable hash-chained audit events from &#x60;platform_admin_audit&#x60; (&#x60;scope&#x3D;platform&#x60;), cross-org &#x60;audit_events&#x60; (&#x60;scope&#x3D;org&#x60;), or a merged chronological view (&#x60;scope&#x3D;all&#x60;, default) with search and filters (&#x60;CR-030&#x60;). Enforced strictly by Casbin &#x60;x-authz: {obj: platform_audit, act: read}&#x60;. 
+  ///
+  /// Parameters:
+  /// * [cursor] 
+  /// * [limit] 
+  /// * [scope] - Audit log source scope (`all`, `platform`, or `org`; defaults to `all`).
+  /// * [accountId] - Optional tenant account ULID filter when querying `org` or `all` scope.
+  /// * [actor] - Filter by exact actor identifier or email.
+  /// * [action] - Filter by exact action name.
+  /// * [resourceType] - Filter by resource type or kind.
+  /// * [outcome] - Filter by event outcome (`allow`, `deny`, `ok`, `error`, `ask`, `rejected`).
+  /// * [q] - Case-insensitive substring search across actor, action, resource_type, resource_id, reason, and outcome.
+  /// * [since] - Inclusive RFC 3339 lower bound on timestamp.
+  /// * [until] - Inclusive RFC 3339 upper bound on timestamp.
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [PlatformAuditEventList] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<PlatformAuditEventList>> listPlatformAuditEvents({ 
+    String? cursor,
+    int? limit = 50,
+    String? scope,
+    String? accountId,
+    String? actor,
+    String? action,
+    String? resourceType,
+    String? outcome,
+    String? q,
+    String? since,
+    String? until,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/platform/audit/events';
+    final _options = Options(
+      method: r'GET',
+      headers: <String, dynamic>{
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      validateStatus: validateStatus,
+    );
+
+    final _queryParameters = <String, dynamic>{
+      if (cursor != null) r'cursor': cursor,
+      if (limit != null) r'limit': limit,
+      if (scope != null) r'scope': scope,
+      if (accountId != null) r'account_id': accountId,
+      if (actor != null) r'actor': actor,
+      if (action != null) r'action': action,
+      if (resourceType != null) r'resource_type': resourceType,
+      if (outcome != null) r'outcome': outcome,
+      if (q != null) r'q': q,
+      if (since != null) r'since': since,
+      if (until != null) r'until': until,
+    };
+
+    final _response = await _dio.request<Object>(
+      _path,
+      options: _options,
+      queryParameters: _queryParameters,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    PlatformAuditEventList? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<PlatformAuditEventList, PlatformAuditEventList>(rawData, 'PlatformAuditEventList', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<PlatformAuditEventList>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
   /// List Platform Bifrost provider pools
   /// Lists metadata for every platform-managed Bifrost upstream provider pool (&#x60;credential_source&#x3D;platform_managed&#x60;). Returns secret refs, SHA-256 fingerprints, versions, and rotation timestamps only — NEVER plaintext secret values or tenant BYOK credentials.  - Enforced strictly by Casbin (&#x60;x-authz: {obj: platform_bifrost, act: read}&#x60;). 
   ///
@@ -1232,6 +1688,96 @@ _responseData = rawData == null ? null : deserialize<PlatformBifrostProviderList
     }
 
     return Response<PlatformBifrostProviderListResponse>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
+  /// List Teams/Orgs and Personal Workspaces (Platform Admin)
+  /// Lists all Teams/Orgs (&#x60;kind&#x3D;org&#x60;) and optionally standalone personal accounts (&#x60;kind&#x3D;personal&#x60; or &#x60;kind&#x3D;all&#x60;) along with member counts, bot counts, and active policy rule counts (&#x60;CR-030&#x60;). Enforced strictly by Casbin &#x60;x-authz: {obj: platform_org, act: read}&#x60; in domain &#x60;*&#x60;. 
+  ///
+  /// Parameters:
+  /// * [kind] - Filter accounts by kind (`org`, `personal`, or `all`; defaults to `all`).
+  /// * [q] - Case-insensitive substring filter on account name or slug.
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [PlatformOrgList] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<PlatformOrgList>> listPlatformOrgs({ 
+    String? kind,
+    String? q,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/platform/orgs';
+    final _options = Options(
+      method: r'GET',
+      headers: <String, dynamic>{
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      validateStatus: validateStatus,
+    );
+
+    final _queryParameters = <String, dynamic>{
+      if (kind != null) r'kind': kind,
+      if (q != null) r'q': q,
+    };
+
+    final _response = await _dio.request<Object>(
+      _path,
+      options: _options,
+      queryParameters: _queryParameters,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    PlatformOrgList? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<PlatformOrgList, PlatformOrgList>(rawData, 'PlatformOrgList', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<PlatformOrgList>(
       data: _responseData,
       headers: _response.headers,
       isRedirect: _response.isRedirect,
@@ -1507,6 +2053,96 @@ _responseData = rawData == null ? null : deserialize<PlatformTokenPolicyList, Pl
     }
 
     return Response<PlatformTokenPolicyList>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
+  /// List all users with individual vs Org member classification (Platform Admin)
+  /// Lists every user across the platform with explicit &#x60;membership_type&#x60; (&#x60;individual&#x60; vs &#x60;member&#x60;), primary account/org metadata, and full memberships list (&#x60;CR-030&#x60;). Enforced strictly by Casbin &#x60;platform_org:read&#x60;. 
+  ///
+  /// Parameters:
+  /// * [membershipType] - Filter users by tenancy classification (`individual`, `member`, or `all`).
+  /// * [q] - Case-insensitive substring filter on email or display name.
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [PlatformUserList] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<PlatformUserList>> listPlatformUsers({ 
+    String? membershipType,
+    String? q,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/platform/users';
+    final _options = Options(
+      method: r'GET',
+      headers: <String, dynamic>{
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      validateStatus: validateStatus,
+    );
+
+    final _queryParameters = <String, dynamic>{
+      if (membershipType != null) r'membership_type': membershipType,
+      if (q != null) r'q': q,
+    };
+
+    final _response = await _dio.request<Object>(
+      _path,
+      options: _options,
+      queryParameters: _queryParameters,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    PlatformUserList? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<PlatformUserList, PlatformUserList>(rawData, 'PlatformUserList', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<PlatformUserList>(
       data: _responseData,
       headers: _response.headers,
       isRedirect: _response.isRedirect,
@@ -3472,6 +4108,112 @@ _responseData = rawData == null ? null : deserialize<PlatformAdminRecord, Platfo
     }
 
     return Response<PlatformAdminRecord>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
+  /// Update a Team/Org (Platform Admin)
+  /// Updates a Team/Org&#39;s &#x60;name&#x60;, &#x60;slug&#x60;, &#x60;plan_id&#x60;, or &#x60;kind&#x60; (&#x60;org&#x60; | &#x60;personal&#x60;) and records an immutable &#x60;platform_admin_audit&#x60; entry (&#x60;CR-030&#x60;). 
+  ///
+  /// Parameters:
+  /// * [accountId] - Target account ULID.
+  /// * [platformOrgUpdateRequest] 
+  /// * [idempotencyKey] 
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [PlatformOrg] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<PlatformOrg>> updatePlatformOrg({ 
+    required String accountId,
+    required PlatformOrgUpdateRequest platformOrgUpdateRequest,
+    String? idempotencyKey,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/platform/orgs/{accountId}'.replaceAll('{' r'accountId' '}', Uri.encodeComponent(accountId.toString()),);
+    final _options = Options(
+      method: r'PATCH',
+      headers: <String, dynamic>{
+        if (idempotencyKey != null) r'Idempotency-Key': idempotencyKey,
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      contentType: 'application/json',
+      validateStatus: validateStatus,
+    );
+
+    dynamic _bodyData;
+
+    try {
+      _bodyData = jsonEncode(platformOrgUpdateRequest);
+
+    } catch(error, stackTrace) {
+      throw DioException(
+         requestOptions: _options.compose(
+          _dio.options,
+          _path,
+        ),
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    final _response = await _dio.request<Object>(
+      _path,
+      data: _bodyData,
+      options: _options,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    PlatformOrg? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<PlatformOrg, PlatformOrg>(rawData, 'PlatformOrg', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<PlatformOrg>(
       data: _responseData,
       headers: _response.headers,
       isRedirect: _response.isRedirect,

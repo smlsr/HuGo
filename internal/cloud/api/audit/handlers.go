@@ -176,18 +176,21 @@ type auditQuery struct {
 }
 
 type rawFilterParams struct {
-	Cursor  *gen.Cursor
-	Limit   *gen.Limit
-	Actor   *string
-	BotId   *string
-	RunId   *string
-	Action  *string
-	Kind    *string
-	Target  *string
-	RuleId  *string
-	Outcome *string
-	Since   *string
-	Until   *string
+	Cursor       *gen.Cursor
+	Limit        *gen.Limit
+	Actor        *string
+	BotId        *string
+	RunId        *string
+	Action       *string
+	Kind         *string
+	Target       *string
+	RuleId       *string
+	Outcome      *string
+	Since        *string
+	Until        *string
+	Q            *string
+	ResourceType *string
+	Order        *string
 }
 
 func parseAuditQuery(raw rawFilterParams) (auditQuery, *httpx.Problem) {
@@ -250,6 +253,16 @@ func parseAuditQuery(raw rawFilterParams) (auditQuery, *httpx.Problem) {
 	setTrimmed("target", raw.Target)
 	setTrimmed("rule_id", raw.RuleId)
 	setTrimmed("outcome", raw.Outcome)
+	setTrimmed("q", raw.Q)
+	setTrimmed("resource_type", raw.ResourceType)
+	if raw.Order != nil && strings.TrimSpace(*raw.Order) != "" {
+		ord := strings.ToLower(strings.TrimSpace(*raw.Order))
+		if ord != "asc" && ord != "desc" {
+			p := validationProblem("/query/order", "order must be asc or desc")
+			return auditQuery{}, &p
+		}
+		q.filter["order"] = ord
+	}
 
 	var sinceTime, untilTime time.Time
 	var hasSince, hasUntil bool
@@ -443,19 +456,27 @@ func (h *Handler) authorizeAndScope(ctx context.Context, opName, botID, runID st
 
 // ListAuditEvents implements `GET /api/v1/audit/events`.
 func (h *Handler) ListAuditEvents(ctx context.Context, req gen.ListAuditEventsRequestObject) (gen.ListAuditEventsResponseObject, error) {
+	var orderPtr *string
+	if req.Params.Order != nil {
+		s := string(*req.Params.Order)
+		orderPtr = &s
+	}
 	q, valErr := parseAuditQuery(rawFilterParams{
-		Cursor:  req.Params.Cursor,
-		Limit:   req.Params.Limit,
-		Actor:   req.Params.Actor,
-		BotId:   req.Params.BotId,
-		RunId:   req.Params.RunId,
-		Action:  req.Params.Action,
-		Kind:    req.Params.Kind,
-		Target:  req.Params.Target,
-		RuleId:  req.Params.RuleId,
-		Outcome: req.Params.Outcome,
-		Since:   req.Params.Since,
-		Until:   req.Params.Until,
+		Cursor:       req.Params.Cursor,
+		Limit:        req.Params.Limit,
+		Actor:        req.Params.Actor,
+		BotId:        req.Params.BotId,
+		RunId:        req.Params.RunId,
+		Action:       req.Params.Action,
+		Kind:         req.Params.Kind,
+		Target:       req.Params.Target,
+		RuleId:       req.Params.RuleId,
+		Outcome:      req.Params.Outcome,
+		Since:        req.Params.Since,
+		Until:        req.Params.Until,
+		Q:            req.Params.Q,
+		ResourceType: req.Params.ResourceType,
+		Order:        orderPtr,
 	})
 	if valErr != nil {
 		h.logEvent(ctx, slog.LevelInfo, accountIDForLog(ctx), "", "", "validation_failed")
@@ -501,18 +522,20 @@ func (h *Handler) ListAuditEvents(ctx context.Context, req gen.ListAuditEventsRe
 // ExportAuditEvents implements `GET /api/v1/audit/export`.
 func (h *Handler) ExportAuditEvents(ctx context.Context, req gen.ExportAuditEventsRequestObject) (gen.ExportAuditEventsResponseObject, error) {
 	q, valErr := parseAuditQuery(rawFilterParams{
-		Cursor:  req.Params.Cursor,
-		Limit:   req.Params.Limit,
-		Actor:   req.Params.Actor,
-		BotId:   req.Params.BotId,
-		RunId:   req.Params.RunId,
-		Action:  req.Params.Action,
-		Kind:    req.Params.Kind,
-		Target:  req.Params.Target,
-		RuleId:  req.Params.RuleId,
-		Outcome: req.Params.Outcome,
-		Since:   req.Params.Since,
-		Until:   req.Params.Until,
+		Cursor:       req.Params.Cursor,
+		Limit:        req.Params.Limit,
+		Actor:        req.Params.Actor,
+		BotId:        req.Params.BotId,
+		RunId:        req.Params.RunId,
+		Action:       req.Params.Action,
+		Kind:         req.Params.Kind,
+		Target:       req.Params.Target,
+		RuleId:       req.Params.RuleId,
+		Outcome:      req.Params.Outcome,
+		Since:        req.Params.Since,
+		Until:        req.Params.Until,
+		Q:            req.Params.Q,
+		ResourceType: req.Params.ResourceType,
 	})
 	if valErr != nil {
 		h.logEvent(ctx, slog.LevelInfo, accountIDForLog(ctx), "", "", "validation_failed")

@@ -122,6 +122,8 @@ paths:
     $ref: paths/oidc.yaml#/~1api~1v1~1oidc-providers~1{providerId}:test
   /api/v1/accounts/{accountId}:
     $ref: paths/accounts.yaml#/~1api~1v1~1accounts~1{accountId}
+  /api/v1/accounts/{accountId}/summary:
+    $ref: paths/accounts.yaml#/~1api~1v1~1accounts~1{accountId}~1summary
   /api/v1/accounts/{accountId}/members:
     $ref: paths/accounts.yaml#/~1api~1v1~1accounts~1{accountId}~1members
   /api/v1/accounts/{accountId}/members/{userId}:
@@ -484,6 +486,18 @@ paths:
     $ref: paths/platform.yaml#/~1api~1v1~1platform~1admins
   /api/v1/platform/admins/{adminId}:
     $ref: paths/platform.yaml#/~1api~1v1~1platform~1admins~1{adminId}
+  /api/v1/platform/orgs:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1orgs
+  /api/v1/platform/orgs/{accountId}:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1orgs~1{accountId}
+  /api/v1/platform/users:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1users
+  /api/v1/platform/users/{userId}/membership:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1users~1{userId}~1membership
+  /api/v1/platform/audit/events:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1audit~1events
+  /api/v1/platform/audit/export:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1audit~1export
   /api/v1/platform/secrets:
     $ref: paths/platform.yaml#/~1api~1v1~1platform~1secrets
   /api/v1/platform/secrets/{secretId}/rotate:
@@ -1860,6 +1874,35 @@ components:
         session_id:
           type: string
           description: Active session identifier (`sid`), when present.
+        account_kind:
+          type: string
+          enum:
+            - personal
+            - org
+          description: Active account kind (`personal` standalone workspace vs `org` shared Team/Org).
+        membership_type:
+          type: string
+          enum:
+            - individual
+            - member
+          description: Explicit tenancy classification (`individual` standalone user vs `member` belonging to a shared Team/Org).
+        org_id:
+          type: string
+          description: Active Team/Org ULID when `membership_type` is `member`.
+        org_name:
+          type: string
+          description: Active Team/Org display name when `membership_type` is `member`.
+        org_slug:
+          type: string
+          description: Active Team/Org slug when `membership_type` is `member`.
+        org_role:
+          type: string
+          description: Caller's canonical role in the active Team/Org (`owner`, `admin`, `member`, `viewer`, `approver`).
+        memberships:
+          type: array
+          description: All accounts (personal and shared Teams/Orgs) the authenticated user belongs to.
+          items:
+            $ref: '#/components/schemas/UserMembershipSummary'
     PermissionPair:
       type: object
       description: One Casbin `(obj, act)` capability pair permitted for the authenticated caller.
@@ -1909,6 +1952,30 @@ components:
           type: string
         plan_id:
           type: string
+        kind:
+          type: string
+          enum:
+          - personal
+          - org
+          description: Account tenancy kind (`personal` individual workspace vs `org` shared Team/Org).
+        membership_type:
+          type: string
+          enum:
+          - individual
+          - member
+          description: Explicit user classification (`individual` vs `member` of a shared Team/Org).
+        member_count:
+          type: integer
+          minimum: 0
+          description: Total active/invited members in the account when summarized.
+        bot_count:
+          type: integer
+          minimum: 0
+          description: Total bots belonging to the account when summarized.
+        rule_count:
+          type: integer
+          minimum: 0
+          description: Total active policy/approval rules belonging to the account when summarized.
         user_id:
           type: string
           pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
@@ -14362,5 +14429,397 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/AddressDirectoryEntry'
+        next_cursor:
+          type: string
+    UserMembershipSummary:
+      type: object
+      description: Summary of one account membership (standalone personal workspace or shared Team/Org).
+      required:
+      - account_id
+      - account_name
+      - account_slug
+      - account_kind
+      - membership_type
+      - role
+      properties:
+        account_id:
+          type: string
+        account_name:
+          type: string
+        account_slug:
+          type: string
+        account_kind:
+          type: string
+          enum:
+          - personal
+          - org
+        membership_type:
+          type: string
+          enum:
+          - individual
+          - member
+        role:
+          type: string
+    AccountResourceBot:
+      type: object
+      description: Lightweight summary of an Org-shared bot visible to Org members.
+      required:
+      - id
+      - name
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        description:
+          type: string
+        approval_mode:
+          type: string
+    AccountPolicyRuleSummary:
+      type: object
+      description: Lightweight summary of an Org policy/approval rule inherited by Org members.
+      required:
+      - id
+      - scope
+      - rule_id
+      - when_cel
+      - then
+      properties:
+        id:
+          type: string
+        scope:
+          type: string
+        rule_id:
+          type: string
+        when_cel:
+          type: string
+        then:
+          type: string
+        reason:
+          type: string
+    AccountSummary:
+      type: object
+      description: Team/Org overview including tenancy kind, counts, shared bots/resources, and active Org policy/approval rules (`CR-030`).
+      required:
+      - account
+      - account_kind
+      - membership_type
+      - member_count
+      - bot_count
+      - channel_count
+      - connector_count
+      - rule_count
+      - shared_bots
+      - policy_rules
+      properties:
+        account:
+          $ref: '#/components/schemas/Account'
+        account_kind:
+          type: string
+          enum:
+          - personal
+          - org
+        membership_type:
+          type: string
+          enum:
+          - individual
+          - member
+        member_count:
+          type: integer
+          minimum: 0
+        bot_count:
+          type: integer
+          minimum: 0
+        channel_count:
+          type: integer
+          minimum: 0
+        connector_count:
+          type: integer
+          minimum: 0
+        rule_count:
+          type: integer
+          minimum: 0
+        shared_bots:
+          type: array
+          items:
+            $ref: '#/components/schemas/AccountResourceBot'
+        policy_rules:
+          type: array
+          items:
+            $ref: '#/components/schemas/AccountPolicyRuleSummary'
+    PlatformOrg:
+      type: object
+      description: Platform-level summary of an Account (Team/Org or Personal workspace) with resource counts (`CR-030`).
+      required:
+      - id
+      - name
+      - slug
+      - kind
+      - plan_id
+      - member_count
+      - bot_count
+      - rule_count
+      - created_at
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        slug:
+          type: string
+        kind:
+          type: string
+          enum:
+          - personal
+          - org
+        plan_id:
+          type: string
+        member_count:
+          type: integer
+          minimum: 0
+        bot_count:
+          type: integer
+          minimum: 0
+        rule_count:
+          type: integer
+          minimum: 0
+        created_at:
+          type: string
+          format: date-time
+    PlatformOrgList:
+      type: object
+      description: List of Teams/Orgs and personal workspaces returned to Platform Admins (`CR-030`).
+      required:
+      - items
+      - total
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/PlatformOrg'
+        total:
+          type: integer
+          minimum: 0
+    PlatformOrgCreateRequest:
+      type: object
+      description: Request body to create a new Team/Org from Platform Admin (`CR-030`).
+      required:
+      - name
+      - slug
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 128
+        slug:
+          type: string
+          minLength: 2
+          maxLength: 64
+        plan_id:
+          type: string
+        kind:
+          type: string
+          enum:
+          - org
+          - personal
+        owner_email:
+          type: string
+          format: email
+        owner_user_id:
+          type: string
+    PlatformOrgUpdateRequest:
+      type: object
+      description: Request body to update an existing Team/Org from Platform Admin (`CR-030`).
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 128
+        slug:
+          type: string
+          minLength: 2
+          maxLength: 64
+        plan_id:
+          type: string
+        kind:
+          type: string
+          enum:
+          - org
+          - personal
+    PlatformUser:
+      type: object
+      description: Platform-level directory row distinguishing standalone `individual` users from Org `member` users (`CR-030`).
+      required:
+      - id
+      - email
+      - display_name
+      - status
+      - auth_type
+      - membership_type
+      - memberships
+      - created_at
+      properties:
+        id:
+          type: string
+        email:
+          type: string
+          format: email
+        display_name:
+          type: string
+        status:
+          type: string
+        auth_type:
+          type: string
+        membership_type:
+          type: string
+          enum:
+          - individual
+          - member
+        primary_account_id:
+          type: string
+        primary_account_name:
+          type: string
+        primary_account_slug:
+          type: string
+        primary_account_kind:
+          type: string
+          enum:
+          - personal
+          - org
+        primary_role:
+          type: string
+        memberships:
+          type: array
+          items:
+            $ref: '#/components/schemas/UserMembershipSummary'
+        created_at:
+          type: string
+          format: date-time
+    PlatformUserList:
+      type: object
+      description: Platform user directory response (`CR-030`).
+      required:
+      - items
+      - total
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/PlatformUser'
+        total:
+          type: integer
+          minimum: 0
+    PlatformUserMembershipAssignRequest:
+      type: object
+      description: Assign/move a user into a Team/Org (`member`) with a canonical role or revert them to a standalone `individual` personal account (`CR-030`).
+      required:
+      - membership_type
+      properties:
+        membership_type:
+          type: string
+          enum:
+          - individual
+          - member
+        account_id:
+          type: string
+          description: Target Team/Org ULID required when `membership_type` is `member`.
+        role:
+          type: string
+          enum:
+          - owner
+          - admin
+          - member
+          - viewer
+          - approver
+          description: Org role to assign when `membership_type` is `member` (defaults to `member`).
+    PlatformAuditEvent:
+      type: object
+      description: Unified immutable audit row returned by Platform Audit Logs endpoints (`platform_admin_audit` and cross-org `audit_events`, `CR-030`).
+      required:
+      - id
+      - at
+      - scope
+      - actor
+      - action
+      - outcome
+      - hash_prev
+      - hash
+      properties:
+        id:
+          type: string
+        at:
+          type: string
+          format: date-time
+        scope:
+          type: string
+          enum:
+          - platform
+          - org
+        account_id:
+          type: string
+        actor:
+          type: string
+        action:
+          type: string
+        resource_type:
+          type: string
+        resource_id:
+          type: string
+        outcome:
+          type: string
+        reason:
+          type: string
+        request_id:
+          type: string
+        ip_address:
+          type: string
+        bot_id:
+          type: string
+        run_id:
+          type: string
+        rule_id:
+          type: string
+        metadata:
+          type: object
+          additionalProperties: true
+        hash_prev:
+          type: string
+        hash:
+          type: string
+    PlatformAuditEventList:
+      type: object
+      description: Paginated Platform / System and cross-org audit log response (`CR-030`).
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/PlatformAuditEvent'
+        next_cursor:
+          type: string
+        chain_valid:
+          type: boolean
+    PlatformAuditEventExport:
+      type: object
+      description: Structured JSON export payload returned by `GET /api/v1/platform/audit/export` (`CR-030`).
+      required:
+      - items
+      - count
+      - exported_at
+      - chain_valid
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/PlatformAuditEvent'
+        count:
+          type: integer
+          minimum: 0
+        exported_at:
+          type: string
+          format: date-time
+        chain_valid:
+          type: boolean
         next_cursor:
           type: string

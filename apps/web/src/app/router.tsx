@@ -101,6 +101,7 @@ import {
   PlatformAdminsPage,
   PlatformBifrostPage,
   PlatformMaintenancePage,
+  PlatformOrgsPage,
   PlatformOtelPage,
   PlatformSecretsPage,
 } from '../routes/platform-admin';
@@ -176,6 +177,8 @@ const DEDICATED_CAPABILITY_SCREEN_IDS = new Set<ScreenId>([
   'S41',
   'S42',
   'S43',
+  'S52',
+  'S53',
 ]);
 
 const THEME_ORDER: readonly ShellTheme[] = ['dark', 'light', 'high-contrast'] as const;
@@ -1640,6 +1643,32 @@ export function createAppRouter({
     },
   });
 
+  const platformOrgsRoute = createRoute({
+    getParentRoute: () => protectedLayoutRoute,
+    path: '/admin/platform/orgs',
+    component: () => {
+      const Custom = screens?.S52;
+      return (
+        <ScreenGate def={screenDef('S52')}>
+          {Custom ? <Custom /> : <PlatformOrgsPage />}
+        </ScreenGate>
+      );
+    },
+  });
+
+  const platformAuditRoute = createRoute({
+    getParentRoute: () => protectedLayoutRoute,
+    path: '/admin/platform/audit',
+    component: () => {
+      const Custom = screens?.S53;
+      return (
+        <ScreenGate def={screenDef('S53')}>
+          {Custom ? <Custom /> : <AuditRoute initialScope="platform" />}
+        </ScreenGate>
+      );
+    },
+  });
+
   const routeTree = rootRoute.addChildren([
     loginRoute,
     healthRoute,
@@ -1662,6 +1691,8 @@ export function createAppRouter({
       platformSecretsAliasRoute,
       platformOtelRoute,
       platformBifrostRoute,
+      platformOrgsRoute,
+      platformAuditRoute,
     ]),
   ]);
 

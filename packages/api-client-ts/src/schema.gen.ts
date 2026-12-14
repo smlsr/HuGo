@@ -830,6 +830,29 @@ export interface paths {
         patch: operations["updateAccount"];
         trace?: never;
     };
+    "/api/v1/accounts/{accountId}/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Team/Org summary, shared resources, and active policy rules
+         * @description Returns the Team/Org or personal workspace metadata (`kind`, `membership_type`),
+         *     counts (`member_count`, `bot_count`, `channel_count`, `connector_count`, `rule_count`),
+         *     shared Org bots, and active Org policy/approval rules inherited by Org members (`CR-030`).
+         *     Cross-tenant requests fail closed with `404 not_found`.
+         */
+        get: operations["getAccountSummary"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/accounts/{accountId}/members": {
         parameters: {
             query?: never;
@@ -5691,6 +5714,147 @@ export interface paths {
         patch: operations["updatePlatformAdmin"];
         trace?: never;
     };
+    "/api/v1/platform/orgs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Teams/Orgs and Personal Workspaces (Platform Admin)
+         * @description Lists all Teams/Orgs (`kind=org`) and optionally standalone personal accounts
+         *     (`kind=personal` or `kind=all`) along with member counts, bot counts, and
+         *     active policy rule counts (`CR-030`). Enforced strictly by Casbin
+         *     `x-authz: {obj: platform_org, act: read}` in domain `*`.
+         */
+        get: operations["listPlatformOrgs"];
+        put?: never;
+        /**
+         * Create a Team/Org (Platform Admin)
+         * @description Creates a new Team/Org (`kind: org` by default), optionally assigning an initial
+         *     owner by `owner_user_id` or `owner_email`, syncing Casbin `g` policy, and writing
+         *     an immutable `platform_admin_audit` record (`CR-030`).
+         */
+        post: operations["createPlatformOrg"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/platform/orgs/{accountId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Update a Team/Org (Platform Admin)
+         * @description Updates a Team/Org's `name`, `slug`, `plan_id`, or `kind` (`org` | `personal`)
+         *     and records an immutable `platform_admin_audit` entry (`CR-030`).
+         */
+        patch: operations["updatePlatformOrg"];
+        trace?: never;
+    };
+    "/api/v1/platform/users": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List all users with individual vs Org member classification (Platform Admin)
+         * @description Lists every user across the platform with explicit `membership_type`
+         *     (`individual` vs `member`), primary account/org metadata, and full memberships
+         *     list (`CR-030`). Enforced strictly by Casbin `platform_org:read`.
+         */
+        get: operations["listPlatformUsers"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/platform/users/{userId}/membership": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Assign user to a Team/Org or revert to standalone Individual (Platform Admin)
+         * @description Assigns or moves a user into a Team/Org (`membership_type: member`) with a
+         *     canonical role (`owner`, `admin`, `member`, `viewer`, `approver`), or removes
+         *     them from shared Org memberships back to a standalone `individual` personal
+         *     workspace (`membership_type: individual`), protecting against removing the
+         *     last owner of an Org (`409 conflict`), syncing Casbin `g` policy, and writing
+         *     immutable audit entries (`CR-030`).
+         */
+        put: operations["assignPlatformUserMembership"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/platform/audit/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Platform / System and Cross-Org Audit Events (Platform Admin)
+         * @description Returns immutable hash-chained audit events from `platform_admin_audit`
+         *     (`scope=platform`), cross-org `audit_events` (`scope=org`), or a merged
+         *     chronological view (`scope=all`, default) with search and filters (`CR-030`).
+         *     Enforced strictly by Casbin `x-authz: {obj: platform_audit, act: read}`.
+         */
+        get: operations["listPlatformAuditEvents"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/platform/audit/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Export Platform / System and Cross-Org Audit Events (Platform Admin)
+         * @description Exports filtered Platform/System and cross-org audit events as CSV, JSON,
+         *     or NDJSON (`CR-030`). Enforced strictly by Casbin `platform_audit:read`.
+         */
+        get: operations["exportPlatformAuditEvents"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/platform/secrets": {
         parameters: {
             query?: never;
@@ -8283,6 +8447,26 @@ export interface components {
             domain: string;
             /** @description Active session identifier (`sid`), when present. */
             session_id?: string;
+            /**
+             * @description Active account kind (`personal` standalone workspace vs `org` shared Team/Org).
+             * @enum {string}
+             */
+            account_kind?: "personal" | "org";
+            /**
+             * @description Explicit tenancy classification (`individual` standalone user vs `member` belonging to a shared Team/Org).
+             * @enum {string}
+             */
+            membership_type?: "individual" | "member";
+            /** @description Active Team/Org ULID when `membership_type` is `member`. */
+            org_id?: string;
+            /** @description Active Team/Org display name when `membership_type` is `member`. */
+            org_name?: string;
+            /** @description Active Team/Org slug when `membership_type` is `member`. */
+            org_slug?: string;
+            /** @description Caller's canonical role in the active Team/Org (`owner`, `admin`, `member`, `viewer`, `approver`). */
+            org_role?: string;
+            /** @description All accounts (personal and shared Teams/Orgs) the authenticated user belongs to. */
+            memberships?: components["schemas"]["UserMembershipSummary"][];
         };
         /** @description One Casbin `(obj, act)` capability pair permitted for the authenticated caller. */
         PermissionPair: {
@@ -8308,6 +8492,22 @@ export interface components {
             name?: string;
             slug?: string;
             plan_id?: string;
+            /**
+             * @description Account tenancy kind (`personal` individual workspace vs `org` shared Team/Org).
+             * @enum {string}
+             */
+            kind?: "personal" | "org";
+            /**
+             * @description Explicit user classification (`individual` vs `member` of a shared Team/Org).
+             * @enum {string}
+             */
+            membership_type?: "individual" | "member";
+            /** @description Total active/invited members in the account when summarized. */
+            member_count?: number;
+            /** @description Total bots belonging to the account when summarized. */
+            bot_count?: number;
+            /** @description Total active policy/approval rules belonging to the account when summarized. */
+            rule_count?: number;
             user_id?: string;
             membership_id?: string;
             /** Format: email */
@@ -14630,6 +14830,163 @@ export interface components {
             items: components["schemas"]["AddressDirectoryEntry"][];
             next_cursor?: string;
         };
+        /** @description Summary of one account membership (standalone personal workspace or shared Team/Org). */
+        UserMembershipSummary: {
+            account_id: string;
+            account_name: string;
+            account_slug: string;
+            /** @enum {string} */
+            account_kind: "personal" | "org";
+            /** @enum {string} */
+            membership_type: "individual" | "member";
+            role: string;
+        };
+        /** @description Lightweight summary of an Org-shared bot visible to Org members. */
+        AccountResourceBot: {
+            id: string;
+            name: string;
+            description?: string;
+            approval_mode?: string;
+        };
+        /** @description Lightweight summary of an Org policy/approval rule inherited by Org members. */
+        AccountPolicyRuleSummary: {
+            id: string;
+            scope: string;
+            rule_id: string;
+            when_cel: string;
+            then: string;
+            reason?: string;
+        };
+        /** @description Team/Org overview including tenancy kind, counts, shared bots/resources, and active Org policy/approval rules (`CR-030`). */
+        AccountSummary: {
+            account: components["schemas"]["Account"];
+            /** @enum {string} */
+            account_kind: "personal" | "org";
+            /** @enum {string} */
+            membership_type: "individual" | "member";
+            member_count: number;
+            bot_count: number;
+            channel_count: number;
+            connector_count: number;
+            rule_count: number;
+            shared_bots: components["schemas"]["AccountResourceBot"][];
+            policy_rules: components["schemas"]["AccountPolicyRuleSummary"][];
+        };
+        /** @description Platform-level summary of an Account (Team/Org or Personal workspace) with resource counts (`CR-030`). */
+        PlatformOrg: {
+            id: string;
+            name: string;
+            slug: string;
+            /** @enum {string} */
+            kind: "personal" | "org";
+            plan_id: string;
+            member_count: number;
+            bot_count: number;
+            rule_count: number;
+            /** Format: date-time */
+            created_at: string;
+        };
+        /** @description List of Teams/Orgs and personal workspaces returned to Platform Admins (`CR-030`). */
+        PlatformOrgList: {
+            items: components["schemas"]["PlatformOrg"][];
+            total: number;
+        };
+        /** @description Request body to create a new Team/Org from Platform Admin (`CR-030`). */
+        PlatformOrgCreateRequest: {
+            name: string;
+            slug: string;
+            plan_id?: string;
+            /** @enum {string} */
+            kind?: "org" | "personal";
+            /** Format: email */
+            owner_email?: string;
+            owner_user_id?: string;
+        };
+        /** @description Request body to update an existing Team/Org from Platform Admin (`CR-030`). */
+        PlatformOrgUpdateRequest: {
+            name?: string;
+            slug?: string;
+            plan_id?: string;
+            /** @enum {string} */
+            kind?: "org" | "personal";
+        };
+        /** @description Platform-level directory row distinguishing standalone `individual` users from Org `member` users (`CR-030`). */
+        PlatformUser: {
+            id: string;
+            /** Format: email */
+            email: string;
+            display_name: string;
+            status: string;
+            auth_type: string;
+            /** @enum {string} */
+            membership_type: "individual" | "member";
+            primary_account_id?: string;
+            primary_account_name?: string;
+            primary_account_slug?: string;
+            /** @enum {string} */
+            primary_account_kind?: "personal" | "org";
+            primary_role?: string;
+            memberships: components["schemas"]["UserMembershipSummary"][];
+            /** Format: date-time */
+            created_at: string;
+        };
+        /** @description Platform user directory response (`CR-030`). */
+        PlatformUserList: {
+            items: components["schemas"]["PlatformUser"][];
+            total: number;
+        };
+        /** @description Assign/move a user into a Team/Org (`member`) with a canonical role or revert them to a standalone `individual` personal account (`CR-030`). */
+        PlatformUserMembershipAssignRequest: {
+            /** @enum {string} */
+            membership_type: "individual" | "member";
+            /** @description Target Team/Org ULID required when `membership_type` is `member`. */
+            account_id?: string;
+            /**
+             * @description Org role to assign when `membership_type` is `member` (defaults to `member`).
+             * @enum {string}
+             */
+            role?: "owner" | "admin" | "member" | "viewer" | "approver";
+        };
+        /** @description Unified immutable audit row returned by Platform Audit Logs endpoints (`platform_admin_audit` and cross-org `audit_events`, `CR-030`). */
+        PlatformAuditEvent: {
+            id: string;
+            /** Format: date-time */
+            at: string;
+            /** @enum {string} */
+            scope: "platform" | "org";
+            account_id?: string;
+            actor: string;
+            action: string;
+            resource_type?: string;
+            resource_id?: string;
+            outcome: string;
+            reason?: string;
+            request_id?: string;
+            ip_address?: string;
+            bot_id?: string;
+            run_id?: string;
+            rule_id?: string;
+            metadata?: {
+                [key: string]: unknown;
+            };
+            hash_prev: string;
+            hash: string;
+        };
+        /** @description Paginated Platform / System and cross-org audit log response (`CR-030`). */
+        PlatformAuditEventList: {
+            items: components["schemas"]["PlatformAuditEvent"][];
+            next_cursor?: string;
+            chain_valid?: boolean;
+        };
+        /** @description Structured JSON export payload returned by `GET /api/v1/platform/audit/export` (`CR-030`). */
+        PlatformAuditEventExport: {
+            items: components["schemas"]["PlatformAuditEvent"][];
+            count: number;
+            /** Format: date-time */
+            exported_at: string;
+            chain_valid: boolean;
+            next_cursor?: string;
+        };
     };
     responses: {
         /** @description Bad request */
@@ -16363,6 +16720,77 @@ export interface operations {
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getAccountSummary: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /**
+                 * @description Target tenant account ULID (or slug resolved to the caller's account).
+                 * @example 01J0000000000000000000ACME
+                 */
+                accountId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "account": {
+                     *         "id": "01J0000000000000000000ACME",
+                     *         "name": "Acme Robotics",
+                     *         "slug": "acme",
+                     *         "plan_id": "pro",
+                     *         "kind": "org"
+                     *       },
+                     *       "account_kind": "org",
+                     *       "membership_type": "member",
+                     *       "member_count": 5,
+                     *       "bot_count": 4,
+                     *       "channel_count": 1,
+                     *       "connector_count": 2,
+                     *       "rule_count": 1,
+                     *       "shared_bots": [
+                     *         {
+                     *           "id": "01J0SEED0000000000000B0T01",
+                     *           "name": "atlas",
+                     *           "description": "Executive assistant bot",
+                     *           "approval_mode": "ask"
+                     *         }
+                     *       ],
+                     *       "policy_rules": [
+                     *         {
+                     *           "id": "01J0SEED000000000000POL001",
+                     *           "scope": "account",
+                     *           "rule_id": "org-approve-external-send",
+                     *           "when_cel": "kind == 'send'",
+                     *           "then": "ask",
+                     *           "reason": "External sends require org approval"
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": components["schemas"]["AccountSummary"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
             429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
             503: components["responses"]["Unavailable"];
@@ -28469,6 +28897,12 @@ export interface operations {
                 since?: string;
                 /** @description Inclusive RFC 3339 upper bound on event timestamp (`at <= until`). */
                 until?: string;
+                /** @description Case-insensitive substring search across actor, action, kind, target, rule_id, and outcome. */
+                q?: string;
+                /** @description Filter events by resource type or kind (`kind` or `target` resource prefix). */
+                resource_type?: string;
+                /** @description Sort order by ULID (`asc` or `desc`; defaults to `desc` newest-first when specified, or `asc` when omitted for cursor compatibility). */
+                order?: "asc" | "desc";
             };
             header?: never;
             path?: never;
@@ -28534,6 +28968,10 @@ export interface operations {
                 since?: string;
                 /** @description Inclusive RFC 3339 upper bound on event timestamp (`at <= until`). */
                 until?: string;
+                /** @description Case-insensitive substring search across actor, action, kind, target, rule_id, and outcome. */
+                q?: string;
+                /** @description Filter events by resource type or kind (`kind` or `target` resource prefix). */
+                resource_type?: string;
             };
             header?: never;
             path?: never;
@@ -29971,6 +30409,476 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listPlatformOrgs: {
+        parameters: {
+            query?: {
+                /** @description Filter accounts by kind (`org`, `personal`, or `all`; defaults to `all`). */
+                kind?: "org" | "personal" | "all";
+                /** @description Case-insensitive substring filter on account name or slug. */
+                q?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List of accounts with resource and rule counts. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "items": [
+                     *         {
+                     *           "id": "01J0000000000000000000ACME",
+                     *           "name": "Acme Robotics",
+                     *           "slug": "acme",
+                     *           "kind": "org",
+                     *           "plan_id": "pro",
+                     *           "member_count": 5,
+                     *           "bot_count": 4,
+                     *           "rule_count": 1,
+                     *           "created_at": "2026-01-01T00:00:00Z"
+                     *         }
+                     *       ],
+                     *       "total": 1
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformOrgList"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    createPlatformOrg: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "name": "Platform Engineering",
+                 *       "slug": "platform-eng",
+                 *       "plan_id": "team",
+                 *       "kind": "org"
+                 *     }
+                 */
+                "application/json": components["schemas"]["PlatformOrgCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Team/Org created. */
+            201: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J0000000000000000NEW0RG1",
+                     *       "name": "Platform Engineering",
+                     *       "slug": "platform-eng",
+                     *       "kind": "org",
+                     *       "plan_id": "team",
+                     *       "member_count": 1,
+                     *       "bot_count": 0,
+                     *       "rule_count": 0,
+                     *       "created_at": "2026-12-13T18:00:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformOrg"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    updatePlatformOrg: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description Target account ULID.
+                 * @example 01J0000000000000000000ACME
+                 */
+                accountId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "name": "Acme Robotics Global",
+                 *       "plan_id": "team"
+                 *     }
+                 */
+                "application/json": components["schemas"]["PlatformOrgUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Team/Org updated. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J0000000000000000000ACME",
+                     *       "name": "Acme Robotics Global",
+                     *       "slug": "acme",
+                     *       "kind": "org",
+                     *       "plan_id": "team",
+                     *       "member_count": 5,
+                     *       "bot_count": 4,
+                     *       "rule_count": 1,
+                     *       "created_at": "2026-01-01T00:00:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformOrg"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listPlatformUsers: {
+        parameters: {
+            query?: {
+                /** @description Filter users by tenancy classification (`individual`, `member`, or `all`). */
+                membership_type?: "individual" | "member" | "all";
+                /** @description Case-insensitive substring filter on email or display name. */
+                q?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Platform user directory. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "items": [
+                     *         {
+                     *           "id": "01J00000000000000000ACME01",
+                     *           "email": "owner@acme.test",
+                     *           "display_name": "Acme Owner",
+                     *           "status": "active",
+                     *           "auth_type": "sso",
+                     *           "membership_type": "member",
+                     *           "primary_account_id": "01J0000000000000000000ACME",
+                     *           "primary_account_name": "Acme Robotics",
+                     *           "primary_account_slug": "acme",
+                     *           "primary_account_kind": "org",
+                     *           "primary_role": "owner",
+                     *           "memberships": [
+                     *             {
+                     *               "account_id": "01J0000000000000000000ACME",
+                     *               "account_name": "Acme Robotics",
+                     *               "account_slug": "acme",
+                     *               "account_kind": "org",
+                     *               "membership_type": "member",
+                     *               "role": "owner"
+                     *             }
+                     *           ],
+                     *           "created_at": "2026-01-01T00:00:00Z"
+                     *         }
+                     *       ],
+                     *       "total": 1
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformUserList"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    assignPlatformUserMembership: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description Target user ULID.
+                 * @example 01J00000000000000000ACME03
+                 */
+                userId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "membership_type": "member",
+                 *       "account_id": "01J0000000000000000000ACME",
+                 *       "role": "admin"
+                 *     }
+                 */
+                "application/json": components["schemas"]["PlatformUserMembershipAssignRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated user membership view. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000ACME03",
+                     *       "email": "member@acme.test",
+                     *       "display_name": "Acme Member",
+                     *       "status": "active",
+                     *       "auth_type": "sso",
+                     *       "membership_type": "member",
+                     *       "primary_account_id": "01J0000000000000000000ACME",
+                     *       "primary_account_name": "Acme Robotics",
+                     *       "primary_account_slug": "acme",
+                     *       "primary_account_kind": "org",
+                     *       "primary_role": "admin",
+                     *       "memberships": [
+                     *         {
+                     *           "account_id": "01J0000000000000000000ACME",
+                     *           "account_name": "Acme Robotics",
+                     *           "account_slug": "acme",
+                     *           "account_kind": "org",
+                     *           "membership_type": "member",
+                     *           "role": "admin"
+                     *         }
+                     *       ],
+                     *       "created_at": "2026-01-01T00:00:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformUser"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listPlatformAuditEvents: {
+        parameters: {
+            query?: {
+                cursor?: components["parameters"]["Cursor"];
+                limit?: components["parameters"]["Limit"];
+                /** @description Audit log source scope (`all`, `platform`, or `org`; defaults to `all`). */
+                scope?: "all" | "platform" | "org";
+                /** @description Optional tenant account ULID filter when querying `org` or `all` scope. */
+                account_id?: string;
+                /** @description Filter by exact actor identifier or email. */
+                actor?: string;
+                /** @description Filter by exact action name. */
+                action?: string;
+                /** @description Filter by resource type or kind. */
+                resource_type?: string;
+                /** @description Filter by event outcome (`allow`, `deny`, `ok`, `error`, `ask`, `rejected`). */
+                outcome?: string;
+                /** @description Case-insensitive substring search across actor, action, resource_type, resource_id, reason, and outcome. */
+                q?: string;
+                /** @description Inclusive RFC 3339 lower bound on timestamp. */
+                since?: string;
+                /** @description Inclusive RFC 3339 upper bound on timestamp. */
+                until?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Platform and cross-org audit events page. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "items": [
+                     *         {
+                     *           "id": "01J00000000000000000PAUD01",
+                     *           "at": "2026-12-13T18:00:00Z",
+                     *           "scope": "platform",
+                     *           "actor": "platform-admin@hugo.test",
+                     *           "action": "platform.org.created",
+                     *           "resource_type": "account",
+                     *           "resource_id": "01J0000000000000000000ACME",
+                     *           "outcome": "allow",
+                     *           "reason": "Created Team/Org Acme Robotics",
+                     *           "hash_prev": "0000000000000000000000000000000000000000000000000000000000000000",
+                     *           "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                     *         }
+                     *       ],
+                     *       "chain_valid": true
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformAuditEventList"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    exportPlatformAuditEvents: {
+        parameters: {
+            query?: {
+                cursor?: components["parameters"]["Cursor"];
+                limit?: components["parameters"]["Limit"];
+                /** @description Export format (`csv`, `json`, or `ndjson`; defaults to `csv`). */
+                format?: "csv" | "json" | "ndjson";
+                /** @description Audit log source scope (`all`, `platform`, or `org`; defaults to `all`). */
+                scope?: "all" | "platform" | "org";
+                /** @description Optional tenant account ULID filter. */
+                account_id?: string;
+                /** @description Filter by actor. */
+                actor?: string;
+                /** @description Filter by action. */
+                action?: string;
+                /** @description Filter by resource type or kind. */
+                resource_type?: string;
+                /** @description Filter by outcome. */
+                outcome?: string;
+                /** @description Case-insensitive substring search. */
+                q?: string;
+                /** @description Inclusive RFC 3339 lower bound on timestamp. */
+                since?: string;
+                /** @description Inclusive RFC 3339 upper bound on timestamp. */
+                until?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Exported platform audit stream. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    /** @description Attachment filename hint. */
+                    "Content-Disposition"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example id,at,scope,account_id,actor,action,resource_type,resource_id,outcome,reason,hash_prev,hash
+                     *     01J00000000000000000PAUD01,2026-12-13T18:00:00Z,platform,,platform-admin@hugo.test,platform.org.created,account,01J0000000000000000000ACME,allow,Created Team/Org,0000000000000000000000000000000000000000000000000000000000000000,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+                     */
+                    "text/csv": string;
+                    /** @example {"id":"01J00000000000000000PAUD01","at":"2026-12-13T18:00:00Z","scope":"platform","actor":"platform-admin@hugo.test","action":"platform.org.created","outcome":"allow","hash_prev":"0000000000000000000000000000000000000000000000000000000000000000","hash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"} */
+                    "application/x-ndjson": string;
+                    /**
+                     * @example {
+                     *       "items": [
+                     *         {
+                     *           "id": "01J00000000000000000PAUD01",
+                     *           "at": "2026-12-13T18:00:00Z",
+                     *           "scope": "platform",
+                     *           "actor": "platform-admin@hugo.test",
+                     *           "action": "platform.org.created",
+                     *           "resource_type": "account",
+                     *           "resource_id": "01J0000000000000000000ACME",
+                     *           "outcome": "allow",
+                     *           "reason": "Created Team/Org",
+                     *           "hash_prev": "0000000000000000000000000000000000000000000000000000000000000000",
+                     *           "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                     *         }
+                     *       ],
+                     *       "count": 1,
+                     *       "exported_at": "2026-12-13T18:05:00Z",
+                     *       "chain_valid": true
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformAuditEventExport"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
             422: components["responses"]["Validation"];
             429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];

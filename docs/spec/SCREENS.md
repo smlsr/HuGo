@@ -354,15 +354,17 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 
 ## S20 Activity and audit
 
-- Route: `/audit` · Clients: FW · Tickets: FL-AUDIT, WEB-AUDIT
-- Job: Filter every action and decision and export it.
-- Binds to: `listAuditEvents`, `exportAuditEvents`
+- Route: `/audit` · Clients: FW · Tickets: FL-AUDIT, WEB-AUDIT, CR-030
+- Job: Search, filter, inspect details of, and export every Team/Org or Platform audit event (`audit_events` + `platform_admin_audit`).
+- Binds to: `listAuditEvents`, `exportAuditEvents`, `listPlatformAuditEvents`, `exportPlatformAuditEvents`, `getMyPermissions`
 - States: loading, empty, error, ready, offline
 
 | Clickable (test id) | Result |
 | --- | --- |
-| `audit-filter` | rows filtered |
-| `audit-export` | CSV downloads |
+| `audit-filter` | rows filtered by search, actor, action, resource kind, outcome, bot, or date range |
+| `audit-export` | CSV or JSON downloads with active filters |
+| `audit-scope-org` / `audit-scope-platform` | switches between Team/Org and Platform audit logs (Platform tab shown only with `platform_audit:read`) |
+| `audit-row-<id>` | opens `audit-detail-drawer` displaying full metadata, actor, request/IP context, timestamp, and chain hashes |
 
 ## S21 System Health & Build Versions
 
@@ -423,15 +425,16 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | --- | --- |
 | `plan-upgrade` | opens checkout |
 
-## S25 Members and roles
+## S25 Team / Org Manager & Members (`CR-030`)
 
-- Route: `/portal/members` · Clients: W · Tickets: WEB-ORG-MEMBERS
-- Job: Invite people and set roles.
-- Binds to: `listMembers`, `inviteMember`, `updateMemberRole`, `removeMember`
+- Route: `/portal/members` · Clients: W · Tickets: WEB-ORG-MEMBERS, CR-030
+- Job: Manage Team/Org profile details (`name`, `slug`, `kind`), invite/remove members and set Org roles (`owner`, `admin`, `member`, `viewer`, `approver`), distinguish `member` vs `individual` accounts, and inspect shared Org bots/resources & inherited Org policy/approval rules.
+- Binds to: `getAccount`, `updateAccount`, `getAccountSummary`, `listMembers`, `inviteMember`, `updateMemberRole`, `removeMember`, `getMyPermissions`
 - States: loading, empty, error, ready, offline
 
 | Clickable (test id) | Result |
 | --- | --- |
+| `org-details-save` | updates Org name/slug via `updateAccount` |
 | `member-invite` | invite listed |
 | `member-role-save` | role updated |
 | `member-remove` | member removed after confirm |
@@ -897,6 +900,33 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | `routine-output-open` | shows the fire's output summary, sentinel and attachments via `getRoutineRunOutput` (gated on `attachment:read`; Routine ID is a ULID, Fire ID is the 32-char lowercase hex `fire_id`) |
 | `routine-attachments-file` | selects a real local file (`<input type="file">`) to add to a routine's standing context files |
 | `routine-attachments-save` | merges uploaded files with existing standing files (max 20) and saves via `putRoutineAttachments` (gated on `attachment:write`) |
+
+## S52 Platform Teams, Orgs & Users Manager (`CR-030`)
+
+- Route: `/admin/platform/orgs` · Clients: W · Tickets: CR-030
+- Job: List all Teams/Orgs and Individual users, create/update Teams/Orgs, inspect member/bot/rule counts, and assign or move users between standalone `individual` workspaces and Org `member` / `admin` / `owner` roles.
+- Binds to: `listPlatformOrgs`, `createPlatformOrg`, `updatePlatformOrg`, `listPlatformUsers`, `assignPlatformUserMembership`, `getMyPermissions`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `platform-org-create-open` | reveals create Team/Org form (`platform-org-create-submit` creates Org via `createPlatformOrg`) |
+| `platform-org-edit-<id>` | opens inline edit form and updates Org details via `updatePlatformOrg` |
+| `platform-users-filter-<kind>` | filters users by `all`, `individual`, or `member` |
+| `platform-user-assign-save-<id>` | assigns user to an Org + role or reverts to standalone `individual` via `assignPlatformUserMembership` |
+
+## S53 Platform Audit Logs (`CR-030`)
+
+- Route: `/admin/platform/audit` · Clients: W · Tickets: CR-030
+- Job: Inspect immutable Platform / System and cross-Org audit trails with search, actor/action/resource/outcome filters, event detail drawer, and CSV/JSON export.
+- Binds to: `listPlatformAuditEvents`, `exportPlatformAuditEvents`, `listAuditEvents`, `exportAuditEvents`, `getMyPermissions`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `audit-filter` | filters Platform/System audit rows by search, actor, action, resource type, or outcome |
+| `audit-export` | exports filtered Platform audit rows as CSV or JSON |
+| `audit-row-<id>` | opens `audit-detail-drawer` with metadata, actor, request/IP context, and hashes |
 
 ## Additive Clickables on Existing Screens (`CR-018`)
 

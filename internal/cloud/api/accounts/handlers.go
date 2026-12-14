@@ -193,6 +193,7 @@ func (a *auditChainAdapter) RecordAccountAudit(ctx context.Context, ev AuditEven
 // Config configures an accounts Handler.
 type Config struct {
 	Tx              ports.Tx
+	CoreStore       *corestore.Store
 	Accounts        ports.AccountRepo[corestore.Account]
 	Users           ports.UserRepo[corestore.User]
 	Memberships     ports.MembershipRepo[corestore.Membership]
@@ -215,6 +216,7 @@ type Config struct {
 // generated gen.StrictServerInterface request and response types.
 type Handler struct {
 	tx              ports.Tx
+	coreStore       *corestore.Store
 	accounts        ports.AccountRepo[corestore.Account]
 	users           ports.UserRepo[corestore.User]
 	memberships     ports.MembershipRepo[corestore.Membership]
@@ -277,8 +279,16 @@ func NewHandler(cfg Config) (*Handler, error) {
 		localAuthz = la
 	}
 
+	coreSt := cfg.CoreStore
+	if coreSt == nil {
+		if store, ok := tx.(*corestore.Store); ok && store != nil {
+			coreSt = store
+		}
+	}
+
 	h := &Handler{
 		tx:              tx,
+		coreStore:       coreSt,
 		accounts:        cfg.Accounts,
 		users:           cfg.Users,
 		memberships:     cfg.Memberships,
@@ -324,10 +334,17 @@ func (h *Handler) GetAccount(ctx context.Context, request gen.GetAccountRequestO
 		return nil, err
 	}
 
+	kind := corestore.AccountKindPersonal
+	if h.coreStore != nil {
+		if k, kErr := h.coreStore.GetAccountKind(ctx, acct.ID); kErr == nil {
+			kind = k
+		}
+	}
+
 	h.logOutcome(ctx, slog.LevelInfo, acct.ID, "getAccount", "ok")
 	ver := buildinfo.FullVersion()
 	return gen.GetAccount200JSONResponse{
-		Body: accountToGen(acct),
+		Body: accountToGenWithKind(acct, kind),
 		Headers: gen.GetAccount200ResponseHeaders{
 			XHugoVersion: &ver,
 		},
@@ -410,10 +427,17 @@ func (h *Handler) UpdateAccount(ctx context.Context, request gen.UpdateAccountRe
 		h.logOutcome(ctx, slog.LevelWarn, updated.ID, "updateAccount", "audit_error")
 	}
 
+	kind := corestore.AccountKindPersonal
+	if h.coreStore != nil {
+		if k, kErr := h.coreStore.GetAccountKind(ctx, updated.ID); kErr == nil {
+			kind = k
+		}
+	}
+
 	h.logOutcome(ctx, slog.LevelInfo, updated.ID, "updateAccount", "ok")
 	ver := buildinfo.FullVersion()
 	return gen.UpdateAccount200JSONResponse{
-		Body: accountToGen(updated),
+		Body: accountToGenWithKind(updated, kind),
 		Headers: gen.UpdateAccount200ResponseHeaders{
 			XHugoVersion: &ver,
 		},
@@ -1859,6 +1883,11 @@ func (s *accountsServer) GetAccount(w http.ResponseWriter, r *http.Request, acco
 	s.strict.GetAccount(w, r, accountId)
 }
 
+func (s *accountsServer) GetAccountSummary(w http.ResponseWriter, r *http.Request, accountId string) {
+	buildinfo.WriteHealthHeader(w)
+	s.strict.GetAccountSummary(w, r, accountId)
+}
+
 func (s *accountsServer) UpdateAccount(w http.ResponseWriter, r *http.Request, accountId string, params gen.UpdateAccountParams) {
 	buildinfo.WriteHealthHeader(w)
 	s.serveMutation(w, r, func(rw http.ResponseWriter, req *http.Request) {
@@ -1915,6 +1944,10 @@ type strictAccountsAdapter struct {
 
 func (a strictAccountsAdapter) GetAccount(ctx context.Context, req gen.GetAccountRequestObject) (gen.GetAccountResponseObject, error) {
 	return a.handler.GetAccount(ctx, req)
+}
+
+func (a strictAccountsAdapter) GetAccountSummary(ctx context.Context, req gen.GetAccountSummaryRequestObject) (gen.GetAccountSummaryResponseObject, error) {
+	return a.handler.GetAccountSummary(ctx, req)
 }
 
 func (a strictAccountsAdapter) UpdateAccount(ctx context.Context, req gen.UpdateAccountRequestObject) (gen.UpdateAccountResponseObject, error) {
