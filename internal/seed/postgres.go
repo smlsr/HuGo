@@ -33,9 +33,11 @@ import (
 )
 
 const (
-	redactedPostgresDSN         = "[REDACTED-DSN]"
-	casbinPolicyAdvisoryLockKey = int64(0x4855474f43415342) // matches internal/authz/load "HUGOCASB"
-	casbinGrantsBackfillLockKey = "hugo:casbin_g_backfill"  // matches internal/authz/grants
+	redactedPostgresDSN               = "[REDACTED-DSN]"
+	casbinPolicyAdvisoryLockKey       = int64(0x4855474f43415342) // matches internal/authz/load "HUGOCASB"
+	casbinGrantsBackfillLockKey       = "hugo:casbin_g_backfill"  // matches internal/authz/grants
+	bootstrapAdminAdvisoryLockKey     = "hugo:bootstrap_admin"
+	platformAdminAuditAdvisoryLockKey = "hugo:platform_admin:audit" // matches internal/store/platformadmin
 )
 
 var sqlStateRe = regexp.MustCompile(`^[0-9A-Z]{5}$`)
@@ -494,6 +496,22 @@ func (s *PostgresStore) InTx(ctx context.Context, fn func(ctx context.Context) e
 		tx:          tx,
 		resetTables: make(map[string]bool),
 	})
+	// Acquire seed/audit advisory locks upfront before any manifest section
+	// takes row-level locks on accounts/platform_admins/etc., matching the
+	// canonical lock order in UpsertBootstrapAdminTx (`hugo:bootstrap_admin` ->
+	// `hugo:platform_admin:audit` -> `hugo:audit_chain:<platform>`).
+	for _, lockKey := range []string{
+		bootstrapAdminAdvisoryLockKey,
+		platformAdminAuditAdvisoryLockKey,
+		"hugo:audit_chain:" + seedPlatformAccountID,
+	} {
+		if _, err := tx.ExecContext(txCtx,
+			"SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+			lockKey,
+		); err != nil {
+			return fmt.Errorf("acquire seed advisory lock %s: %w", lockKey, classifyConnError(err))
+		}
+	}
 	if err := fn(txCtx); err != nil {
 		return err
 	}
@@ -653,6 +671,15 @@ func (s *PostgresStore) Upsert(ctx context.Context, section Section, record Reco
 	}
 
 	if !exists {
+		if section.Entity == "platform_admin_audit" {
+			fits, err := PlatformAdminAuditRecordFitsChain(ctx, s.querier(ctx), record)
+			if err != nil {
+				return false, fmt.Errorf("verify platform_admin_audit chain fit: %w", classifyConnError(err))
+			}
+			if !fits {
+				return false, nil
+			}
+		}
 		return s.insertRecord(ctx, section, record, colsMeta)
 	}
 

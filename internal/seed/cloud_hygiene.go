@@ -499,14 +499,22 @@ func UpsertBootstrapAdminTx(ctx context.Context, tx *sql.Tx, isPostgres bool, op
 		return false, nil
 	}
 
-	// Serialize concurrent replica startups and `cloud-seed` runs on PostgreSQL
-	// so multi-replica rollouts never race on users/accounts/credentials/casbin_rule.
+	// Serialize concurrent replica startups, `cloud-seed` runs, and audit appends
+	// on PostgreSQL BEFORE acquiring any row locks, using the same canonical order
+	// as PostgresStore.InTx (`hugo:bootstrap_admin` -> `hugo:platform_admin:audit`
+	// -> `hugo:audit_chain:<platform>`).
 	if isPostgres {
-		if _, err := tx.ExecContext(ctx,
-			"SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
-			"hugo:bootstrap_admin",
-		); err != nil {
-			return false, fmt.Errorf("seed: bootstrap admin advisory lock: %w", err)
+		for _, lockKey := range []string{
+			bootstrapAdminAdvisoryLockKey,
+			platformAdminAuditAdvisoryLockKey,
+			"hugo:audit_chain:" + seedPlatformAccountID,
+		} {
+			if _, err := tx.ExecContext(ctx,
+				"SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+				lockKey,
+			); err != nil {
+				return false, fmt.Errorf("seed: acquire advisory lock %s: %w", lockKey, err)
+			}
 		}
 	}
 
@@ -925,6 +933,33 @@ func ApplyCloudSeedHygieneTx(ctx context.Context, tx *sql.Tx, isPostgres bool, o
 	return changed, nil
 }
 
+// PlatformAdminAuditRecordFitsChain reports whether inserting a seed record
+// into `platform_admin_audit` preserves the ascending-ID SHA-256 hash chain.
+// When `hugo-cloud-api` startup bootstrap or runtime operator mutations already
+// established a chain before `270-platform-admin` runs, inserting out-of-chain
+// fixture rows would permanently break `PlatformAdminAuditRepo.VerifyChain`.
+func PlatformAdminAuditRecordFitsChain(ctx context.Context, q interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}, record Record) (bool, error) {
+	recID, _ := record["id"].(string)
+	recID = strings.TrimSpace(recID)
+	recHashPrev, _ := record["hash_prev"].(string)
+	recHashPrev = strings.TrimSpace(recHashPrev)
+
+	var latestID, latestHash string
+	err := q.QueryRowContext(ctx,
+		"SELECT id, hash FROM platform_admin_audit ORDER BY id DESC LIMIT 1",
+	).Scan(&latestID, &latestHash)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return recHashPrev == platformadmin.AuditGenesisHash, nil
+	case err != nil:
+		return false, err
+	default:
+		return recID != "" && recID > strings.TrimSpace(latestID) && recHashPrev == strings.TrimSpace(latestHash), nil
+	}
+}
+
 func ensureBootstrapAuditRowsTx(ctx context.Context, tx *sql.Tx, isPostgres bool, actorEmail string, now time.Time) (bool, error) {
 	changed := false
 	actor := strings.TrimSpace(actorEmail)
@@ -937,22 +972,35 @@ func ensureBootstrapAuditRowsTx(ctx context.Context, tx *sql.Tx, isPostgres bool
 		return false, err
 	}
 	if hasPAAudit {
-		var exists int
-		if err := tx.QueryRowContext(ctx,
-			rebindSQL("SELECT COUNT(*) FROM platform_admin_audit WHERE id = ?", isPostgres),
-			BootstrapPlatformAuditID,
-		).Scan(&exists); err != nil {
-			return false, fmt.Errorf("check bootstrap platform_admin_audit row: %w", err)
+		// Self-heal an out-of-order BootstrapPlatformAuditID row written when
+		// pre-existing rows already owned the genesis slot: if BootstrapPlatformAuditID
+		// sorts first yet its hash_prev is not AuditGenesisHash (and no row chains off
+		// it), VerifyChain is guaranteed broken and removing it restores chain integrity.
+		res, err := tx.ExecContext(ctx,
+			rebindSQL(`DELETE FROM platform_admin_audit
+				WHERE id = ?
+				  AND hash_prev <> ?
+				  AND NOT EXISTS (SELECT 1 FROM platform_admin_audit earlier WHERE earlier.id < platform_admin_audit.id)
+				  AND NOT EXISTS (SELECT 1 FROM platform_admin_audit child WHERE child.hash_prev = platform_admin_audit.hash)`, isPostgres),
+			BootstrapPlatformAuditID, platformadmin.AuditGenesisHash,
+		)
+		if err != nil {
+			return false, fmt.Errorf("prune out-of-order bootstrap platform_admin_audit row: %w", err)
 		}
-		if exists == 0 {
-			hashPrev := platformadmin.AuditGenesisHash
-			var lastHash string
-			errLast := tx.QueryRowContext(ctx, "SELECT hash FROM platform_admin_audit ORDER BY id DESC LIMIT 1").Scan(&lastHash)
-			if errLast == nil && strings.TrimSpace(lastHash) != "" {
-				hashPrev = strings.TrimSpace(lastHash)
-			} else if errLast != nil && !errors.Is(errLast, sql.ErrNoRows) {
-				return false, fmt.Errorf("lookup last platform_admin_audit hash: %w", errLast)
-			}
+		if n, _ := res.RowsAffected(); n > 0 {
+			changed = true
+		}
+
+		// Only seed a genesis bootstrap audit row when `platform_admin_audit` is
+		// empty (mirroring `audit_events` below). When `270-platform-admin` or
+		// runtime operator mutations already populated the table, inserting fixed
+		// `BootstrapPlatformAuditID` (`01J0...`) would sort lexicographically
+		// before `01JPLAT...` / runtime ULIDs and break `VerifyChain`.
+		var paRows int
+		if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM platform_admin_audit").Scan(&paRows); err != nil {
+			return false, fmt.Errorf("check platform_admin_audit count: %w", err)
+		}
+		if paRows == 0 {
 			meta := platformadmin.JSONMap{"source": "cloud_bootstrap", "ticket": "CR-030"}
 			ev := platformadmin.PlatformAdminAudit{
 				ID:           BootstrapPlatformAuditID,
@@ -961,10 +1009,10 @@ func ensureBootstrapAuditRowsTx(ctx context.Context, tx *sql.Tx, isPostgres bool
 				Action:       "platform.bootstrap.initialized",
 				ResourceType: "platform",
 				ResourceID:   "bootstrap",
-				Outcome:      "ok",
+				Outcome:      "allow",
 				Reason:       "cloud bootstrap admin verified",
 				Metadata:     meta,
-				HashPrev:     hashPrev,
+				HashPrev:     platformadmin.AuditGenesisHash,
 			}
 			evHash, hashErr := platformadmin.ComputeAuditHash(ev)
 			if hashErr != nil {
