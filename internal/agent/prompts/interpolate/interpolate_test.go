@@ -173,4 +173,19 @@ func TestAC4_RoutingModeFromSelectionCoversMainAndCR037(t *testing.T) {
 	if got := interpolate.RoutingModeFromSelection("direct", "", "", "gemini-3-flash-preview"); got != "direct" {
 		t.Fatalf("direct -> %q, want direct", got)
 	}
+	if got := interpolate.RoutingModeFromSelection("cloud", "", "auto", "gemini-3-flash-preview"); got != "auto" {
+		t.Fatalf("selection_mode=cloud + reasoning_effort=auto -> %q, want auto", got)
+	}
+	if got := interpolate.RoutingModeFromSelection("cloud", "", "medium", "gemini-3-flash-preview"); got != "cloud" {
+		t.Fatalf("selection_mode=cloud + reasoning_effort=medium -> %q, want cloud", got)
+	}
+	if got := interpolate.ParseRoutingFromModelsJSON(`{"_default_selection":{"mode":"cloud","reasoning_effort":"auto"}}`, "", "gemini-3-flash-preview"); got != "auto" {
+		t.Fatalf("ParseRoutingFromModelsJSON cloud+auto -> %q, want auto", got)
+	}
+	if got := interpolate.ParseRoutingFromModelsJSON(`{"_default_selection":{"selection_mode":"profile","mode":"profile"}}`, "", ""); got != "profile" {
+		t.Fatalf("ParseRoutingFromModelsJSON profile -> %q, want profile", got)
+	}
+	if got := interpolate.ParseRoutingFromModelsJSON(`{"main":{"model":"scripted/atlas-test"}}`, "", "scripted/atlas-test"); got != "direct" {
+		t.Fatalf("ParseRoutingFromModelsJSON fallback direct -> %q, want direct", got)
+	}
 }

@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/hugo-ai/hugo/internal/agent/pipeline/assemble"
+	"github.com/hugo-ai/hugo/internal/agent/prompts"
+	"github.com/hugo-ai/hugo/internal/agent/prompts/render"
 	"github.com/hugo-ai/hugo/pkg/ports/collab"
 )
 
@@ -66,5 +68,57 @@ func TestAC5_StructBotAndPlatformVarsPreservedDuringNormalization(t *testing.T) 
 	}
 	if !strings.Contains(soulText, "Hello from Struct Bot Display for Shawn Lewis (individual) on HuGo Enterprise.") {
 		t.Fatalf("struct Owner/Account/Bot interpolation failed in core.soul:\n%s", soulText)
+	}
+}
+
+type inspectVarsResolver struct {
+	inner collab.PromptResolver
+	seen  map[string]any
+}
+
+func (r *inspectVarsResolver) Render(ctx context.Context, scope collab.PromptScope, slotID string, vars map[string]any) (collab.RenderedSlot, error) {
+	if r.seen == nil {
+		r.seen = map[string]any{}
+	}
+	if v, ok := vars["When"]; ok {
+		r.seen["When"] = v
+	}
+	if v, ok := vars["ExternalNote"]; ok {
+		r.seen["ExternalNote"] = v
+	}
+	return r.inner.Render(ctx, scope, slotID, vars)
+}
+
+func TestAC6_NonNamespaceTimeAndUntrustedVarsNotFlattened(t *testing.T) {
+	t.Parallel()
+
+	when := time.Date(2026, 12, 14, 17, 45, 0, 0, time.UTC)
+	note := render.Untrusted{Value: "external untrusted payload", Source: "webhook"}
+	res := &inspectVarsResolver{inner: prompts.NewDefaultResolver()}
+	a := assemble.New(assemble.Config{Resolver: res})
+
+	_, err := a.Assemble(context.Background(), assemble.Request{
+		Scenario: assemble.ScenarioChat,
+		Scope:    collab.PromptScope{BotID: "01J0SEED0000000000000B0T01"},
+		Clock:    assemble.ClockInput{Now: when},
+		Vars: map[string]any{
+			"When":         when,
+			"ExternalNote": note,
+			"Bot": map[string]any{
+				"Name": "Muse Companion Validator",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Assemble failed: %v", err)
+	}
+
+	gotWhen, ok := res.seen["When"].(time.Time)
+	if !ok || !gotWhen.Equal(when) {
+		t.Fatalf("When var corrupted during normalization: got %T (%#v), want time.Time %v", res.seen["When"], res.seen["When"], when)
+	}
+	gotNote, ok := res.seen["ExternalNote"].(render.Untrusted)
+	if !ok || gotNote != note {
+		t.Fatalf("ExternalNote var corrupted during normalization: got %T (%#v), want render.Untrusted %+v", res.seen["ExternalNote"], res.seen["ExternalNote"], note)
 	}
 }

@@ -3006,7 +3006,7 @@ func (a *Activator) buildCompanionRunIdentity(
 		PlatformName:  interpolate.DefaultPlatformName,
 		CompanionName: compName,
 		CompanionKind: "companion",
-		RoutingMode:   interpolate.RoutingModeFromSelection("", "", models.Main.Effort, modelID),
+		RoutingMode:   interpolate.ParseRoutingFromModelsJSON(bot.ModelsJSON, models.Main.Effort, modelID),
 		Model:         modelID,
 		Scenario:      scenario,
 	}.WithClock(now, "").Normalized()

@@ -219,7 +219,7 @@ func (s *Server) SendMessage(w http.ResponseWriter, r *http.Request, conversatio
 		PlatformName:  interpolate.DefaultPlatformName,
 		CompanionName: "Local Bot Server",
 		CompanionKind: "host",
-		RoutingMode:   interpolate.RoutingModeFromSelection("", "", parsedModels.Main.Effort, parsedModels.Main.Model),
+		RoutingMode:   interpolate.ParseRoutingFromModelsJSON(bot.ModelsJSON, parsedModels.Main.Effort, parsedModels.Main.Model),
 		Model:         parsedModels.Main.Model,
 		Scenario:      "chat",
 	}.WithClock(now, "").Normalized()

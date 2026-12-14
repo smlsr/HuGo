@@ -539,12 +539,15 @@ func (r *Runner) Execute(ctx context.Context, run *Run) (*RunResult, error) {
 		if idCopy.Model == "" {
 			idCopy.Model = modelName
 		}
-		if idCopy.RoutingMode == "" {
-			selMode := ""
-			if pinnedSel != nil {
-				selMode = string(pinnedSel.SelectionMode)
+		if pinnedSel != nil && string(pinnedSel.SelectionMode) != "" {
+			selMode := string(pinnedSel.SelectionMode)
+			selEffort := string(pinnedSel.ReasoningEffort)
+			if selEffort == "" {
+				selEffort = turnEffort
 			}
-			idCopy.RoutingMode = interpolate.RoutingModeFromSelection(selMode, "", turnEffort, modelName)
+			idCopy.RoutingMode = interpolate.RoutingModeFromSelection(selMode, selMode, selEffort, modelName)
+		} else if idCopy.RoutingMode == "" {
+			idCopy.RoutingMode = interpolate.RoutingModeFromSelection("", "", turnEffort, modelName)
 		}
 		resolvedIdentity = &idCopy
 	}

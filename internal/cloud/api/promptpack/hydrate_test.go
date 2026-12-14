@@ -1,9 +1,11 @@
 package promptpack_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +22,7 @@ import (
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	"github.com/hugo-ai/hugo/internal/store/promptrenders"
 	promptstore "github.com/hugo-ai/hugo/internal/store/prompts"
+	"github.com/hugo-ai/hugo/pkg/ports"
 	"github.com/hugo-ai/hugo/pkg/ports/core/fakes"
 )
 
@@ -137,6 +140,7 @@ func setupHydratedPromptPackTest(t *testing.T) (http.Handler, *corestore.Store) 
 	t.Cleanup(func() { _ = enf.Close(context.Background()) })
 	_, _ = enf.AddGroupingPolicy(ctx, authzenforcer.SubjectForUser(ownerAcme), "role:owner", authzenforcer.DomainForAccount(acctAcme))
 	_, _ = enf.AddGroupingPolicy(ctx, authzenforcer.SubjectForUser(ownerGlob), "role:owner", authzenforcer.DomainForAccount(acctGlobex))
+	_, _ = enf.AddGroupingPolicy(ctx, authzenforcer.SubjectForUser("01J0SEED0000000000000ADM01"), "role:owner", authzenforcer.PlatformDomain)
 
 	asm := assemble.New(assemble.Config{Resolver: promptreg.New(pStore), Clock: clk})
 	h, err := promptpackapi.NewHandler(promptpackapi.Config{
@@ -321,5 +325,39 @@ func TestAC4_SampleVarsBotNameOverrideAndCloudPlacementAndNullLastSeen(t *testin
 	}
 	if !strings.Contains(rrComp.Body.String(), "Live VM Companion") {
 		t.Fatalf("connected companion with non-NULL last_seen_at should win over NULL last_seen_at device: %s", rrComp.Body.String())
+	}
+
+	// 4. Cross-tenant preview authorized for a platform admin must hydrate from
+	//    the context's target account rather than principal.AccountID.
+	const acctBeta = "01J0SEED0000000000000000B2"
+	const botBeta = "01J0SEED0000000000000B0T09"
+	if err := db.Exec(`INSERT INTO accounts (id, slug, name, kind, plan_id, created_at) VALUES (?, 'beta', 'Beta Org', 'team', 'pro', ?)`, acctBeta, time.Date(2026, 12, 14, 15, 0, 0, 0, time.UTC)).Error; err != nil {
+		t.Fatalf("insert beta account: %v", err)
+	}
+	if err := db.Exec(`INSERT INTO bots (id, account_id, name, handle, instructions, models, approval_mode, placement)
+		VALUES (?, ?, 'Beta Preview Bot', 'beta-bot', 'Served for {{org_name}}', '{"_default_selection":{"mode":"cloud","reasoning_effort":"auto"}}', 'auto', 'cloud')`, botBeta, acctBeta).Error; err != nil {
+		t.Fatalf("insert beta bot: %v", err)
+	}
+	crossBody, _ := json.Marshal(map[string]any{
+		"bot_id":   botBeta,
+		"scenario": "chat",
+	})
+	crossReq := httptest.NewRequest(http.MethodPost, "/api/v1/prompt-preview", bytes.NewReader(crossBody))
+	crossReq.Header.Set("Content-Type", "application/json")
+	crossCtx := ports.WithAccount(crossReq.Context(), acctBeta)
+	crossCtx = authzenforcer.WithPrincipal(crossCtx, authzenforcer.Principal{
+		Subject:     authzenforcer.SubjectForUser("01J0SEED0000000000000ADM01"),
+		UserID:      "01J0SEED0000000000000ADM01",
+		AccountID:   acctAcme,
+		AccountSlug: "acme",
+	})
+	crossReq = crossReq.WithContext(crossCtx)
+	rrCross := httptest.NewRecorder()
+	router.ServeHTTP(rrCross, crossReq)
+	if rrCross.Code != http.StatusOK {
+		t.Fatalf("cross-tenant preview status = %d, want 200; body=%s", rrCross.Code, rrCross.Body.String())
+	}
+	if !strings.Contains(rrCross.Body.String(), "You are Beta Preview Bot") || !strings.Contains(rrCross.Body.String(), "Served for Beta Org") {
+		t.Fatalf("cross-tenant preview did not hydrate from context account %s: %s", acctBeta, rrCross.Body.String())
 	}
 }

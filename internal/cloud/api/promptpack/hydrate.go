@@ -9,6 +9,7 @@ import (
 	"github.com/hugo-ai/hugo/api/gen"
 	"github.com/hugo-ai/hugo/internal/agent/prompts/interpolate"
 	authzenforcer "github.com/hugo-ai/hugo/internal/authz/enforcer"
+	"github.com/hugo-ai/hugo/pkg/ports"
 	"gorm.io/gorm"
 )
 
@@ -43,6 +44,9 @@ func (h *Handler) hydratePreviewContext(
 	}
 
 	accountID := strings.TrimSpace(principal.AccountID)
+	if ctxAcct, ok := ports.AccountFromContext(ctx); ok && strings.TrimSpace(ctxAcct) != "" {
+		accountID = strings.TrimSpace(ctxAcct)
+	}
 	botID := strings.TrimSpace(req.BotId)
 	if accountID == "" || botID == "" {
 		return out
@@ -63,7 +67,7 @@ func (h *Handler) hydratePreviewContext(
 				"Slug":        strings.TrimSpace(acctSlug.String),
 				"TenancyMode": tenancyMode,
 			}
-		} else if principal.AccountSlug != "" {
+		} else if principal.AccountSlug != "" && accountID == strings.TrimSpace(principal.AccountID) {
 			out.vars["Account"] = map[string]any{
 				"ID":   accountID,
 				"Name": principal.AccountSlug,

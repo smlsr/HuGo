@@ -1,6 +1,7 @@
 package interpolate
 
 import (
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"strings"
@@ -170,6 +171,11 @@ func RoutingModeFromSelection(selectionMode, mode, reasoningEffort, model string
 		return "profile"
 	case "manual", "direct":
 		return "direct"
+	case "cloud":
+		if re == "auto" || mdl == "auto" || strings.HasSuffix(mdl, "/auto") || strings.HasSuffix(mdl, ":auto") {
+			return "auto"
+		}
+		return "cloud"
 	}
 	switch m {
 	case "auto":
@@ -191,6 +197,40 @@ func RoutingModeFromSelection(selectionMode, mode, reasoningEffort, model string
 		return "direct"
 	}
 	return ""
+}
+
+// ParseRoutingFromModelsJSON derives the canonical routing mode from a bot's
+// persisted models JSON (including CR-010 `_default_selection`), falling back
+// to effort/model when `_default_selection` is absent.
+func ParseRoutingFromModelsJSON(modelsJSON, fallbackEffort, fallbackModel string) string {
+	var selMode, mode, effort, model string
+	if raw := strings.TrimSpace(modelsJSON); raw != "" {
+		var wrap struct {
+			DefaultSelection *struct {
+				SelectionMode   string `json:"selection_mode"`
+				Mode            string `json:"mode"`
+				ReasoningEffort string `json:"reasoning_effort"`
+				ModelRef        string `json:"model_ref"`
+				Model           string `json:"model"`
+			} `json:"_default_selection"`
+		}
+		if json.Unmarshal([]byte(raw), &wrap) == nil && wrap.DefaultSelection != nil {
+			selMode = wrap.DefaultSelection.SelectionMode
+			mode = wrap.DefaultSelection.Mode
+			effort = wrap.DefaultSelection.ReasoningEffort
+			model = strings.TrimSpace(wrap.DefaultSelection.ModelRef)
+			if model == "" {
+				model = strings.TrimSpace(wrap.DefaultSelection.Model)
+			}
+		}
+	}
+	if effort == "" {
+		effort = fallbackEffort
+	}
+	if model == "" {
+		model = fallbackModel
+	}
+	return RoutingModeFromSelection(selMode, mode, effort, model)
 }
 
 // Normalized returns a copy of id with human-readable defaults populated and

@@ -553,15 +553,35 @@ func prepareVarsForSlot(s catalog.Slot, all map[string]any) map[string]any {
 // normalizeAssemblyVars fills safe non-empty identity/platform defaults, ensures
 // raw opaque ULIDs never become the bot's display name, and interpolates any
 // template placeholders embedded inside Bot.Instructions (CR-039).
+// structuredVarNamespaces lists the known object namespaces in Request.Vars that
+// callers may pass as Go structs or typed maps. Other top-level values (such as
+// time.Time timestamps or render.Untrusted wrappers) are left untouched.
+var structuredVarNamespaces = map[string]bool{
+	"Platform":  true,
+	"Bot":       true,
+	"Account":   true,
+	"Owner":     true,
+	"User":      true,
+	"Companion": true,
+	"Computer":  true,
+	"Routing":   true,
+	"Model":     true,
+	"Channel":   true,
+	"Board":     true,
+	"Routine":   true,
+	"Task":      true,
+}
+
 func normalizeAssemblyVars(vars map[string]any, sc Scenario) {
 	if vars == nil {
 		return
 	}
-	// Convert any Go struct or typed string-keyed map entries (Account, Owner,
-	// User, Companion, Computer, Routing, Model, Bot, Platform, etc.) into
-	// map[string]any so both normalization and interpolate.RenderText can read them.
-	for k, v := range vars {
-		if v == nil {
+	// Convert Go struct or typed string-keyed map entries for known prompt
+	// namespaces into map[string]any while leaving primitive values, time.Time,
+	// and render.Untrusted structs strictly untouched.
+	for k := range structuredVarNamespaces {
+		v, exists := vars[k]
+		if !exists || v == nil {
 			continue
 		}
 		if _, isMap := v.(map[string]any); isMap {
@@ -638,6 +658,11 @@ func ensureSubMap(root map[string]any, key string) map[string]any {
 // caller-provided Bot/Platform fields.
 func convertToStringAnyMap(v any) (map[string]any, bool) {
 	if v == nil {
+		return nil, false
+	}
+	// Never flatten scalar-like domain types such as time.Time or render.Untrusted.
+	switch v.(type) {
+	case time.Time, *time.Time, render.Untrusted, *render.Untrusted:
 		return nil, false
 	}
 	rv := reflect.ValueOf(v)
