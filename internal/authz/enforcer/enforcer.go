@@ -148,8 +148,13 @@ type Config struct {
 	// Enforcer initializes one from MeterProvider (or otel.GetMeterProvider()).
 	DecisionsCounter telemetry.Int64Counter
 
+	// AuthDecisionsCounter records `hugo.auth.decisions` measurements for
+	// `flow="casbin_authz"`. When unset, Enforcer initializes one from
+	// MeterProvider (or otel.GetMeterProvider()).
+	AuthDecisionsCounter telemetry.Int64Counter
+
 	// MeterProvider optionally provides the OTel MeterProvider used to create
-	// `hugo.authz.decisions` when DecisionsCounter is unset.
+	// `hugo.authz.decisions` and `hugo.auth.decisions` when counters are unset.
 	MeterProvider metric.MeterProvider
 
 	// Clock supplies timestamps for reload throttling and diagnostics.
@@ -212,7 +217,7 @@ func New(cfg Config) (*Enforcer, error) {
 	}
 
 	decisions := cfg.DecisionsCounter
-	var authDecisions telemetry.Int64Counter
+	authDecisions := cfg.AuthDecisionsCounter
 	mp := cfg.MeterProvider
 	if mp == nil {
 		mp = otel.GetMeterProvider()
@@ -224,7 +229,7 @@ func New(cfg Config) (*Enforcer, error) {
 		}
 		decisions = counter
 	}
-	if mp != nil {
+	if authDecisions.Name() == "" && mp != nil {
 		if ac, acErr := telemetry.NewAuthDecisions(mp.Meter(telemetry.InstrumentationName)); acErr == nil {
 			authDecisions = ac
 		}

@@ -847,9 +847,12 @@ func (h *Handler) proxyEndpoint(w http.ResponseWriter, r *http.Request, spec end
 	}
 
 	// Step 8b: Enforce CR-031 Tier 2 Team/Org Token availability and Org Admin enabled-models allowlist.
-	selectionMode := "direct"
-	if strings.TrimSpace(attr.selectionID) != "" {
-		selectionMode = "auto"
+	// When attr.selectionID is populated, internal/inference/selector already emitted
+	// hugo.model.selections with the authoritative selection_mode; only emit here for
+	// direct un-routed proxy requests so selections are never double-counted or mislabeled.
+	selectionMode := ""
+	if strings.TrimSpace(attr.selectionID) == "" {
+		selectionMode = "direct"
 	}
 	if orgEval := h.resolveOrgAccess(); orgEval != nil {
 		var aliases []string
@@ -1867,7 +1870,7 @@ func (h *Handler) settleAndRecordTelemetry(
 }
 
 func (h *Handler) recordModelSelection(ctx context.Context, selectionMode, provider, model, outcome string) {
-	if h == nil || h.instruments == nil {
+	if h == nil || h.instruments == nil || strings.TrimSpace(selectionMode) == "" {
 		return
 	}
 	if strings.TrimSpace(provider) == "" {

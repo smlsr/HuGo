@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	openapi_types "github.com/oapi-codegen/runtime/types"
+	"go.opentelemetry.io/otel/metric"
 
 	"github.com/hugo-ai/hugo/api/gen"
 	"github.com/hugo-ai/hugo/internal/cloud/app"
@@ -394,9 +395,17 @@ func WireApp(a *app.App) {
 		return
 	}
 
-	var decisions telemetry.Int64Counter
-	if a.Telemetry != nil && a.Telemetry.Instruments != nil {
-		decisions = a.Telemetry.Instruments.AuthzDecisions
+	var (
+		decisions     telemetry.Int64Counter
+		authDecisions telemetry.Int64Counter
+		mp            metric.MeterProvider
+	)
+	if a.Telemetry != nil {
+		mp = a.Telemetry.MeterProvider
+		if a.Telemetry.Instruments != nil {
+			decisions = a.Telemetry.Instruments.AuthzDecisions
+			authDecisions = a.Telemetry.Instruments.AuthDecisions
+		}
 	}
 
 	pgDSN := ""
@@ -405,12 +414,14 @@ func WireApp(a *app.App) {
 	}
 
 	enf, err := New(Config{
-		DB:               store.DB(),
-		PostgresDSN:      pgDSN,
-		Logger:           a.Logger,
-		DecisionsCounter: decisions,
-		Clock:            a.Clock,
-		LazyLoad:         true,
+		DB:                   store.DB(),
+		PostgresDSN:          pgDSN,
+		Logger:               a.Logger,
+		DecisionsCounter:     decisions,
+		AuthDecisionsCounter: authDecisions,
+		MeterProvider:        mp,
+		Clock:                a.Clock,
+		LazyLoad:             true,
 	})
 	if err != nil {
 		if a.Logger != nil {

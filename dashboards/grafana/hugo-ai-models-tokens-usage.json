@@ -373,7 +373,18 @@
       "title": "Budget & Quota Checks (allow / soft_alert / hard_stop)",
       "datasource": { "type": "prometheus", "uid": "${datasource}" },
       "gridPos": { "x": 16, "y": 29, "w": 8, "h": 7 },
-      "fieldConfig": { "defaults": { "unit": "short", "custom": { "drawStyle": "bars", "stacking": { "mode": "normal" } } } },
+      "fieldConfig": {
+        "defaults": { "unit": "short", "custom": { "drawStyle": "bars", "stacking": { "mode": "normal" } } },
+        "overrides": [
+          {
+            "matcher": { "id": "byFrameRefID", "options": "B" },
+            "properties": [
+              { "id": "custom.drawStyle", "value": "line" },
+              { "id": "custom.stacking", "value": { "mode": "none" } }
+            ]
+          }
+        ]
+      },
       "targets": [
         {
           "refId": "A",

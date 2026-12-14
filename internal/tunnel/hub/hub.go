@@ -1326,6 +1326,9 @@ func WireApp(a *app.App) {
 			return derivedVerifier, derivedPolStore
 		}
 		v := authdevices.NewVerifier(authdevices.NewGORMDeviceLookup(cs.DB()), a.Logger)
+		if a.Telemetry != nil && a.Telemetry.Instruments != nil {
+			v.WithAuthDecisions(a.Telemetry.Instruments.AuthDecisions)
+		}
 		pcDialect := prodcapstore.DialectPostgres
 		if cs.Dialect() == corestore.DialectSQLite {
 			pcDialect = prodcapstore.DialectSQLite
@@ -1483,7 +1486,11 @@ func wireHubLazyStores(ctx context.Context, a *app.App) {
 	}
 	a.AddCloser(func(context.Context) error { return cs.Close() })
 	a.Repos.Register("core.store", cs)
-	a.Repos.Register("devices.verifier", authdevices.NewVerifier(authdevices.NewGORMDeviceLookup(cs.DB()), a.Logger))
+	v := authdevices.NewVerifier(authdevices.NewGORMDeviceLookup(cs.DB()), a.Logger)
+	if a.Telemetry != nil && a.Telemetry.Instruments != nil {
+		v.WithAuthDecisions(a.Telemetry.Instruments.AuthDecisions)
+	}
+	a.Repos.Register("devices.verifier", v)
 	if pcs, err := prodcapstore.NewFromGORM(cs.DB(), pcDialect, prodcapstore.WithLogger(a.Logger), prodcapstore.WithClock(a.Clock)); err == nil {
 		a.Repos.Register(prodcapstore.RepoNameClientVersionPolicies, pcs.ClientVersionPolicies())
 	}

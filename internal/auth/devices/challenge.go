@@ -258,6 +258,16 @@ func NewVerifier(lookup DeviceLookup, logger *slog.Logger) *Verifier {
 	}
 }
 
+// WithAuthDecisions attaches a pre-bound `hugo.auth.decisions` counter from the
+// application's telemetry MeterProvider so device-token decisions export even
+// when global OTel providers are disabled.
+func (v *Verifier) WithAuthDecisions(c telemetry.Int64Counter) *Verifier {
+	if v != nil && c.Name() != "" {
+		v.authDecisions = c
+	}
+	return v
+}
+
 // Verify checks a tunnel handshake response `(nonce, deviceID, serverName, sig)`
 // against the device's registered Ed25519 public key and revocation state.
 //
