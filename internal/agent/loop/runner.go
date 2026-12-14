@@ -188,6 +188,7 @@ type RunnerConfig struct {
 	MaxSteps       int
 	Clock          ports.Clock
 	Telemetry      *telemetry.Providers
+	RuntimeTarget  string
 }
 
 // Run carries the per-run inputs needed by Runner.Execute.
@@ -198,6 +199,7 @@ type Run struct {
 	ConversationID string
 	ParentRunID    string
 	Origin         string
+	RuntimeTarget  string
 	PolicyMode     ports.PolicyMode
 
 	Models          registry.ModelRoles
@@ -238,18 +240,19 @@ type RunResult struct {
 // Runner executes bot runs through the model-streaming, policy-gated tool-dispatch loop
 // specified in docs/spec/DESIGN.md §5 and docs/spec/DOMAIN-FLOWS.md F1/F2.
 type Runner struct {
-	events      EventSink
-	tools       *ToolRegistry
-	policy      ports.Policy
-	approvals   ports.Approvals
-	audit       AuditRecorder
-	registry    *registry.Registry
-	resolveFn   DriverResolver
-	maxSteps    int
-	clock       ports.Clock
-	instruments *telemetry.Instruments
-	tracer      trace.Tracer
-	logger      *slog.Logger
+	events        EventSink
+	tools         *ToolRegistry
+	policy        ports.Policy
+	approvals     ports.Approvals
+	audit         AuditRecorder
+	registry      *registry.Registry
+	resolveFn     DriverResolver
+	maxSteps      int
+	clock         ports.Clock
+	runtimeTarget string
+	instruments   *telemetry.Instruments
+	tracer        trace.Tracer
+	logger        *slog.Logger
 }
 
 // NewRunner constructs a Runner from cfg.
@@ -307,19 +310,21 @@ func NewRunner(cfg RunnerConfig) (*Runner, error) {
 		logger = slog.New(slog.NewJSONHandler(io.Discard, nil))
 	}
 
+	rtTarget := normalizeRuntimeTarget(cfg.RuntimeTarget)
 	return &Runner{
-		events:      cfg.Events,
-		tools:       tools,
-		policy:      cfg.Policy,
-		approvals:   cfg.Approvals,
-		audit:       cfg.Audit,
-		registry:    cfg.Registry,
-		resolveFn:   resolveFn,
-		maxSteps:    maxSteps,
-		clock:       clk,
-		instruments: inst,
-		tracer:      tracer,
-		logger:      logger,
+		events:        cfg.Events,
+		tools:         tools,
+		policy:        cfg.Policy,
+		approvals:     cfg.Approvals,
+		audit:         cfg.Audit,
+		registry:      cfg.Registry,
+		resolveFn:     resolveFn,
+		maxSteps:      maxSteps,
+		clock:         clk,
+		runtimeTarget: rtTarget,
+		instruments:   inst,
+		tracer:        tracer,
+		logger:        logger,
 	}, nil
 }
 
@@ -451,6 +456,26 @@ func (r *Runner) Execute(ctx context.Context, run *Run) (*RunResult, error) {
 		r.instruments.RunDuration.Record(emitCtx, elapsed.Seconds(),
 			attribute.String("origin", origin),
 		)
+		rtTarget := r.runtimeTarget
+		if strings.TrimSpace(run.RuntimeTarget) != "" {
+			rtTarget = normalizeRuntimeTarget(run.RuntimeTarget)
+		}
+		triggerKind := normalizeTriggerKind(origin)
+		runOutcome := normalizeRunOutcome(status)
+		elapsedSec := elapsed.Seconds()
+		if elapsedSec < 0 {
+			elapsedSec = 0
+		}
+		r.instruments.RuntimeRunDuration.Record(emitCtx, elapsedSec,
+			attribute.String("runtime_target", rtTarget),
+			attribute.String("trigger_kind", triggerKind),
+			attribute.String("outcome", runOutcome),
+		)
+		r.instruments.RuntimeComputeSeconds.Add(emitCtx, elapsedSec,
+			attribute.String("runtime_target", rtTarget),
+			attribute.String("trigger_kind", triggerKind),
+			attribute.String("outcome", runOutcome),
+		)
 
 		rootSpan.SetAttributes(
 			attribute.String("status", string(status)),
@@ -522,6 +547,7 @@ func (r *Runner) Execute(ctx context.Context, run *Run) (*RunResult, error) {
 	turnEffort := pinnedSel.TurnEffort(mainRole.Ref.Effort)
 	turnMetadata := pinnedSel.ApplyMetadata(run.Metadata, convID)
 
+	ctxAsmStart := r.clock.Now().UTC()
 	tc, err := contextasm.Assemble(ctx, contextasm.Input{
 		AccountID:        accountID,
 		BotID:            botID,
@@ -544,12 +570,24 @@ func (r *Runner) Execute(ctx context.Context, run *Run) (*RunResult, error) {
 		Compact:          compactCfg,
 		Logger:           r.logger,
 	})
+	ctxAsmMs := float64(r.clock.Now().UTC().Sub(ctxAsmStart).Microseconds()) / 1000.0
+	if ctxAsmMs < 0 {
+		ctxAsmMs = 0
+	}
 	if err != nil {
+		r.instruments.PipelineStageDuration.Record(ctx, ctxAsmMs,
+			attribute.String("stage", "context_assembly"),
+			attribute.String("outcome", "failed"),
+		)
 		if ctx.Err() != nil {
 			return finalize(StatusCancelled, "cancelled", "cancelled", "run cancelled during context assembly", nil, fmt.Errorf("%w: %w", ErrRunCancelled, ctx.Err()))
 		}
 		return finalize(StatusFailed, "context_assembly_failed", "context_assembly_failed", err.Error(), nil, fmt.Errorf("loop: assemble context: %w", err))
 	}
+	r.instruments.PipelineStageDuration.Record(ctx, ctxAsmMs,
+		attribute.String("stage", "context_assembly"),
+		attribute.String("outcome", "ok"),
+	)
 
 	if _, err := r.events.Append(ctx, eventlog.AppendRequest{
 		BotID:          botID,
@@ -581,7 +619,20 @@ func (r *Runner) Execute(ctx context.Context, run *Run) (*RunResult, error) {
 		}
 		stepsExecuted = step + 1
 
+		turnStart := r.clock.Now().UTC()
 		msg, streamErr, forwardErr := r.streamTurn(ctx, run, mainDriver, tc.Request(), step, scrub)
+		turnMs := float64(r.clock.Now().UTC().Sub(turnStart).Microseconds()) / 1000.0
+		if turnMs < 0 {
+			turnMs = 0
+		}
+		turnStageOutcome := "ok"
+		if streamErr != nil || forwardErr != nil || msg == nil {
+			turnStageOutcome = "failed"
+		}
+		r.instruments.PipelineStageDuration.Record(ctx, turnMs,
+			attribute.String("stage", "inference"),
+			attribute.String("outcome", turnStageOutcome),
+		)
 		if errors.Is(forwardErr, eventlog.ErrStaleFence) {
 			return finalize(StatusInterrupted, "stale_fence", "interrupted", "stale fence during streaming", nil, fmt.Errorf("loop: stale fence: %w", forwardErr))
 		}
@@ -650,11 +701,27 @@ func (r *Runner) Execute(ctx context.Context, run *Run) (*RunResult, error) {
 			}
 		}
 
-		if _, compactErr := tc.CompactIfNeeded(ctx); compactErr != nil {
+		compactStart := r.clock.Now().UTC()
+		compacted, compactErr := tc.CompactIfNeeded(ctx)
+		compactMs := float64(r.clock.Now().UTC().Sub(compactStart).Microseconds()) / 1000.0
+		if compactMs < 0 {
+			compactMs = 0
+		}
+		if compactErr != nil {
+			r.instruments.PipelineStageDuration.Record(ctx, compactMs,
+				attribute.String("stage", "compaction"),
+				attribute.String("outcome", "failed"),
+			)
 			if ctx.Err() != nil {
 				return finalize(StatusCancelled, "cancelled", "cancelled", "run cancelled during compaction", nil, fmt.Errorf("%w: %w", ErrRunCancelled, ctx.Err()))
 			}
 			return finalize(StatusFailed, "compaction_error", "compaction_error", compactErr.Error(), nil, fmt.Errorf("loop: compact context: %w", compactErr))
+		}
+		if compacted.Summarized || compacted.ScreenshotsPruned > 0 {
+			r.instruments.PipelineStageDuration.Record(ctx, compactMs,
+				attribute.String("stage", "compaction"),
+				attribute.String("outcome", "ok"),
+			)
 		}
 	}
 
@@ -1086,6 +1153,22 @@ func (r *Runner) handleToolCall(
 		attribute.String("tool_class", string(toolClass)),
 		attribute.String("outcome", toolOutcome),
 	)
+	toolDurationOutcome := toolOutcome
+	if errors.Is(dispatchErr, context.DeadlineExceeded) {
+		toolDurationOutcome = "timeout"
+	}
+	r.instruments.ToolDuration.Record(ctx, float64(durMs),
+		attribute.String("tool_kind", normalizeToolKind(string(toolClass))),
+		attribute.String("outcome", toolDurationOutcome),
+	)
+	toolStageOutcome := "ok"
+	if toolOutcome != "ok" {
+		toolStageOutcome = "failed"
+	}
+	r.instruments.PipelineStageDuration.Record(ctx, float64(durMs),
+		attribute.String("stage", "tool_dispatch"),
+		attribute.String("outcome", toolStageOutcome),
+	)
 
 	if ctx.Err() != nil {
 		emitCtx, emitCancel := context.WithTimeout(ports.WithAccount(context.WithoutCancel(ctx), accountID), defaultEventEmitTimeout)
@@ -1364,6 +1447,56 @@ func clampInt32(v int) int32 {
 		return math.MaxInt32
 	}
 	return int32(v)
+}
+
+func normalizeRuntimeTarget(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "cloud", "hugod", "companion":
+		return strings.ToLower(strings.TrimSpace(raw))
+	default:
+		return "hugod"
+	}
+}
+
+func normalizeTriggerKind(origin string) string {
+	switch strings.ToLower(strings.TrimSpace(origin)) {
+	case "routine", "scheduled", "cron", "timer":
+		return "scheduled"
+	case "webhook", "event", "mcp_event":
+		return "webhook"
+	case "transfer", "handoff", "delegated":
+		return "transfer"
+	default:
+		return "interactive"
+	}
+}
+
+func normalizeRunOutcome(status RunStatus) string {
+	switch status {
+	case StatusDone:
+		return "done"
+	case StatusCancelled:
+		return "cancelled"
+	case StatusInterrupted:
+		return "interrupted"
+	default:
+		return "failed"
+	}
+}
+
+func normalizeToolKind(toolClass string) string {
+	switch strings.ToLower(strings.TrimSpace(toolClass)) {
+	case "mcp":
+		return "mcp"
+	case "plugin":
+		return "plugin"
+	case "skill":
+		return "skill"
+	case "browser", "computer", "computer_use", "desktop":
+		return "computer_use"
+	default:
+		return "builtin"
+	}
 }
 
 type realClock struct{}

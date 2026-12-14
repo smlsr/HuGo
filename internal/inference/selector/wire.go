@@ -104,27 +104,36 @@ func WireApp(a *app.App) {
 	catalog := resolveCatalogProvider(a, coreDB)
 
 	var (
-		selectionsCounter telemetry.Int64Counter
-		selectorDuration  telemetry.Float64Histogram
+		selectionsCounter    telemetry.Int64Counter
+		selectorDuration     telemetry.Float64Histogram
+		modelSelections      telemetry.Int64Counter
+		modelRoutingDuration telemetry.Float64Histogram
+		modelFallbacks       telemetry.Int64Counter
 	)
-	if a.Telemetry != nil {
+	if a.Telemetry != nil && a.Telemetry.Instruments != nil {
 		selectionsCounter = a.Telemetry.Instruments.InferenceSelections
 		selectorDuration = a.Telemetry.Instruments.InferenceSelectorDuration
+		modelSelections = a.Telemetry.Instruments.ModelSelections
+		modelRoutingDuration = a.Telemetry.Instruments.ModelRoutingDuration
+		modelFallbacks = a.Telemetry.Instruments.ModelFallbacks
 	}
 
 	svc, err := New(Config{
-		Profiles:          profiles,
-		Policies:          policies,
-		Stage:             stageStore,
-		Receipts:          receipts,
-		Catalog:           catalog,
-		Classifier:        cls,
-		Audit:             auditRec,
-		Clock:             a.Clock,
-		SelectionsCounter: selectionsCounter,
-		SelectorDuration:  selectorDuration,
-		Logger:            a.Logger,
-		ServiceName:       a.Config.ServiceName,
+		Profiles:             profiles,
+		Policies:             policies,
+		Stage:                stageStore,
+		Receipts:             receipts,
+		Catalog:              catalog,
+		Classifier:           cls,
+		Audit:                auditRec,
+		Clock:                a.Clock,
+		SelectionsCounter:    selectionsCounter,
+		SelectorDuration:     selectorDuration,
+		ModelSelections:      modelSelections,
+		ModelRoutingDuration: modelRoutingDuration,
+		ModelFallbacks:       modelFallbacks,
+		Logger:               a.Logger,
+		ServiceName:          a.Config.ServiceName,
 	})
 	if err != nil {
 		logWireSkipped(a, "selector_init_failed")

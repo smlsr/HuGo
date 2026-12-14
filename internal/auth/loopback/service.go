@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
 	"gorm.io/gorm"
 
 	"github.com/hugo-ai/hugo/api/gen"
@@ -16,6 +17,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/httpx"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	storeloopback "github.com/hugo-ai/hugo/internal/store/loopback"
+	"github.com/hugo-ai/hugo/internal/telemetry"
 	"github.com/hugo-ai/hugo/pkg/ports"
 )
 
@@ -91,6 +93,7 @@ type Config struct {
 	Clock           ports.Clock
 	NewID           func() string
 	Logger          *slog.Logger
+	Instruments     *telemetry.Instruments
 }
 
 // Service implements web-login-first app authentication handoffs (`F30`).
@@ -104,6 +107,7 @@ type Service struct {
 	clock           ports.Clock
 	newID           func() string
 	logger          *slog.Logger
+	instruments     *telemetry.Instruments
 }
 
 // NewService constructs a Service from cfg.
@@ -148,6 +152,7 @@ func NewService(cfg Config) (*Service, error) {
 		clock:           clk,
 		newID:           newID,
 		logger:          logger,
+		instruments:     cfg.Instruments,
 	}, nil
 }
 
@@ -465,7 +470,29 @@ func (s *Service) Exchange(ctx context.Context, req gen.AppAuthHandoffExchangeRe
 }
 
 func (s *Service) logEvent(ctx context.Context, level slog.Level, accountID, outcome string, extra ...slog.Attr) {
-	if s == nil || s.logger == nil {
+	if s == nil {
+		return
+	}
+	if s.instruments != nil {
+		switch outcome {
+		case "exchange_ok":
+			s.instruments.AuthDecisions.Add(ctx, 1,
+				attribute.String("flow", "loopback_cli"),
+				attribute.String("outcome", "allow"),
+			)
+		case "exchange_refused", "complete_cross_tenant_denied":
+			s.instruments.AuthDecisions.Add(ctx, 1,
+				attribute.String("flow", "loopback_cli"),
+				attribute.String("outcome", "deny"),
+			)
+		case "exchange_store_error", "exchange_identity_error", "exchange_issue_error":
+			s.instruments.AuthDecisions.Add(ctx, 1,
+				attribute.String("flow", "loopback_cli"),
+				attribute.String("outcome", "error"),
+			)
+		}
+	}
+	if s.logger == nil {
 		return
 	}
 	attrs := make([]slog.Attr, 0, 4+len(extra))

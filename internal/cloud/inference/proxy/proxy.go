@@ -847,6 +847,13 @@ func (h *Handler) proxyEndpoint(w http.ResponseWriter, r *http.Request, spec end
 	}
 
 	// Step 8b: Enforce CR-031 Tier 2 Team/Org Token availability and Org Admin enabled-models allowlist.
+	// When attr.selectionID is populated, internal/inference/selector already emitted
+	// hugo.model.selections with the authoritative selection_mode; only emit here for
+	// direct un-routed proxy requests so selections are never double-counted or mislabeled.
+	selectionMode := ""
+	if strings.TrimSpace(attr.selectionID) == "" {
+		selectionMode = "direct"
+	}
 	if orgEval := h.resolveOrgAccess(); orgEval != nil {
 		var aliases []string
 		if resolved.CatalogModel.Aliases != nil {
@@ -855,18 +862,28 @@ func (h *Handler) proxyEndpoint(w http.ResponseWriter, r *http.Request, spec end
 		if evalErr := orgEval.EvaluateOrgInferenceAccess(acctCtx, acctID, resolved.LogicalModel, aliases); evalErr != nil {
 			switch {
 			case errors.Is(evalErr, inferencetiers.ErrTeamTokenDisabled):
+				h.recordModelSelection(acctCtx, selectionMode, resolved.Provider, resolved.LogicalModel, "policy_denied")
+				h.recordModelFallback(acctCtx, resolved.Provider, resolved.LogicalModel, "policy_block")
 				h.logEvent(acctCtx, slog.LevelWarn, acctID, attr.botID, attr.runID, attr.selectionID, resolved.LogicalModel, resolved.Provider, "org_model_denied", 0)
 				httpx.ErrorContext(w, acctCtx, http.StatusForbidden, "team_token_disabled", inferencetiers.ErrTeamTokenDisabled)
 			case errors.Is(evalErr, inferencetiers.ErrOrgRequired):
+				h.recordModelSelection(acctCtx, selectionMode, resolved.Provider, resolved.LogicalModel, "policy_denied")
+				h.recordModelFallback(acctCtx, resolved.Provider, resolved.LogicalModel, "policy_block")
 				h.logEvent(acctCtx, slog.LevelWarn, acctID, attr.botID, attr.runID, attr.selectionID, resolved.LogicalModel, resolved.Provider, "org_model_denied", 0)
 				httpx.ErrorContext(w, acctCtx, http.StatusForbidden, "team_inference_org_required", inferencetiers.ErrOrgRequired)
 			case errors.Is(evalErr, inferencetiers.ErrModelNotEnabledByOrgAdmin):
+				h.recordModelSelection(acctCtx, selectionMode, resolved.Provider, resolved.LogicalModel, "policy_denied")
+				h.recordModelFallback(acctCtx, resolved.Provider, resolved.LogicalModel, "policy_block")
 				h.logEvent(acctCtx, slog.LevelWarn, acctID, attr.botID, attr.runID, attr.selectionID, resolved.LogicalModel, resolved.Provider, "org_model_denied", 0)
 				httpx.ErrorContext(w, acctCtx, http.StatusForbidden, "model_not_enabled_by_org_admin", inferencetiers.ErrModelNotEnabledByOrgAdmin)
 			case errors.Is(evalErr, inferencetiers.ErrTeamByokDisabled):
+				h.recordModelSelection(acctCtx, selectionMode, resolved.Provider, resolved.LogicalModel, "policy_denied")
+				h.recordModelFallback(acctCtx, resolved.Provider, resolved.LogicalModel, "policy_block")
 				h.logEvent(acctCtx, slog.LevelWarn, acctID, attr.botID, attr.runID, attr.selectionID, resolved.LogicalModel, resolved.Provider, "org_model_denied", 0)
 				httpx.ErrorContext(w, acctCtx, http.StatusForbidden, "team_byok_disabled", inferencetiers.ErrTeamByokDisabled)
 			default:
+				h.recordModelSelection(acctCtx, selectionMode, resolved.Provider, resolved.LogicalModel, "error")
+				h.recordRuntimeError(acctCtx, "proxy", "internal")
 				h.logEvent(acctCtx, slog.LevelError, acctID, attr.botID, attr.runID, attr.selectionID, resolved.LogicalModel, resolved.Provider, "org_policy_error", 0)
 				httpx.ErrorContext(w, acctCtx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("failed to evaluate organization inference policy"))
 			}
@@ -878,6 +895,7 @@ func (h *Handler) proxyEndpoint(w http.ResponseWriter, r *http.Request, spec end
 	outboundPayload := prepareOutboundPayload(payload, resolved, spec, isStream)
 	outboundBytes, err := json.Marshal(outboundPayload)
 	if err != nil {
+		h.recordRuntimeError(acctCtx, "proxy", "internal")
 		httpx.ErrorContext(w, acctCtx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("failed to encode inference request"))
 		return
 	}
@@ -888,10 +906,12 @@ func (h *Handler) proxyEndpoint(w http.ResponseWriter, r *http.Request, spec end
 	if h.meter != nil {
 		if _, err := h.meter.CheckBudget(acctCtx, attr.botID, reserveMicros, ports.HostedByHugoCloud); err != nil {
 			if errors.Is(err, ports.ErrBudgetExceeded) {
+				h.recordModelFallback(acctCtx, resolved.Provider, resolved.LogicalModel, "policy_block")
 				h.logEvent(acctCtx, slog.LevelWarn, acctID, attr.botID, attr.runID, attr.selectionID, resolved.LogicalModel, "", "budget_exceeded", 0)
 				httpx.ErrorContext(w, acctCtx, http.StatusPaymentRequired, "budget_exceeded", errors.New("monthly usage budget exceeded"))
 				return
 			}
+			h.recordRuntimeError(acctCtx, "proxy", "internal")
 			httpx.FromError(w, r, err)
 			return
 		}
@@ -904,10 +924,13 @@ func (h *Handler) proxyEndpoint(w http.ResponseWriter, r *http.Request, spec end
 
 	if err := h.ledger.Reserve(acctCtx, reserveMicros); err != nil {
 		if errors.Is(err, ports.ErrInsufficientBalance) {
+			h.recordQuotaCheck(acctCtx, "org_budget", "hard_stop")
+			h.recordModelFallback(acctCtx, resolved.Provider, resolved.LogicalModel, "policy_block")
 			h.logEvent(acctCtx, slog.LevelWarn, acctID, attr.botID, attr.runID, attr.selectionID, resolved.LogicalModel, "", "insufficient_credit", 0)
 			httpx.ErrorContext(w, acctCtx, http.StatusPaymentRequired, "insufficient_credit", errors.New("insufficient credit balance"))
 			return
 		}
+		h.recordRuntimeError(acctCtx, "db", "internal")
 		httpx.FromError(w, r, err)
 		return
 	}
@@ -950,15 +973,32 @@ func (h *Handler) proxyEndpoint(w http.ResponseWriter, r *http.Request, spec end
 	if err != nil {
 		h.releaseReservation(acctCtx, reserveMicros)
 		latencyMS := int(h.clock.Now().Sub(start).Milliseconds())
+		if latencyMS < 0 {
+			latencyMS = 0
+		}
 		if errors.Is(err, ports.ErrUpstreamUnavailable) {
+			h.recordModelSelection(acctCtx, selectionMode, resolved.Provider, resolved.LogicalModel, "error")
+			h.recordModelFallback(acctCtx, resolved.Provider, resolved.LogicalModel, "unavailable")
+			h.recordLLMInferenceDuration(acctCtx, resolved.Provider, resolved.LogicalModel, isStream, "error", float64(latencyMS))
+			h.recordRuntimeError(acctCtx, "upstream", "unavailable")
 			h.logEvent(acctCtx, slog.LevelWarn, acctID, attr.botID, attr.runID, attr.selectionID, resolved.LogicalModel, "", "upstream_unavailable", latencyMS)
 			httpx.ErrorContext(w, acctCtx, http.StatusBadGateway, "upstream_unavailable", errors.New("inference upstream unavailable"))
 			return
 		}
 		if r.Context().Err() != nil {
+			h.recordModelSelection(acctCtx, selectionMode, resolved.Provider, resolved.LogicalModel, "error")
+			h.recordLLMInferenceDuration(acctCtx, resolved.Provider, resolved.LogicalModel, isStream, "cancelled", float64(latencyMS))
 			h.logEvent(acctCtx, slog.LevelInfo, acctID, attr.botID, attr.runID, attr.selectionID, resolved.LogicalModel, "", "cancelled", latencyMS)
 			return
 		}
+		fbReason, llmOutcome, errKind := "upstream_5xx", "error", "internal"
+		if errors.Is(err, context.DeadlineExceeded) {
+			fbReason, llmOutcome, errKind = "timeout", "timeout", "timeout"
+		}
+		h.recordModelSelection(acctCtx, selectionMode, resolved.Provider, resolved.LogicalModel, "error")
+		h.recordModelFallback(acctCtx, resolved.Provider, resolved.LogicalModel, fbReason)
+		h.recordLLMInferenceDuration(acctCtx, resolved.Provider, resolved.LogicalModel, isStream, llmOutcome, float64(latencyMS))
+		h.recordRuntimeError(acctCtx, "upstream", errKind)
 		h.logEvent(acctCtx, slog.LevelError, acctID, attr.botID, attr.runID, attr.selectionID, resolved.LogicalModel, "", "upstream_error", latencyMS)
 		httpx.FromError(w, r, err)
 		return
@@ -974,6 +1014,26 @@ func (h *Handler) proxyEndpoint(w http.ResponseWriter, r *http.Request, spec end
 			_, _ = io.Copy(io.Discard, io.LimitReader(upResp.Body, maxErrorResponseBytes))
 		}
 		latencyMS := int(h.clock.Now().Sub(start).Milliseconds())
+		if latencyMS < 0 {
+			latencyMS = 0
+		}
+		fbReason, llmOutcome, errKind := "upstream_5xx", "error", "internal"
+		switch {
+		case upResp.StatusCode == http.StatusTooManyRequests:
+			fbReason, llmOutcome, errKind = "rate_limit", "rate_limited", "rate_limit"
+		case upResp.StatusCode == http.StatusGatewayTimeout || upResp.StatusCode == http.StatusRequestTimeout:
+			fbReason, llmOutcome, errKind = "timeout", "timeout", "timeout"
+		case upResp.StatusCode == http.StatusForbidden:
+			fbReason, llmOutcome, errKind = "policy_block", "error", "internal"
+		case upResp.StatusCode == http.StatusServiceUnavailable || upResp.StatusCode == http.StatusBadGateway:
+			fbReason, llmOutcome, errKind = "unavailable", "error", "unavailable"
+		}
+		h.recordModelSelection(acctCtx, selectionMode, resolved.Provider, resolved.LogicalModel, "error")
+		h.recordModelFallback(acctCtx, resolved.Provider, resolved.LogicalModel, fbReason)
+		h.recordLLMInferenceDuration(acctCtx, resolved.Provider, resolved.LogicalModel, isStream, llmOutcome, float64(latencyMS))
+		if upResp.StatusCode >= 500 || upResp.StatusCode == http.StatusTooManyRequests {
+			h.recordRuntimeError(acctCtx, "upstream", errKind)
+		}
 		h.logEvent(acctCtx, slog.LevelWarn, acctID, attr.botID, attr.runID, attr.selectionID, resolved.LogicalModel, upResp.UpstreamRequestID, "upstream_http_error", latencyMS)
 		writeUpstreamError(w, acctCtx, upResp)
 		return
@@ -988,6 +1048,7 @@ func (h *Handler) proxyEndpoint(w http.ResponseWriter, r *http.Request, spec end
 	var (
 		captured           capturedUsage
 		clientDisconnected bool
+		ttftMS             float64 = -1
 	)
 
 	if isSSE {
@@ -1003,7 +1064,7 @@ func (h *Handler) proxyEndpoint(w http.ResponseWriter, r *http.Request, spec end
 				Headers:     map[string][]string{headerIdempotencyMode: {"stream"}},
 			})
 		}
-		captured, clientDisconnected = h.streamSSE(w, r, cancelUp, upResp, limRes.Remaining)
+		captured, clientDisconnected, ttftMS = h.streamSSE(w, r, cancelUp, upResp, limRes.Remaining, start)
 	} else {
 		var (
 			statusCode  int
@@ -1011,6 +1072,10 @@ func (h *Handler) proxyEndpoint(w http.ResponseWriter, r *http.Request, spec end
 			respBody    []byte
 		)
 		captured, statusCode, respHeaders, respBody = h.forwardJSON(w, upResp, limRes.Remaining)
+		ttftMS = float64(h.clock.Now().Sub(start).Microseconds()) / 1000.0
+		if ttftMS < 0 {
+			ttftMS = 0
+		}
 		if idempRecordID != "" && isCacheableIdempotencyStatus(statusCode) {
 			h.storeIdempotencyRecord(acctCtx, httpx.IdempotencyRecord{
 				ID:          idempRecordID,
@@ -1068,6 +1133,9 @@ func (h *Handler) proxyEndpoint(w http.ResponseWriter, r *http.Request, spec end
 		captured,
 		outcome,
 		latencyMS,
+		isSSE,
+		ttftMS,
+		selectionMode,
 	)
 }
 
@@ -1128,6 +1196,8 @@ func (h *Handler) checkRateLimit(
 	res := h.limiter.Allow(principal.AccountID, keyID)
 	w.Header().Set(headerRateRemaining, strconv.Itoa(res.Remaining))
 	if !res.Allowed {
+		h.recordQuotaCheck(ctx, "rate_limit", "hard_stop")
+		h.recordModelFallback(ctx, "hugo", "rate_limited", "rate_limit")
 		retrySecs := int(math.Ceil(res.RetryAfter.Seconds()))
 		if retrySecs < 1 {
 			retrySecs = 1
@@ -1137,6 +1207,8 @@ func (h *Handler) checkRateLimit(
 		httpx.ErrorContext(w, ctx, http.StatusTooManyRequests, httpx.CodeRateLimited, errors.New("inference rate limit exceeded"))
 		_ = r
 		_ = op
+	} else {
+		h.recordQuotaCheck(ctx, "rate_limit", "allow")
 	}
 	return res
 }
@@ -1538,7 +1610,8 @@ func (h *Handler) streamSSE(
 	cancelUp context.CancelFunc,
 	upResp ports.InferenceResponse,
 	rateRemaining int,
-) (capturedUsage, bool) {
+	start time.Time,
+) (capturedUsage, bool, float64) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
@@ -1560,7 +1633,7 @@ func (h *Handler) streamSSE(
 	_ = rc.Flush()
 
 	if upResp.Body == nil {
-		return capturedUsage{upstreamID: strings.TrimSpace(upResp.UpstreamRequestID)}, r.Context().Err() != nil
+		return capturedUsage{upstreamID: strings.TrimSpace(upResp.UpstreamRequestID)}, r.Context().Err() != nil, -1
 	}
 
 	// Watch client disconnect asynchronously so even a stalled upstream read is
@@ -1593,6 +1666,7 @@ func (h *Handler) streamSSE(
 	var (
 		captured           capturedUsage
 		clientDisconnected bool
+		ttftMS             float64 = -1
 	)
 	captured.upstreamID = strings.TrimSpace(upResp.UpstreamRequestID)
 
@@ -1611,6 +1685,15 @@ func (h *Handler) streamSSE(
 	for {
 		line, readErr := reader.ReadBytes('\n')
 		if len(line) > 0 {
+			if ttftMS < 0 && bytes.HasPrefix(bytes.TrimSpace(line), []byte("data:")) {
+				trimmed := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(string(line)), "data:"))
+				if trimmed != "" && trimmed != "[DONE]" {
+					ttftMS = float64(h.clock.Now().Sub(start).Microseconds()) / 1000.0
+					if ttftMS < 0 {
+						ttftMS = 0
+					}
+				}
+			}
 			captureSSELine(&captured, line)
 			if !clientDisconnected && r.Context().Err() != nil {
 				markClientDisconnected()
@@ -1632,7 +1715,7 @@ func (h *Handler) streamSSE(
 	if r.Context().Err() != nil {
 		clientDisconnected = true
 	}
-	return captured, clientDisconnected
+	return captured, clientDisconnected, ttftMS
 }
 
 func (h *Handler) settleAndRecordTelemetry(
@@ -1645,6 +1728,9 @@ func (h *Handler) settleAndRecordTelemetry(
 	captured capturedUsage,
 	outcome ports.UsageOutcome,
 	latencyMS int,
+	streaming bool,
+	ttftMS float64,
+	selectionMode string,
 ) {
 	// Always settle / release with context.WithoutCancel so client cancellation
 	// cannot abort ledger accounting or leak a balance reservation (AC-3).
@@ -1708,12 +1794,18 @@ func (h *Handler) settleAndRecordTelemetry(
 		settledTokens = meter.NormalizeTokens(captured.tokens, resolved.Provider)
 	}
 
-	// Emit INFER-PROXY catalog OTel counters (OBSERVABILITY.md):
+	// Emit INFER-PROXY + CR-038 catalog OTel metrics (OBSERVABILITY.md):
 	// strictly zero entity IDs in metric attributes!
 	if h.instruments != nil {
+		providerLabel := strings.TrimSpace(resolved.Provider)
+		if providerLabel == "" {
+			providerLabel = "unknown"
+		}
 		inTokens := settledTokens.InputTokens
+		uncachedInTokens := settledTokens.UncachedInputTokens
 		if spec.kind == ports.UsageKindEmbedding && settledTokens.EmbeddingTokens > 0 {
 			inTokens = settledTokens.EmbeddingTokens
+			uncachedInTokens = settledTokens.EmbeddingTokens
 		}
 		outTokens := settledTokens.OutputTokens + settledTokens.ReasoningTokens
 		if inTokens > 0 {
@@ -1722,10 +1814,42 @@ func (h *Handler) settleAndRecordTelemetry(
 				attribute.String("direction", "in"),
 			)
 		}
+		if uncachedInTokens > 0 {
+			h.instruments.LLMTokens.Add(settleCtx, uncachedInTokens,
+				attribute.String("token_kind", "input"),
+				attribute.String("provider", providerLabel),
+				attribute.String("model", modelLabel),
+				attribute.String("inference_tier", "cloud_bifrost"),
+			)
+		}
 		if outTokens > 0 {
 			h.instruments.InferenceTokens.Add(settleCtx, outTokens,
 				attribute.String("model", modelLabel),
 				attribute.String("direction", "out"),
+			)
+		}
+		if settledTokens.OutputTokens > 0 {
+			h.instruments.LLMTokens.Add(settleCtx, settledTokens.OutputTokens,
+				attribute.String("token_kind", "output"),
+				attribute.String("provider", providerLabel),
+				attribute.String("model", modelLabel),
+				attribute.String("inference_tier", "cloud_bifrost"),
+			)
+		}
+		if cachedTokens := settledTokens.CacheReadTokens + settledTokens.CacheWriteTokens; cachedTokens > 0 {
+			h.instruments.LLMTokens.Add(settleCtx, cachedTokens,
+				attribute.String("token_kind", "cached"),
+				attribute.String("provider", providerLabel),
+				attribute.String("model", modelLabel),
+				attribute.String("inference_tier", "cloud_bifrost"),
+			)
+		}
+		if settledTokens.ReasoningTokens > 0 {
+			h.instruments.LLMTokens.Add(settleCtx, settledTokens.ReasoningTokens,
+				attribute.String("token_kind", "reasoning"),
+				attribute.String("provider", providerLabel),
+				attribute.String("model", modelLabel),
+				attribute.String("inference_tier", "cloud_bifrost"),
 			)
 		}
 		if billedMicros > 0 {
@@ -1733,9 +1857,99 @@ func (h *Handler) settleAndRecordTelemetry(
 				attribute.String("model", modelLabel),
 			)
 		}
+		llmOutcome := "ok"
+		if outcome == ports.UsageOutcomeCancelled {
+			llmOutcome = "cancelled"
+		}
+		h.recordModelSelection(settleCtx, selectionMode, providerLabel, modelLabel, "ok")
+		h.recordLLMInferenceDuration(settleCtx, providerLabel, modelLabel, streaming, llmOutcome, float64(latencyMS))
+		if ttftMS >= 0 {
+			h.instruments.LLMTTFT.Record(settleCtx, ttftMS,
+				attribute.String("provider", providerLabel),
+				attribute.String("model", modelLabel),
+				attribute.String("inference_tier", "cloud_bifrost"),
+				attribute.Bool("streaming", streaming),
+			)
+		}
 	}
 
 	h.logEvent(acctCtx, slog.LevelInfo, principal.AccountID, attr.botID, attr.runID, attr.selectionID, modelLabel, captured.upstreamID, string(outcome), latencyMS)
+}
+
+func (h *Handler) recordModelSelection(ctx context.Context, selectionMode, provider, model, outcome string) {
+	if h == nil || h.instruments == nil || strings.TrimSpace(selectionMode) == "" {
+		return
+	}
+	if strings.TrimSpace(provider) == "" {
+		provider = "unknown"
+	}
+	if strings.TrimSpace(model) == "" {
+		model = "unknown"
+	}
+	h.instruments.ModelSelections.Add(ctx, 1,
+		attribute.String("selection_mode", selectionMode),
+		attribute.String("inference_tier", "cloud_bifrost"),
+		attribute.String("provider", provider),
+		attribute.String("model", model),
+		attribute.String("outcome", outcome),
+	)
+}
+
+func (h *Handler) recordModelFallback(ctx context.Context, provider, model, reason string) {
+	if h == nil || h.instruments == nil {
+		return
+	}
+	if strings.TrimSpace(provider) == "" {
+		provider = "unknown"
+	}
+	if strings.TrimSpace(model) == "" {
+		model = "unknown"
+	}
+	h.instruments.ModelFallbacks.Add(ctx, 1,
+		attribute.String("provider", provider),
+		attribute.String("model", model),
+		attribute.String("inference_tier", "cloud_bifrost"),
+		attribute.String("reason", reason),
+	)
+}
+
+func (h *Handler) recordLLMInferenceDuration(ctx context.Context, provider, model string, streaming bool, outcome string, durationMS float64) {
+	if h == nil || h.instruments == nil {
+		return
+	}
+	if strings.TrimSpace(provider) == "" {
+		provider = "unknown"
+	}
+	if strings.TrimSpace(model) == "" {
+		model = "unknown"
+	}
+	h.instruments.LLMInferenceDuration.Record(ctx, durationMS,
+		attribute.String("provider", provider),
+		attribute.String("model", model),
+		attribute.String("inference_tier", "cloud_bifrost"),
+		attribute.Bool("streaming", streaming),
+		attribute.String("outcome", outcome),
+	)
+}
+
+func (h *Handler) recordQuotaCheck(ctx context.Context, limitKind, action string) {
+	if h == nil || h.instruments == nil {
+		return
+	}
+	h.instruments.QuotaChecks.Add(ctx, 1,
+		attribute.String("limit_kind", limitKind),
+		attribute.String("action", action),
+	)
+}
+
+func (h *Handler) recordRuntimeError(ctx context.Context, component, errorKind string) {
+	if h == nil || h.instruments == nil {
+		return
+	}
+	h.instruments.RuntimeErrors.Add(ctx, 1,
+		attribute.String("component", component),
+		attribute.String("error_kind", errorKind),
+	)
 }
 
 func (h *Handler) releaseReservation(acctCtx context.Context, reserveMicros int64) {

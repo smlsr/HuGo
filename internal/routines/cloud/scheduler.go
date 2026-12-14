@@ -11,7 +11,10 @@ import (
 	"sync"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+
 	"github.com/hugo-ai/hugo/internal/routines/fire"
+	"github.com/hugo-ai/hugo/internal/telemetry"
 	"github.com/hugo-ai/hugo/pkg/ports"
 )
 
@@ -691,6 +694,10 @@ type SchedulerConfig struct {
 	// Logger receives secret-safe rtn.rtn_sched_cloud structured logs.
 	// Defaults to slog.New(slog.DiscardHandler).
 	Logger *slog.Logger
+
+	// Instruments optionally records hugo.worker.jobs, hugo.worker.job.duration,
+	// and hugo.runtime.errors for cloud scheduler ticks.
+	Instruments *telemetry.Instruments
 }
 
 // Scheduler runs leader-elected cron and one-shot (`once`) evaluation over
@@ -707,6 +714,7 @@ type Scheduler struct {
 	reloadTopic         string
 	clock               ports.Clock
 	logger              *slog.Logger
+	instruments         *telemetry.Instruments
 
 	mu        sync.Mutex
 	entries   map[entryKey]*scheduledEntry
@@ -770,6 +778,7 @@ func NewScheduler(cfg SchedulerConfig) (*Scheduler, error) {
 		reloadTopic:         reloadTopic,
 		clock:               clock,
 		logger:              logger,
+		instruments:         cfg.Instruments,
 		entries:             make(map[entryKey]*scheduledEntry),
 		routines:            make(map[string]fire.Routine),
 		reloadCh:            make(chan struct{}, 1),
@@ -945,7 +954,7 @@ func (s *Scheduler) Reload(ctx context.Context) error {
 // Tick acquires or renews leadership and evaluates every due `schedule` and
 // `once` trigger up to clock.Now(). Non-leader replicas return (nil, nil)
 // without claiming or dispatching any fire.
-func (s *Scheduler) Tick(ctx context.Context) ([]DispatchResult, error) {
+func (s *Scheduler) Tick(ctx context.Context) (tickResults []DispatchResult, tickErr error) {
 	if s == nil || s.dispatcher == nil || s.elector == nil {
 		return nil, fmt.Errorf("%w: scheduler is not properly initialized", ports.ErrInvalidInput)
 	}
@@ -955,6 +964,35 @@ func (s *Scheduler) Tick(ctx context.Context) ([]DispatchResult, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	tickStart := s.clock.Now().UTC()
+	tickSkipped := false
+	defer func() {
+		if s.instruments == nil {
+			return
+		}
+		durMs := float64(s.clock.Now().UTC().Sub(tickStart).Microseconds()) / 1000.0
+		if durMs < 0 {
+			durMs = 0
+		}
+		outcome := "ok"
+		if tickErr != nil {
+			outcome = "error"
+			s.instruments.RuntimeErrors.Add(ctx, 1,
+				attribute.String("component", "scheduler"),
+				attribute.String("error_kind", "internal"),
+			)
+		} else if tickSkipped {
+			outcome = "skipped"
+		}
+		s.instruments.WorkerJobs.Add(ctx, 1,
+			attribute.String("worker_kind", "cloud_scheduler"),
+			attribute.String("outcome", outcome),
+		)
+		s.instruments.WorkerJobDuration.Record(ctx, durMs,
+			attribute.String("worker_kind", "cloud_scheduler"),
+			attribute.String("outcome", outcome),
+		)
+	}()
 
 	leader, err := s.elector.Acquire(ctx, s.holderID, s.leaderTTL)
 	if err != nil {
@@ -963,6 +1001,7 @@ func (s *Scheduler) Tick(ctx context.Context) ([]DispatchResult, error) {
 	}
 	s.setLeader(leader)
 	if !leader {
+		tickSkipped = true
 		return nil, nil
 	}
 
