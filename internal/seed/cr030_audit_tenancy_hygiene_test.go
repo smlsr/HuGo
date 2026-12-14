@@ -50,10 +50,10 @@ func TestCR030_AC5_CloudSeedPreservesAuditAndSeedsBootstrapAuditIdempotently(t *
 			id TEXT PRIMARY KEY,
 			user_id TEXT NOT NULL,
 			email TEXT NOT NULL UNIQUE,
-			canonical_role TEXT NOT NULL,
+			canonical_role TEXT NOT NULL DEFAULT 'operator' CHECK (canonical_role = 'operator'),
 			role_label TEXT NOT NULL,
 			alias_of TEXT NOT NULL DEFAULT '',
-			status TEXT NOT NULL DEFAULT 'active',
+			status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'revoked')),
 			note TEXT NOT NULL DEFAULT '',
 			last_active_at TIMESTAMP,
 			created_by TEXT NOT NULL,
@@ -75,7 +75,7 @@ func TestCR030_AC5_CloudSeedPreservesAuditAndSeedsBootstrapAuditIdempotently(t *
 			action TEXT NOT NULL,
 			resource_type TEXT NOT NULL,
 			resource_id TEXT NOT NULL,
-			outcome TEXT NOT NULL,
+			outcome TEXT NOT NULL CHECK (outcome IN ('allow', 'deny', 'error')),
 			reason TEXT NOT NULL DEFAULT '',
 			metadata TEXT NOT NULL DEFAULT '{}',
 			hash_prev TEXT NOT NULL,
@@ -151,6 +151,16 @@ func TestCR030_AC5_CloudSeedPreservesAuditAndSeedsBootstrapAuditIdempotently(t *
 	}
 	if _, err := paStore.Audit().VerifyChain(ctx); err != nil {
 		t.Fatalf("platform_admin_audit VerifyChain: %v", err)
+	}
+	var paOutcome string
+	if err := sqlDB.QueryRowContext(ctx,
+		"SELECT outcome FROM platform_admin_audit WHERE id = ?",
+		seed.BootstrapPlatformAuditID,
+	).Scan(&paOutcome); err != nil {
+		t.Fatalf("query bootstrap platform_admin_audit outcome: %v", err)
+	}
+	if paOutcome != "allow" {
+		t.Fatalf("bootstrap platform_admin_audit outcome = %q, want allow (0023 CHECK constraint)", paOutcome)
 	}
 	appStore, err := approvals.OpenGORM(store.DB())
 	if err != nil {
