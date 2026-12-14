@@ -2,17 +2,17 @@ clickables:
 - screen: S01
   route: /login
   testid: login-identifier-input
-  expect: accepts username or email for password sign-in
+  expect: accepts username or email for first-party password sign-in (`CR-022`)
   persona: owner@acme.test
 - screen: S01
   route: /login
   testid: login-password-input
-  expect: accepts password for password sign-in
+  expect: accepts password for first-party password sign-in (`CR-022`)
   persona: owner@acme.test
 - screen: S01
   route: /login
   testid: login-password-submit
-  expect: signs in with username or email and password and opens the roster or workspace chooser
+  expect: submits `POST /api/v1/auth/password/login`, issuing a session (`200`) or multi-account chooser (`202`) without refreshing on `401` (`CR-022`)
   persona: owner@acme.test
 - screen: S01
   route: /login
@@ -1763,6 +1763,71 @@ clickables:
   route: /runs/:runId
   testid: routine-attachments-save
   expect: merges uploaded files with existing standing files (max 20) and saves via `putRoutineAttachments` (gated on `attachment:write`)
+  persona: owner@acme.test
+- screen: S52
+  route: /portal/team-inference
+  testid: team-token-toggle
+  expect: enables or disables Org member access to the Team/Org HuGo Inference Token (`team_inference:admin`)
+  persona: owner@acme.test
+- screen: S52
+  route: /portal/team-inference
+  testid: team-byok-toggle
+  expect: enables or disables Org member access to Team BYOK provider keys (`team_inference:admin`)
+  persona: owner@acme.test
+- screen: S52
+  route: /portal/team-inference
+  testid: team-model-toggle-<model>
+  expect: toggles whether a specific HuGo Inference or Team BYOK model is ENABLED for Org members (`team_inference:admin`)
+  persona: owner@acme.test
+- screen: S52
+  route: /portal/team-inference
+  testid: team-inference-save
+  expect: saves Team/Org Token settings, budget allowance, and enabled-models allowlist via `putTeamInferenceConfig`
+  persona: owner@acme.test
+- screen: S52
+  route: /portal/team-inference
+  testid: team-byok-key-add
+  expect: adds a write-only Team BYOK provider key via `createTeamByokKey` (never displays plaintext; routes direct-to-provider)
+  persona: owner@acme.test
+- screen: S52
+  route: /portal/team-inference
+  testid: team-byok-key-rotate-<keyId>
+  expect: rotates an active Team BYOK provider key via `rotateTeamByokKey`
+  persona: owner@acme.test
+- screen: S52
+  route: /portal/team-inference
+  testid: team-byok-key-revoke-<keyId>
+  expect: revokes a Team BYOK provider key via `revokeTeamByokKey` and scrubs ciphertext
+  persona: owner@acme.test
+- screen: S53
+  route: /settings/models
+  testid: my-byok-key-add
+  expect: adds a write-only Personal BYOK provider key via `createMyByokKey`
+  persona: owner@acme.test
+- screen: S53
+  route: /settings/models
+  testid: my-byok-key-rotate-<keyId>
+  expect: rotates a Personal BYOK provider key via `rotateMyByokKey`
+  persona: owner@acme.test
+- screen: S53
+  route: /settings/models
+  testid: my-byok-key-revoke-<keyId>
+  expect: revokes a Personal BYOK provider key via `revokeMyByokKey`
+  persona: owner@acme.test
+- screen: S53
+  route: /settings/models
+  testid: my-byok-model-add
+  expect: defines a new Personal BYOK model bound to an active personal key via `createMyByokModel`
+  persona: owner@acme.test
+- screen: S53
+  route: /settings/models
+  testid: my-byok-model-toggle-<modelId>
+  expect: enables or disables a Personal BYOK model via `updateMyByokModel`
+  persona: owner@acme.test
+- screen: S53
+  route: /settings/models
+  testid: my-byok-model-delete-<modelId>
+  expect: deletes a Personal BYOK model via `deleteMyByokModel`
   persona: owner@acme.test
 - screen: S05
   route: /bots/:botId/panel

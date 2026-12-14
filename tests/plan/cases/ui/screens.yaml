@@ -211,7 +211,7 @@ screens:
   ready: root test id visible and no error state
 - id: S43
   route: /admin/platform/bifrost
-  title: Platform Bifrost
+  title: Platform Bifrost — HuGo Inference Service
   clients: W
   ready: root test id visible and no error state
 - id: S44
@@ -256,11 +256,11 @@ screens:
   ready: root test id visible and no error state
 - id: S52
   route: /portal/team-inference
-  title: Team / Org Inference & BYOK Governance
+  title: Team / Org Inference & BYOK
   clients: W
   ready: root test id visible and no error state
 - id: S53
   route: /settings/models
-  title: Personal BYOK & Bot Models
+  title: Personal BYOK & Models
   clients: W
   ready: root test id visible and no error state

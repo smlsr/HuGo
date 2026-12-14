@@ -903,9 +903,9 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | `team-byok-toggle` | enables or disables Org member access to Team BYOK provider keys (`team_inference:admin`) |
 | `team-model-toggle-<model>` | toggles whether a specific HuGo Inference or Team BYOK model is ENABLED for Org members (`team_inference:admin`) |
 | `team-inference-save` | saves Team/Org Token settings, budget allowance, and enabled-models allowlist via `putTeamInferenceConfig` |
-| `team-byok-add` | adds a write-only Team BYOK provider key via `createTeamByokKey` (never displays plaintext; routes direct-to-provider) |
-| `team-byok-rotate-<keyId>` | rotates an active Team BYOK provider key via `rotateTeamByokKey` |
-| `team-byok-revoke-<keyId>` | revokes a Team BYOK provider key via `revokeTeamByokKey` and scrubs ciphertext |
+| `team-byok-key-add` | adds a write-only Team BYOK provider key via `createTeamByokKey` (never displays plaintext; routes direct-to-provider) |
+| `team-byok-key-rotate-<keyId>` | rotates an active Team BYOK provider key via `rotateTeamByokKey` |
+| `team-byok-key-revoke-<keyId>` | revokes a Team BYOK provider key via `revokeTeamByokKey` and scrubs ciphertext |
 
 ## S53 Personal BYOK & Models (`CR-031`)
 
@@ -916,13 +916,12 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 
 | Clickable (test id) | Result |
 | --- | --- |
-| `personal-byok-key-add` | adds a write-only Personal BYOK provider key via `createMyByokKey` |
-| `personal-byok-key-rotate-<keyId>` | rotates a Personal BYOK provider key via `rotateMyByokKey` |
-| `personal-byok-key-revoke-<keyId>` | revokes a Personal BYOK provider key via `revokeMyByokKey` |
-| `personal-byok-model-add` | defines a new Personal BYOK model bound to an active personal key via `createMyByokModel` |
-| `personal-byok-model-toggle-<modelId>` | enables or disables a Personal BYOK model via `updateMyByokModel` |
-| `personal-byok-model-delete-<modelId>` | deletes a Personal BYOK model via `deleteMyByokModel` |
-| `available-models-source-tab-<tier>` | filters or inspects grouped bot-selectable models (`all`, `hugo_inference`, `team_org`, `personal_byok`) |
+| `my-byok-key-add` | adds a write-only Personal BYOK provider key via `createMyByokKey` |
+| `my-byok-key-rotate-<keyId>` | rotates a Personal BYOK provider key via `rotateMyByokKey` |
+| `my-byok-key-revoke-<keyId>` | revokes a Personal BYOK provider key via `revokeMyByokKey` |
+| `my-byok-model-add` | defines a new Personal BYOK model bound to an active personal key via `createMyByokModel` |
+| `my-byok-model-toggle-<modelId>` | enables or disables a Personal BYOK model via `updateMyByokModel` |
+| `my-byok-model-delete-<modelId>` | deletes a Personal BYOK model via `deleteMyByokModel` |
 
 ## Additive Clickables on Existing Screens (`CR-018`)
 
