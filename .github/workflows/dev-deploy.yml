@@ -187,9 +187,6 @@ jobs:
       SEAL_BOOTSTRAP_ONLY: ${{ needs.validate.outputs.seal_bootstrap_only }}
       UNSEAL_ONLY: ${{ needs.validate.outputs.unseal_only }}
       PLAYWRIGHT_SPECS: ${{ inputs.playwright_specs || 'specs/public-deploy.spec.ts' }}
-      CLOUDBUILD_STATE_FILE: ${{ runner.temp }}/dev-deploy-cloudbuild.state
-      DEV_DEPLOY_ARTIFACTS_DIR: ${{ runner.temp }}/dev-deploy-gcp
-      SEAL_PUBKEY_OUT: ${{ runner.temp }}/seal-pubkey.pem
     steps:
       - name: Checkout repository (full history for exact buildinfo version stamping)
         uses: actions/checkout@v4
@@ -218,12 +215,18 @@ jobs:
           project_id: ${{ env.PROJECT }}
 
       - name: Submit dev-deploy + Live Companion E2E to Google Cloud Build (E2_HIGHCPU_32)
+        env:
+          CLOUDBUILD_STATE_FILE: ${{ runner.temp }}/dev-deploy-cloudbuild.state
+          DEV_DEPLOY_ARTIFACTS_DIR: ${{ runner.temp }}/dev-deploy-gcp
+          SEAL_PUBKEY_OUT: ${{ runner.temp }}/seal-pubkey.pem
         run: |
           set -euo pipefail
           bash scripts/cloud/gcp-dev-deploy.sh
 
       - name: Cancel active Cloud Build on workflow cancellation
         if: cancelled()
+        env:
+          CLOUDBUILD_STATE_FILE: ${{ runner.temp }}/dev-deploy-cloudbuild.state
         run: |
           set -euo pipefail
           bash scripts/cloud/gcp-dev-deploy.sh --cancel-from-state --state-file "${CLOUDBUILD_STATE_FILE}"

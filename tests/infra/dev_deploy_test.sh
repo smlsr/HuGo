@@ -717,6 +717,8 @@ forbidden_uses = (
     "pnpm/action-setup",
 )
 for jname, jdoc in (doc.get("jobs") or {}).items():
+    job_env_yaml = yaml.safe_dump(jdoc.get("env") or {})
+    assert "runner." not in job_env_yaml, f"{jname}.env must not use runner.* context (GitHub Actions only allows runner.* in steps)"
     for step in jdoc.get("steps") or []:
         uses_val = str(step.get("uses") or "")
         for f in forbidden_uses:
