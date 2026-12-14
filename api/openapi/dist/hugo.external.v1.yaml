@@ -33289,6 +33289,10 @@ components:
           type: string
         bifrost_boundary_note:
           type: string
+        cloud_inference_enabled:
+          description: Whether HuGo Cloud Inference (Bifrost) is enabled by both the
+            account's Plan and Organization policy (`CR-034`).
+          type: boolean
         hugo_inference:
           items:
             $ref: '#/components/schemas/TieredSelectableModel'
@@ -33297,6 +33301,14 @@ components:
           items:
             $ref: '#/components/schemas/TieredSelectableModel'
           type: array
+        personal_tokens_allowed:
+          description: Whether Personal BYOK tokens are allowed for this user under
+            their active Organization policy (`CR-034`).
+          type: boolean
+        personal_tokens_policy_note:
+          description: Human-readable explanation when Personal BYOK tokens are disabled
+            by Organization policy.
+          type: string
         team_byok_available:
           type: boolean
         team_org:
@@ -40905,6 +40917,14 @@ components:
       description: Update request for Team/Org inference token, BYOK toggle, monthly
         budget, and enabled models allowlist.
       properties:
+        allow_personal_byok:
+          description: Allow (`true`) or disable (`false`) Personal BYOK tokens for
+            Org members (`CR-034`).
+          type: boolean
+        cloud_inference_enabled:
+          description: Enable or disable HuGo Cloud Inference (Bifrost) at the Org
+            level (`CR-034`).
+          type: boolean
         enabled_models:
           items:
             type: string
@@ -44529,6 +44549,11 @@ components:
           type: string
         account_name:
           type: string
+        allow_personal_byok:
+          description: Whether Org members may configure/use Personal BYOK tokens
+            (`CR-034`). When false, members must use company Team BYOK and/or HuGo
+            Cloud Inference.
+          type: boolean
         available_catalog_models:
           items:
             $ref: '#/components/schemas/TeamInferenceCatalogModel'
@@ -44537,6 +44562,10 @@ components:
           items:
             $ref: '#/components/schemas/TeamByokKey'
           type: array
+        cloud_inference_enabled:
+          description: Whether HuGo Cloud Inference (Bifrost) is enabled for this
+            Organization (`CR-034`).
+          type: boolean
         enabled_models:
           items:
             type: string
@@ -44544,6 +44573,16 @@ components:
         monthly_budget_micros:
           format: int64
           type: integer
+        plan_cloud_inference_enabled:
+          description: Whether the Organization's active subscription plan enables
+            HuGo Cloud Inference (`CR-034`).
+          type: boolean
+        plan_cloud_inference_models:
+          description: Effective Cloud Inference model IDs permitted by both the Bifrost
+            Router and the Organization's subscription plan (`CR-034`).
+          items:
+            type: string
+          type: array
         remaining_budget_micros:
           format: int64
           type: integer

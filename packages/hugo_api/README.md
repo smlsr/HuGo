@@ -330,6 +330,7 @@ Class | Method | HTTP request | Description
 [*PlatformApi*](doc/PlatformApi.md) | [**createPlatformOrg**](doc/PlatformApi.md#createplatformorg) | **POST** /api/v1/platform/orgs | Create a Team/Org (Platform Admin)
 [*PlatformApi*](doc/PlatformApi.md) | [**createPlatformPlan**](doc/PlatformApi.md#createplatformplan) | **POST** /api/v1/platform/plans | Create a Platform subscription plan
 [*PlatformApi*](doc/PlatformApi.md) | [**createPlatformSecret**](doc/PlatformApi.md#createplatformsecret) | **POST** /api/v1/platform/secrets | Create or replace a Platform secret ref
+[*PlatformApi*](doc/PlatformApi.md) | [**createPlatformUser**](doc/PlatformApi.md#createplatformuser) | **POST** /api/v1/platform/users | Create a new Platform User as Individual or Org Member (Platform Admin)
 [*PlatformApi*](doc/PlatformApi.md) | [**exportPlatformAuditEvents**](doc/PlatformApi.md#exportplatformauditevents) | **GET** /api/v1/platform/audit/export | Export Platform / System and Cross-Org Audit Events (Platform Admin)
 [*PlatformApi*](doc/PlatformApi.md) | [**getClientVersionPolicy**](doc/PlatformApi.md#getclientversionpolicy) | **GET** /api/v1/client/version-policy | Get client version policy
 [*PlatformApi*](doc/PlatformApi.md) | [**getFleetDetail**](doc/PlatformApi.md#getfleetdetail) | **GET** /api/v1/admin/fleet | Get fleet detail
@@ -344,6 +345,7 @@ Class | Method | HTTP request | Description
 [*PlatformApi*](doc/PlatformApi.md) | [**listPlans**](doc/PlatformApi.md#listplans) | **GET** /api/v1/admin/plans | List plans
 [*PlatformApi*](doc/PlatformApi.md) | [**listPlatformAdmins**](doc/PlatformApi.md#listplatformadmins) | **GET** /api/v1/platform/admins | List Platform Admins
 [*PlatformApi*](doc/PlatformApi.md) | [**listPlatformAuditEvents**](doc/PlatformApi.md#listplatformauditevents) | **GET** /api/v1/platform/audit/events | List Platform / System and Cross-Org Audit Events (Platform Admin)
+[*PlatformApi*](doc/PlatformApi.md) | [**listPlatformBifrostModels**](doc/PlatformApi.md#listplatformbifrostmodels) | **GET** /api/v1/platform/bifrost/models | List upstream models and their Cloud Bifrost Router enablement state (Platform Admin)
 [*PlatformApi*](doc/PlatformApi.md) | [**listPlatformBifrostProviders**](doc/PlatformApi.md#listplatformbifrostproviders) | **GET** /api/v1/platform/bifrost/providers | List Platform Bifrost provider pools
 [*PlatformApi*](doc/PlatformApi.md) | [**listPlatformOrgs**](doc/PlatformApi.md#listplatformorgs) | **GET** /api/v1/platform/orgs | List Teams/Orgs and Personal Workspaces (Platform Admin)
 [*PlatformApi*](doc/PlatformApi.md) | [**listPlatformPlans**](doc/PlatformApi.md#listplatformplans) | **GET** /api/v1/platform/plans | List Platform subscription plans
@@ -355,6 +357,7 @@ Class | Method | HTTP request | Description
 [*PlatformApi*](doc/PlatformApi.md) | [**putKnownDirectoryEntry**](doc/PlatformApi.md#putknowndirectoryentry) | **PUT** /api/v1/admin/integrations/directory/{entryId} | Put known connector directory entry
 [*PlatformApi*](doc/PlatformApi.md) | [**putPlan**](doc/PlatformApi.md#putplan) | **PUT** /api/v1/admin/plans/{planId} | Put plan
 [*PlatformApi*](doc/PlatformApi.md) | [**putPlatformBifrostConfig**](doc/PlatformApi.md#putplatformbifrostconfig) | **PUT** /api/v1/platform/bifrost/config | Put Platform Bifrost config
+[*PlatformApi*](doc/PlatformApi.md) | [**putPlatformBifrostModels**](doc/PlatformApi.md#putplatformbifrostmodels) | **PUT** /api/v1/platform/bifrost/models | Update enabled models on the Cloud Bifrost Router (Platform Admin)
 [*PlatformApi*](doc/PlatformApi.md) | [**putPlatformBifrostProviderSecret**](doc/PlatformApi.md#putplatformbifrostprovidersecret) | **PUT** /api/v1/platform/bifrost/providers/{providerId}/secret | Put Platform Bifrost provider secret ref
 [*PlatformApi*](doc/PlatformApi.md) | [**putPlatformMaintenance**](doc/PlatformApi.md#putplatformmaintenance) | **PUT** /api/v1/platform/maintenance | Update Platform maintenance state
 [*PlatformApi*](doc/PlatformApi.md) | [**putPlatformOtelConfig**](doc/PlatformApi.md#putplatformotelconfig) | **PUT** /api/v1/platform/otel/config | Put Platform OTel Collector config
@@ -373,6 +376,7 @@ Class | Method | HTTP request | Description
 [*PlatformApi*](doc/PlatformApi.md) | [**updatePlatformAdmin**](doc/PlatformApi.md#updateplatformadmin) | **PATCH** /api/v1/platform/admins/{adminId} | Update Platform Admin metadata
 [*PlatformApi*](doc/PlatformApi.md) | [**updatePlatformOrg**](doc/PlatformApi.md#updateplatformorg) | **PATCH** /api/v1/platform/orgs/{accountId} | Update a Team/Org (Platform Admin)
 [*PlatformApi*](doc/PlatformApi.md) | [**updatePlatformPlan**](doc/PlatformApi.md#updateplatformplan) | **PATCH** /api/v1/platform/plans/{planId} | Update a Platform subscription plan
+[*PlatformApi*](doc/PlatformApi.md) | [**updatePlatformUser**](doc/PlatformApi.md#updateplatformuser) | **PATCH** /api/v1/platform/users/{userId} | Update a Platform User display name or status (Platform Admin)
 [*PlatformApi*](doc/PlatformApi.md) | [**validatePlatformBifrostConfig**](doc/PlatformApi.md#validateplatformbifrostconfig) | **POST** /api/v1/platform/bifrost/validate | Validate Platform Bifrost config
 [*PlatformApi*](doc/PlatformApi.md) | [**validatePlatformOtelConfig**](doc/PlatformApi.md#validateplatformotelconfig) | **POST** /api/v1/platform/otel/validate | Validate Platform OTel Collector config
 [*PluginsApi*](doc/PluginsApi.md) | [**getInstalledPlugin**](doc/PluginsApi.md#getinstalledplugin) | **GET** /api/v1/plugins/{name} | Get installed plugin
@@ -801,6 +805,8 @@ Class | Method | HTTP request | Description
  - [PlatformAuditEventList](doc/PlatformAuditEventList.md)
  - [PlatformBifrostCircuitBreaker](doc/PlatformBifrostCircuitBreaker.md)
  - [PlatformBifrostConfig](doc/PlatformBifrostConfig.md)
+ - [PlatformBifrostModel](doc/PlatformBifrostModel.md)
+ - [PlatformBifrostModelList](doc/PlatformBifrostModelList.md)
  - [PlatformBifrostOverview](doc/PlatformBifrostOverview.md)
  - [PlatformBifrostProvider](doc/PlatformBifrostProvider.md)
  - [PlatformBifrostProviderListResponse](doc/PlatformBifrostProviderListResponse.md)
@@ -830,8 +836,10 @@ Class | Method | HTTP request | Description
  - [PlatformTokenPolicyList](doc/PlatformTokenPolicyList.md)
  - [PlatformTokenPolicyPutRequest](doc/PlatformTokenPolicyPutRequest.md)
  - [PlatformUser](doc/PlatformUser.md)
+ - [PlatformUserCreateRequest](doc/PlatformUserCreateRequest.md)
  - [PlatformUserList](doc/PlatformUserList.md)
  - [PlatformUserMembershipAssignRequest](doc/PlatformUserMembershipAssignRequest.md)
+ - [PlatformUserUpdateRequest](doc/PlatformUserUpdateRequest.md)
  - [PluginInstall](doc/PluginInstall.md)
  - [PolicyRule](doc/PolicyRule.md)
  - [PolicyRuleInput](doc/PolicyRuleInput.md)
@@ -898,6 +906,7 @@ Class | Method | HTTP request | Description
  - [PutKnowledgeEntryRequest](doc/PutKnowledgeEntryRequest.md)
  - [PutKnownDirectoryEntryRequest](doc/PutKnownDirectoryEntryRequest.md)
  - [PutPlanRequest](doc/PutPlanRequest.md)
+ - [PutPlatformBifrostModelsRequest](doc/PutPlatformBifrostModelsRequest.md)
  - [PutPlatformBifrostProviderSecretRequest](doc/PutPlatformBifrostProviderSecretRequest.md)
  - [PutPlatformMaintenanceRequest](doc/PutPlatformMaintenanceRequest.md)
  - [PutPriceListEntryRequest](doc/PutPriceListEntryRequest.md)

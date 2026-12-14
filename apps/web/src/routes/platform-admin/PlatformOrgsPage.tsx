@@ -18,24 +18,19 @@ import {
 } from '../../components/ui';
 
 type PlatformOrg = components['schemas']['PlatformOrg'];
-type PlatformUser = components['schemas']['PlatformUser'];
+type PlatformPlan = components['schemas']['PlatformPlan'];
 type PlatformOrgCreateRequest = components['schemas']['PlatformOrgCreateRequest'];
 type PlatformOrgUpdateRequest = components['schemas']['PlatformOrgUpdateRequest'];
-type PlatformUserMembershipAssignRequest =
-  components['schemas']['PlatformUserMembershipAssignRequest'];
 type OrgKind = PlatformOrg['kind'];
-type TenantRole = NonNullable<PlatformUserMembershipAssignRequest['role']>;
 
 const ORGS_QUERY_KEY = ['platform', 'orgs'] as const;
-const USERS_QUERY_KEY = ['platform', 'users'] as const;
+const PLANS_QUERY_KEY = ['platform', 'plans', 'orgs-picker'] as const;
 
-const TENANT_ROLES: readonly TenantRole[] = [
-  'owner',
-  'admin',
-  'member',
-  'viewer',
-  'approver',
-] as const;
+const FALLBACK_PLAN_OPTIONS: ReadonlyArray<{ slug: string; label: string }> = [
+  { slug: 'free', label: 'Free' },
+  { slug: 'pro', label: 'Pro' },
+  { slug: 'team', label: 'Team' },
+];
 
 const OVAL_INPUT_STYLE = {
   paddingLeft: '14px',
@@ -78,23 +73,6 @@ function extractError(error: unknown, fallback: string): string {
     return error.message;
   }
   return fallback;
-}
-
-function roleDisplayLabel(role: string | undefined): string {
-  switch ((role ?? '').toLowerCase()) {
-    case 'owner':
-      return 'Owner';
-    case 'admin':
-      return 'Admin (Team Manager)';
-    case 'member':
-      return 'Member';
-    case 'viewer':
-      return 'Viewer';
-    case 'approver':
-      return 'Approver';
-    default:
-      return role || 'Member';
-  }
 }
 
 /**
@@ -144,12 +122,12 @@ function PlatformIdRevealLabel({
 }
 
 /**
- * S52 — Platform Admin Teams / Orgs & Users Manager (`/admin/platform/orgs`, `CR-030`).
+ * S52 — Platform Admin Manage Organizations (`/admin/platform/orgs`, `CR-034`).
  *
- * Lists all Teams/Orgs and standalone Individual vs Org Member accounts, creates
- * and edits Teams/Orgs, assigns or moves Individual users into an Org as
- * `owner` / `admin` / `member` / `viewer` / `approver`, or reverts Org members
- * back to standalone `individual` while preserving last-owner protection (409).
+ * Dedicated surface for managing Organizations: create and edit Teams/Orgs, assign
+ * subscription plans, inspect members/bots/policy counts, and toggle Org-level
+ * Cloud Inference (Bifrost) and Personal BYOK token allowances. User directory and
+ * membership assignments live separately on Manage Users (`S57`).
  */
 export function PlatformOrgsPage({
   forcedState,
@@ -164,7 +142,7 @@ export function PlatformOrgsPage({
   const permissionsLoaded = perms.permissionsLoaded;
   const canRead = permissionsLoaded && perms.hasPermission('platform_org', 'read');
   const canWrite = permissionsLoaded && perms.hasPermission('platform_org', 'write');
-  const canAdmin = permissionsLoaded && perms.hasPermission('platform_org', 'admin');
+  const canReadPlans = permissionsLoaded && perms.hasPermission('platform_plan', 'read');
 
   const [orgSearch, setOrgSearch] = useState('');
   const [orgKindFilter, setOrgKindFilter] = useState<'all' | 'org' | 'personal'>('all');
@@ -174,18 +152,16 @@ export function PlatformOrgsPage({
   const [createPlan, setCreatePlan] = useState('pro');
   const [createKind, setCreateKind] = useState<OrgKind>('org');
   const [createOwnerEmail, setCreateOwnerEmail] = useState('');
+  const [createCloudInference, setCreateCloudInference] = useState(true);
+  const [createAllowPersonalByok, setCreateAllowPersonalByok] = useState(true);
 
   const [editingOrgId, setEditingOrgId] = useState<string | null>(null);
   const [editOrgName, setEditOrgName] = useState('');
   const [editOrgSlug, setEditOrgSlug] = useState('');
   const [editOrgPlan, setEditOrgPlan] = useState('pro');
   const [editOrgKind, setEditOrgKind] = useState<OrgKind>('org');
-
-  const [userFilter, setUserFilter] = useState<'all' | 'individual' | 'member'>('all');
-  const [userSearch, setUserSearch] = useState('');
-  const [assignOrgByUser, setAssignOrgByUser] = useState<Record<string, string>>({});
-  const [assignRoleByUser, setAssignRoleByUser] = useState<Record<string, TenantRole>>({});
-  const [busyUserId, setBusyUserId] = useState<string | null>(null);
+  const [editCloudInference, setEditCloudInference] = useState(true);
+  const [editAllowPersonalByok, setEditAllowPersonalByok] = useState(true);
 
   const [banner, setBanner] = useState<{
     tone: StatusTone;
@@ -201,27 +177,40 @@ export function PlatformOrgsPage({
       if (error || !response.ok || !data) {
         throw new PlatformOrgApiError(
           response.status,
-          extractError(error, 'Unable to load Teams & Organizations.'),
+          extractError(error, 'Unable to load Organizations.'),
         );
       }
       return data.items ?? [];
     },
   });
 
-  const usersQuery = useQuery({
-    queryKey: USERS_QUERY_KEY,
-    enabled: forcedState === undefined && canRead && online,
-    queryFn: async (): Promise<PlatformUser[]> => {
-      const { data, error, response } = await api.GET('/api/v1/platform/users');
-      if (error || !response.ok || !data) {
-        throw new PlatformOrgApiError(
-          response.status,
-          extractError(error, 'Unable to load platform user directory.'),
-        );
+  const plansQuery = useQuery({
+    queryKey: PLANS_QUERY_KEY,
+    enabled: forcedState === undefined && canReadPlans && online,
+    retry: false,
+    queryFn: async (): Promise<PlatformPlan[]> => {
+      try {
+        const { data, response } = await api.GET('/api/v1/platform/plans');
+        if (!response.ok || !data) {
+          return [];
+        }
+        return (data.items ?? []).filter((p) => p.status === 'active');
+      } catch {
+        return [];
       }
-      return data.items ?? [];
     },
   });
+
+  const planOptions = useMemo(() => {
+    const live = plansQuery.data ?? [];
+    if (live.length === 0) {
+      return FALLBACK_PLAN_OPTIONS;
+    }
+    return live.map((p) => ({
+      slug: p.slug,
+      label: `${p.display_name} (${p.slug})`,
+    }));
+  }, [plansQuery.data]);
 
   const createOrgMutation = useMutation({
     mutationFn: async (body: PlatformOrgCreateRequest): Promise<PlatformOrg> => {
@@ -244,15 +233,14 @@ export function PlatformOrgsPage({
       setCreatePlan('pro');
       setCreateKind('org');
       setCreateOwnerEmail('');
+      setCreateCloudInference(true);
+      setCreateAllowPersonalByok(true);
       setBanner({
         tone: 'ok',
         statusLabel: 'Created',
         text: `Created organization "${created.name}" (${created.slug}).`,
       });
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ORGS_QUERY_KEY }),
-        queryClient.invalidateQueries({ queryKey: USERS_QUERY_KEY }),
-      ]);
+      await queryClient.invalidateQueries({ queryKey: ORGS_QUERY_KEY });
     },
     onError: (err) => {
       setBanner({
@@ -293,10 +281,7 @@ export function PlatformOrgsPage({
         statusLabel: 'Updated',
         text: `Updated "${updated.name}" (${updated.slug}).`,
       });
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ORGS_QUERY_KEY }),
-        queryClient.invalidateQueries({ queryKey: USERS_QUERY_KEY }),
-      ]);
+      await queryClient.invalidateQueries({ queryKey: ORGS_QUERY_KEY });
     },
     onError: (err) => {
       setBanner({
@@ -307,69 +292,7 @@ export function PlatformOrgsPage({
     },
   });
 
-  const assignMembershipMutation = useMutation({
-    mutationFn: async ({
-      userId,
-      body,
-    }: {
-      userId: string;
-      body: PlatformUserMembershipAssignRequest;
-    }): Promise<PlatformUser> => {
-      setBusyUserId(userId);
-      const { data, error, response } = await api.PUT(
-        '/api/v1/platform/users/{userId}/membership',
-        {
-          params: {
-            path: { userId },
-            header: { 'Idempotency-Key': createIdempotencyKey('plat-user-assign') },
-          },
-          body,
-        },
-      );
-      if (error || !response.ok || !data) {
-        throw new PlatformOrgApiError(
-          response.status,
-          extractError(error, 'Unable to update user membership.'),
-        );
-      }
-      return data;
-    },
-    onSuccess: async (updated) => {
-      setBanner({
-        tone: 'ok',
-        statusLabel: 'Membership updated',
-        text:
-          updated.membership_type === 'member'
-            ? `${updated.display_name || updated.email} is now an Org Member (${updated.primary_account_name || updated.primary_account_slug || 'org'} · ${updated.primary_role || 'member'}).`
-            : `${updated.display_name || updated.email} is now an Individual user.`,
-      });
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: USERS_QUERY_KEY }),
-        queryClient.invalidateQueries({ queryKey: ORGS_QUERY_KEY }),
-      ]);
-    },
-    onError: (err) => {
-      setBanner({
-        tone: 'error',
-        statusLabel:
-          err instanceof PlatformOrgApiError && err.status === 409
-            ? 'Conflict (409)'
-            : 'Assignment failed',
-        text: err instanceof Error ? err.message : 'Unable to update user membership.',
-      });
-    },
-    onSettled: () => {
-      setBusyUserId(null);
-    },
-  });
-
   const allOrgs = orgsQuery.data ?? [];
-  const allUsers = usersQuery.data ?? [];
-
-  const selectableOrgs = useMemo(
-    () => allOrgs.filter((org) => org.kind === 'org'),
-    [allOrgs],
-  );
 
   const filteredOrgs = useMemo(() => {
     const q = orgSearch.trim().toLowerCase();
@@ -381,26 +304,11 @@ export function PlatformOrgsPage({
       return (
         org.name.toLowerCase().includes(q) ||
         org.slug.toLowerCase().includes(q) ||
-        org.plan_id.toLowerCase().includes(q)
+        org.plan_id.toLowerCase().includes(q) ||
+        (org.plan_name ?? '').toLowerCase().includes(q)
       );
     });
   }, [allOrgs, orgSearch, orgKindFilter]);
-
-  const filteredUsers = useMemo(() => {
-    const q = userSearch.trim().toLowerCase();
-    return allUsers.filter((u) => {
-      if (userFilter !== 'all' && u.membership_type !== userFilter) {
-        return false;
-      }
-      if (!q) return true;
-      return (
-        u.display_name.toLowerCase().includes(q) ||
-        u.email.toLowerCase().includes(q) ||
-        (u.primary_account_name ?? '').toLowerCase().includes(q) ||
-        (u.primary_account_slug ?? '').toLowerCase().includes(q)
-      );
-    });
-  }, [allUsers, userFilter, userSearch]);
 
   if (forcedState === undefined && permissionsLoaded && !canRead) {
     return (
@@ -408,7 +316,7 @@ export function PlatformOrgsPage({
         <div data-testid="shell-forbidden">
           <ScreenState
             state="error"
-            errorMessage="You do not have permission to manage Teams, Organizations, and Platform Users (missing platform_org:read)."
+            errorMessage="You do not have permission to manage Organizations (missing platform_org:read)."
           />
         </div>
       </section>
@@ -417,16 +325,15 @@ export function PlatformOrgsPage({
 
   const resolvedState: ScreenLifecycleState = (() => {
     if (forcedState !== undefined) return forcedState;
-    if (!online && !orgsQuery.data && !usersQuery.data) return 'offline';
-    if (!permissionsLoaded || orgsQuery.isPending || usersQuery.isPending) return 'loading';
-    if (orgsQuery.isError || usersQuery.isError) return 'error';
-    if (allOrgs.length === 0 && allUsers.length === 0) return 'empty';
+    if (!online && !orgsQuery.data) return 'offline';
+    if (!permissionsLoaded || orgsQuery.isPending) return 'loading';
+    if (orgsQuery.isError) return 'error';
+    if (allOrgs.length === 0) return 'empty';
     return 'ready';
   })();
 
-  const individualCount = allUsers.filter((u) => u.membership_type === 'individual').length;
-  const memberCount = allUsers.filter((u) => u.membership_type === 'member').length;
-  const orgCount = selectableOrgs.length;
+  const orgCount = allOrgs.filter((org) => org.kind === 'org').length;
+  const personalCount = allOrgs.filter((org) => org.kind === 'personal').length;
 
   function startEditOrg(org: PlatformOrg) {
     setEditingOrgId(org.id);
@@ -434,6 +341,8 @@ export function PlatformOrgsPage({
     setEditOrgSlug(org.slug);
     setEditOrgPlan(org.plan_id);
     setEditOrgKind(org.kind);
+    setEditCloudInference(org.cloud_inference_enabled !== false);
+    setEditAllowPersonalByok(org.allow_personal_byok !== false);
   }
 
   function handleCreateOrgSubmit(event: FormEvent<HTMLFormElement>) {
@@ -454,6 +363,8 @@ export function PlatformOrgsPage({
       slug: trimmedSlug,
       plan_id: createPlan,
       kind: createKind,
+      cloud_inference_enabled: createCloudInference,
+      allow_personal_byok: createAllowPersonalByok,
       ...(createOwnerEmail.trim() ? { owner_email: createOwnerEmail.trim() } : {}),
     });
   }
@@ -469,48 +380,8 @@ export function PlatformOrgsPage({
         slug: editOrgSlug.trim().toLowerCase(),
         plan_id: editOrgPlan,
         kind: editOrgKind,
-      },
-    });
-  }
-
-  function handleAssignToOrg(user: PlatformUser) {
-    setBanner(null);
-    const fallbackOrgId =
-      user.primary_account_kind === 'org' && user.primary_account_id
-        ? user.primary_account_id
-        : selectableOrgs[0]?.id ?? '';
-    const targetOrgId = assignOrgByUser[user.id] ?? fallbackOrgId;
-    const targetRole: TenantRole =
-      assignRoleByUser[user.id] ??
-      ((TENANT_ROLES.includes(user.primary_role as TenantRole)
-        ? (user.primary_role as TenantRole)
-        : 'member'));
-
-    if (!targetOrgId) {
-      setBanner({
-        tone: 'error',
-        statusLabel: 'No org selected',
-        text: 'Create or choose an organization before assigning a user.',
-      });
-      return;
-    }
-
-    assignMembershipMutation.mutate({
-      userId: user.id,
-      body: {
-        membership_type: 'member',
-        account_id: targetOrgId,
-        role: targetRole,
-      },
-    });
-  }
-
-  function handleRevertToIndividual(user: PlatformUser) {
-    setBanner(null);
-    assignMembershipMutation.mutate({
-      userId: user.id,
-      body: {
-        membership_type: 'individual',
+        cloud_inference_enabled: editCloudInference,
+        allow_personal_byok: editAllowPersonalByok,
       },
     });
   }
@@ -519,16 +390,19 @@ export function PlatformOrgsPage({
     <section data-testid="screen-platform-orgs" className="space-y-4">
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h1 className="m-0 text-xl font-semibold">Teams, Organizations &amp; Users</h1>
+          <h1 className="m-0 text-xl font-semibold">Manage Organizations</h1>
           <p className="mt-1 text-sm" style={{ color: 'var(--hugo-ink-secondary)' }}>
-            Create and manage shared Organizations, inspect active bots and policy rules, and assign Individual users into Organizations (or revert back to Individual).
+            Create and manage shared Organizations, assign subscription plans, and control
+            Org-level Cloud Inference (Bifrost) and Personal BYOK token allowances. Manage
+            individual users and org memberships under Manage Users.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <StatusPill
             tone={online ? 'ok' : 'warn'}
-            label={online ? `${orgCount} orgs · ${individualCount} individual · ${memberCount} org members` : 'Offline'}
+            label={online ? `${orgCount} orgs · ${personalCount} personal` : 'Offline'}
             data-testid="platform-orgs-status-pill"
+            className="whitespace-nowrap shrink-0"
             style={PILL_PAD_STYLE}
           />
           <PermissionGate require={{ obj: 'platform_org', act: 'write' }}>
@@ -554,9 +428,7 @@ export function PlatformOrgsPage({
           style={{
             borderRadius: 'var(--hugo-radius-md)',
             borderColor:
-              banner.tone === 'error'
-                ? 'var(--hugo-status-error)'
-                : 'var(--hugo-fill-border)',
+              banner.tone === 'error' ? 'var(--hugo-status-error)' : 'var(--hugo-fill-border)',
             backgroundColor:
               banner.tone === 'error'
                 ? 'var(--hugo-status-error-surface)'
@@ -566,6 +438,7 @@ export function PlatformOrgsPage({
           <StatusPill
             tone={banner.tone}
             label={banner.statusLabel}
+            className="whitespace-nowrap shrink-0"
             style={PILL_PAD_STYLE}
           />
           <span>{banner.text}</span>
@@ -577,73 +450,98 @@ export function PlatformOrgsPage({
           <CardHeader>
             <CardTitle>Create Team / Organization</CardTitle>
             <CardDescription>
-              Provision a new shared organization with optional initial owner assignment.
+              Provision a new shared organization with assigned plan, optional initial owner, and
+              inference governance defaults.
             </CardDescription>
           </CardHeader>
           <CardContent>
-            <form
-              onSubmit={handleCreateOrgSubmit}
-              className="grid grid-cols-1 gap-3 md:grid-cols-5 md:items-end"
-            >
-              <label className="space-y-1 text-xs font-medium">
-                <span>Organization name</span>
-                <Input
-                  type="text"
-                  required
-                  placeholder="Vector Labs"
-                  data-testid="platform-org-create-name"
-                  style={OVAL_INPUT_STYLE}
-                  value={createName}
-                  onChange={(e) => setCreateName(e.target.value)}
-                />
-              </label>
-              <label className="space-y-1 text-xs font-medium">
-                <span>Slug</span>
-                <Input
-                  type="text"
-                  required
-                  placeholder="vector-labs"
-                  data-testid="platform-org-create-slug"
-                  style={OVAL_INPUT_STYLE}
-                  value={createSlug}
-                  onChange={(e) => setCreateSlug(e.target.value)}
-                />
-              </label>
-              <label className="space-y-1 text-xs font-medium">
-                <span>Plan</span>
-                <select
-                  data-testid="platform-org-create-plan"
-                  value={createPlan}
-                  onChange={(e) => setCreatePlan(e.target.value)}
-                  className="hugo-focus-ring w-full border text-sm"
-                  style={OVAL_SELECT_STYLE}
-                >
-                  <option value="free">Free</option>
-                  <option value="pro">Pro</option>
-                  <option value="team">Team</option>
-                </select>
-              </label>
-              <label className="space-y-1 text-xs font-medium">
-                <span>Initial owner email (optional)</span>
-                <Input
-                  type="email"
-                  placeholder="owner@vector.io"
-                  data-testid="platform-org-create-owner"
-                  style={OVAL_INPUT_STYLE}
-                  value={createOwnerEmail}
-                  onChange={(e) => setCreateOwnerEmail(e.target.value)}
-                />
-              </label>
-              <div>
-                <Button
-                  type="submit"
-                  variant="primary"
-                  data-testid="platform-org-create-submit"
-                  disabled={!online || createOrgMutation.isPending}
-                  className="w-full"
-                >
-                  {createOrgMutation.isPending ? 'Creating…' : 'Create org'}
-                </Button>
+            <form onSubmit={handleCreateOrgSubmit} className="space-y-3">
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-5 md:items-end">
+                <label className="space-y-1 text-xs font-medium">
+                  <span>Organization name</span>
+                  <Input
+                    type="text"
+                    required
+                    placeholder="Vector Labs"
+                    data-testid="platform-org-create-name"
+                    style={OVAL_INPUT_STYLE}
+                    value={createName}
+                    onChange={(e) => setCreateName(e.target.value)}
+                  />
+                </label>
+                <label className="space-y-1 text-xs font-medium">
+                  <span>Slug</span>
+                  <Input
+                    type="text"
+                    required
+                    placeholder="vector-labs"
+                    data-testid="platform-org-create-slug"
+                    style={OVAL_INPUT_STYLE}
+                    value={createSlug}
+                    onChange={(e) => setCreateSlug(e.target.value)}
+                  />
+                </label>
+                <label className="space-y-1 text-xs font-medium">
+                  <span>Plan</span>
+                  <select
+                    data-testid="platform-org-create-plan"
+                    value={createPlan}
+                    onChange={(e) => setCreatePlan(e.target.value)}
+                    className="hugo-focus-ring w-full border text-sm"
+                    style={OVAL_SELECT_STYLE}
+                  >
+                    {planOptions.map((p) => (
+                      <option key={p.slug} value={p.slug}>
+                        {p.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="space-y-1 text-xs font-medium">
+                  <span>Initial owner email (optional)</span>
+                  <Input
+                    type="email"
+                    placeholder="owner@vector.io"
+                    data-testid="platform-org-create-owner"
+                    style={OVAL_INPUT_STYLE}
+                    value={createOwnerEmail}
+                    onChange={(e) => setCreateOwnerEmail(e.target.value)}
+                  />
+                </label>
+                <div>
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    data-testid="platform-org-create-submit"
+                    disabled={!online || createOrgMutation.isPending}
+                    className="w-full"
+                  >
+                    {createOrgMutation.isPending ? 'Creating…' : 'Create org'}
+                  </Button>
+                </div>
+              </div>
+              <div
+                className="flex flex-wrap items-center gap-5 border-t pt-3 text-xs"
+                style={{ borderColor: 'var(--hugo-fill-border)' }}
+              >
+                <label className="inline-flex items-center gap-2 font-medium">
+                  <input
+                    type="checkbox"
+                    data-testid="platform-org-create-cloud-inference"
+                    checked={createCloudInference}
+                    onChange={(e) => setCreateCloudInference(e.target.checked)}
+                  />
+                  <span>Enable Cloud Inference (Bifrost)</span>
+                </label>
+                <label className="inline-flex items-center gap-2 font-medium">
+                  <input
+                    type="checkbox"
+                    data-testid="platform-org-create-personal-byok"
+                    checked={createAllowPersonalByok}
+                    onChange={(e) => setCreateAllowPersonalByok(e.target.checked)}
+                  />
+                  <span>Allow Personal BYOK Tokens for Org Members</span>
+                </label>
               </div>
             </form>
           </CardContent>
@@ -652,65 +550,64 @@ export function PlatformOrgsPage({
 
       <ScreenState
         state={resolvedState}
-        emptyTitle="No organizations or users yet"
-        emptyDescription="Create a Team / Org above to start managing workspace memberships."
+        emptyTitle="No organizations yet"
+        emptyDescription="Create a Team / Org above to start managing workspace plans and inference governance."
         errorMessage={
           orgsQuery.error instanceof Error
             ? orgsQuery.error.message
-            : usersQuery.error instanceof Error
-              ? usersQuery.error.message
-              : 'Unable to load Teams & Organizations.'
+            : 'Unable to load Organizations.'
         }
         onRetry={() => {
           void orgsQuery.refetch();
-          void usersQuery.refetch();
         }}
         retryTestId="platform-orgs-retry"
       >
-        <div className="space-y-4">
-          <Card>
-            <CardHeader>
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <CardTitle>Teams &amp; Organizations</CardTitle>
-                  <CardDescription>
-                    Every tenant account, its tenancy classification (`Organization` vs `Personal`), member count, shared bots, and active policy rules.
-                  </CardDescription>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <Input
-                    type="text"
-                    placeholder="Filter organizations…"
-                    data-testid="platform-orgs-search"
-                    style={OVAL_INPUT_STYLE}
-                    value={orgSearch}
-                    onChange={(e) => setOrgSearch(e.target.value)}
-                  />
-                  <select
-                    aria-label="Filter account kind"
-                    data-testid="platform-orgs-kind-filter"
-                    value={orgKindFilter}
-                    onChange={(e) =>
-                      setOrgKindFilter(e.target.value as 'all' | 'org' | 'personal')
-                    }
-                    className="hugo-focus-ring border text-sm"
-                    style={OVAL_SELECT_STYLE}
-                  >
-                    <option value="all">All kinds</option>
-                    <option value="org">Organizations</option>
-                    <option value="personal">Personal</option>
-                  </select>
-                </div>
+        <Card>
+          <CardHeader>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <CardTitle>Teams &amp; Organizations</CardTitle>
+                <CardDescription>
+                  Every tenant account, its tenancy classification (`Organization` vs `Personal`),
+                  assigned plan, inference governance toggles, member count, shared bots, and
+                  active policy rules.
+                </CardDescription>
               </div>
-            </CardHeader>
-            <CardContent className="space-y-3">
-              {editingOrgId && canWrite && (
-                <form
-                  onSubmit={handleSaveOrgEdit}
-                  data-testid="platform-org-edit-form"
-                  className="grid grid-cols-1 gap-3 rounded border p-3 md:grid-cols-5 md:items-end"
-                  style={{ borderColor: 'var(--hugo-fill-border)' }}
+              <div className="flex flex-wrap items-center gap-2">
+                <Input
+                  type="text"
+                  placeholder="Filter organizations…"
+                  data-testid="platform-orgs-search"
+                  style={OVAL_INPUT_STYLE}
+                  value={orgSearch}
+                  onChange={(e) => setOrgSearch(e.target.value)}
+                />
+                <select
+                  aria-label="Filter account kind"
+                  data-testid="platform-orgs-kind-filter"
+                  value={orgKindFilter}
+                  onChange={(e) =>
+                    setOrgKindFilter(e.target.value as 'all' | 'org' | 'personal')
+                  }
+                  className="hugo-focus-ring border text-sm"
+                  style={OVAL_SELECT_STYLE}
                 >
+                  <option value="all">All kinds</option>
+                  <option value="org">Organizations</option>
+                  <option value="personal">Personal</option>
+                </select>
+              </div>
+            </div>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            {editingOrgId && canWrite && (
+              <form
+                onSubmit={handleSaveOrgEdit}
+                data-testid="platform-org-edit-form"
+                className="space-y-3 rounded border p-3"
+                style={{ borderColor: 'var(--hugo-fill-border)' }}
+              >
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-5 md:items-end">
                   <label className="space-y-1 text-xs font-medium">
                     <span>Name</span>
                     <Input
@@ -742,9 +639,14 @@ export function PlatformOrgsPage({
                       className="hugo-focus-ring w-full border text-sm"
                       style={OVAL_SELECT_STYLE}
                     >
-                      <option value="free">Free</option>
-                      <option value="pro">Pro</option>
-                      <option value="team">Team</option>
+                      {!planOptions.some((p) => p.slug === editOrgPlan) && (
+                        <option value={editOrgPlan}>{editOrgPlan}</option>
+                      )}
+                      {planOptions.map((p) => (
+                        <option key={p.slug} value={p.slug}>
+                          {p.label}
+                        </option>
+                      ))}
                     </select>
                   </label>
                   <label className="space-y-1 text-xs font-medium">
@@ -779,33 +681,61 @@ export function PlatformOrgsPage({
                       Cancel
                     </Button>
                   </div>
-                </form>
-              )}
-
-              <div className="overflow-x-auto">
-                <table
-                  data-testid="platform-orgs-table"
-                  className="w-full border-collapse text-left text-sm"
+                </div>
+                <div
+                  className="flex flex-wrap items-center gap-5 border-t pt-3 text-xs"
+                  style={{ borderColor: 'var(--hugo-fill-border)' }}
                 >
-                  <thead>
-                    <tr
-                      className="border-b text-xs uppercase tracking-wide"
-                      style={{
-                        borderColor: 'var(--hugo-fill-border)',
-                        color: 'var(--hugo-ink-muted)',
-                      }}
-                    >
-                      <th className="py-2 pr-4">Team / Organization</th>
-                      <th className="py-2 pr-4">Type</th>
-                      <th className="py-2 pr-4">Plan</th>
-                      <th className="py-2 pr-4">Members</th>
-                      <th className="py-2 pr-4">Bots</th>
-                      <th className="py-2 pr-4">Rules</th>
-                      {canWrite && <th className="py-2 text-right">Actions</th>}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {filteredOrgs.map((org) => (
+                  <label className="inline-flex items-center gap-2 font-medium">
+                    <input
+                      type="checkbox"
+                      data-testid="platform-org-edit-cloud-inference"
+                      checked={editCloudInference}
+                      onChange={(e) => setEditCloudInference(e.target.checked)}
+                    />
+                    <span>Enable Cloud Inference (Bifrost)</span>
+                  </label>
+                  <label className="inline-flex items-center gap-2 font-medium">
+                    <input
+                      type="checkbox"
+                      data-testid="platform-org-edit-personal-byok"
+                      checked={editAllowPersonalByok}
+                      onChange={(e) => setEditAllowPersonalByok(e.target.checked)}
+                    />
+                    <span>Allow Personal BYOK Tokens for Org Members</span>
+                  </label>
+                </div>
+              </form>
+            )}
+
+            <div className="overflow-x-auto">
+              <table
+                data-testid="platform-orgs-table"
+                className="w-full border-collapse text-left text-sm"
+              >
+                <thead>
+                  <tr
+                    className="border-b text-xs uppercase tracking-wide"
+                    style={{
+                      borderColor: 'var(--hugo-fill-border)',
+                      color: 'var(--hugo-ink-muted)',
+                    }}
+                  >
+                    <th className="py-2 pr-4">Team / Organization</th>
+                    <th className="py-2 pr-4">Type</th>
+                    <th className="py-2 pr-4">Plan</th>
+                    <th className="py-2 pr-4">Inference Policies</th>
+                    <th className="py-2 pr-4">Members</th>
+                    <th className="py-2 pr-4">Bots</th>
+                    <th className="py-2 pr-4">Rules</th>
+                    {canWrite && <th className="py-2 text-right">Actions</th>}
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredOrgs.map((org) => {
+                    const cloudOn = org.cloud_inference_enabled !== false;
+                    const personalOn = org.allow_personal_byok !== false;
+                    return (
                       <tr
                         key={org.id}
                         data-testid={`platform-org-row-${org.id}`}
@@ -831,11 +761,50 @@ export function PlatformOrgsPage({
                           <StatusPill
                             tone={org.kind === 'org' ? 'info' : 'idle'}
                             label={org.kind === 'org' ? 'Organization' : 'Personal'}
+                            className="whitespace-nowrap shrink-0"
                             style={PILL_PAD_STYLE}
                           />
                         </td>
-                        <td className="py-2.5 pr-4 font-mono text-xs uppercase">{org.plan_id}</td>
-                        <td className="py-2.5 pr-4 font-medium">{org.member_count}</td>
+                        <td className="py-2.5 pr-4">
+                          <span className="font-medium">{org.plan_name || org.plan_id.toUpperCase()}</span>
+                          {org.plan_name && (
+                            <span
+                              className="ml-1.5 font-mono text-xs uppercase"
+                              style={{ color: 'var(--hugo-ink-muted)' }}
+                            >
+                              {org.plan_id}
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-2.5 pr-4">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <StatusPill
+                              tone={cloudOn ? 'ok' : 'warn'}
+                              label={cloudOn ? 'Cloud Inference On' : 'Cloud Inference Off'}
+                              data-testid={`platform-org-cloud-inference-${org.id}`}
+                              className="whitespace-nowrap shrink-0"
+                              style={PILL_PAD_STYLE}
+                            />
+                            <StatusPill
+                              tone={personalOn ? 'info' : 'warn'}
+                              label={personalOn ? 'Personal Tokens On' : 'Personal Tokens Off'}
+                              data-testid={`platform-org-personal-byok-${org.id}`}
+                              className="whitespace-nowrap shrink-0"
+                              style={PILL_PAD_STYLE}
+                            />
+                          </div>
+                        </td>
+                        <td className="py-2.5 pr-4 font-medium">
+                          {org.member_count}
+                          {typeof org.max_seats === 'number' && org.max_seats > 0 ? (
+                            <span
+                              className="text-xs font-normal"
+                              style={{ color: 'var(--hugo-ink-muted)' }}
+                            >
+                              /{org.max_seats}
+                            </span>
+                          ) : null}
+                        </td>
                         <td className="py-2.5 pr-4 font-medium">{org.bot_count}</td>
                         <td className="py-2.5 pr-4 font-medium">{org.rule_count}</td>
                         {canWrite && (
@@ -853,232 +822,13 @@ export function PlatformOrgsPage({
                           </td>
                         )}
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader>
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <CardTitle>Users Directory · Individual vs. Org Member</CardTitle>
-                  <CardDescription>
-                    Explicitly distinguishes standalone Individual accounts from Org Members. Assign an Individual into an Organization or revert an Org Member back to Individual.
-                  </CardDescription>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <Input
-                    type="text"
-                    placeholder="Search user name, email, or org…"
-                    data-testid="platform-users-search"
-                    style={OVAL_INPUT_STYLE}
-                    value={userSearch}
-                    onChange={(e) => setUserSearch(e.target.value)}
-                  />
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant={userFilter === 'all' ? 'primary' : 'outline'}
-                    data-testid="platform-users-filter-all"
-                    onClick={() => setUserFilter('all')}
-                  >
-                    All ({allUsers.length})
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant={userFilter === 'individual' ? 'primary' : 'outline'}
-                    data-testid="platform-users-filter-individual"
-                    onClick={() => setUserFilter('individual')}
-                  >
-                    Individual ({individualCount})
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant={userFilter === 'member' ? 'primary' : 'outline'}
-                    data-testid="platform-users-filter-member"
-                    onClick={() => setUserFilter('member')}
-                  >
-                    Org Members ({memberCount})
-                  </Button>
-                </div>
-              </div>
-            </CardHeader>
-            <CardContent>
-              <div className="overflow-x-auto">
-                <table
-                  data-testid="platform-users-table"
-                  className="w-full border-collapse text-left text-sm"
-                >
-                  <thead>
-                    <tr
-                      className="border-b text-xs uppercase tracking-wide"
-                      style={{
-                        borderColor: 'var(--hugo-fill-border)',
-                        color: 'var(--hugo-ink-muted)',
-                      }}
-                    >
-                      <th className="py-2 pr-4">User</th>
-                      <th className="py-2 pr-4">Account Type</th>
-                      <th className="py-2 pr-4">Organization &amp; Role</th>
-                      {canAdmin && <th className="py-2 text-right">Org Assignment</th>}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {filteredUsers.map((u) => {
-                      const isIndividual = u.membership_type === 'individual';
-                      const defaultOrgId =
-                        u.primary_account_kind === 'org' && u.primary_account_id
-                          ? u.primary_account_id
-                          : selectableOrgs[0]?.id ?? '';
-                      const selectedOrgId = assignOrgByUser[u.id] ?? defaultOrgId;
-                      const selectedRole: TenantRole =
-                        assignRoleByUser[u.id] ??
-                        (TENANT_ROLES.includes(u.primary_role as TenantRole)
-                          ? (u.primary_role as TenantRole)
-                          : 'member');
-                      const isRowBusy =
-                        busyUserId === u.id && assignMembershipMutation.isPending;
-
-                      return (
-                        <tr
-                          key={u.id}
-                          data-testid={`platform-user-row-${u.id}`}
-                          className="border-b"
-                          style={{ borderColor: 'var(--hugo-fill-border)' }}
-                        >
-                          <td className="py-3 pr-4">
-                            <div className="font-medium">
-                              <PlatformIdRevealLabel
-                                displayName={u.display_name || u.email}
-                                rawId={u.id}
-                                testId={`platform-user-name-${u.id}`}
-                              />
-                            </div>
-                            <div
-                              className="text-xs"
-                              style={{ color: 'var(--hugo-ink-secondary)' }}
-                            >
-                              {u.email}
-                            </div>
-                          </td>
-                          <td className="py-3 pr-4">
-                            <StatusPill
-                              tone={isIndividual ? 'idle' : 'ok'}
-                              label={isIndividual ? 'Individual' : 'Org Member'}
-                              data-testid={`platform-user-type-${u.id}`}
-                              style={PILL_PAD_STYLE}
-                            />
-                          </td>
-                          <td className="py-3 pr-4">
-                            {isIndividual ? (
-                              <span
-                                className="text-xs"
-                                style={{ color: 'var(--hugo-ink-secondary)' }}
-                              >
-                                Personal workspace only
-                              </span>
-                            ) : (
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <span className="font-medium">
-                                  <PlatformIdRevealLabel
-                                    displayName={
-                                      u.primary_account_name ||
-                                      u.primary_account_slug ||
-                                      'Organization'
-                                    }
-                                    rawId={u.primary_account_id}
-                                  />
-                                </span>
-                                <StatusPill
-                                  tone="info"
-                                  label={roleDisplayLabel(u.primary_role)}
-                                  style={PILL_PAD_STYLE}
-                                />
-                              </div>
-                            )}
-                          </td>
-                          {canAdmin && (
-                            <td className="py-3 text-right">
-                              <div className="inline-flex flex-wrap items-center justify-end gap-2">
-                                <select
-                                  aria-label={`Target organization for ${u.email}`}
-                                  data-testid={`platform-user-org-select-${u.id}`}
-                                  value={selectedOrgId}
-                                  disabled={!online || isRowBusy || selectableOrgs.length === 0}
-                                  onChange={(e) =>
-                                    setAssignOrgByUser((prev) => ({
-                                      ...prev,
-                                      [u.id]: e.target.value,
-                                    }))
-                                  }
-                                  className="hugo-focus-ring border text-xs"
-                                  style={OVAL_SELECT_STYLE}
-                                >
-                                  {selectableOrgs.map((org) => (
-                                    <option key={org.id} value={org.id}>
-                                      {org.name} ({org.slug})
-                                    </option>
-                                  ))}
-                                </select>
-                                <select
-                                  aria-label={`Org role for ${u.email}`}
-                                  data-testid={`platform-user-role-select-${u.id}`}
-                                  value={selectedRole}
-                                  disabled={!online || isRowBusy}
-                                  onChange={(e) =>
-                                    setAssignRoleByUser((prev) => ({
-                                      ...prev,
-                                      [u.id]: e.target.value as TenantRole,
-                                    }))
-                                  }
-                                  className="hugo-focus-ring border text-xs"
-                                  style={OVAL_SELECT_STYLE}
-                                >
-                                  {TENANT_ROLES.map((r) => (
-                                    <option key={r} value={r}>
-                                      {roleDisplayLabel(r)}
-                                    </option>
-                                  ))}
-                                </select>
-                                <Button
-                                  type="button"
-                                  variant="outline"
-                                  size="sm"
-                                  data-testid={`platform-user-assign-save-${u.id}`}
-                                  disabled={!online || isRowBusy || selectableOrgs.length === 0}
-                                  onClick={() => handleAssignToOrg(u)}
-                                >
-                                  {isRowBusy ? 'Saving…' : 'Assign to org'}
-                                </Button>
-                                {!isIndividual && (
-                                  <Button
-                                    type="button"
-                                    variant="ghost"
-                                    size="sm"
-                                    data-testid={`platform-user-set-individual-${u.id}`}
-                                    disabled={!online || isRowBusy}
-                                    onClick={() => handleRevertToIndividual(u)}
-                                  >
-                                    Set Individual
-                                  </Button>
-                                )}
-                              </div>
-                            </td>
-                          )}
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            </CardContent>
-          </Card>
-        </div>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </CardContent>
+        </Card>
       </ScreenState>
     </section>
   );

@@ -65,6 +65,27 @@ func (h *Handler) GetPlatformBifrostOverview(w http.ResponseWriter, r *http.Requ
 	offered := h.buildOfferedHugoInferenceModels(r.Context())
 	metering := h.queryPlatformInferenceMeteringSummary(r.Context())
 
+	cfgDoc, cfgErr := h.platformBifrost.GetConfig(r.Context())
+	var enabledModels []string
+	if cfgErr == nil && cfgDoc.EnabledModelsSet {
+		enabledModels = append([]string(nil), cfgDoc.EnabledModels...)
+		enabledSet := make(map[string]bool, len(cfgDoc.EnabledModels))
+		for _, m := range cfgDoc.EnabledModels {
+			enabledSet[strings.ToLower(strings.TrimSpace(m))] = true
+		}
+		for i := range offered {
+			isEnabled := enabledSet[strings.ToLower(strings.TrimSpace(offered[i].Id))]
+			offered[i].Enabled = &isEnabled
+		}
+	} else {
+		enabledModels = make([]string, 0, len(offered))
+		for _, m := range offered {
+			if m.Enabled == nil || *m.Enabled {
+				enabledModels = append(enabledModels, m.Id)
+			}
+		}
+	}
+
 	routerHealth := strings.TrimSpace(st.Health)
 	if routerHealth == "" {
 		routerHealth = "degraded"
@@ -83,10 +104,252 @@ func (h *Handler) GetPlatformBifrostOverview(w http.ResponseWriter, r *http.Requ
 		ActiveProviderPools: activePools,
 		UpstreamProviders:   providersOut,
 		OfferedModels:       offered,
+		EnabledModels:       &enabledModels,
 		Metering:            metering,
 	}
 	h.logOutcome(r.Context(), "ok")
 	_ = httpx.WriteJSON(w, http.StatusOK, resp)
+}
+
+// ListPlatformBifrostModels handles GET /api/v1/platform/bifrost/models
+// (operationId listPlatformBifrostModels, x-authz: {obj: platform_bifrost, act: read}).
+func (h *Handler) ListPlatformBifrostModels(w http.ResponseWriter, r *http.Request) {
+	buildinfo.WriteHealthHeader(w)
+	w.Header().Set("Cache-Control", "no-store")
+
+	if _, ok := h.authorizeProtected(w, r, "platform_bifrost", "read"); !ok {
+		return
+	}
+	if h == nil || h.platformBifrost == nil {
+		h.logOutcome(r.Context(), "platform_bifrost_unavailable")
+		httpx.ErrorContext(w, r.Context(), http.StatusServiceUnavailable, httpx.CodeUnavailable, errors.New("platform bifrost service unavailable"))
+		return
+	}
+
+	doc, err := h.platformBifrost.GetConfig(r.Context())
+	if err != nil {
+		h.writePlatformBifrostError(w, r, err)
+		return
+	}
+
+	resp := h.buildPlatformBifrostModelList(r.Context(), doc)
+	h.logOutcome(r.Context(), "ok")
+	_ = httpx.WriteJSON(w, http.StatusOK, resp)
+}
+
+// PutPlatformBifrostModels handles PUT /api/v1/platform/bifrost/models
+// (operationId putPlatformBifrostModels, x-authz: {obj: platform_bifrost, act: write}).
+func (h *Handler) PutPlatformBifrostModels(w http.ResponseWriter, r *http.Request, _ gen.PutPlatformBifrostModelsParams) {
+	buildinfo.WriteHealthHeader(w)
+	w.Header().Set("Cache-Control", "no-store")
+
+	principal, ok := h.authorizeProtected(w, r, "platform_bifrost", "write")
+	if !ok {
+		return
+	}
+	if h == nil || h.platformBifrost == nil {
+		h.logOutcome(r.Context(), "platform_bifrost_unavailable")
+		httpx.ErrorContext(w, r.Context(), http.StatusServiceUnavailable, httpx.CodeUnavailable, errors.New("platform bifrost service unavailable"))
+		return
+	}
+
+	h.withIdempotency(w, r, principal, func(w http.ResponseWriter, r *http.Request) {
+		raw, err := readBodyBytes(r)
+		if err != nil {
+			h.logOutcome(r.Context(), "invalid_request")
+			writeBodyReadError(w, r, err)
+			return
+		}
+		var req gen.PutPlatformBifrostModelsRequest
+		if err := json.Unmarshal(raw, &req); err != nil {
+			h.logOutcome(r.Context(), "invalid_request")
+			httpx.ErrorContext(w, r.Context(), http.StatusBadRequest, httpx.CodeInvalidRequest, errors.New("malformed JSON body"))
+			return
+		}
+		doc, err := h.platformBifrost.PutEnabledModels(r.Context(), platformbifrost.PutEnabledModelsInput{
+			Actor:         actorFromPrincipal(principal),
+			EnabledModels: req.EnabledModels,
+			Reason:        derefStr(req.Reason),
+		})
+		if err != nil {
+			h.writePlatformBifrostError(w, r, err)
+			return
+		}
+		resp := h.buildPlatformBifrostModelList(r.Context(), doc)
+		h.logOutcome(r.Context(), "ok")
+		_ = httpx.WriteJSON(w, http.StatusOK, resp)
+	})
+}
+
+func (h *Handler) buildPlatformBifrostModelList(ctx context.Context, doc platformbifrost.ConfigDocument) gen.PlatformBifrostModelList {
+	offered := h.buildOfferedHugoInferenceModels(ctx)
+	enabledSet := make(map[string]bool, len(doc.EnabledModels))
+	for _, m := range doc.EnabledModels {
+		enabledSet[strings.ToLower(strings.TrimSpace(m))] = true
+	}
+
+	items := make([]gen.PlatformBifrostModel, 0, len(offered))
+	effectiveEnabled := make([]string, 0, len(offered))
+	seenCatalog := make(map[string]bool, len(offered))
+	for _, m := range offered {
+		key := strings.ToLower(strings.TrimSpace(m.Id))
+		seenCatalog[key] = true
+		catalogEnabled := m.Enabled == nil || *m.Enabled
+		enabledInRouter := catalogEnabled
+		if doc.EnabledModelsSet {
+			enabledInRouter = enabledSet[key]
+		}
+		if enabledInRouter {
+			effectiveEnabled = append(effectiveEnabled, m.Id)
+		}
+		displayName := strings.TrimSpace(m.DisplayName)
+		if displayName == "" {
+			displayName = humanModelName(m.Id)
+		}
+		provStr := strings.TrimSpace(string(m.Provider))
+		item := gen.PlatformBifrostModel{
+			ModelId:             m.Id,
+			DisplayName:         displayName,
+			Provider:            provStr,
+			ProviderDisplayName: humanProviderName(provStr),
+			EnabledInRouter:     enabledInRouter,
+			CatalogEnabled:      catalogEnabled,
+		}
+		if m.UpstreamModel != nil && strings.TrimSpace(*m.UpstreamModel) != "" {
+			u := strings.TrimSpace(*m.UpstreamModel)
+			item.UpstreamModel = &u
+		}
+		if m.ContextWindow != nil && *m.ContextWindow > 0 {
+			cw := int32(*m.ContextWindow)
+			item.ContextWindow = &cw
+		}
+		if m.ToolCalls != nil {
+			t := *m.ToolCalls
+			item.SupportsTools = &t
+		}
+		if m.Vision != nil {
+			v := *m.Vision
+			item.SupportsVision = &v
+		}
+		items = append(items, item)
+	}
+	// Preserve any explicitly enabled router model not yet in price_list catalog.
+	if doc.EnabledModelsSet {
+		for _, id := range doc.EnabledModels {
+			key := strings.ToLower(strings.TrimSpace(id))
+			if key == "" || seenCatalog[key] {
+				continue
+			}
+			prov := inferProviderFromModelID(id)
+			items = append(items, gen.PlatformBifrostModel{
+				ModelId:             id,
+				DisplayName:         humanModelName(id),
+				Provider:            prov,
+				ProviderDisplayName: humanProviderName(prov),
+				EnabledInRouter:     true,
+				CatalogEnabled:      false,
+			})
+			effectiveEnabled = append(effectiveEnabled, id)
+		}
+	}
+
+	out := gen.PlatformBifrostModelList{
+		Items:         items,
+		EnabledModels: effectiveEnabled,
+		Revision:      doc.Revision,
+	}
+	if strings.TrimSpace(doc.UpdatedBy) != "" {
+		ub := doc.UpdatedBy
+		out.UpdatedBy = &ub
+	}
+	if !doc.UpdatedAt.IsZero() {
+		ts := doc.UpdatedAt.UTC()
+		out.UpdatedAt = &ts
+	}
+	if strings.TrimSpace(doc.AuditID) != "" {
+		aid := doc.AuditID
+		out.AuditId = &aid
+	}
+	return out
+}
+
+func humanProviderName(provider string) string {
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case "hugo":
+		return "HuGo Managed"
+	case "google", "google_vertex", "google_ai_studio", "vertex":
+		return "Google Gemini"
+	case "anthropic":
+		return "Anthropic"
+	case "openai":
+		return "OpenAI"
+	case "xai":
+		return "xAI Grok"
+	case "fake":
+		return "HuGo Test Double"
+	default:
+		if strings.TrimSpace(provider) == "" {
+			return "Upstream Provider"
+		}
+		return titleCaseSlug(provider)
+	}
+}
+
+func humanModelName(modelID string) string {
+	switch strings.ToLower(strings.TrimSpace(modelID)) {
+	case "hugo/fast":
+		return "HuGo Fast"
+	case "hugo/smart":
+		return "HuGo Smart"
+	case "claude-sonnet-4-6":
+		return "Claude Sonnet 4.6"
+	case "claude-opus-4-6":
+		return "Claude Opus 4.6"
+	case "claude-haiku-4-5":
+		return "Claude Haiku 4.5"
+	case "gemini-2.5-pro":
+		return "Gemini 2.5 Pro"
+	case "gemini-2.5-flash":
+		return "Gemini 2.5 Flash"
+	case "gemini-3-flash-preview":
+		return "Gemini 3 Flash Preview"
+	case "gemini-3.1-pro-preview":
+		return "Gemini 3.1 Pro Preview"
+	case "gpt-5":
+		return "GPT-5"
+	case "gpt-5-mini":
+		return "GPT-5 Mini"
+	case "grok-4":
+		return "Grok 4"
+	case "grok-4-fast":
+		return "Grok 4 Fast"
+	case "fake-fast":
+		return "Fake Fast (CI)"
+	case "fake-smart":
+		return "Fake Smart (CI)"
+	default:
+		return titleCaseSlug(strings.ReplaceAll(modelID, "/", " "))
+	}
+}
+
+func inferProviderFromModelID(modelID string) string {
+	lower := strings.ToLower(strings.TrimSpace(modelID))
+	switch {
+	case strings.HasPrefix(lower, "hugo/"):
+		return "hugo"
+	case strings.Contains(lower, "gemini"):
+		return "google"
+	case strings.Contains(lower, "claude"):
+		return "anthropic"
+	case strings.Contains(lower, "gpt") || strings.HasPrefix(lower, "o1") || strings.HasPrefix(lower, "o3"):
+		return "openai"
+	case strings.Contains(lower, "grok"):
+		return "xai"
+	case strings.Contains(lower, "fake"):
+		return "fake"
+	default:
+		return "hugo"
+	}
 }
 
 func (h *Handler) buildOfferedHugoInferenceModels(ctx context.Context) []gen.InferenceModel {
@@ -521,6 +784,10 @@ func bifrostPutConfigInput(actor string, req gen.PlatformBifrostConfig, extra ma
 	if req.VertexRegions != nil {
 		in.VertexRegions = append([]string(nil), (*req.VertexRegions)...)
 	}
+	if req.EnabledModels != nil {
+		in.EnabledModels = append([]string(nil), (*req.EnabledModels)...)
+		in.EnabledModelsSet = true
+	}
 	if req.Routing != nil {
 		rp := &platformbifrost.RoutingPolicy{
 			DefaultProvider: derefStr(req.Routing.DefaultProvider),
@@ -652,6 +919,13 @@ func bifrostConfigToGen(doc platformbifrost.ConfigDocument) gen.PlatformBifrostC
 			cp[k] = v
 		}
 		out.SecretRevisions = &cp
+	}
+	if doc.EnabledModelsSet {
+		modelsCopy := append([]string(nil), doc.EnabledModels...)
+		if modelsCopy == nil {
+			modelsCopy = []string{}
+		}
+		out.EnabledModels = &modelsCopy
 	}
 	if strings.TrimSpace(doc.UpdatedBy) != "" {
 		ub := doc.UpdatedBy

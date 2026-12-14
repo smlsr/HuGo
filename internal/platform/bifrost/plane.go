@@ -460,6 +460,17 @@ func ValidateConfigDocument(in PutConfigInput, fallback ConfigDocument) (ConfigD
 		return ConfigDocument{}, errs, fmt.Errorf("%w: %s", ErrInvalidInput, strings.Join(errs, "; "))
 	}
 
+	enabledModels := append([]string(nil), fallback.EnabledModels...)
+	enabledModelsSet := fallback.EnabledModelsSet
+	if in.EnabledModelsSet {
+		normModels, modelErr := ValidateEnabledModels(in.EnabledModels)
+		if modelErr != nil {
+			return ConfigDocument{}, []string{modelErr.Error()}, modelErr
+		}
+		enabledModels = normModels
+		enabledModelsSet = true
+	}
+
 	doc := ConfigDocument{
 		Revision:               strings.TrimSpace(in.Revision),
 		Plane:                  PlanePlatformManaged,
@@ -471,8 +482,47 @@ func ValidateConfigDocument(in PutConfigInput, fallback ConfigDocument) (ConfigD
 		VertexRegions:          regions,
 		ReloadMode:             reloadMode,
 		Routing:                routing,
+		EnabledModels:          enabledModels,
+		EnabledModelsSet:       enabledModelsSet,
 	}
 	return doc, []string{"config accepted"}, nil
+}
+
+// ValidateEnabledModels normalizes and deduplicates model IDs enabled on the
+// Cloud Bifrost Router, strictly rejecting tenant/personal BYOK prefixes so
+// Cloud Bifrost remains exclusively platform-managed (CR-034).
+func ValidateEnabledModels(raw []string) ([]string, error) {
+	seen := make(map[string]struct{}, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, entry := range raw {
+		trimmed := strings.TrimSpace(entry)
+		if trimmed == "" {
+			continue
+		}
+		if len(trimmed) > 128 {
+			return nil, fmt.Errorf("%w: model_id %q exceeds 128 characters", ErrInvalidInput, trimmed)
+		}
+		lower := strings.ToLower(trimmed)
+		if strings.HasPrefix(lower, "personal_byok:") ||
+			strings.HasPrefix(lower, "user_byok:") ||
+			strings.HasPrefix(lower, "team_byok:") ||
+			strings.HasPrefix(lower, "local:") {
+			return nil, fmt.Errorf("%w: BYOK/local model ref %q cannot be enabled on Cloud Bifrost Router", ErrCrossPlaneForbidden, trimmed)
+		}
+		canonical := strings.TrimPrefix(trimmed, "cloud:")
+		canonical = strings.TrimSpace(canonical)
+		if canonical == "" {
+			continue
+		}
+		key := strings.ToLower(canonical)
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, canonical)
+	}
+	sort.Strings(out)
+	return out, nil
 }
 
 func validateConfigText(raw string) ([]string, error) {

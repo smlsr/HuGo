@@ -61,6 +61,8 @@ export function TeamInferenceRoute() {
   const cfg = configQuery.data;
 
   // Local editable policy draft synchronized from fetched config.
+  const [cloudInferenceEnabled, setCloudInferenceEnabled] = useState(true);
+  const [allowPersonalByok, setAllowPersonalByok] = useState(true);
   const [teamTokenEnabled, setTeamTokenEnabled] = useState(true);
   const [teamByokEnabled, setTeamByokEnabled] = useState(true);
   const [budgetUSDInput, setBudgetUSDInput] = useState('250');
@@ -88,6 +90,8 @@ export function TeamInferenceRoute() {
     if (dirty && initializedAccountId === cfg.account_id) {
       return;
     }
+    setCloudInferenceEnabled(cfg.cloud_inference_enabled !== false);
+    setAllowPersonalByok(cfg.allow_personal_byok !== false);
     setTeamTokenEnabled(cfg.team_token_enabled);
     setTeamByokEnabled(cfg.team_byok_enabled);
     setBudgetUSDInput(
@@ -191,6 +195,8 @@ export function TeamInferenceRoute() {
     const micros = Math.round(parsedUSD * 1_000_000);
     try {
       await updateMut.mutateAsync({
+        cloud_inference_enabled: cloudInferenceEnabled,
+        allow_personal_byok: allowPersonalByok,
         team_token_enabled: teamTokenEnabled,
         team_byok_enabled: teamByokEnabled,
         monthly_budget_micros: micros,
@@ -321,6 +327,19 @@ export function TeamInferenceRoute() {
                     ? 'Team/Org Token available'
                     : 'Team/Org Token disabled'
                 }
+                className="whitespace-nowrap shrink-0"
+              />
+            </span>
+            <span style={PILL_PADDING_STYLE}>
+              <StatusPill
+                data-testid="team-personal-tokens-pill"
+                tone={cfg.allow_personal_byok !== false ? 'info' : 'warn'}
+                label={
+                  cfg.allow_personal_byok !== false
+                    ? 'Personal Tokens Allowed'
+                    : 'Personal Tokens Disabled'
+                }
+                className="whitespace-nowrap shrink-0"
               />
             </span>
           </div>
@@ -408,51 +427,95 @@ export function TeamInferenceRoute() {
                     </PermissionGate>
                   </div>
                 </CardHeader>
-                <CardContent className="grid gap-4 sm:grid-cols-3">
-                  <label className="flex items-center gap-2 text-sm">
-                    <input
-                      type="checkbox"
-                      data-testid="team-token-toggle"
-                      checked={teamTokenEnabled}
-                      disabled={!canAdmin || !online}
-                      onChange={(e) => {
-                        setTeamTokenEnabled(e.target.checked);
-                        setDirty(true);
+                <CardContent className="space-y-4">
+                  {cfg.plan_cloud_inference_enabled === false && (
+                    <div
+                      data-testid="team-plan-cloud-disabled-notice"
+                      className="rounded-md border px-3 py-2 text-xs"
+                      style={{
+                        borderColor: 'var(--hugo-fill-border)',
+                        backgroundColor: 'var(--hugo-surface-panel)',
                       }}
-                    />
-                    <span>Enable Team/Org Token (HuGo Inference)</span>
-                  </label>
+                    >
+                      <strong>Plan Restriction:</strong> This organization&apos;s current
+                      subscription plan does not include HuGo Cloud Inference. Members can still
+                      use Team BYOK or Personal BYOK if allowed below.
+                    </div>
+                  )}
+                  <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                    <label className="flex items-center gap-2 text-sm">
+                      <input
+                        type="checkbox"
+                        data-testid="team-cloud-inference-toggle"
+                        checked={cloudInferenceEnabled}
+                        disabled={!canAdmin || !online || cfg.plan_cloud_inference_enabled === false}
+                        onChange={(e) => {
+                          setCloudInferenceEnabled(e.target.checked);
+                          setDirty(true);
+                        }}
+                      />
+                      <span>Enable HuGo Cloud Inference (Bifrost)</span>
+                    </label>
 
-                  <label className="flex items-center gap-2 text-sm">
-                    <input
-                      type="checkbox"
-                      data-testid="team-byok-toggle"
-                      checked={teamByokEnabled}
-                      disabled={!canAdmin || !online}
-                      onChange={(e) => {
-                        setTeamByokEnabled(e.target.checked);
-                        setDirty(true);
-                      }}
-                    />
-                    <span>Enable Team BYOK (Direct to Provider)</span>
-                  </label>
+                    <label className="flex items-center gap-2 text-sm">
+                      <input
+                        type="checkbox"
+                        data-testid="team-personal-tokens-toggle"
+                        checked={allowPersonalByok}
+                        disabled={!canAdmin || !online}
+                        onChange={(e) => {
+                          setAllowPersonalByok(e.target.checked);
+                          setDirty(true);
+                        }}
+                      />
+                      <span>Allow Personal BYOK Tokens</span>
+                    </label>
 
-                  <label className="flex flex-col gap-1 text-xs font-medium">
-                    Monthly Team Token Budget (USD, 0 = unlimited)
-                    <Input
-                      type="number"
-                      min={0}
-                      step="1"
-                      data-testid="team-budget-input"
-                      value={budgetUSDInput}
-                      disabled={!canAdmin || !online}
-                      onChange={(e) => {
-                        setBudgetUSDInput(e.target.value);
-                        setDirty(true);
-                      }}
-                      style={OVAL_INPUT_STYLE}
-                    />
-                  </label>
+                    <label className="flex items-center gap-2 text-sm">
+                      <input
+                        type="checkbox"
+                        data-testid="team-token-toggle"
+                        checked={teamTokenEnabled}
+                        disabled={!canAdmin || !online}
+                        onChange={(e) => {
+                          setTeamTokenEnabled(e.target.checked);
+                          setDirty(true);
+                        }}
+                      />
+                      <span>Enable Team/Org Token (HuGo Inference)</span>
+                    </label>
+
+                    <label className="flex items-center gap-2 text-sm">
+                      <input
+                        type="checkbox"
+                        data-testid="team-byok-toggle"
+                        checked={teamByokEnabled}
+                        disabled={!canAdmin || !online}
+                        onChange={(e) => {
+                          setTeamByokEnabled(e.target.checked);
+                          setDirty(true);
+                        }}
+                      />
+                      <span>Enable Team BYOK (Direct to Provider)</span>
+                    </label>
+
+                    <label className="flex flex-col gap-1 text-xs font-medium sm:col-span-2 lg:col-span-1">
+                      Monthly Team Token Budget (USD, 0 = unlimited)
+                      <Input
+                        type="number"
+                        min={0}
+                        step="1"
+                        data-testid="team-budget-input"
+                        value={budgetUSDInput}
+                        disabled={!canAdmin || !online}
+                        onChange={(e) => {
+                          setBudgetUSDInput(e.target.value);
+                          setDirty(true);
+                        }}
+                        style={OVAL_INPUT_STYLE}
+                      />
+                    </label>
+                  </div>
                 </CardContent>
               </Card>
 

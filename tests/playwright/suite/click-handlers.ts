@@ -1578,25 +1578,26 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
     await expect(page.getByTestId('otel-action-banner')).toBeVisible();
   },
 
-  // === S43 Platform Bifrost ===
-  'S43:bifrost-provider-filter': async ({ page }) => {
-    await fillAndVerify(page, 'bifrost-provider-filter', 'openai');
-    await expect(page.getByTestId('screen-platform-bifrost')).toContainText(/openai/i);
+  // === S43 Bifrost Manager ===
+  'S43:bifrost-models-search': async ({ page }) => {
+    await fillAndVerify(page, 'bifrost-models-search', 'fast');
+    await expect(page.getByTestId('screen-platform-bifrost')).toContainText(/hugo\/fast/i);
   },
-  'S43:bifrost-google-mode-pick': async ({ page }) => {
-    await selectNonCurrentOption(page, 'bifrost-google-mode-pick');
-    await expect(page.getByTestId('bifrost-google-mode-pill')).toBeVisible();
+  'S43:bifrost-model-toggle': async ({ page }) => {
+    await clickVisible(page, 'bifrost-model-toggle-hugo/fast');
+    await expect(page.getByTestId('bifrost-models-save')).toBeVisible();
   },
-  'S43:bifrost-provider-secret-rotate': async ({ page }) => {
-    await clickVisible(page, 'bifrost-provider-secret-rotate');
-    await expect(page.getByTestId('bifrost-provider-rotate-form')).toBeVisible();
-    await fillAndVerify(page, 'bifrost-provider-secret-input', 'sk-bifrost-suite');
-    await clickVisible(page, 'bifrost-provider-secret-submit');
+  'S43:bifrost-models-select-all': async ({ page }) => {
+    await clickVisible(page, 'bifrost-models-select-all');
+    await expect(page.getByTestId('bifrost-models-save')).toBeVisible();
+  },
+  'S43:bifrost-models-disable-all': async ({ page }) => {
+    await clickVisible(page, 'bifrost-models-disable-all');
+    await expect(page.getByTestId('bifrost-models-save')).toBeVisible();
+  },
+  'S43:bifrost-models-save': async ({ page }) => {
+    await clickVisible(page, 'bifrost-models-save');
     await expect(page.getByTestId('bifrost-action-banner')).toBeVisible();
-  },
-  'S43:bifrost-provider-test': async ({ page }) => {
-    await clickVisible(page, 'bifrost-provider-test');
-    await expect(page.getByTestId('bifrost-action-banner').or(page.locator('[data-testid^="bifrost-probe-"]').first()).first()).toBeVisible();
   },
   'S43:bifrost-config-validate': async ({ page }) => {
     await clickVisible(page, 'bifrost-config-validate');
@@ -1613,6 +1614,31 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
   'S43:bifrost-restart': async ({ page }) => {
     await clickVisible(page, 'bifrost-restart');
     await expect(page.getByTestId('bifrost-action-banner')).toBeVisible();
+  },
+
+  // === S58 Platform Models & Keys ===
+  'S58:models-provider-filter': async ({ page }) => {
+    await fillAndVerify(page, 'models-provider-filter', 'openai');
+    await expect(page.getByTestId('screen-platform-models')).toContainText(/openai/i);
+  },
+  'S58:models-google-mode-pick': async ({ page }) => {
+    await selectNonCurrentOption(page, 'models-google-mode-pick');
+    await expect(page.getByTestId('models-google-mode-pill')).toBeVisible();
+  },
+  'S58:models-provider-secret-rotate': async ({ page }) => {
+    await clickVisible(page, 'models-provider-secret-rotate');
+    await expect(page.getByTestId('models-provider-rotate-form')).toBeVisible();
+    await fillAndVerify(page, 'models-provider-secret-input', 'sk-bifrost-suite');
+    await clickVisible(page, 'models-provider-secret-submit');
+    await expect(page.getByTestId('models-action-banner')).toBeVisible();
+  },
+  'S58:models-provider-test': async ({ page }) => {
+    await clickVisible(page, 'models-provider-test');
+    await expect(page.getByTestId('models-action-banner').or(page.locator('[data-testid^="models-probe-"]').first()).first()).toBeVisible();
+  },
+  'S58:models-catalog-search': async ({ page }) => {
+    await fillAndVerify(page, 'models-catalog-search', 'fast');
+    await expect(page.getByTestId('screen-platform-models')).toContainText(/hugo\/fast/i);
   },
 
   // === S44 User Profile, Linked Auth & Active Tokens ===

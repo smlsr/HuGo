@@ -496,6 +496,8 @@ paths:
     $ref: paths/platform.yaml#/~1api~1v1~1platform~1orgs~1{accountId}
   /api/v1/platform/users:
     $ref: paths/platform.yaml#/~1api~1v1~1platform~1users
+  /api/v1/platform/users/{userId}:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1users~1{userId}
   /api/v1/platform/users/{userId}/membership:
     $ref: paths/platform.yaml#/~1api~1v1~1platform~1users~1{userId}~1membership
   /api/v1/platform/audit/events:
@@ -536,6 +538,8 @@ paths:
     $ref: paths/platform.yaml#/~1api~1v1~1platform~1bifrost~1providers~1{providerId}~1revoke
   /api/v1/platform/bifrost/providers/{providerId}/test:
     $ref: paths/platform.yaml#/~1api~1v1~1platform~1bifrost~1providers~1{providerId}~1test
+  /api/v1/platform/bifrost/models:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1bifrost~1models
   /api/v1/client/version-policy:
     $ref: paths/platform.yaml#/~1api~1v1~1client~1version-policy
   /api/v1/admin/client-version-policies/{platform}:
@@ -6982,6 +6986,11 @@ components:
             - fly
         hugo_inference_enabled:
           type: boolean
+        cloud_inference_models:
+          type: array
+          description: Optional explicit allowlist of Cloud Bifrost Router model IDs enabled for this plan (`CR-034`). Empty array means no Cloud Inference models are enabled on this plan.
+          items:
+            type: string
     PlatformPlan:
       type: object
       description: Rich Platform Admin subscription plan representation backed by `plans` + live account counts (`CR-033`).
@@ -8579,6 +8588,11 @@ components:
           additionalProperties:
             type: string
           description: Metadata-only snapshot of active platform-managed provider secret versions.
+        enabled_models:
+          type: array
+          description: Explicit list of upstream catalog model IDs enabled on the Cloud Bifrost Router for HuGo Cloud Inference (`CR-034`).
+          items:
+            type: string
         reason:
           type: string
           maxLength: 500
@@ -14867,6 +14881,19 @@ components:
         rule_count:
           type: integer
           minimum: 0
+        cloud_inference_enabled:
+          type: boolean
+          description: Whether HuGo Cloud Inference (Bifrost) is enabled at the Org level (`CR-034`, defaults to true).
+        allow_personal_byok:
+          type: boolean
+          description: Whether members of this Org may configure/use Personal BYOK tokens (`CR-034`, defaults to true; when false, members must use company Team BYOK and/or Bifrost).
+        plan_name:
+          type: string
+          description: Human-readable display name of the assigned subscription plan.
+        max_seats:
+          type: integer
+          minimum: 0
+          description: Seat limit from the assigned subscription plan.
         created_at:
           type: string
           format: date-time
@@ -14911,6 +14938,12 @@ components:
           format: email
         owner_user_id:
           type: string
+        cloud_inference_enabled:
+          type: boolean
+          description: Initial Org-level Cloud Inference (Bifrost) toggle (`CR-034`, defaults to true).
+        allow_personal_byok:
+          type: boolean
+          description: Initial Org-level Personal BYOK token permission (`CR-034`, defaults to true).
     PlatformOrgUpdateRequest:
       type: object
       description: Request body to update an existing Team/Org from Platform Admin (`CR-030`).
@@ -14930,6 +14963,56 @@ components:
           enum:
           - org
           - personal
+        cloud_inference_enabled:
+          type: boolean
+          description: Enable or disable HuGo Cloud Inference (Bifrost) at the Org level (`CR-034`).
+        allow_personal_byok:
+          type: boolean
+          description: Allow (`true`) or disable (`false`) Personal BYOK tokens for members of this Org (`CR-034`).
+    PlatformUserCreateRequest:
+      type: object
+      description: Request body to create a new platform user as an Individual or Org Member (`CR-034`).
+      required:
+      - email
+      - display_name
+      properties:
+        email:
+          type: string
+          format: email
+        display_name:
+          type: string
+          minLength: 1
+          maxLength: 128
+        membership_type:
+          type: string
+          enum:
+          - individual
+          - member
+        account_id:
+          type: string
+          description: Target Team/Org ULID when `membership_type` is `member`.
+        role:
+          type: string
+          enum:
+          - owner
+          - admin
+          - member
+          - viewer
+          - approver
+    PlatformUserUpdateRequest:
+      type: object
+      description: Request body to update a platform user's profile or lifecycle status (`CR-034`).
+      properties:
+        display_name:
+          type: string
+          minLength: 1
+          maxLength: 128
+        status:
+          type: string
+          enum:
+          - active
+          - suspended
+          - disabled
     PlatformUser:
       type: object
       description: Platform-level directory row distinguishing standalone `individual` users from Org `member` users (`CR-030`).
@@ -15200,8 +15283,83 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/InferenceModel'
+        enabled_models:
+          type: array
+          description: Model IDs currently enabled on the Cloud Bifrost Router (`CR-034`).
+          items:
+            type: string
         metering:
           $ref: '#/components/schemas/PlatformInferenceMeteringSummary'
+    PlatformBifrostModel:
+      type: object
+      description: Upstream catalog model with Cloud Bifrost Router availability toggle (`CR-034`).
+      required:
+      - model_id
+      - display_name
+      - provider
+      - provider_display_name
+      - enabled_in_router
+      - catalog_enabled
+      properties:
+        model_id:
+          type: string
+        display_name:
+          type: string
+        provider:
+          type: string
+        provider_display_name:
+          type: string
+        upstream_model:
+          type: string
+        context_window:
+          type: integer
+          format: int32
+        supports_tools:
+          type: boolean
+        supports_vision:
+          type: boolean
+        enabled_in_router:
+          type: boolean
+        catalog_enabled:
+          type: boolean
+    PlatformBifrostModelList:
+      type: object
+      description: Cloud Bifrost Router model enablement catalog (`CR-034`).
+      required:
+      - items
+      - enabled_models
+      - revision
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/PlatformBifrostModel'
+        enabled_models:
+          type: array
+          items:
+            type: string
+        revision:
+          type: string
+        updated_by:
+          type: string
+        updated_at:
+          type: string
+          format: date-time
+        audit_id:
+          type: string
+    PutPlatformBifrostModelsRequest:
+      type: object
+      description: Request body to set the explicit list of models enabled on the Cloud Bifrost Router (`CR-034`).
+      required:
+      - enabled_models
+      properties:
+        enabled_models:
+          type: array
+          items:
+            type: string
+        reason:
+          type: string
+          maxLength: 500
     CreateByokKeyRequest:
       type: object
       description: Write-only request to seal a Team BYOK or Personal BYOK provider API key.
@@ -15368,6 +15526,20 @@ components:
           type: boolean
         team_byok_enabled:
           type: boolean
+        cloud_inference_enabled:
+          type: boolean
+          description: Whether HuGo Cloud Inference (Bifrost) is enabled for this Organization (`CR-034`).
+        allow_personal_byok:
+          type: boolean
+          description: Whether Org members may configure/use Personal BYOK tokens (`CR-034`). When false, members must use company Team BYOK and/or HuGo Cloud Inference.
+        plan_cloud_inference_enabled:
+          type: boolean
+          description: Whether the Organization's active subscription plan enables HuGo Cloud Inference (`CR-034`).
+        plan_cloud_inference_models:
+          type: array
+          description: Effective Cloud Inference model IDs permitted by both the Bifrost Router and the Organization's subscription plan (`CR-034`).
+          items:
+            type: string
         monthly_budget_micros:
           type: integer
           format: int64
@@ -15407,6 +15579,12 @@ components:
           type: boolean
         team_byok_enabled:
           type: boolean
+        cloud_inference_enabled:
+          type: boolean
+          description: Enable or disable HuGo Cloud Inference (Bifrost) at the Org level (`CR-034`).
+        allow_personal_byok:
+          type: boolean
+          description: Allow (`true`) or disable (`false`) Personal BYOK tokens for Org members (`CR-034`).
         monthly_budget_micros:
           type: integer
           format: int64
@@ -15685,6 +15863,15 @@ components:
           type: boolean
         team_byok_available:
           type: boolean
+        cloud_inference_enabled:
+          type: boolean
+          description: Whether HuGo Cloud Inference (Bifrost) is enabled by both the account's Plan and Organization policy (`CR-034`).
+        personal_tokens_allowed:
+          type: boolean
+          description: Whether Personal BYOK tokens are allowed for this user under their active Organization policy (`CR-034`).
+        personal_tokens_policy_note:
+          type: string
+          description: Human-readable explanation when Personal BYOK tokens are disabled by Organization policy.
         bifrost_boundary_note:
           type: string
         hugo_inference:

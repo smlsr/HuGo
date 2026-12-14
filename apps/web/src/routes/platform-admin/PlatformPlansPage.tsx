@@ -22,12 +22,14 @@ type PlatformPlanListResponse = components['schemas']['PlatformPlanListResponse'
 type PlatformPlanKind = components['schemas']['PlatformPlanKind'];
 type PlatformPlanBillingInterval = components['schemas']['PlatformPlanBillingInterval'];
 type PlatformPlanStatus = components['schemas']['PlatformPlanStatus'];
+type PlatformBifrostModel = components['schemas']['PlatformBifrostModel'];
 type CreatePlatformPlanRequest = components['schemas']['CreatePlatformPlanRequest'];
 type UpdatePlatformPlanRequest = components['schemas']['UpdatePlatformPlanRequest'];
 type AllowedSize = PlatformPlan['quotas']['allowed_sizes'][number];
 type AllowedProvider = PlatformPlan['quotas']['allowed_providers'][number];
 
 const PLANS_QUERY_KEY = ['platform', 'plans'] as const;
+const BIFROST_MODELS_PICKER_QUERY_KEY = ['platform', 'bifrost', 'models', 'plans-picker'] as const;
 const ALL_SIZES: readonly AllowedSize[] = ['small', 'standard', 'large'];
 const ALL_PROVIDERS: readonly AllowedProvider[] = ['docker', 'e2b', 'fly'];
 const SLUG_RE = /^[a-z0-9][a-z0-9_-]*$/;
@@ -105,10 +107,12 @@ interface PlanFormState {
   allowedSizes: AllowedSize[];
   allowedProviders: AllowedProvider[];
   hugoInferenceEnabled: boolean;
+  cloudInferenceModels: string[];
+  cloudInferenceModelsConfigured: boolean;
   reason: string;
 }
 
-function defaultCreateForm(): PlanFormState {
+function defaultCreateForm(defaultBifrostModels: readonly string[] = []): PlanFormState {
   return {
     slug: '',
     displayName: '',
@@ -134,11 +138,22 @@ function defaultCreateForm(): PlanFormState {
     allowedSizes: ['small', 'standard'],
     allowedProviders: ['docker', 'e2b'],
     hugoInferenceEnabled: true,
+    cloudInferenceModels: [...defaultBifrostModels],
+    cloudInferenceModelsConfigured: defaultBifrostModels.length > 0,
     reason: '',
   };
 }
 
-function planToFormState(plan: PlatformPlan): PlanFormState {
+function planToFormState(
+  plan: PlatformPlan,
+  defaultBifrostModels: readonly string[] = [],
+): PlanFormState {
+  const hasExplicit = Array.isArray(plan.quotas.cloud_inference_models);
+  const initialModels = hasExplicit
+    ? [...(plan.quotas.cloud_inference_models ?? [])]
+    : plan.quotas.hugo_inference_enabled
+      ? [...defaultBifrostModels]
+      : [];
   return {
     slug: plan.slug,
     displayName: plan.display_name,
@@ -164,6 +179,8 @@ function planToFormState(plan: PlatformPlan): PlanFormState {
     allowedSizes: [...plan.quotas.allowed_sizes],
     allowedProviders: [...plan.quotas.allowed_providers],
     hugoInferenceEnabled: plan.quotas.hugo_inference_enabled,
+    cloudInferenceModels: initialModels,
+    cloudInferenceModelsConfigured: hasExplicit,
     reason: '',
   };
 }
@@ -326,6 +343,40 @@ export function PlatformPlansPage() {
       return data;
     },
   });
+
+  const bifrostModelsQuery = useQuery({
+    queryKey: BIFROST_MODELS_PICKER_QUERY_KEY,
+    enabled: canRead && online,
+    retry: false,
+    queryFn: async (): Promise<PlatformBifrostModel[]> => {
+      try {
+        const { data, response } = await api.GET('/api/v1/platform/bifrost/models');
+        if (!response.ok || !data || !Array.isArray(data.items)) {
+          return [];
+        }
+        return data.items;
+      } catch {
+        return [];
+      }
+    },
+  });
+
+  const bifrostModels = useMemo(() => bifrostModelsQuery.data ?? [], [bifrostModelsQuery.data]);
+  const enabledBifrostModels = useMemo(
+    () => bifrostModels.filter((m) => m.enabled_in_router),
+    [bifrostModels],
+  );
+  const enabledBifrostModelIds = useMemo(
+    () => enabledBifrostModels.map((m) => m.model_id),
+    [enabledBifrostModels],
+  );
+  const bifrostModelNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const m of bifrostModels) {
+      map.set(m.model_id, m.display_name);
+    }
+    return map;
+  }, [bifrostModels]);
 
   const createMutation = useMutation({
     mutationFn: async (payload: CreatePlatformPlanRequest): Promise<PlatformPlan> => {
@@ -503,16 +554,29 @@ export function PlatformPlansPage() {
 
   const openCreateModal = () => {
     setEditingPlan(null);
-    setFormState(defaultCreateForm());
+    setFormState(defaultCreateForm(enabledBifrostModelIds));
     setFormError(null);
     setModalMode('create');
   };
 
   const openEditModal = (plan: PlatformPlan) => {
     setEditingPlan(plan);
-    setFormState(planToFormState(plan));
+    setFormState(planToFormState(plan, enabledBifrostModelIds));
     setFormError(null);
     setModalMode('edit');
+  };
+
+  const toggleCloudInferenceModel = (modelId: string) => {
+    setFormState((prev) => {
+      const exists = prev.cloudInferenceModels.includes(modelId);
+      return {
+        ...prev,
+        cloudInferenceModelsConfigured: true,
+        cloudInferenceModels: exists
+          ? prev.cloudInferenceModels.filter((m) => m !== modelId)
+          : [...prev.cloudInferenceModels, modelId],
+      };
+    });
   };
 
   const closeModal = () => {
@@ -630,6 +694,13 @@ export function PlatformPlansPage() {
       allowed_sizes: formState.allowedSizes,
       allowed_providers: formState.allowedProviders,
       hugo_inference_enabled: formState.hugoInferenceEnabled,
+      ...(formState.cloudInferenceModelsConfigured || !formState.hugoInferenceEnabled
+        ? {
+            cloud_inference_models: formState.hugoInferenceEnabled
+              ? formState.cloudInferenceModels
+              : [],
+          }
+        : {}),
     };
 
     const tier = formState.tier.trim() || (modalMode === 'create' ? slug : editingPlan?.tier ?? '');
@@ -930,46 +1001,48 @@ export function PlatformPlansPage() {
                         </div>
                       </div>
 
-                      {/* Quotas & Capabilities Row */}
+                      {/* Quotas & Capabilities Grid (clean, non-wrapping layout) */}
                       <div
-                        className="grid grid-cols-2 gap-x-4 gap-y-2 border-t pt-3 text-xs sm:grid-cols-4 lg:grid-cols-6"
+                        className="grid grid-cols-1 gap-3 border-t pt-3 text-xs sm:grid-cols-2 lg:grid-cols-4"
                         style={{
                           borderColor: 'var(--hugo-fill-border)',
                           color: 'var(--hugo-ink-secondary)',
                         }}
                       >
-                        <div>
-                          <span style={{ color: 'var(--hugo-ink-muted)' }}>Bots: </span>
-                          <strong style={{ color: 'var(--hugo-ink-primary)' }}>
-                            {plan.quotas.max_bots}
-                          </strong>
+                        <div className="space-y-0.5">
+                          <div style={{ color: 'var(--hugo-ink-muted)' }}>Bots &amp; Seats</div>
+                          <div className="font-medium" style={{ color: 'var(--hugo-ink-primary)' }}>
+                            {plan.quotas.max_bots} bots · {plan.quotas.max_seats} seats
+                          </div>
                         </div>
-                        <div>
-                          <span style={{ color: 'var(--hugo-ink-muted)' }}>Seats: </span>
-                          <strong style={{ color: 'var(--hugo-ink-primary)' }}>
-                            {plan.quotas.max_seats}
-                          </strong>
+                        <div className="space-y-0.5">
+                          <div style={{ color: 'var(--hugo-ink-muted)' }}>Companions</div>
+                          <div className="font-medium" style={{ color: 'var(--hugo-ink-primary)' }}>
+                            {plan.quotas.max_companions} total ({plan.quotas.max_always_on}{' '}
+                            always-on)
+                          </div>
                         </div>
-                        <div>
-                          <span style={{ color: 'var(--hugo-ink-muted)' }}>Companions: </span>
-                          <strong style={{ color: 'var(--hugo-ink-primary)' }}>
-                            {plan.quotas.max_companions} ({plan.quotas.max_always_on} always-on)
-                          </strong>
-                        </div>
-                        <div>
-                          <span style={{ color: 'var(--hugo-ink-muted)' }}>Tokens / Spend: </span>
-                          <strong style={{ color: 'var(--hugo-ink-primary)' }}>
+                        <div className="space-y-0.5">
+                          <div style={{ color: 'var(--hugo-ink-muted)' }}>Tokens &amp; Spend</div>
+                          <div className="font-medium" style={{ color: 'var(--hugo-ink-primary)' }}>
                             {formatTokens(plan.quotas.monthly_token_limit)} / $
                             {plan.quotas.monthly_spend_limit_usd}
-                          </strong>
+                          </div>
                         </div>
-                        <div>
-                          <span style={{ color: 'var(--hugo-ink-muted)' }}>Storage / Compute: </span>
-                          <strong style={{ color: 'var(--hugo-ink-primary)' }}>
-                            {plan.quotas.storage_gb} GB · {plan.quotas.computer_hours_per_mo}h
-                          </strong>
+                        <div className="space-y-0.5">
+                          <div style={{ color: 'var(--hugo-ink-muted)' }}>Storage &amp; Compute</div>
+                          <div className="font-medium" style={{ color: 'var(--hugo-ink-primary)' }}>
+                            {plan.quotas.storage_gb} GB · {plan.quotas.computer_hours_per_mo}h/mo
+                          </div>
                         </div>
-                        <div className="flex items-center gap-1.5">
+                      </div>
+
+                      {/* Cloud Inference & Model Allowlist Footer */}
+                      <div
+                        className="flex flex-wrap items-center justify-between gap-2 border-t pt-2.5 text-xs"
+                        style={{ borderColor: 'var(--hugo-fill-border)' }}
+                      >
+                        <div className="flex flex-wrap items-center gap-2">
                           <StatusPill
                             tone={plan.quotas.hugo_inference_enabled ? 'ok' : 'idle'}
                             label={
@@ -977,8 +1050,42 @@ export function PlatformPlansPage() {
                                 ? 'HuGo Inference On'
                                 : 'HuGo Inference Off'
                             }
+                            className="whitespace-nowrap shrink-0"
                             style={PILL_STYLE}
                           />
+                          {plan.quotas.hugo_inference_enabled && (
+                            <div
+                              data-testid={`platform-plan-cloud-models-${plan.id}`}
+                              className="flex flex-wrap items-center gap-1.5"
+                            >
+                              {Array.isArray(plan.quotas.cloud_inference_models) ? (
+                                plan.quotas.cloud_inference_models.length === 0 ? (
+                                  <span style={{ color: 'var(--hugo-ink-muted)' }}>
+                                    No Cloud Inference models assigned
+                                  </span>
+                                ) : (
+                                  plan.quotas.cloud_inference_models.map((mid) => (
+                                    <span
+                                      key={mid}
+                                      className="inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-medium whitespace-nowrap shrink-0"
+                                      style={{
+                                        borderColor: 'var(--hugo-fill-border)',
+                                        backgroundColor: 'var(--hugo-fill-subtle)',
+                                        color: 'var(--hugo-ink-primary)',
+                                      }}
+                                      title={`ID: ${mid}`}
+                                    >
+                                      {bifrostModelNameById.get(mid) ?? mid}
+                                    </span>
+                                  ))
+                                )
+                              ) : (
+                                <span style={{ color: 'var(--hugo-ink-secondary)' }}>
+                                  All Bifrost Router models
+                                </span>
+                              )}
+                            </div>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -1413,6 +1520,97 @@ export function PlatformPlansPage() {
                   </select>
                 </label>
               </div>
+
+              {formState.hugoInferenceEnabled && (
+                <fieldset
+                  data-testid="platform-plan-models-picker"
+                  className="space-y-2 rounded-lg border p-3 text-xs"
+                  style={{ borderColor: 'var(--hugo-fill-border)' }}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <legend className="font-semibold">
+                        Cloud Inference Models for this Plan ({formState.cloudInferenceModels.length}{' '}
+                        selected)
+                      </legend>
+                      <p className="m-0 mt-0.5" style={{ color: 'var(--hugo-ink-secondary)' }}>
+                        Layer 2 governance: choose which Cloud Bifrost Router models organizations
+                        on this plan can enable. Select none to grant zero Cloud Inference models.
+                      </p>
+                    </div>
+                    {enabledBifrostModels.length > 0 && (
+                      <div className="flex items-center gap-1.5">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          data-testid="platform-plan-models-select-all"
+                          onClick={() =>
+                            setFormState((prev) => ({
+                              ...prev,
+                              cloudInferenceModelsConfigured: true,
+                              cloudInferenceModels: [...enabledBifrostModelIds],
+                            }))
+                          }
+                        >
+                          Select all
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          data-testid="platform-plan-models-clear-all"
+                          onClick={() =>
+                            setFormState((prev) => ({
+                              ...prev,
+                              cloudInferenceModelsConfigured: true,
+                              cloudInferenceModels: [],
+                            }))
+                          }
+                        >
+                          Clear all
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+
+                  {enabledBifrostModels.length === 0 ? (
+                    <p className="m-0" style={{ color: 'var(--hugo-ink-secondary)' }}>
+                      No enabled Cloud Bifrost Router models found. Enable models under Bifrost
+                      Manager first.
+                    </p>
+                  ) : (
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      {enabledBifrostModels.map((m) => {
+                        const checked = formState.cloudInferenceModels.includes(m.model_id);
+                        return (
+                          <label
+                            key={m.model_id}
+                            className="flex cursor-pointer items-center justify-between gap-2 rounded border px-2.5 py-1.5"
+                            style={{ borderColor: 'var(--hugo-fill-border)' }}
+                          >
+                            <span className="flex items-center gap-2">
+                              <input
+                                type="checkbox"
+                                data-testid={`platform-plan-model-toggle-${m.model_id}`}
+                                checked={checked}
+                                onChange={() => toggleCloudInferenceModel(m.model_id)}
+                              />
+                              <span className="font-medium">{m.display_name}</span>
+                            </span>
+                            <span
+                              className="font-mono text-[11px]"
+                              style={{ color: 'var(--hugo-ink-muted)' }}
+                            >
+                              {m.provider}
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  )}
+                </fieldset>
+              )}
 
               <label className="flex flex-col gap-1 text-xs font-medium">
                 <span>Audit Reason (optional)</span>

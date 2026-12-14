@@ -395,3 +395,12 @@ Expand-only cloud Postgres 17 migration (`db/migrations/0030_three_tier_inferenc
 | `user_byok_keys` | tenant+user | `id` char(26) pk, `account_id` char(26) nn/fk=accounts(id) on delete cascade, `user_id` char(26) nn/fk=users(id) on delete cascade, `provider` text nn (`openai\|anthropic\|google\|xai\|compat`), `label` text nn, `base_url` text nn default `''`, `fingerprint` text nn, `ciphertext` bytea, `dek_wrapped` bytea, `kms_key_version` text nn default `''`, `status` text nn default `'active'` (`active\|revoked`), `created_at` ts nn, `rotated_at` ts, `revoked_at` ts, `version` bigint nn default `1` |
 | `user_byok_models` | tenant+user | `id` char(26) pk, `account_id` char(26) nn/fk=accounts(id) on delete cascade, `user_id` char(26) nn/fk=users(id) on delete cascade, `key_id` char(26) nn/fk=user_byok_keys(id) on delete cascade, `provider` text nn (`openai\|anthropic\|google\|xai\|compat`), `model_id` text nn, `display_name` text nn, `model_ref` text nn (canonical `personal_byok:<provider>/<model_id>`), `enabled` bool nn default `true`, `supports_tools` bool nn default `true`, `supports_vision` bool nn default `false`, `context_window` integer nn default `128000`, `created_at` ts nn, `updated_at` ts nn; `UNIQUE (account_id, user_id, model_ref)` |
 
+### 0031_platform_admin_governance (`CR-034`, implemented)
+
+Expand-only cloud Postgres 17 migration (`db/migrations/0031_platform_admin_governance.sql`) adding Org-level Cloud Inference & Personal BYOK governance switches and per-plan Cloud Inference model allowlists (mirrored in `internal/store/inferencetiers` SQLite/Postgres `EnsureSchema` and `plans.entitlements.cloud_inference_models`):
+
+| Table | Additive Columns |
+| --- | --- |
+| `team_inference_policies` | `cloud_inference_enabled` bool nn default `true` (Org-level HuGo Cloud Inference master toggle, constrained by plan entitlement); `allow_personal_byok` bool nn default `true` (controls whether Org members may configure/use Personal BYOK provider tokens) |
+| `plans` | `cloud_inference_models` jsonb nn default `'[]'` (explicit array of HuGo Cloud Inference model IDs included in the plan, synchronized with `plans.entitlements.cloud_inference_models`) |
+

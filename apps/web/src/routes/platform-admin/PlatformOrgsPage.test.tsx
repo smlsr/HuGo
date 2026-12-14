@@ -18,6 +18,7 @@ const OPERATOR_PERMS: readonly PermissionCheck[] = [
   { obj: 'platform_org', act: 'read' },
   { obj: 'platform_org', act: 'write' },
   { obj: 'platform_org', act: 'admin' },
+  { obj: 'platform_plan', act: 'read' },
   { obj: 'self', act: 'read' },
 ];
 
@@ -33,8 +34,6 @@ const TENANT_PERMS: readonly PermissionCheck[] = [
 
 const ACME_ID = '01J0000000000000000000ACME';
 const SOLO_ACCT_ID = '01J0000000000000000000SOLO';
-const OWNER_USER_ID = '01J00000000000000000ACME01';
-const SOLO_USER_ID = '01J00000000000000000SOLO01';
 
 function renderPlatformOrgs(opts: {
   fetchImpl: typeof fetch;
@@ -83,11 +82,13 @@ afterEach(() => {
   Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
 });
 
-describe('CR-030 PlatformOrgsPage (S52 /admin/platform/orgs)', () => {
-  it('AC1: lists Teams/Orgs and Individual vs Org Member users, filters users, and toggles human name <-> raw ID', async () => {
+describe('CR-030 / CR-034 PlatformOrgsPage (S52 /admin/platform/orgs)', () => {
+  it('AC1: lists Teams/Orgs with inference policy badges, filters by kind, and toggles human name <-> raw ID', async () => {
     const user = userEvent.setup();
     const fetchImpl = vi.fn(async (input: RequestInfo | URL): Promise<Response> => {
-      const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
+      const url = new URL(
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url,
+      );
       if (url.pathname === '/api/v1/platform/orgs') {
         return new Response(
           JSON.stringify({
@@ -97,11 +98,15 @@ describe('CR-030 PlatformOrgsPage (S52 /admin/platform/orgs)', () => {
                 name: 'Acme Robotics',
                 slug: 'acme',
                 plan_id: 'pro',
+                plan_name: 'Pro',
                 kind: 'org',
                 membership_type: 'member',
                 member_count: 5,
+                max_seats: 25,
                 bot_count: 4,
                 rule_count: 3,
+                cloud_inference_enabled: true,
+                allow_personal_byok: false,
                 created_at: '2026-01-01T00:00:00Z',
               },
               {
@@ -109,11 +114,14 @@ describe('CR-030 PlatformOrgsPage (S52 /admin/platform/orgs)', () => {
                 name: 'Solo Personal',
                 slug: 'solo-personal',
                 plan_id: 'free',
+                plan_name: 'Free',
                 kind: 'personal',
                 membership_type: 'individual',
                 member_count: 1,
                 bot_count: 1,
                 rule_count: 0,
+                cloud_inference_enabled: false,
+                allow_personal_byok: true,
                 created_at: '2026-01-02T00:00:00Z',
               },
             ],
@@ -121,135 +129,7 @@ describe('CR-030 PlatformOrgsPage (S52 /admin/platform/orgs)', () => {
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
       }
-      if (url.pathname === '/api/v1/platform/users') {
-        return new Response(
-          JSON.stringify({
-            items: [
-              {
-                id: OWNER_USER_ID,
-                email: 'owner@acme.test',
-                display_name: 'Acme Owner',
-                auth_type: 'sso',
-                status: 'active',
-                membership_type: 'member',
-                primary_account_id: ACME_ID,
-                primary_account_name: 'Acme Robotics',
-                primary_account_slug: 'acme',
-                primary_account_kind: 'org',
-                primary_role: 'owner',
-                memberships: [],
-                created_at: '2026-01-01T00:00:00Z',
-              },
-              {
-                id: SOLO_USER_ID,
-                email: 'solo@example.com',
-                display_name: 'Solo Builder',
-                auth_type: 'sso',
-                status: 'active',
-                membership_type: 'individual',
-                primary_account_id: SOLO_ACCT_ID,
-                primary_account_name: 'Solo Personal',
-                primary_account_slug: 'solo-personal',
-                primary_account_kind: 'personal',
-                primary_role: 'owner',
-                memberships: [],
-                created_at: '2026-01-02T00:00:00Z',
-              },
-            ],
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
-        );
-      }
-      return new Response(JSON.stringify({ detail: 'not found' }), { status: 404 });
-    }) as unknown as typeof fetch;
-
-    renderPlatformOrgs({ fetchImpl });
-
-    await waitFor(() => {
-      expect(screen.getByTestId(`platform-org-row-${ACME_ID}`)).toBeInTheDocument();
-    });
-
-    // Human-readable names shown by default, hover title carries raw ID, click reveals raw ID, outside click reverts.
-    const orgLabel = screen.getByTestId(`platform-org-name-${ACME_ID}`);
-    expect(orgLabel).toHaveTextContent('Acme Robotics');
-    expect(orgLabel).toHaveAttribute('title', `ID: ${ACME_ID}`);
-    await user.click(orgLabel);
-    expect(orgLabel).toHaveTextContent(ACME_ID);
-    await user.click(screen.getByTestId('platform-orgs-search'));
-    expect(orgLabel).toHaveTextContent('Acme Robotics');
-
-    // Explicit Individual vs Org Member badges rendered.
-    expect(screen.getByTestId(`platform-user-type-${SOLO_USER_ID}`)).toHaveTextContent('Individual');
-    expect(screen.getByTestId(`platform-user-type-${OWNER_USER_ID}`)).toHaveTextContent('Org Member');
-
-    // Filter to Individual users only.
-    await user.click(screen.getByTestId('platform-users-filter-individual'));
-    expect(screen.getByTestId(`platform-user-row-${SOLO_USER_ID}`)).toBeInTheDocument();
-    expect(screen.queryByTestId(`platform-user-row-${OWNER_USER_ID}`)).not.toBeInTheDocument();
-
-    // Verify generous oval horizontal padding on search input (CR-032).
-    const userSearchInput = screen.getByTestId('platform-users-search');
-    expect(userSearchInput.style.paddingLeft).toBe('14px');
-    expect(userSearchInput.style.paddingRight).toBe('14px');
-  });
-
-  it('AC2: creates a new Team/Org and edits an existing Org via Platform Org API', async () => {
-    const user = userEvent.setup();
-    const orgs = [
-      {
-        id: ACME_ID,
-        name: 'Acme Robotics',
-        slug: 'acme',
-        plan_id: 'pro',
-        kind: 'org',
-        membership_type: 'member',
-        member_count: 5,
-        bot_count: 4,
-        rule_count: 3,
-        created_at: '2026-01-01T00:00:00Z',
-      },
-    ];
-    let createdSlug = '';
-
-    const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-      const req = input instanceof Request ? input : new Request(input, init);
-      const url = new URL(req.url);
-      if (url.pathname === '/api/v1/platform/orgs' && req.method === 'GET') {
-        return new Response(JSON.stringify({ items: orgs }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        });
-      }
-      if (url.pathname === '/api/v1/platform/orgs' && req.method === 'POST') {
-        const body = (await req.json()) as { name: string; slug: string; plan_id: string };
-        createdSlug = body.slug;
-        const created = {
-          id: '01J00000000000000000VECT01',
-          name: body.name,
-          slug: body.slug,
-          plan_id: body.plan_id,
-          kind: 'org',
-          membership_type: 'member',
-          member_count: 0,
-          bot_count: 0,
-          rule_count: 0,
-          created_at: '2026-01-03T00:00:00Z',
-        };
-        orgs.push(created);
-        return new Response(JSON.stringify(created), {
-          status: 201,
-          headers: { 'Content-Type': 'application/json' },
-        });
-      }
-      if (url.pathname === `/api/v1/platform/orgs/${ACME_ID}` && req.method === 'PATCH') {
-        const body = (await req.json()) as { name?: string };
-        orgs[0]!.name = body.name ?? orgs[0]!.name;
-        return new Response(JSON.stringify(orgs[0]), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        });
-      }
-      if (url.pathname === '/api/v1/platform/users' && req.method === 'GET') {
+      if (url.pathname === '/api/v1/platform/plans') {
         return new Response(JSON.stringify({ items: [] }), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
@@ -264,13 +144,137 @@ describe('CR-030 PlatformOrgsPage (S52 /admin/platform/orgs)', () => {
       expect(screen.getByTestId(`platform-org-row-${ACME_ID}`)).toBeInTheDocument();
     });
 
+    // Dedicated Manage Organizations screen does not embed Users directory (moved to S57 Manage Users).
+    expect(screen.queryByTestId('platform-users-table')).not.toBeInTheDocument();
+
+    // Human-readable names shown by default, hover title carries raw ID, click reveals raw ID, outside click reverts.
+    const orgLabel = screen.getByTestId(`platform-org-name-${ACME_ID}`);
+    expect(orgLabel).toHaveTextContent('Acme Robotics');
+    expect(orgLabel).toHaveAttribute('title', `ID: ${ACME_ID}`);
+    await user.click(orgLabel);
+    expect(orgLabel).toHaveTextContent(ACME_ID);
+    await user.click(screen.getByTestId('platform-orgs-search'));
+    expect(orgLabel).toHaveTextContent('Acme Robotics');
+
+    // Non-wrapping Cloud Inference & Personal Tokens policy pills.
+    expect(screen.getByTestId(`platform-org-cloud-inference-${ACME_ID}`)).toHaveTextContent(
+      'Cloud Inference On',
+    );
+    expect(screen.getByTestId(`platform-org-personal-byok-${ACME_ID}`)).toHaveTextContent(
+      'Personal Tokens Off',
+    );
+
+    // Kind filter narrows cleanly.
+    await user.selectOptions(screen.getByTestId('platform-orgs-kind-filter'), 'org');
+    expect(screen.getByTestId(`platform-org-row-${ACME_ID}`)).toBeInTheDocument();
+    expect(screen.queryByTestId(`platform-org-row-${SOLO_ACCT_ID}`)).not.toBeInTheDocument();
+  });
+
+  it('AC2: creates and edits a Team/Org including Cloud Inference & Personal BYOK governance policies', async () => {
+    const user = userEvent.setup();
+    const orgs = [
+      {
+        id: ACME_ID,
+        name: 'Acme Robotics',
+        slug: 'acme',
+        plan_id: 'pro',
+        kind: 'org',
+        membership_type: 'member',
+        member_count: 5,
+        bot_count: 4,
+        rule_count: 3,
+        cloud_inference_enabled: true,
+        allow_personal_byok: true,
+        created_at: '2026-01-01T00:00:00Z',
+      },
+    ];
+    let createdPayload: Record<string, unknown> | null = null;
+    let patchedPayload: Record<string, unknown> | null = null;
+
+    const fetchImpl = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+        const req = input instanceof Request ? input : new Request(input, init);
+        const url = new URL(req.url);
+        if (url.pathname === '/api/v1/platform/orgs' && req.method === 'GET') {
+          return new Response(JSON.stringify({ items: orgs }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        if (url.pathname === '/api/v1/platform/plans' && req.method === 'GET') {
+          return new Response(
+            JSON.stringify({
+              items: [
+                { id: 'plan-pro', slug: 'pro', display_name: 'Pro', status: 'active' },
+                { id: 'plan-ent', slug: 'enterprise', display_name: 'Enterprise', status: 'active' },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url.pathname === '/api/v1/platform/orgs' && req.method === 'POST') {
+          const body = (await req.json()) as Record<string, unknown>;
+          createdPayload = body;
+          const created = {
+            id: '01J00000000000000000VECT01',
+            name: String(body.name),
+            slug: String(body.slug),
+            plan_id: String(body.plan_id),
+            kind: 'org',
+            membership_type: 'member',
+            member_count: 0,
+            bot_count: 0,
+            rule_count: 0,
+            cloud_inference_enabled: body.cloud_inference_enabled !== false,
+            allow_personal_byok: body.allow_personal_byok !== false,
+            created_at: '2026-01-03T00:00:00Z',
+          };
+          orgs.push(created);
+          return new Response(JSON.stringify(created), {
+            status: 201,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        if (url.pathname === `/api/v1/platform/orgs/${ACME_ID}` && req.method === 'PATCH') {
+          const body = (await req.json()) as Record<string, unknown>;
+          patchedPayload = body;
+          orgs[0] = {
+            ...orgs[0]!,
+            name: typeof body.name === 'string' ? body.name : orgs[0]!.name,
+            cloud_inference_enabled:
+              typeof body.cloud_inference_enabled === 'boolean'
+                ? body.cloud_inference_enabled
+                : orgs[0]!.cloud_inference_enabled,
+            allow_personal_byok:
+              typeof body.allow_personal_byok === 'boolean'
+                ? body.allow_personal_byok
+                : orgs[0]!.allow_personal_byok,
+          };
+          return new Response(JSON.stringify(orgs[0]), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(JSON.stringify({ detail: 'not found' }), { status: 404 });
+      },
+    ) as unknown as typeof fetch;
+
+    renderPlatformOrgs({ fetchImpl });
+
+    await waitFor(() => {
+      expect(screen.getByTestId(`platform-org-row-${ACME_ID}`)).toBeInTheDocument();
+    });
+
     await user.click(screen.getByTestId('platform-org-create-open'));
     await user.type(screen.getByTestId('platform-org-create-name'), 'Vector Labs');
     await user.type(screen.getByTestId('platform-org-create-slug'), 'vector-labs');
+    await user.click(screen.getByTestId('platform-org-create-personal-byok'));
     await user.click(screen.getByTestId('platform-org-create-submit'));
 
     await waitFor(() => {
-      expect(createdSlug).toBe('vector-labs');
+      expect(createdPayload?.slug).toBe('vector-labs');
+      expect(createdPayload?.allow_personal_byok).toBe(false);
+      expect(createdPayload?.cloud_inference_enabled).toBe(true);
       expect(screen.getByTestId('platform-orgs-banner')).toHaveTextContent('Vector Labs');
     });
 
@@ -278,146 +282,22 @@ describe('CR-030 PlatformOrgsPage (S52 /admin/platform/orgs)', () => {
     const nameInput = screen.getByTestId('platform-org-edit-name');
     await user.clear(nameInput);
     await user.type(nameInput, 'Acme Robotics Global');
+    await user.click(screen.getByTestId('platform-org-edit-cloud-inference'));
+    await user.click(screen.getByTestId('platform-org-edit-personal-byok'));
     await user.click(screen.getByTestId('platform-org-edit-save'));
 
     await waitFor(() => {
+      expect(patchedPayload?.cloud_inference_enabled).toBe(false);
+      expect(patchedPayload?.allow_personal_byok).toBe(false);
       expect(screen.getByTestId(`platform-org-name-${ACME_ID}`)).toHaveTextContent(
         'Acme Robotics Global',
       );
-    });
-  });
-
-  it('AC3: assigns an Individual user to an Org, reverts to Individual, and surfaces 409 last-owner protection', async () => {
-    const user = userEvent.setup();
-    const users = [
-      {
-        id: OWNER_USER_ID,
-        email: 'owner@acme.test',
-        display_name: 'Acme Owner',
-        auth_type: 'sso',
-        status: 'active',
-        membership_type: 'member',
-        primary_account_id: ACME_ID,
-        primary_account_name: 'Acme Robotics',
-        primary_account_slug: 'acme',
-        primary_account_kind: 'org',
-        primary_role: 'owner',
-        memberships: [],
-        created_at: '2026-01-01T00:00:00Z',
-      },
-      {
-        id: SOLO_USER_ID,
-        email: 'solo@example.com',
-        display_name: 'Solo Builder',
-        auth_type: 'sso',
-        status: 'active',
-        membership_type: 'individual',
-        primary_account_id: SOLO_ACCT_ID,
-        primary_account_name: 'Solo Personal',
-        primary_account_slug: 'solo-personal',
-        primary_account_kind: 'personal',
-        primary_role: 'owner',
-        memberships: [],
-        created_at: '2026-01-02T00:00:00Z',
-      },
-    ];
-
-    const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-      const req = input instanceof Request ? input : new Request(input, init);
-      const url = new URL(req.url);
-      if (url.pathname === '/api/v1/platform/orgs') {
-        return new Response(
-          JSON.stringify({
-            items: [
-              {
-                id: ACME_ID,
-                name: 'Acme Robotics',
-                slug: 'acme',
-                plan_id: 'pro',
-                kind: 'org',
-                membership_type: 'member',
-                member_count: 1,
-                bot_count: 1,
-                rule_count: 1,
-                created_at: '2026-01-01T00:00:00Z',
-              },
-            ],
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
-        );
-      }
-      if (url.pathname === '/api/v1/platform/users' && req.method === 'GET') {
-        return new Response(JSON.stringify({ items: users }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        });
-      }
-      if (url.pathname === `/api/v1/platform/users/${SOLO_USER_ID}/membership` && req.method === 'PUT') {
-        const body = (await req.json()) as { membership_type: string; account_id?: string; role?: string };
-        if (body.membership_type === 'member') {
-          users[1] = {
-            ...users[1]!,
-            membership_type: 'member',
-            primary_account_id: body.account_id ?? ACME_ID,
-            primary_account_name: 'Acme Robotics',
-            primary_account_slug: 'acme',
-            primary_account_kind: 'org',
-            primary_role: body.role ?? 'admin',
-          };
-        } else {
-          users[1] = {
-            ...users[1]!,
-            membership_type: 'individual',
-            primary_account_id: SOLO_ACCT_ID,
-            primary_account_name: 'Solo Personal',
-            primary_account_slug: 'solo-personal',
-            primary_account_kind: 'personal',
-            primary_role: 'owner',
-          };
-        }
-        return new Response(JSON.stringify(users[1]), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        });
-      }
-      if (url.pathname === `/api/v1/platform/users/${OWNER_USER_ID}/membership` && req.method === 'PUT') {
-        return new Response(
-          JSON.stringify({
-            title: 'Conflict',
-            detail: 'cannot remove the last owner of an organization',
-          }),
-          { status: 409, headers: { 'Content-Type': 'application/problem+json' } },
-        );
-      }
-      return new Response(JSON.stringify({ detail: 'not found' }), { status: 404 });
-    }) as unknown as typeof fetch;
-
-    renderPlatformOrgs({ fetchImpl });
-
-    await waitFor(() => {
-      expect(screen.getByTestId(`platform-user-row-${SOLO_USER_ID}`)).toBeInTheDocument();
-    });
-
-    // Assign solo user into Acme as Admin (Team Manager).
-    await user.selectOptions(screen.getByTestId(`platform-user-role-select-${SOLO_USER_ID}`), 'admin');
-    await user.click(screen.getByTestId(`platform-user-assign-save-${SOLO_USER_ID}`));
-
-    await waitFor(() => {
-      expect(screen.getByTestId(`platform-user-type-${SOLO_USER_ID}`)).toHaveTextContent('Org Member');
-    });
-
-    // Revert solo user back to Individual.
-    await user.click(screen.getByTestId(`platform-user-set-individual-${SOLO_USER_ID}`));
-    await waitFor(() => {
-      expect(screen.getByTestId(`platform-user-type-${SOLO_USER_ID}`)).toHaveTextContent('Individual');
-    });
-
-    // Attempting to revert sole owner triggers 409 Conflict banner.
-    await user.click(screen.getByTestId(`platform-user-set-individual-${OWNER_USER_ID}`));
-    await waitFor(() => {
-      const banner = screen.getByTestId('platform-orgs-banner');
-      expect(banner).toHaveTextContent('Conflict (409)');
-      expect(banner).toHaveTextContent('last owner');
+      expect(screen.getByTestId(`platform-org-cloud-inference-${ACME_ID}`)).toHaveTextContent(
+        'Cloud Inference Off',
+      );
+      expect(screen.getByTestId(`platform-org-personal-byok-${ACME_ID}`)).toHaveTextContent(
+        'Personal Tokens Off',
+      );
     });
   });
 
@@ -441,7 +321,9 @@ describe('CR-030 PlatformOrgsPage (S52 /admin/platform/orgs)', () => {
   });
 
   it('AC5: supports all 5 UI lifecycle states (loading, empty, error, ready, offline)', () => {
-    const noopFetch = vi.fn(async () => new Response('{}', { status: 200 })) as unknown as typeof fetch;
+    const noopFetch = vi.fn(
+      async () => new Response('{}', { status: 200 }),
+    ) as unknown as typeof fetch;
 
     for (const state of ['loading', 'empty', 'error', 'offline', 'ready'] as const) {
       cleanup();

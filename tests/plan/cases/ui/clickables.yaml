@@ -1316,23 +1316,28 @@ clickables:
   persona: operator@hugo.test
 - screen: S43
   route: /admin/platform/bifrost
-  testid: bifrost-provider-filter
-  expect: filters provider pool rows by provider, mode, or health
+  testid: bifrost-models-search
+  expect: filters the Cloud Bifrost Router offered models table by model name, ID, or provider (`CR-034`)
   persona: operator@hugo.test
 - screen: S43
   route: /admin/platform/bifrost
-  testid: bifrost-google-mode-pick
-  expect: switches platform Gemini backend mode between `google_vertex` and `google_ai_studio` with a visible status label
+  testid: bifrost-model-toggle-<modelId>
+  expect: toggles whether a platform catalog model is enabled in Cloud Bifrost Router (`CR-034`)
   persona: operator@hugo.test
 - screen: S43
   route: /admin/platform/bifrost
-  testid: bifrost-provider-secret-rotate
-  expect: rotates a platform-owned upstream provider secret without revealing plaintext
+  testid: bifrost-models-select-all
+  expect: selects all catalog models for Cloud Bifrost Router enablement (`CR-034`)
   persona: operator@hugo.test
 - screen: S43
   route: /admin/platform/bifrost
-  testid: bifrost-provider-test
-  expect: runs a provider health / test-connection probe and shows the result
+  testid: bifrost-models-disable-all
+  expect: clears Cloud Bifrost Router enabled models (`CR-034`)
+  persona: operator@hugo.test
+- screen: S43
+  route: /admin/platform/bifrost
+  testid: bifrost-models-save
+  expect: persists the Cloud Bifrost Router enabled-models allowlist via `putPlatformBifrostModels` (`CR-034`)
   persona: operator@hugo.test
 - screen: S43
   route: /admin/platform/bifrost
@@ -1827,22 +1832,22 @@ clickables:
 - screen: S52
   route: /admin/platform/orgs
   testid: platform-org-create-open
-  expect: reveals create Team/Org form (`platform-org-create-submit` creates Org via `createPlatformOrg`)
+  expect: reveals create Organization form (`platform-org-create-submit` creates Org via `createPlatformOrg` with selected plan and inference governance defaults)
+  persona: operator@hugo.test
+- screen: S52
+  route: /admin/platform/orgs
+  testid: platform-orgs-search
+  expect: filters organizations by display name, slug, ID, or plan (`CR-034`)
+  persona: operator@hugo.test
+- screen: S52
+  route: /admin/platform/orgs
+  testid: platform-orgs-kind-filter
+  expect: filters organizations by workspace kind (`all`, `org`, `personal`) (`CR-034`)
   persona: operator@hugo.test
 - screen: S52
   route: /admin/platform/orgs
   testid: platform-org-edit-<id>
-  expect: opens inline edit form and updates Org details via `updatePlatformOrg`
-  persona: operator@hugo.test
-- screen: S52
-  route: /admin/platform/orgs
-  testid: platform-users-filter-<kind>
-  expect: filters users by `all`, `individual`, or `member`
-  persona: operator@hugo.test
-- screen: S52
-  route: /admin/platform/orgs
-  testid: platform-user-assign-save-<id>
-  expect: assigns user to an Org + role or reverts to standalone `individual` via `assignPlatformUserMembership`
+  expect: opens inline edit form with plan selector, `cloud_inference_enabled`, and `allow_personal_byok` governance checkboxes and updates Org via `updatePlatformOrg`
   persona: operator@hugo.test
 - screen: S53
   route: /admin/platform/audit
@@ -1861,6 +1866,16 @@ clickables:
   persona: operator@hugo.test
 - screen: S54
   route: /portal/team-inference
+  testid: team-cloud-inference-toggle
+  expect: enables or disables HuGo Cloud Inference for this Organization within its plan entitlement (`CR-034`, `team_inference:admin`)
+  persona: owner@acme.test
+- screen: S54
+  route: /portal/team-inference
+  testid: team-personal-tokens-toggle
+  expect: allows or blocks Org members from adding/using Personal BYOK provider tokens (`allow_personal_byok`, `CR-034`, `team_inference:admin`)
+  persona: owner@acme.test
+- screen: S54
+  route: /portal/team-inference
   testid: team-token-toggle
   expect: enables or disables Org member access to the Team/Org HuGo Inference Token (`team_inference:admin`)
   persona: owner@acme.test
@@ -1877,7 +1892,7 @@ clickables:
 - screen: S54
   route: /portal/team-inference
   testid: team-inference-save
-  expect: saves Team/Org Token settings, budget allowance, and enabled-models allowlist via `putTeamInferenceConfig`
+  expect: saves Org Cloud Inference policy, Personal BYOK policy, Team/Org Token settings, budget allowance, and enabled-models allowlist via `putTeamInferenceConfig`
   persona: owner@acme.test
 - screen: S54
   route: /portal/team-inference
@@ -1897,7 +1912,7 @@ clickables:
 - screen: S55
   route: /settings/models
   testid: my-byok-key-add
-  expect: adds a write-only Personal BYOK provider key via `createMyByokKey`
+  expect: adds a write-only Personal BYOK provider key via `createMyByokKey` (disabled when blocked by Org `allow_personal_byok=false`)
   persona: owner@acme.test
 - screen: S55
   route: /settings/models
@@ -1912,7 +1927,7 @@ clickables:
 - screen: S55
   route: /settings/models
   testid: my-byok-model-add
-  expect: defines a new Personal BYOK model bound to an active personal key via `createMyByokModel`
+  expect: defines a new Personal BYOK model bound to an active personal key via `createMyByokModel` (disabled when blocked by Org `allow_personal_byok=false`)
   persona: owner@acme.test
 - screen: S55
   route: /settings/models
@@ -1927,7 +1942,7 @@ clickables:
 - screen: S56
   route: /admin/platform/plans
   testid: platform-plans-create
-  expect: opens the Create Plan form modal with slug, display name, description, tier/kind, pricing, quotas, HuGo Inference toggle, and default/public flags (hidden without `platform_plan:write`)
+  expect: opens the Create Plan form modal with slug, display name, description, tier/kind, pricing, quotas, HuGo Inference toggle, per-plan Cloud Inference Models picker, and default/public flags (hidden without `platform_plan:write`)
   persona: operator@hugo.test
 - screen: S56
   route: /admin/platform/plans
@@ -1942,7 +1957,7 @@ clickables:
 - screen: S56
   route: /admin/platform/plans
   testid: platform-plan-edit-<id>
-  expect: opens the Edit Plan form pre-filled with the selected plan's display name, pricing, quotas, and status/default flags (hidden without `platform_plan:write`)
+  expect: opens the Edit Plan form pre-filled with the selected plan's display name, pricing, quotas, `cloud_inference_models` selection, and status/default flags (hidden without `platform_plan:write`)
   persona: operator@hugo.test
 - screen: S56
   route: /admin/platform/plans
@@ -1956,6 +1971,21 @@ clickables:
   persona: operator@hugo.test
 - screen: S56
   route: /admin/platform/plans
+  testid: platform-plan-models-select-all
+  expect: selects all available HuGo Cloud Inference models for inclusion on the plan (`CR-034`)
+  persona: operator@hugo.test
+- screen: S56
+  route: /admin/platform/plans
+  testid: platform-plan-models-clear-all
+  expect: clears all HuGo Cloud Inference models from the plan's allowlist (`CR-034`)
+  persona: operator@hugo.test
+- screen: S56
+  route: /admin/platform/plans
+  testid: platform-plan-model-toggle-<modelId>
+  expect: toggles a specific Cloud Inference model on the plan's `quotas.cloud_inference_models` allowlist (`CR-034`)
+  persona: operator@hugo.test
+- screen: S56
+  route: /admin/platform/plans
   testid: platform-plan-form-submit
   expect: validates and saves the Create or Edit Plan form via `createPlatformPlan` or `updatePlatformPlan` and refreshes the plan catalog
   persona: operator@hugo.test
@@ -1963,6 +1993,76 @@ clickables:
   route: /admin/platform/plans
   testid: platform-plan-form-cancel
   expect: closes the Create or Edit Plan form without saving changes
+  persona: operator@hugo.test
+- screen: S57
+  route: /admin/platform/users
+  testid: platform-user-create-open
+  expect: reveals the Create User card (`platform-user-create-submit` provisions a new Individual or Org Member user via `createPlatformUser`)
+  persona: operator@hugo.test
+- screen: S57
+  route: /admin/platform/users
+  testid: platform-users-search
+  expect: filters users by display name, e-mail, or ID
+  persona: operator@hugo.test
+- screen: S57
+  route: /admin/platform/users
+  testid: platform-users-filter-all
+  expect: displays all platform users regardless of tenancy type
+  persona: operator@hugo.test
+- screen: S57
+  route: /admin/platform/users
+  testid: platform-users-filter-individual
+  expect: filters to standalone Individual users (`tenancy_type=individual`)
+  persona: operator@hugo.test
+- screen: S57
+  route: /admin/platform/users
+  testid: platform-users-filter-member
+  expect: filters to Organization Member users (`tenancy_type=member`)
+  persona: operator@hugo.test
+- screen: S57
+  route: /admin/platform/users
+  testid: platform-users-org-filter
+  expect: filters users belonging to a specific Organization (`org_id=<id>`)
+  persona: operator@hugo.test
+- screen: S57
+  route: /admin/platform/users
+  testid: platform-user-edit-<id>
+  expect: opens inline edit form to update display name or active/suspended status via `updatePlatformUser`
+  persona: operator@hugo.test
+- screen: S57
+  route: /admin/platform/users
+  testid: platform-user-assign-save-<id>
+  expect: assigns or updates the user's Organization membership and Casbin role via `assignPlatformUserMembership`
+  persona: operator@hugo.test
+- screen: S57
+  route: /admin/platform/users
+  testid: platform-user-set-individual-<id>
+  expect: reverts an Organization Member to a standalone Individual account via `assignPlatformUserMembership`
+  persona: operator@hugo.test
+- screen: S58
+  route: /admin/platform/models
+  testid: models-provider-filter
+  expect: filters platform upstream provider pool rows by provider, auth mode, or health status
+  persona: operator@hugo.test
+- screen: S58
+  route: /admin/platform/models
+  testid: models-google-mode-pick
+  expect: switches platform Gemini backend mode between `google_vertex` and `google_ai_studio` with a visible status label
+  persona: operator@hugo.test
+- screen: S58
+  route: /admin/platform/models
+  testid: models-provider-secret-rotate
+  expect: rotates a write-only platform upstream provider API key without revealing plaintext via `putPlatformBifrostProviderSecret`
+  persona: operator@hugo.test
+- screen: S58
+  route: /admin/platform/models
+  testid: models-provider-test
+  expect: runs a provider health / test-connection probe via `testPlatformBifrostProvider` and shows the result
+  persona: operator@hugo.test
+- screen: S58
+  route: /admin/platform/models
+  testid: models-catalog-search
+  expect: filters the platform Cloud Inference model catalog by model display name, ID, or provider
   persona: operator@hugo.test
 - screen: S05
   route: /bots/:botId/panel

@@ -53,6 +53,8 @@ const ALL_THREE_MODE_PERMS: readonly PermissionCheck[] = [
   { obj: 'registry', act: 'read' },
   // Platform Admin capabilities
   { obj: 'platform', act: 'read' },
+  { obj: 'platform_org', act: 'read' },
+  { obj: 'platform_plan', act: 'read' },
   { obj: 'platform_maintenance', act: 'read' },
   { obj: 'platform_admin', act: 'read' },
   { obj: 'platform_secret', act: 'read' },
@@ -293,15 +295,16 @@ describe('CR-028 Three-Mode Workspace Switcher, Individual vs Member Status, Use
       );
     });
     expect(screen.getByTestId('shell-mode-badge')).toHaveTextContent('PLATFORM ADMIN');
-    expect(screen.getByTestId('nav-operator')).toHaveTextContent('Teams / Orgs Manager');
+    expect(screen.getByTestId('nav-operator')).toHaveTextContent('Operator Console');
+    expect(screen.getByTestId('nav-platform-orgs')).toHaveTextContent('Manage Organizations');
+    expect(screen.getByTestId('nav-platform-users')).toHaveTextContent('Manage Users');
+    expect(screen.getByTestId('nav-platform-models')).toHaveTextContent('Models & Keys');
+    expect(screen.getByTestId('nav-platform-bifrost')).toHaveTextContent('Bifrost Manager');
     expect(screen.getByTestId('nav-platform-audit')).toHaveTextContent(
       'Platform Audit Logs',
     );
     expect(screen.getByTestId('nav-platform-admins')).toBeInTheDocument();
     expect(screen.getByTestId('nav-platform-secrets')).toBeInTheDocument();
-    expect(screen.getByTestId('nav-platform-bifrost')).toHaveTextContent(
-      'HuGo Inference & Bifrost Router',
-    );
     expect(screen.getByTestId('nav-platform-otel')).toBeInTheDocument();
     // User & Org Admin nav items are excluded from Platform Admin menu
     expect(screen.queryByTestId('nav-roster')).not.toBeInTheDocument();

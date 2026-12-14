@@ -33,6 +33,10 @@ records:
       storage_gb: 5
       hugo_inference_enabled: true
       inference_credit_usd: 5
+      cloud_inference_models:
+        - hugo/fast
+        - fake-fast
+        - gemini-2.5-flash
   - id: pro
     name: Pro
     entitlements:
@@ -63,6 +67,15 @@ records:
       storage_gb: 50
       hugo_inference_enabled: true
       inference_credit_usd: 50
+      cloud_inference_models:
+        - hugo/fast
+        - hugo/smart
+        - fake-fast
+        - fake-smart
+        - claude-sonnet-4-6
+        - gemini-2.5-pro
+        - gemini-2.5-flash
+        - gpt-4.1-mini
   - id: team
     name: Team
     entitlements:
@@ -94,3 +107,13 @@ records:
       storage_gb: 500
       hugo_inference_enabled: true
       inference_credit_usd: 500
+      cloud_inference_models:
+        - hugo/fast
+        - hugo/smart
+        - fake-fast
+        - fake-smart
+        - claude-sonnet-4-6
+        - gemini-2.5-pro
+        - gemini-2.5-flash
+        - gpt-4.1-mini
+        - gpt-4.1

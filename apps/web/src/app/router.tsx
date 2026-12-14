@@ -102,10 +102,12 @@ import {
   PlatformAdminsPage,
   PlatformBifrostPage,
   PlatformMaintenancePage,
+  PlatformModelsKeysPage,
   PlatformOrgsPage,
   PlatformOtelPage,
   PlatformPlansPage,
   PlatformSecretsPage,
+  PlatformUsersPage,
 } from '../routes/platform-admin';
 import { PluginsRoute } from '../routes/plugins/route';
 import { PoliciesRoute } from '../routes/policies/route';
@@ -183,6 +185,8 @@ const DEDICATED_CAPABILITY_SCREEN_IDS = new Set<ScreenId>([
   'S52',
   'S53',
   'S56',
+  'S57',
+  'S58',
 ]);
 
 const THEME_ORDER: readonly ShellTheme[] = ['dark', 'light', 'high-contrast'] as const;
@@ -1673,6 +1677,97 @@ export function createAppRouter({
     },
   });
 
+  const platformOrgsAliasRoute = createRoute({
+    getParentRoute: () => protectedLayoutRoute,
+    path: '/platform/orgs',
+    component: () => {
+      const Custom = screens?.S52;
+      return (
+        <ScreenGate def={screenDef('S52')}>
+          {Custom ? <Custom /> : <PlatformOrgsPage />}
+        </ScreenGate>
+      );
+    },
+  });
+
+  const platformUsersRoute = createRoute({
+    getParentRoute: () => protectedLayoutRoute,
+    path: '/admin/platform/users',
+    component: () => {
+      const Custom = screens?.S57;
+      return (
+        <ScreenGate def={screenDef('S57')}>
+          {Custom ? <Custom /> : <PlatformUsersPage />}
+        </ScreenGate>
+      );
+    },
+  });
+
+  const platformUsersAliasRoute = createRoute({
+    getParentRoute: () => protectedLayoutRoute,
+    path: '/platform/users',
+    component: () => {
+      const Custom = screens?.S57;
+      return (
+        <ScreenGate def={screenDef('S57')}>
+          {Custom ? <Custom /> : <PlatformUsersPage />}
+        </ScreenGate>
+      );
+    },
+  });
+
+  const platformModelsRoute = createRoute({
+    getParentRoute: () => protectedLayoutRoute,
+    path: '/admin/platform/models',
+    component: () => {
+      const Custom = screens?.S58;
+      return Custom ? <Custom /> : <PlatformModelsKeysPage />;
+    },
+  });
+
+  const platformModelsAliasRoute = createRoute({
+    getParentRoute: () => protectedLayoutRoute,
+    path: '/platform/models',
+    component: () => {
+      const Custom = screens?.S58;
+      return Custom ? <Custom /> : <PlatformModelsKeysPage />;
+    },
+  });
+
+  const adminHealthShortAliasRoute = createRoute({
+    getParentRoute: () => protectedLayoutRoute,
+    path: '/admin/health',
+    component: () => {
+      const Custom = screens?.S21;
+      return (
+        <ScreenGate
+          def={{
+            testId: 'system-health-page',
+            requiredPermissions: [
+              { obj: 'audit', act: 'read' },
+              { obj: 'platform', act: 'read' },
+            ],
+          }}
+        >
+          {Custom ? <Custom /> : <HealthRoute buildInfo={buildInfo} />}
+        </ScreenGate>
+      );
+    },
+  });
+
+  const adminOperatorAliasRoute = createRoute({
+    getParentRoute: () => protectedLayoutRoute,
+    path: '/admin/operator',
+    component: () => {
+      const Custom = screens?.S29;
+      return (
+        <ScreenGate def={screenDef('S29')}>
+          {Custom ? <Custom /> : <OperatorRoute />}
+        </ScreenGate>
+      );
+    },
+  });
+
   const platformAuditRoute = createRoute({
     getParentRoute: () => protectedLayoutRoute,
     path: '/admin/platform/audit',
@@ -1728,6 +1823,13 @@ export function createAppRouter({
       platformBifrostRoute,
       platformBifrostAliasRoute,
       platformOrgsRoute,
+      platformOrgsAliasRoute,
+      platformUsersRoute,
+      platformUsersAliasRoute,
+      platformModelsRoute,
+      platformModelsAliasRoute,
+      adminHealthShortAliasRoute,
+      adminOperatorAliasRoute,
       platformAuditRoute,
       platformPlansRoute,
       platformPlansAliasRoute,

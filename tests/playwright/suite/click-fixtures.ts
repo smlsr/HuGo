@@ -201,6 +201,9 @@ export async function installClickFixture(
     case 'S51':
       await installS51Fixture(page, testid);
       return;
+    case 'S58':
+      await installS43Fixture(page);
+      return;
     default:
       return;
   }
@@ -3175,8 +3178,77 @@ async function installS43Fixture(page: Page): Promise<void> {
   let googleBackendMode = 'google_vertex';
   let configText = 'providers:\n  google:\n    mode: google_vertex';
   let revision = 'bf-1';
+  let enabledModels = ['hugo/fast', 'hugo/pro'];
+  const catalogItems = [
+    {
+      model_id: 'hugo/fast',
+      display_name: 'HuGo Fast',
+      provider: 'openai',
+      provider_display_name: 'OpenAI',
+      catalog_enabled: true,
+    },
+    {
+      model_id: 'hugo/pro',
+      display_name: 'HuGo Pro',
+      provider: 'anthropic',
+      provider_display_name: 'Anthropic',
+      catalog_enabled: true,
+    },
+  ];
   await page.route('**/api/v1/platform/bifrost**', (route) => {
     const url = route.request().url();
+    if (url.includes('/models')) {
+      if (isWriteMethod(route)) {
+        const body = readJsonBody<{ enabled_models?: string[] }>(route);
+        if (Array.isArray(body.enabled_models)) {
+          enabledModels = body.enabled_models;
+        }
+        revision = 'bf-models-2';
+      }
+      return json(route, {
+        revision,
+        enabled_models: enabledModels,
+        items: catalogItems.map((m) => ({
+          ...m,
+          enabled_in_router: enabledModels.includes(m.model_id),
+        })),
+      });
+    }
+    if (url.includes('/overview')) {
+      return json(route, {
+        service_name: 'HuGo Inference Service (Cloud Bifrost Router)',
+        routing_plane: 'cloud_bifrost',
+        boundary_policy: 'Cloud Bifrost exclusively executes platform-managed HuGo Inference requests.',
+        router_health: 'ok',
+        google_backend_mode: googleBackendMode,
+        active_provider_pools: ['google', 'openai'],
+        upstream_providers: [
+          {
+            provider_id: 'openai',
+            provider: 'openai',
+            credential_source: 'platform_managed',
+            health: 'ok',
+            fingerprint: 'sha256:oai',
+            rotated_at: NOW_ISO,
+          },
+        ],
+        offered_models: catalogItems.map((m) => ({
+          id: m.model_id,
+          display_name: m.display_name,
+          provider: m.provider,
+          enabled: enabledModels.includes(m.model_id),
+        })),
+        enabled_models: enabledModels,
+        metering: {
+          period_days: 30,
+          total_requests: 12,
+          total_input_tokens: 12000,
+          total_output_tokens: 4500,
+          total_cost_micros: 150000,
+          active_org_accounts: 2,
+        },
+      });
+    }
     if (url.includes('/validate')) {
       return json(route, { ok: true, messages: ['routing valid'] });
     }

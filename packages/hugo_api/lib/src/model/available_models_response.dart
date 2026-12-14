@@ -35,6 +35,12 @@ class AvailableModelsResponse {
 
     required  this.teamByokAvailable,
 
+     this.cloudInferenceEnabled,
+
+     this.personalTokensAllowed,
+
+     this.personalTokensPolicyNote,
+
     required  this.bifrostBoundaryNote,
 
     required  this.hugoInference,
@@ -128,6 +134,45 @@ class AvailableModelsResponse {
 
 
 
+      /// Whether HuGo Cloud Inference (Bifrost) is enabled by both the account's Plan and Organization policy (`CR-034`).
+  @JsonKey(
+    
+    name: r'cloud_inference_enabled',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final bool? cloudInferenceEnabled;
+
+
+
+      /// Whether Personal BYOK tokens are allowed for this user under their active Organization policy (`CR-034`).
+  @JsonKey(
+    
+    name: r'personal_tokens_allowed',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final bool? personalTokensAllowed;
+
+
+
+      /// Human-readable explanation when Personal BYOK tokens are disabled by Organization policy.
+  @JsonKey(
+    
+    name: r'personal_tokens_policy_note',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? personalTokensPolicyNote;
+
+
+
   @JsonKey(
     
     name: r'bifrost_boundary_note',
@@ -187,6 +232,9 @@ class AvailableModelsResponse {
       other.userDisplayName == userDisplayName &&
       other.teamTokenAvailable == teamTokenAvailable &&
       other.teamByokAvailable == teamByokAvailable &&
+      other.cloudInferenceEnabled == cloudInferenceEnabled &&
+      other.personalTokensAllowed == personalTokensAllowed &&
+      other.personalTokensPolicyNote == personalTokensPolicyNote &&
       other.bifrostBoundaryNote == bifrostBoundaryNote &&
       other.hugoInference == hugoInference &&
       other.teamOrg == teamOrg &&
@@ -201,6 +249,9 @@ class AvailableModelsResponse {
         userDisplayName.hashCode +
         teamTokenAvailable.hashCode +
         teamByokAvailable.hashCode +
+        cloudInferenceEnabled.hashCode +
+        personalTokensAllowed.hashCode +
+        personalTokensPolicyNote.hashCode +
         bifrostBoundaryNote.hashCode +
         hugoInference.hashCode +
         teamOrg.hashCode +

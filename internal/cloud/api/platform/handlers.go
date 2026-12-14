@@ -3122,6 +3122,14 @@ func (s *platformServer) ListPlatformUsers(w http.ResponseWriter, r *http.Reques
 	s.handler.ListPlatformUsers(w, r, params)
 }
 
+func (s *platformServer) CreatePlatformUser(w http.ResponseWriter, r *http.Request, params gen.CreatePlatformUserParams) {
+	s.handler.CreatePlatformUser(w, r, params)
+}
+
+func (s *platformServer) UpdatePlatformUser(w http.ResponseWriter, r *http.Request, userId string, params gen.UpdatePlatformUserParams) {
+	s.handler.UpdatePlatformUser(w, r, userId, params)
+}
+
 func (s *platformServer) AssignPlatformUserMembership(w http.ResponseWriter, r *http.Request, userId string, params gen.AssignPlatformUserMembershipParams) {
 	s.handler.AssignPlatformUserMembership(w, r, userId, params)
 }
@@ -3176,6 +3184,14 @@ func (s *platformServer) RevokePlatformBifrostProviderSecret(w http.ResponseWrit
 
 func (s *platformServer) TestPlatformBifrostProvider(w http.ResponseWriter, r *http.Request, providerId string) {
 	s.handler.TestPlatformBifrostProvider(w, r, providerId)
+}
+
+func (s *platformServer) ListPlatformBifrostModels(w http.ResponseWriter, r *http.Request) {
+	s.handler.ListPlatformBifrostModels(w, r)
+}
+
+func (s *platformServer) PutPlatformBifrostModels(w http.ResponseWriter, r *http.Request, params gen.PutPlatformBifrostModelsParams) {
+	s.handler.PutPlatformBifrostModels(w, r, params)
 }
 
 func (s *platformServer) GetPlatformOtelStatus(w http.ResponseWriter, r *http.Request) {
@@ -3602,9 +3618,14 @@ func buildFleetProber(a *app.App) FleetProber {
 	if err != nil {
 		return fleet.NewUnavailableProber(err)
 	}
+	corpus := fleet.NewManifestCorpusProvider(fleet.CorpusConfig{
+		ServiceName: a.Config.ServiceName,
+	})
 	opts := []fleet.ProberOption{
 		fleet.WithClock(a.Clock),
 		fleet.WithLogger(a.Logger),
+		fleet.WithCorpusProvider(corpus),
+		fleet.WithSkillsBundleVersionProvider(corpus.SkillsBundleVersion),
 	}
 	if a.Telemetry != nil {
 		opts = append(opts, fleet.WithVersionMatchGauge(a.Telemetry.Instruments.FleetVersionMatch))

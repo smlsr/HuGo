@@ -106,6 +106,18 @@ export function PersonalByokModelsPanel({ compact = false }: PersonalByokModelsP
   const activeKeys = useMemo(() => keys.filter((k) => k.status === 'active'), [keys]);
   const models = modelsQuery.data?.items ?? [];
   const available = availableQuery.data;
+  const personalTokensAllowed = available?.personal_tokens_allowed !== false;
+  const cloudInferenceEnabled = available?.cloud_inference_enabled !== false;
+
+  useEffect(() => {
+    if (!personalTokensAllowed) {
+      setShowAddKeyForm(false);
+      setShowAddModelForm(false);
+      setRotatingKeyId(null);
+      setNewKeySecret('');
+      setRotateSecret('');
+    }
+  }, [personalTokensAllowed]);
 
   useEffect(() => {
     const stillActive = activeKeys.some((k) => k.id === modelKeyId);
@@ -416,6 +428,29 @@ export function PersonalByokModelsPanel({ compact = false }: PersonalByokModelsP
           'Only HuGo Inference routes through Cloud Bifrost. Personal BYOK and Team BYOK keys execute directly from your bot to your configured upstream provider.'}
       </div>
 
+      {!personalTokensAllowed ? (
+        <div
+          role="alert"
+          data-testid="personal-byok-disabled-banner"
+          className="flex flex-wrap items-center gap-2 rounded-lg border px-3.5 py-2.5 text-xs"
+          style={{
+            borderColor: 'var(--hugo-status-warn)',
+            backgroundColor: 'var(--hugo-surface-panel)',
+          }}
+        >
+          <StatusPill
+            tone="warn"
+            label="Personal Tokens Disabled"
+            className="whitespace-nowrap shrink-0"
+            style={PILL_PADDING_STYLE}
+          />
+          <span>
+            {available?.personal_tokens_policy_note ??
+              'Personal BYOK tokens are disabled by Organization policy. Contact your Organization Admin to enable Personal BYOK or use approved Organization models.'}
+          </span>
+        </div>
+      ) : null}
+
       <ScreenState
         state={lifecycle}
         errorMessage={
@@ -477,11 +512,13 @@ export function PersonalByokModelsPanel({ compact = false }: PersonalByokModelsP
               {renderTierGroup(
                 'Tier 1 — HuGo Inference',
                 'Platform-managed models served through the Cloud Bifrost router.',
-                'Cloud Bifrost',
-                'info',
+                cloudInferenceEnabled ? 'Cloud Bifrost' : 'Disabled by Policy',
+                cloudInferenceEnabled ? 'info' : 'warn',
                 available.hugo_inference,
                 'tier-group-hugo-inference',
-                'No HuGo Inference models enabled for this workspace.',
+                cloudInferenceEnabled
+                  ? 'No HuGo Inference models enabled for this workspace.'
+                  : 'HuGo Cloud Inference is disabled by your Plan or Organization policy.',
               )}
               {available.account_kind === 'org'
                 ? renderTierGroup(
@@ -499,11 +536,13 @@ export function PersonalByokModelsPanel({ compact = false }: PersonalByokModelsP
               {renderTierGroup(
                 'Tier 3 — Personal BYOK Models',
                 'Models backed by your own personal provider keys. Always routed directly to the provider (never Cloud Bifrost).',
-                'Direct to Provider',
-                'ok',
+                personalTokensAllowed ? 'Direct to Provider' : 'Disabled by Org Policy',
+                personalTokensAllowed ? 'ok' : 'warn',
                 available.personal_byok,
                 'tier-group-personal-byok',
-                'Add a personal BYOK key and model below to make it selectable from your bots.',
+                personalTokensAllowed
+                  ? 'Add a personal BYOK key and model below to make it selectable from your bots.'
+                  : 'Personal BYOK tokens are disabled by Organization policy.',
               )}
             </CardContent>
           </Card>
@@ -524,7 +563,7 @@ export function PersonalByokModelsPanel({ compact = false }: PersonalByokModelsP
                 <Button
                   size="sm"
                   data-testid="my-byok-key-add"
-                  disabled={!online || !canWrite}
+                  disabled={!online || !canWrite || !personalTokensAllowed}
                   onClick={() => setShowAddKeyForm((v) => !v)}
                 >
                   {showAddKeyForm ? 'Cancel' : 'Add personal key'}
@@ -657,7 +696,7 @@ export function PersonalByokModelsPanel({ compact = false }: PersonalByokModelsP
                               size="sm"
                               variant="outline"
                               data-testid={`my-byok-key-rotate-${k.id}`}
-                              disabled={!online || !canWrite}
+                              disabled={!online || !canWrite || !personalTokensAllowed}
                               onClick={() => {
                                 setRotatingKeyId((cur) => (cur === k.id ? null : k.id));
                                 setRotateSecret('');
@@ -721,7 +760,7 @@ export function PersonalByokModelsPanel({ compact = false }: PersonalByokModelsP
                 <Button
                   size="sm"
                   data-testid="my-byok-model-add"
-                  disabled={!online || !canWrite || activeKeys.length === 0}
+                  disabled={!online || !canWrite || !personalTokensAllowed || activeKeys.length === 0}
                   onClick={() => setShowAddModelForm((v) => !v)}
                 >
                   {showAddModelForm ? 'Cancel' : 'Add personal model'}
@@ -874,7 +913,7 @@ export function PersonalByokModelsPanel({ compact = false }: PersonalByokModelsP
                           size="sm"
                           variant="outline"
                           data-testid={`my-byok-model-toggle-${m.id}`}
-                          disabled={!online || !canWrite || updateModelMut.isPending}
+                          disabled={!online || !canWrite || !personalTokensAllowed || updateModelMut.isPending}
                           onClick={() => void handleToggleModel(m.id, !m.enabled)}
                         >
                           {m.enabled ? 'Disable' : 'Enable'}
@@ -904,7 +943,7 @@ export function PersonalByokModelsPanel({ compact = false }: PersonalByokModelsP
             <Button
               size="sm"
               data-testid="my-byok-key-add"
-              disabled={!online || !canWrite}
+              disabled={!online || !canWrite || !personalTokensAllowed}
               onClick={() => setShowAddKeyForm(true)}
             >
               Add Personal Key

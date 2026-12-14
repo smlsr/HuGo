@@ -367,9 +367,14 @@ func WireApp(a *app.App) {
 		}
 		prober = NewUnavailableProber(err)
 	} else {
+		corpus := NewManifestCorpusProvider(CorpusConfig{
+			ServiceName: a.Config.ServiceName,
+		})
 		opts := []ProberOption{
 			WithClock(a.Clock),
 			WithLogger(a.Logger),
+			WithCorpusProvider(corpus),
+			WithSkillsBundleVersionProvider(corpus.SkillsBundleVersion),
 		}
 		if a.Telemetry != nil {
 			opts = append(opts, WithVersionMatchGauge(a.Telemetry.Instruments.FleetVersionMatch))

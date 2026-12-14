@@ -19,6 +19,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/buildinfo"
 	"github.com/hugo-ai/hugo/internal/cloud/entitlements"
 	"github.com/hugo-ai/hugo/internal/httpx"
+	platformbifrost "github.com/hugo-ai/hugo/internal/platform/bifrost"
 	"github.com/hugo-ai/hugo/internal/store/approvals"
 	"github.com/hugo-ai/hugo/internal/store/computers"
 	"github.com/hugo-ai/hugo/pkg/ports"
@@ -296,6 +297,7 @@ func (h *Handler) CreatePlatformPlan(w http.ResponseWriter, r *http.Request, _ g
 			httpx.FromError(w, r, err)
 			return
 		}
+		h.syncPlanCloudInferenceModelsColumn(r.Context(), created.Id, created.Quotas.CloudInferenceModels)
 
 		w.Header().Set("Location", "/api/v1/platform/plans/"+created.Id)
 		h.logOutcome(r.Context(), "ok")
@@ -434,6 +436,7 @@ func (h *Handler) UpdatePlatformPlan(w http.ResponseWriter, r *http.Request, pla
 			httpx.FromError(w, r, err)
 			return
 		}
+		h.syncPlanCloudInferenceModelsColumn(r.Context(), updated.Id, updated.Quotas.CloudInferenceModels)
 		updated.AccountCount = accountCounts[updated.Id]
 
 		h.logOutcome(r.Context(), "ok")
@@ -1062,7 +1065,34 @@ func validatePlatformPlanQuotas(q gen.PlatformPlanQuotas) (gen.PlatformPlanQuota
 
 	q.AllowedSizes = sizes
 	q.AllowedProviders = providers
+
+	if q.CloudInferenceModels != nil {
+		models, err := platformbifrost.ValidateEnabledModels(*q.CloudInferenceModels)
+		if err != nil {
+			return gen.PlatformPlanQuotas{}, &httpx.FieldError{
+				Field:   "/quotas/cloud_inference_models",
+				Message: err.Error(),
+			}
+		}
+		q.CloudInferenceModels = &models
+	}
 	return q, nil
+}
+
+func (h *Handler) syncPlanCloudInferenceModelsColumn(ctx context.Context, planID string, models *[]string) {
+	if h == nil || h.db == nil || strings.TrimSpace(planID) == "" {
+		return
+	}
+	list := []string{}
+	if models != nil {
+		list = *models
+	}
+	raw, err := json.Marshal(list)
+	if err != nil {
+		return
+	}
+	_ = h.db.WithContext(ctx).
+		Exec("UPDATE plans SET cloud_inference_models = ? WHERE id = ?", string(raw), planID).Error
 }
 
 func clearPlanDefault(row computers.Plan, now time.Time) (computers.Plan, error) {
@@ -1112,6 +1142,15 @@ func platformPlanToComputerPlan(p gen.PlatformPlan, existing map[string]any) (co
 	ent["inference_credit_usd"] = p.Quotas.InferenceCreditUsd
 	ent["storage_gb"] = p.Quotas.StorageGb
 	ent["hugo_inference_enabled"] = p.Quotas.HugoInferenceEnabled
+	if p.Quotas.CloudInferenceModels != nil {
+		modelsCopy := append([]string(nil), (*p.Quotas.CloudInferenceModels)...)
+		if modelsCopy == nil {
+			modelsCopy = []string{}
+		}
+		ent["cloud_inference_models"] = modelsCopy
+	} else if _, already := ent["cloud_inference_models"]; !already {
+		ent["cloud_inference_models"] = []string{}
+	}
 
 	sizes := make([]string, 0, len(p.Quotas.AllowedSizes))
 	for _, s := range p.Quotas.AllowedSizes {
@@ -1280,6 +1319,7 @@ func computerPlanToPlatformPlan(row computers.Plan, accountCount int, auditID st
 			AllowedSizes:         sizes,
 			AllowedProviders:     providers,
 			HugoInferenceEnabled: entBool(ent, "hugo_inference_enabled", true),
+			CloudInferenceModels: planCloudModelsPtr(ent),
 		},
 		CreatedAt: createdAt,
 		UpdatedAt: updatedAt,
@@ -1289,6 +1329,14 @@ func computerPlanToPlatformPlan(row computers.Plan, accountCount int, auditID st
 		out.AuditId = &idCopy
 	}
 	return out
+}
+
+func planCloudModelsPtr(ent map[string]any) *[]string {
+	models := entStringSlice(ent, "cloud_inference_models")
+	if models == nil {
+		models = []string{}
+	}
+	return &models
 }
 
 type planSortKey struct {

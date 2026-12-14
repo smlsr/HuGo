@@ -26,6 +26,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/httpx"
 	"github.com/hugo-ai/hugo/internal/store/approvals"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
+	tiersstore "github.com/hugo-ai/hugo/internal/store/inferencetiers"
 	"github.com/hugo-ai/hugo/internal/store/platformadmin"
 	"github.com/hugo-ai/hugo/pkg/ports"
 )
@@ -206,19 +207,43 @@ func (h *Handler) CreatePlatformOrg(w http.ResponseWriter, r *http.Request, _ ge
 		h.reloadCasbin(ctx)
 	}
 
+	if req.CloudInferenceEnabled != nil || req.AllowPersonalByok != nil {
+		if err := h.upsertOrgInferenceGovernance(ctx, acctID, req.CloudInferenceEnabled, req.AllowPersonalByok, principal.Subject); err != nil {
+			httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("failed to store organization inference governance"))
+			return
+		}
+	}
+
+	auditMeta := platformadmin.JSONMap{"name": name, "slug": slug, "kind": kind, "plan_id": planID}
+	if req.CloudInferenceEnabled != nil {
+		auditMeta["cloud_inference_enabled"] = *req.CloudInferenceEnabled
+	}
+	if req.AllowPersonalByok != nil {
+		auditMeta["allow_personal_byok"] = *req.AllowPersonalByok
+	}
 	h.recordPlatformOrgAudit(ctx, principal, "platform.org.created", "account", acctID, "allow",
-		fmt.Sprintf("Created %s %s (%s)", kind, name, slug),
-		platformadmin.JSONMap{"name": name, "slug": slug, "kind": kind, "plan_id": planID})
+		fmt.Sprintf("Created %s %s (%s)", kind, name, slug), auditMeta)
 
 	item, err := h.loadSinglePlatformOrg(ctx, acctID)
 	if err != nil {
+		defaultTrue := true
+		cloudInf := defaultTrue
+		if req.CloudInferenceEnabled != nil {
+			cloudInf = *req.CloudInferenceEnabled
+		}
+		allowPersonal := defaultTrue
+		if req.AllowPersonalByok != nil {
+			allowPersonal = *req.AllowPersonalByok
+		}
 		item = gen.PlatformOrg{
-			Id:        acctID,
-			Name:      name,
-			Slug:      slug,
-			Kind:      gen.PlatformOrgKind(kind),
-			PlanId:    planID,
-			CreatedAt: now,
+			Id:                    acctID,
+			Name:                  name,
+			Slug:                  slug,
+			Kind:                  gen.PlatformOrgKind(kind),
+			PlanId:                planID,
+			CloudInferenceEnabled: &cloudInf,
+			AllowPersonalByok:     &allowPersonal,
+			CreatedAt:             now,
 		}
 	}
 
@@ -327,9 +352,22 @@ func (h *Handler) UpdatePlatformOrg(w http.ResponseWriter, r *http.Request, acco
 		return
 	}
 
+	if req.CloudInferenceEnabled != nil || req.AllowPersonalByok != nil {
+		if err := h.upsertOrgInferenceGovernance(ctx, acct.ID, req.CloudInferenceEnabled, req.AllowPersonalByok, principal.Subject); err != nil {
+			httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("failed to update organization inference governance"))
+			return
+		}
+	}
+
+	auditMeta := platformadmin.JSONMap{"name": acct.Name, "slug": acct.Slug, "plan_id": acct.PlanID, "kind": newKind}
+	if req.CloudInferenceEnabled != nil {
+		auditMeta["cloud_inference_enabled"] = *req.CloudInferenceEnabled
+	}
+	if req.AllowPersonalByok != nil {
+		auditMeta["allow_personal_byok"] = *req.AllowPersonalByok
+	}
 	h.recordPlatformOrgAudit(ctx, principal, "platform.org.updated", "account", acct.ID, "allow",
-		fmt.Sprintf("Updated organization %s (%s)", acct.Name, acct.Slug),
-		platformadmin.JSONMap{"name": acct.Name, "slug": acct.Slug, "plan_id": acct.PlanID, "kind": newKind})
+		fmt.Sprintf("Updated organization %s (%s)", acct.Name, acct.Slug), auditMeta)
 
 	item, err := h.loadSinglePlatformOrg(ctx, acct.ID)
 	if err != nil {
@@ -357,12 +395,19 @@ func (h *Handler) ListPlatformUsers(w http.ResponseWriter, r *http.Request, para
 	if params.MembershipType != nil && strings.TrimSpace(string(*params.MembershipType)) != "" {
 		mtFilter = strings.ToLower(strings.TrimSpace(string(*params.MembershipType)))
 	}
+	if params.TenancyType != nil && strings.TrimSpace(string(*params.TenancyType)) != "" {
+		mtFilter = strings.ToLower(strings.TrimSpace(string(*params.TenancyType)))
+	}
+	orgFilter := ""
+	if params.OrgId != nil {
+		orgFilter = strings.ToLower(strings.TrimSpace(*params.OrgId))
+	}
 	search := ""
 	if params.Q != nil {
 		search = strings.ToLower(strings.TrimSpace(*params.Q))
 	}
 
-	users, err := h.loadPlatformUsers(ctx, mtFilter, search)
+	users, err := h.loadPlatformUsers(ctx, mtFilter, orgFilter, search)
 	if err != nil {
 		httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("failed to list platform users"))
 		return
@@ -374,6 +419,250 @@ func (h *Handler) ListPlatformUsers(w http.ResponseWriter, r *http.Request, para
 		Items: users,
 		Total: len(users),
 	})
+}
+
+// CreatePlatformUser implements POST /api/v1/platform/users (`platform_org:write`).
+func (h *Handler) CreatePlatformUser(w http.ResponseWriter, r *http.Request, _ gen.CreatePlatformUserParams) {
+	ctx := r.Context()
+	principal, ok := h.authorizeProtected(w, r, authzObjPlatformOrg, authzActWrite)
+	if !ok {
+		return
+	}
+	if h.coreStore == nil || h.coreStore.DB() == nil {
+		httpx.ErrorContext(w, ctx, http.StatusServiceUnavailable, httpx.CodeUnavailable, errors.New("core store unavailable"))
+		return
+	}
+
+	var req gen.PlatformUserCreateRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64*1024)).Decode(&req); err != nil {
+		httpx.ErrorContext(w, ctx, http.StatusBadRequest, httpx.CodeInvalidRequest, err)
+		return
+	}
+
+	email := strings.ToLower(strings.TrimSpace(string(req.Email)))
+	if email == "" || len(email) > 254 || !strings.Contains(email, "@") || strings.ContainsAny(email, " \t\r\n") {
+		httpx.ErrorContext(w, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, &httpx.FieldError{
+			Field: "/email", Message: "email must be a valid email address",
+		})
+		return
+	}
+	displayName := strings.TrimSpace(req.DisplayName)
+	if displayName == "" || len(displayName) > 128 {
+		httpx.ErrorContext(w, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, &httpx.FieldError{
+			Field: "/display_name", Message: "display_name must be 1 to 128 characters",
+		})
+		return
+	}
+
+	status := "active"
+
+	mt := corestore.MembershipTypeIndividual
+	if req.MembershipType != nil && strings.TrimSpace(string(*req.MembershipType)) != "" {
+		mt = strings.ToLower(strings.TrimSpace(string(*req.MembershipType)))
+		if mt != corestore.MembershipTypeIndividual && mt != corestore.MembershipTypeMember {
+			httpx.ErrorContext(w, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, &httpx.FieldError{
+				Field: "/membership_type", Message: "membership_type must be individual or member",
+			})
+			return
+		}
+	}
+
+	var existing int64
+	if err := h.coreStore.DB().WithContext(ctx).Table("users").Where("LOWER(email) = ?", email).Count(&existing).Error; err != nil {
+		httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("failed to check email uniqueness"))
+		return
+	}
+	if existing > 0 {
+		httpx.ErrorContext(w, ctx, http.StatusConflict, httpx.CodeConflict, errors.New("a user with that email already exists"))
+		return
+	}
+
+	var targetOrg corestore.Account
+	targetRole := "member"
+	if mt == corestore.MembershipTypeMember {
+		if req.AccountId == nil || strings.TrimSpace(*req.AccountId) == "" {
+			httpx.ErrorContext(w, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, &httpx.FieldError{
+				Field: "/account_id", Message: "account_id is required when membership_type is member",
+			})
+			return
+		}
+		targetAcctID := strings.TrimSpace(*req.AccountId)
+		acct, err := h.coreStore.Accounts().Get(ctx, targetAcctID)
+		if errors.Is(err, ports.ErrNotFound) && targetAcctID != "" {
+			acct, err = h.coreStore.Accounts().GetBySlug(ctx, strings.ToLower(targetAcctID))
+		}
+		if err != nil {
+			if errors.Is(err, ports.ErrNotFound) {
+				httpx.ErrorContext(w, ctx, http.StatusNotFound, httpx.CodeNotFound, errors.New("target organization not found"))
+				return
+			}
+			httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("failed to load target organization"))
+			return
+		}
+		targetKind, _ := h.coreStore.GetAccountKind(ctx, acct.ID)
+		if targetKind != corestore.AccountKindOrg {
+			httpx.ErrorContext(w, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, &httpx.FieldError{
+				Field: "/account_id", Message: "target account must be an organization (kind=org)",
+			})
+			return
+		}
+		targetOrg = acct
+		if requestedGrantRole := req.Role; requestedGrantRole != nil && strings.TrimSpace(string(*requestedGrantRole)) != "" {
+			targetRole = strings.ToLower(strings.TrimSpace(string(*requestedGrantRole)))
+		}
+		if !validTenantRoles[targetRole] || !authzload.IsValidRole(targetRole) {
+			httpx.ErrorContext(w, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, &httpx.FieldError{
+				Field: "/role", Message: "role must be one of owner, admin, member, viewer, approver",
+			})
+			return
+		}
+	}
+
+	now := h.clock.Now().UTC().Truncate(time.Microsecond)
+	userID := corestore.NewULID()
+	dnCopy := displayName
+	newUser := corestore.User{
+		ID:          userID,
+		Email:       email,
+		DisplayName: &dnCopy,
+		AuthType:    "sso",
+		Status:      status,
+		CreatedAt:   now,
+	}
+
+	err := h.coreStore.InTx(ctx, func(txCtx context.Context) error {
+		if err := h.coreStore.Users().Put(txCtx, newUser); err != nil {
+			return err
+		}
+		if mt == corestore.MembershipTypeMember {
+			return h.assignUserGrantTx(txCtx, targetOrg.ID, userID, targetRole, principal.Subject, now)
+		}
+		personalID := corestore.NewULID()
+		if err := h.coreStore.Accounts().Put(txCtx, corestore.Account{
+			ID:        personalID,
+			Name:      displayName + " Personal",
+			Slug:      sanitizePersonalSlug(email, personalID),
+			PlanID:    "free",
+			CreatedAt: now,
+		}); err != nil {
+			return err
+		}
+		if err := h.coreStore.SetAccountKind(txCtx, personalID, corestore.AccountKindPersonal); err != nil {
+			return err
+		}
+		return h.assignUserGrantTx(txCtx, personalID, userID, "owner", principal.Subject, now)
+	})
+	if err != nil {
+		if errors.Is(err, ports.ErrConflict) {
+			httpx.ErrorContext(w, ctx, http.StatusConflict, httpx.CodeConflict, err)
+			return
+		}
+		httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("failed to create user"))
+		return
+	}
+
+	h.reloadCasbin(ctx)
+	auditMeta := platformadmin.JSONMap{
+		"user_id":         userID,
+		"membership_type": mt,
+		"status":          status,
+	}
+	if mt == corestore.MembershipTypeMember {
+		auditMeta["account_id"] = targetOrg.ID
+		auditMeta["org_slug"] = targetOrg.Slug
+		auditMeta["role"] = targetRole
+	}
+	h.recordPlatformOrgAudit(ctx, principal, "platform.user.created", "user", userID, "allow",
+		fmt.Sprintf("Created platform user %s (%s)", userID, mt), auditMeta)
+
+	created, err := h.loadSinglePlatformUser(ctx, userID)
+	if err != nil {
+		httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("failed to load created user"))
+		return
+	}
+
+	buildinfo.WriteHealthHeader(w)
+	w.Header().Set("Cache-Control", "no-store")
+	_ = httpx.WriteJSON(w, http.StatusCreated, created)
+}
+
+// UpdatePlatformUser implements PATCH /api/v1/platform/users/{userId} (`platform_org:write`).
+func (h *Handler) UpdatePlatformUser(w http.ResponseWriter, r *http.Request, userId string, _ gen.UpdatePlatformUserParams) {
+	ctx := r.Context()
+	principal, ok := h.authorizeProtected(w, r, authzObjPlatformOrg, authzActWrite)
+	if !ok {
+		return
+	}
+	if h.coreStore == nil || h.coreStore.DB() == nil {
+		httpx.ErrorContext(w, ctx, http.StatusServiceUnavailable, httpx.CodeUnavailable, errors.New("core store unavailable"))
+		return
+	}
+
+	uid := strings.TrimSpace(userId)
+	user, err := h.coreStore.Users().Get(ctx, uid)
+	if errors.Is(err, ports.ErrNotFound) && strings.Contains(uid, "@") {
+		user, err = h.coreStore.Users().GetByEmail(ctx, strings.ToLower(uid))
+	}
+	if err != nil {
+		if errors.Is(err, ports.ErrNotFound) {
+			httpx.ErrorContext(w, ctx, http.StatusNotFound, httpx.CodeNotFound, errors.New("user not found"))
+			return
+		}
+		httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("failed to load user"))
+		return
+	}
+
+	var req gen.PlatformUserUpdateRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64*1024)).Decode(&req); err != nil {
+		httpx.ErrorContext(w, ctx, http.StatusBadRequest, httpx.CodeInvalidRequest, err)
+		return
+	}
+
+	if req.DisplayName != nil {
+		dn := strings.TrimSpace(*req.DisplayName)
+		if dn == "" || len(dn) > 128 {
+			httpx.ErrorContext(w, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, &httpx.FieldError{
+				Field: "/display_name", Message: "display_name must be 1 to 128 characters",
+			})
+			return
+		}
+		user.DisplayName = &dn
+	}
+	if req.Status != nil && strings.TrimSpace(string(*req.Status)) != "" {
+		st := strings.ToLower(strings.TrimSpace(string(*req.Status)))
+		if st != "active" && st != "suspended" && st != "disabled" {
+			httpx.ErrorContext(w, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, &httpx.FieldError{
+				Field: "/status", Message: "status must be active, suspended, or disabled",
+			})
+			return
+		}
+		user.Status = st
+	}
+
+	if err := h.coreStore.InTx(ctx, func(txCtx context.Context) error {
+		return h.coreStore.Users().Put(txCtx, user)
+	}); err != nil {
+		if errors.Is(err, ports.ErrConflict) {
+			httpx.ErrorContext(w, ctx, http.StatusConflict, httpx.CodeConflict, err)
+			return
+		}
+		httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("failed to update user"))
+		return
+	}
+
+	h.recordPlatformOrgAudit(ctx, principal, "platform.user.updated", "user", user.ID, "allow",
+		fmt.Sprintf("Updated platform user %s", user.ID),
+		platformadmin.JSONMap{"user_id": user.ID, "status": user.Status})
+
+	updated, err := h.loadSinglePlatformUser(ctx, user.ID)
+	if err != nil {
+		httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("failed to load updated user"))
+		return
+	}
+
+	buildinfo.WriteHealthHeader(w)
+	w.Header().Set("Cache-Control", "no-store")
+	_ = httpx.WriteJSON(w, http.StatusOK, updated)
 }
 
 // AssignPlatformUserMembership implements PUT /api/v1/platform/users/{userId}/membership (`platform_org:admin`).
@@ -774,6 +1063,35 @@ func (h *Handler) setPostgresAccountRLS(db *gorm.DB, accountID string) error {
 	return nil
 }
 
+func (h *Handler) upsertOrgInferenceGovernance(ctx context.Context, accountID string, cloudInferenceEnabled, allowPersonalByok *bool, actor string) error {
+	if h.coreStore == nil || h.coreStore.DB() == nil {
+		return errors.New("core store unavailable")
+	}
+	dialect := tiersstore.DialectSQLite
+	if h.coreStore.Dialect() == corestore.DialectPostgres {
+		dialect = tiersstore.DialectPostgres
+	}
+	st, err := tiersstore.New(dialect, h.coreStore.DB())
+	if err != nil {
+		return err
+	}
+	if err := st.EnsureSchema(ctx); err != nil {
+		return err
+	}
+	_, err = st.UpsertOrgGovernancePolicy(ctx, accountID, cloudInferenceEnabled, allowPersonalByok, actor)
+	return err
+}
+
+type orgInferenceGovRow struct {
+	CloudInferenceEnabled bool
+	AllowPersonalByok     bool
+}
+
+type planMetaRow struct {
+	Name     string
+	MaxSeats int
+}
+
 func (h *Handler) loadPlatformOrgs(ctx context.Context, kindFilter, search string) ([]gen.PlatformOrg, error) {
 	db := h.coreStore.DB().WithContext(ctx)
 	var accounts []corestore.Account
@@ -782,6 +1100,27 @@ func (h *Handler) loadPlatformOrgs(ctx context.Context, kindFilter, search strin
 	}
 	kinds, _ := h.coreStore.ListAccountKinds(ctx, nil)
 
+	planMeta := make(map[string]planMetaRow)
+	var planRows []struct {
+		ID           string `gorm:"column:id"`
+		Name         string `gorm:"column:name"`
+		Entitlements string `gorm:"column:entitlements"`
+	}
+	if err := db.Table("plans").Select("id, name, entitlements").Find(&planRows).Error; err == nil {
+		for _, pr := range planRows {
+			pid := strings.ToLower(strings.TrimSpace(pr.ID))
+			meta := planMetaRow{Name: strings.TrimSpace(pr.Name)}
+			var ent map[string]any
+			if pr.Entitlements != "" && json.Unmarshal([]byte(pr.Entitlements), &ent) == nil {
+				if v, ok := ent["max_seats"].(float64); ok && v > 0 {
+					meta.MaxSeats = int(v)
+				}
+			}
+			planMeta[pid] = meta
+		}
+	}
+
+	govByAcct := make(map[string]orgInferenceGovRow, len(accounts))
 	var memberCounts, botCounts, ruleCounts map[string]int
 	if h.coreStore.Dialect() == corestore.DialectPostgres {
 		memberCounts = make(map[string]int, len(accounts))
@@ -807,6 +1146,23 @@ func (h *Handler) loadPlatformOrgs(ctx context.Context, kindFilter, search strin
 				if err := txDB.Table("policy_rules").Where("account_id = ?", aid).Count(&rc).Error; err == nil {
 					ruleCounts[aid] = int(rc)
 				}
+				var govRow struct {
+					CloudInferenceEnabled *bool `gorm:"column:cloud_inference_enabled"`
+					AllowPersonalByok     *bool `gorm:"column:allow_personal_byok"`
+				}
+				if err := txDB.Table("team_inference_policies").
+					Select("cloud_inference_enabled, allow_personal_byok").
+					Where("account_id = ?", aid).
+					Take(&govRow).Error; err == nil {
+					g := orgInferenceGovRow{CloudInferenceEnabled: true, AllowPersonalByok: true}
+					if govRow.CloudInferenceEnabled != nil {
+						g.CloudInferenceEnabled = *govRow.CloudInferenceEnabled
+					}
+					if govRow.AllowPersonalByok != nil {
+						g.AllowPersonalByok = *govRow.AllowPersonalByok
+					}
+					govByAcct[aid] = g
+				}
 			}
 			return nil
 		})
@@ -814,6 +1170,25 @@ func (h *Handler) loadPlatformOrgs(ctx context.Context, kindFilter, search strin
 		memberCounts = countByAccount(ctx, db, "memberships")
 		botCounts = countByAccount(ctx, db, "bots")
 		ruleCounts = countByAccount(ctx, db, "policy_rules")
+		var govRows []struct {
+			AccountID             string `gorm:"column:account_id"`
+			CloudInferenceEnabled *bool  `gorm:"column:cloud_inference_enabled"`
+			AllowPersonalByok     *bool  `gorm:"column:allow_personal_byok"`
+		}
+		if err := db.Table("team_inference_policies").
+			Select("account_id, cloud_inference_enabled, allow_personal_byok").
+			Find(&govRows).Error; err == nil {
+			for _, r := range govRows {
+				g := orgInferenceGovRow{CloudInferenceEnabled: true, AllowPersonalByok: true}
+				if r.CloudInferenceEnabled != nil {
+					g.CloudInferenceEnabled = *r.CloudInferenceEnabled
+				}
+				if r.AllowPersonalByok != nil {
+					g.AllowPersonalByok = *r.AllowPersonalByok
+				}
+				govByAcct[strings.TrimSpace(r.AccountID)] = g
+			}
+		}
 	}
 
 	out := make([]gen.PlatformOrg, 0, len(accounts))
@@ -832,17 +1207,37 @@ func (h *Handler) loadPlatformOrgs(ctx context.Context, kindFilter, search strin
 			!strings.Contains(strings.ToLower(id), search) {
 			continue
 		}
-		out = append(out, gen.PlatformOrg{
-			Id:          id,
-			Name:        strings.TrimSpace(a.Name),
-			Slug:        strings.TrimSpace(a.Slug),
-			Kind:        gen.PlatformOrgKind(k),
-			PlanId:      strings.TrimSpace(a.PlanID),
-			MemberCount: memberCounts[id],
-			BotCount:    botCounts[id],
-			RuleCount:   ruleCounts[id],
-			CreatedAt:   a.CreatedAt.UTC(),
-		})
+		pid := strings.TrimSpace(a.PlanID)
+		cloudInf := true
+		allowPersonal := true
+		if g, ok := govByAcct[id]; ok {
+			cloudInf = g.CloudInferenceEnabled
+			allowPersonal = g.AllowPersonalByok
+		}
+		row := gen.PlatformOrg{
+			Id:                    id,
+			Name:                  strings.TrimSpace(a.Name),
+			Slug:                  strings.TrimSpace(a.Slug),
+			Kind:                  gen.PlatformOrgKind(k),
+			PlanId:                pid,
+			MemberCount:           memberCounts[id],
+			BotCount:              botCounts[id],
+			RuleCount:             ruleCounts[id],
+			CloudInferenceEnabled: &cloudInf,
+			AllowPersonalByok:     &allowPersonal,
+			CreatedAt:             a.CreatedAt.UTC(),
+		}
+		if pm, ok := planMeta[strings.ToLower(pid)]; ok {
+			if pm.Name != "" {
+				pn := pm.Name
+				row.PlanName = &pn
+			}
+			if pm.MaxSeats > 0 {
+				ms := pm.MaxSeats
+				row.MaxSeats = &ms
+			}
+		}
+		out = append(out, row)
 	}
 	return out, nil
 }
@@ -861,7 +1256,7 @@ func (h *Handler) loadSinglePlatformOrg(ctx context.Context, accountID string) (
 	return gen.PlatformOrg{}, ports.ErrNotFound
 }
 
-func (h *Handler) loadPlatformUsers(ctx context.Context, mtFilter, search string) ([]gen.PlatformUser, error) {
+func (h *Handler) loadPlatformUsers(ctx context.Context, mtFilter, orgFilter, search string) ([]gen.PlatformUser, error) {
 	db := h.coreStore.DB().WithContext(ctx)
 	var users []corestore.User
 	if err := db.Table("users").Order("email ASC").Find(&users).Error; err != nil {
@@ -993,6 +1388,18 @@ func (h *Handler) loadPlatformUsers(ctx context.Context, mtFilter, search string
 		if mtFilter != "all" && membershipType != mtFilter {
 			continue
 		}
+		if orgFilter != "" {
+			matchedOrg := false
+			for _, s := range summaries {
+				if strings.EqualFold(s.AccountId, orgFilter) || strings.EqualFold(s.AccountSlug, orgFilter) {
+					matchedOrg = true
+					break
+				}
+			}
+			if !matchedOrg {
+				continue
+			}
+		}
 
 		row := gen.PlatformUser{
 			Id:             uid,
@@ -1022,7 +1429,7 @@ func (h *Handler) loadPlatformUsers(ctx context.Context, mtFilter, search string
 }
 
 func (h *Handler) loadSinglePlatformUser(ctx context.Context, userID string) (gen.PlatformUser, error) {
-	users, err := h.loadPlatformUsers(ctx, "all", "")
+	users, err := h.loadPlatformUsers(ctx, "all", "", "")
 	if err != nil {
 		return gen.PlatformUser{}, err
 	}
