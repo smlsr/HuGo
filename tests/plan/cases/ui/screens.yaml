@@ -289,3 +289,28 @@ screens:
   title: Platform Models & Keys
   clients: W
   ready: root test id visible and no error state
+- id: S59
+  route: /devices/$deviceId
+  title: Bot Server & Fleet Node Details
+  clients: W
+  ready: root test id visible and no error state
+- id: S60
+  route: /admin/platform/pipeline-prompts
+  title: Platform Pipeline & Prompts
+  clients: W
+  ready: root test id visible and no error state
+- id: S61
+  route: /portal/permissions
+  title: Team Permissions
+  clients: W
+  ready: root test id visible and no error state
+- id: S62
+  route: /admin/platform/model-routing
+  title: Auto & Routing Profiles (JEV)
+  clients: W
+  ready: root test id visible and no error state
+- id: S63
+  route: /portal/model-routing
+  title: Team Routing Profiles (JEV)
+  clients: W
+  ready: root test id visible and no error state

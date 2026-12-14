@@ -140,6 +140,7 @@ import 'package:hugo_api/src/model/create_browser_backend_request.dart';
 import 'package:hugo_api/src/model/create_byok_key_request.dart';
 import 'package:hugo_api/src/model/create_conversation_run_request.dart';
 import 'package:hugo_api/src/model/create_credential_request.dart';
+import 'package:hugo_api/src/model/create_jev_routing_profile_request.dart';
 import 'package:hugo_api/src/model/create_model_profile_request.dart';
 import 'package:hugo_api/src/model/create_platform_admin_request.dart';
 import 'package:hugo_api/src/model/create_platform_plan_request.dart';
@@ -203,6 +204,21 @@ import 'package:hugo_api/src/model/integration_discover_response.dart';
 import 'package:hugo_api/src/model/integration_domain_policy.dart';
 import 'package:hugo_api/src/model/integration_template.dart';
 import 'package:hugo_api/src/model/invoice.dart';
+import 'package:hugo_api/src/model/jev_completion_billing_source.dart';
+import 'package:hugo_api/src/model/jev_decide_request.dart';
+import 'package:hugo_api/src/model/jev_decide_response.dart';
+import 'package:hugo_api/src/model/jev_dip_metrics_summary.dart';
+import 'package:hugo_api/src/model/jev_key_source.dart';
+import 'package:hugo_api/src/model/jev_max_cost_tier.dart';
+import 'package:hugo_api/src/model/jev_platform_profile_availability.dart';
+import 'package:hugo_api/src/model/jev_profile_scope.dart';
+import 'package:hugo_api/src/model/jev_prompt_complexity_tier.dart';
+import 'package:hugo_api/src/model/jev_prompt_signals.dart';
+import 'package:hugo_api/src/model/jev_reasoning_tier.dart';
+import 'package:hugo_api/src/model/jev_routing_profile.dart';
+import 'package:hugo_api/src/model/jev_routing_profile_list_response.dart';
+import 'package:hugo_api/src/model/jev_routing_rules.dart';
+import 'package:hugo_api/src/model/jev_selection_mode.dart';
 import 'package:hugo_api/src/model/kill_computer_process_request.dart';
 import 'package:hugo_api/src/model/knowledge_entry.dart';
 import 'package:hugo_api/src/model/knowledge_entry_list.dart';
@@ -284,6 +300,7 @@ import 'package:hugo_api/src/model/model_provider_scope.dart';
 import 'package:hugo_api/src/model/model_reasoning_effort.dart';
 import 'package:hugo_api/src/model/model_routing_mode.dart';
 import 'package:hugo_api/src/model/model_selection.dart';
+import 'package:hugo_api/src/model/my_jev_routing_config.dart';
 import 'package:hugo_api/src/model/my_permissions.dart';
 import 'package:hugo_api/src/model/notification_delivery.dart';
 import 'package:hugo_api/src/model/notification_delivery_status.dart';
@@ -344,6 +361,8 @@ import 'package:hugo_api/src/model/platform_bifrost_routing_policy.dart';
 import 'package:hugo_api/src/model/platform_bifrost_status.dart';
 import 'package:hugo_api/src/model/platform_config_validation_result.dart';
 import 'package:hugo_api/src/model/platform_inference_metering_summary.dart';
+import 'package:hugo_api/src/model/platform_jev_overview.dart';
+import 'package:hugo_api/src/model/platform_jev_settings.dart';
 import 'package:hugo_api/src/model/platform_maintenance_state.dart';
 import 'package:hugo_api/src/model/platform_org.dart';
 import 'package:hugo_api/src/model/platform_org_create_request.dart';
@@ -440,11 +459,13 @@ import 'package:hugo_api/src/model/put_per_user_budget_request.dart';
 import 'package:hugo_api/src/model/put_plan_request.dart';
 import 'package:hugo_api/src/model/put_platform_bifrost_models_request.dart';
 import 'package:hugo_api/src/model/put_platform_bifrost_provider_secret_request.dart';
+import 'package:hugo_api/src/model/put_platform_jev_settings_request.dart';
 import 'package:hugo_api/src/model/put_platform_maintenance_request.dart';
 import 'package:hugo_api/src/model/put_price_list_entry_request.dart';
 import 'package:hugo_api/src/model/put_routine_attachments_request.dart';
 import 'package:hugo_api/src/model/put_storage_policy_request.dart';
 import 'package:hugo_api/src/model/put_team_inference_config_request.dart';
+import 'package:hugo_api/src/model/put_team_jev_policy_request.dart';
 import 'package:hugo_api/src/model/put_team_permissions_request.dart';
 import 'package:hugo_api/src/model/reauth_decision.dart';
 import 'package:hugo_api/src/model/reauth_request.dart';
@@ -577,6 +598,7 @@ import 'package:hugo_api/src/model/team_byok_key.dart';
 import 'package:hugo_api/src/model/team_byok_key_list.dart';
 import 'package:hugo_api/src/model/team_inference_catalog_model.dart';
 import 'package:hugo_api/src/model/team_inference_config.dart';
+import 'package:hugo_api/src/model/team_jev_config.dart';
 import 'package:hugo_api/src/model/team_mcp_server.dart';
 import 'package:hugo_api/src/model/team_mcp_server_list.dart';
 import 'package:hugo_api/src/model/team_permission_delete_result.dart';
@@ -597,6 +619,7 @@ import 'package:hugo_api/src/model/tunnel.dart';
 import 'package:hugo_api/src/model/undo_knowledge_entry_request.dart';
 import 'package:hugo_api/src/model/update_browser_backend_request.dart';
 import 'package:hugo_api/src/model/update_credential_request.dart';
+import 'package:hugo_api/src/model/update_jev_routing_profile_request.dart';
 import 'package:hugo_api/src/model/update_model_profile_request.dart';
 import 'package:hugo_api/src/model/update_org_limits_request.dart';
 import 'package:hugo_api/src/model/update_platform_admin_request.dart';
@@ -1198,6 +1221,8 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return CreateConversationRunRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'CreateCredentialRequest':
           return CreateCredentialRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'CreateJevRoutingProfileRequest':
+          return CreateJevRoutingProfileRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'CreateModelProfileRequest':
           return CreateModelProfileRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'CreatePlatformAdminRequest':
@@ -1373,6 +1398,85 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return IntegrationTemplate.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Invoice':
           return Invoice.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'JevCompletionBillingSource':
+          if (value is JevCompletionBillingSource) {
+            return value as ReturnType;
+          }
+          final raw = '$value';
+          return JevCompletionBillingSource.values.firstWhere(
+            (e) => e.value == raw || e.name == raw,
+            orElse: () => throw FormatException('Unknown JevCompletionBillingSource value: $value'),
+          ) as ReturnType;
+        case 'JevDecideRequest':
+          return JevDecideRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'JevDecideResponse':
+          return JevDecideResponse.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'JevDipMetricsSummary':
+          return JevDipMetricsSummary.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'JevKeySource':
+          if (value is JevKeySource) {
+            return value as ReturnType;
+          }
+          final raw = '$value';
+          return JevKeySource.values.firstWhere(
+            (e) => e.value == raw || e.name == raw,
+            orElse: () => throw FormatException('Unknown JevKeySource value: $value'),
+          ) as ReturnType;
+        case 'JevMaxCostTier':
+          if (value is JevMaxCostTier) {
+            return value as ReturnType;
+          }
+          final raw = '$value';
+          return JevMaxCostTier.values.firstWhere(
+            (e) => e.value == raw || e.name == raw,
+            orElse: () => throw FormatException('Unknown JevMaxCostTier value: $value'),
+          ) as ReturnType;
+        case 'JevPlatformProfileAvailability':
+          return JevPlatformProfileAvailability.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'JevProfileScope':
+          if (value is JevProfileScope) {
+            return value as ReturnType;
+          }
+          final raw = '$value';
+          return JevProfileScope.values.firstWhere(
+            (e) => e.value == raw || e.name == raw,
+            orElse: () => throw FormatException('Unknown JevProfileScope value: $value'),
+          ) as ReturnType;
+        case 'JevPromptComplexityTier':
+          if (value is JevPromptComplexityTier) {
+            return value as ReturnType;
+          }
+          final raw = '$value';
+          return JevPromptComplexityTier.values.firstWhere(
+            (e) => e.value == raw || e.name == raw,
+            orElse: () => throw FormatException('Unknown JevPromptComplexityTier value: $value'),
+          ) as ReturnType;
+        case 'JevPromptSignals':
+          return JevPromptSignals.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'JevReasoningTier':
+          if (value is JevReasoningTier) {
+            return value as ReturnType;
+          }
+          final raw = '$value';
+          return JevReasoningTier.values.firstWhere(
+            (e) => e.value == raw || e.name == raw,
+            orElse: () => throw FormatException('Unknown JevReasoningTier value: $value'),
+          ) as ReturnType;
+        case 'JevRoutingProfile':
+          return JevRoutingProfile.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'JevRoutingProfileListResponse':
+          return JevRoutingProfileListResponse.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'JevRoutingRules':
+          return JevRoutingRules.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'JevSelectionMode':
+          if (value is JevSelectionMode) {
+            return value as ReturnType;
+          }
+          final raw = '$value';
+          return JevSelectionMode.values.firstWhere(
+            (e) => e.value == raw || e.name == raw,
+            orElse: () => throw FormatException('Unknown JevSelectionMode value: $value'),
+          ) as ReturnType;
         case 'KVBotNamespace':
           if (value is KVBotNamespace) {
             return value as ReturnType;
@@ -1633,6 +1737,8 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           ) as ReturnType;
         case 'ModelSelection':
           return ModelSelection.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'MyJevRoutingConfig':
+          return MyJevRoutingConfig.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'MyPermissions':
           return MyPermissions.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'NotificationDelivery':
@@ -1837,6 +1943,10 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return PlatformConfigValidationResult.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PlatformInferenceMeteringSummary':
           return PlatformInferenceMeteringSummary.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PlatformJevOverview':
+          return PlatformJevOverview.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PlatformJevSettings':
+          return PlatformJevSettings.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PlatformMaintenanceState':
           return PlatformMaintenanceState.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PlatformOrg':
@@ -2141,6 +2251,8 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return PutPlatformBifrostModelsRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PutPlatformBifrostProviderSecretRequest':
           return PutPlatformBifrostProviderSecretRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PutPlatformJevSettingsRequest':
+          return PutPlatformJevSettingsRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PutPlatformMaintenanceRequest':
           return PutPlatformMaintenanceRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PutPriceListEntryRequest':
@@ -2151,6 +2263,8 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return PutStoragePolicyRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PutTeamInferenceConfigRequest':
           return PutTeamInferenceConfigRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PutTeamJevPolicyRequest':
+          return PutTeamJevPolicyRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PutTeamPermissionsRequest':
           return PutTeamPermissionsRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ReauthDecision':
@@ -2513,6 +2627,8 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return TeamInferenceCatalogModel.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'TeamInferenceConfig':
           return TeamInferenceConfig.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'TeamJevConfig':
+          return TeamJevConfig.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'TeamMcpServer':
           return TeamMcpServer.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'TeamMcpServerList':
@@ -2560,6 +2676,8 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return UpdateBrowserBackendRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'UpdateCredentialRequest':
           return UpdateCredentialRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'UpdateJevRoutingProfileRequest':
+          return UpdateJevRoutingProfileRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'UpdateModelProfileRequest':
           return UpdateModelProfileRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'UpdateOrgLimitsRequest':

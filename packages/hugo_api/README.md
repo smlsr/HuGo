@@ -253,16 +253,26 @@ Class | Method | HTTP request | Description
 [*HooksApi*](doc/HooksApi.md) | [**rotateRoutineWebhook**](doc/HooksApi.md#rotateroutinewebhook) | **POST** /api/v1/routines/{routineId}/webhook:rotate | Rotate routine webhook
 [*InferenceApi*](doc/InferenceApi.md) | [**createChatCompletion**](doc/InferenceApi.md#createchatcompletion) | **POST** /api/v1/inference/chat/completions | Create chat completion
 [*InferenceApi*](doc/InferenceApi.md) | [**createEmbedding**](doc/InferenceApi.md#createembedding) | **POST** /api/v1/inference/embeddings | Create embedding
+[*InferenceApi*](doc/InferenceApi.md) | [**createMyJevProfile**](doc/InferenceApi.md#createmyjevprofile) | **POST** /api/v1/me/jev/profiles | Create an Individual / Personal custom JEV routing profile
 [*InferenceApi*](doc/InferenceApi.md) | [**createResponse**](doc/InferenceApi.md#createresponse) | **POST** /api/v1/inference/responses | Create response
 [*InferenceApi*](doc/InferenceApi.md) | [**createTeamByokKey**](doc/InferenceApi.md#createteambyokkey) | **POST** /api/v1/team/inference/byok-keys | Add a Team/Org BYOK provider key
+[*InferenceApi*](doc/InferenceApi.md) | [**createTeamJevProfile**](doc/InferenceApi.md#createteamjevprofile) | **POST** /api/v1/team/jev/profiles | Create a Team-specific custom JEV routing profile
+[*InferenceApi*](doc/InferenceApi.md) | [**decideJevModel**](doc/InferenceApi.md#decidejevmodel) | **POST** /api/v1/inference/jev/decide | Resolve a model via Direct selection (no dip) or JEV Auto / Custom Profile (mandatory dip billing)
+[*InferenceApi*](doc/InferenceApi.md) | [**deleteMyJevProfile**](doc/InferenceApi.md#deletemyjevprofile) | **DELETE** /api/v1/me/jev/profiles/{profileId} | Delete caller&#39;s Individual / Personal JEV routing profile
+[*InferenceApi*](doc/InferenceApi.md) | [**deleteTeamJevProfile**](doc/InferenceApi.md#deleteteamjevprofile) | **DELETE** /api/v1/team/jev/profiles/{profileId} | Delete a Team-specific JEV routing profile
 [*InferenceApi*](doc/InferenceApi.md) | [**evictStagedSelection**](doc/InferenceApi.md#evictstagedselection) | **DELETE** /api/v1/inference/selections/{selectionId} | Immediately evict a staged prompt for a selection receipt
+[*InferenceApi*](doc/InferenceApi.md) | [**getMyJevRoutingConfig**](doc/InferenceApi.md#getmyjevroutingconfig) | **GET** /api/v1/me/jev | Get caller&#39;s eligible JEV routing profiles (Platform, Team, Personal) and policy status
 [*InferenceApi*](doc/InferenceApi.md) | [**getTeamInferenceConfig**](doc/InferenceApi.md#getteaminferenceconfig) | **GET** /api/v1/team/inference | Get Team/Org inference policy, token status, enabled models, and Team BYOK keys
+[*InferenceApi*](doc/InferenceApi.md) | [**getTeamJevConfig**](doc/InferenceApi.md#getteamjevconfig) | **GET** /api/v1/team/jev | Get Team/Org JEV routing policy, Platform profile availability, and Team profiles
 [*InferenceApi*](doc/InferenceApi.md) | [**listInferenceModels**](doc/InferenceApi.md#listinferencemodels) | **GET** /api/v1/inference/models | List inference models
 [*InferenceApi*](doc/InferenceApi.md) | [**listTeamByokKeys**](doc/InferenceApi.md#listteambyokkeys) | **GET** /api/v1/team/inference/byok-keys | List Team/Org BYOK provider keys (metadata only)
 [*InferenceApi*](doc/InferenceApi.md) | [**putTeamInferenceConfig**](doc/InferenceApi.md#putteaminferenceconfig) | **PUT** /api/v1/team/inference | Update Team/Org inference token, BYOK toggle, budget, and enabled models allowlist
+[*InferenceApi*](doc/InferenceApi.md) | [**putTeamJevPolicy**](doc/InferenceApi.md#putteamjevpolicy) | **PUT** /api/v1/team/jev/policy | Update Team/Org JEV policy (Platform profile toggles &amp; allow_personal_routing_profiles)
 [*InferenceApi*](doc/InferenceApi.md) | [**revokeTeamByokKey**](doc/InferenceApi.md#revoketeambyokkey) | **DELETE** /api/v1/team/inference/byok-keys/{keyId} | Revoke a Team/Org BYOK provider key
 [*InferenceApi*](doc/InferenceApi.md) | [**rotateTeamByokKey**](doc/InferenceApi.md#rotateteambyokkey) | **POST** /api/v1/team/inference/byok-keys/{keyId}/rotate | Rotate a Team/Org BYOK provider key
 [*InferenceApi*](doc/InferenceApi.md) | [**selectInferenceModel**](doc/InferenceApi.md#selectinferencemodel) | **POST** /api/v1/inference/select | Pre-flight model selection and staging for inference clients (F22 Step 1)
+[*InferenceApi*](doc/InferenceApi.md) | [**updateMyJevProfile**](doc/InferenceApi.md#updatemyjevprofile) | **PATCH** /api/v1/me/jev/profiles/{profileId} | Update caller&#39;s Individual / Personal JEV routing profile
+[*InferenceApi*](doc/InferenceApi.md) | [**updateTeamJevProfile**](doc/InferenceApi.md#updateteamjevprofile) | **PATCH** /api/v1/team/jev/profiles/{profileId} | Update a Team-specific JEV routing profile
 [*KnowledgeApi*](doc/KnowledgeApi.md) | [**approveKnowledgeProposal**](doc/KnowledgeApi.md#approveknowledgeproposal) | **POST** /api/v1/knowledge/{entryId}/approve | Approve a proposed knowledge entry
 [*KnowledgeApi*](doc/KnowledgeApi.md) | [**deleteKnowledgeEntry**](doc/KnowledgeApi.md#deleteknowledgeentry) | **DELETE** /api/v1/knowledge/{entryId} | Delete a knowledge entry
 [*KnowledgeApi*](doc/KnowledgeApi.md) | [**getKnowledgeEntry**](doc/KnowledgeApi.md#getknowledgeentry) | **GET** /api/v1/knowledge/{entryId} | Get a knowledge entry
@@ -351,16 +361,19 @@ Class | Method | HTTP request | Description
 [*OidcApi*](doc/OidcApi.md) | [**updateOidcProvider**](doc/OidcApi.md#updateoidcprovider) | **PATCH** /api/v1/oidc-providers/{providerId} | Update oidc provider
 [*PlatformApi*](doc/PlatformApi.md) | [**assignPlatformUserMembership**](doc/PlatformApi.md#assignplatformusermembership) | **PUT** /api/v1/platform/users/{userId}/membership | Assign user to a Team/Org or revert to standalone Individual (Platform Admin)
 [*PlatformApi*](doc/PlatformApi.md) | [**createPlatformAdmin**](doc/PlatformApi.md#createplatformadmin) | **POST** /api/v1/platform/admins | Create or promote a Platform Admin
+[*PlatformApi*](doc/PlatformApi.md) | [**createPlatformJevProfile**](doc/PlatformApi.md#createplatformjevprofile) | **POST** /api/v1/platform/jev/profiles | Create a Platform Default JEV routing profile
 [*PlatformApi*](doc/PlatformApi.md) | [**createPlatformOrg**](doc/PlatformApi.md#createplatformorg) | **POST** /api/v1/platform/orgs | Create a Team/Org (Platform Admin)
 [*PlatformApi*](doc/PlatformApi.md) | [**createPlatformPlan**](doc/PlatformApi.md#createplatformplan) | **POST** /api/v1/platform/plans | Create a Platform subscription plan
 [*PlatformApi*](doc/PlatformApi.md) | [**createPlatformSecret**](doc/PlatformApi.md#createplatformsecret) | **POST** /api/v1/platform/secrets | Create or replace a Platform secret ref
 [*PlatformApi*](doc/PlatformApi.md) | [**createPlatformUser**](doc/PlatformApi.md#createplatformuser) | **POST** /api/v1/platform/users | Create a new Platform User as Individual or Org Member (Platform Admin)
+[*PlatformApi*](doc/PlatformApi.md) | [**deletePlatformJevProfile**](doc/PlatformApi.md#deleteplatformjevprofile) | **DELETE** /api/v1/platform/jev/profiles/{profileId} | Delete a non-system Platform JEV routing profile
 [*PlatformApi*](doc/PlatformApi.md) | [**exportPlatformAuditEvents**](doc/PlatformApi.md#exportplatformauditevents) | **GET** /api/v1/platform/audit/export | Export Platform / System and Cross-Org Audit Events (Platform Admin)
 [*PlatformApi*](doc/PlatformApi.md) | [**getClientVersionPolicy**](doc/PlatformApi.md#getclientversionpolicy) | **GET** /api/v1/client/version-policy | Get client version policy
 [*PlatformApi*](doc/PlatformApi.md) | [**getFleetDetail**](doc/PlatformApi.md#getfleetdetail) | **GET** /api/v1/admin/fleet | Get fleet detail
 [*PlatformApi*](doc/PlatformApi.md) | [**getPlatformBifrostConfig**](doc/PlatformApi.md#getplatformbifrostconfig) | **GET** /api/v1/platform/bifrost/config | Get Platform Bifrost config
 [*PlatformApi*](doc/PlatformApi.md) | [**getPlatformBifrostOverview**](doc/PlatformApi.md#getplatformbifrostoverview) | **GET** /api/v1/platform/bifrost/overview | Get HuGo Inference Service (Platform Bifrost) overview
 [*PlatformApi*](doc/PlatformApi.md) | [**getPlatformBifrostStatus**](doc/PlatformApi.md#getplatformbifroststatus) | **GET** /api/v1/platform/bifrost/status | Get Platform Bifrost router status
+[*PlatformApi*](doc/PlatformApi.md) | [**getPlatformJevConfig**](doc/PlatformApi.md#getplatformjevconfig) | **GET** /api/v1/platform/jev | Get Platform JEV decisioning engine settings, dip metrics, and Platform Default profiles
 [*PlatformApi*](doc/PlatformApi.md) | [**getPlatformMaintenance**](doc/PlatformApi.md#getplatformmaintenance) | **GET** /api/v1/platform/maintenance | Get Platform maintenance state
 [*PlatformApi*](doc/PlatformApi.md) | [**getPlatformOtelConfig**](doc/PlatformApi.md#getplatformotelconfig) | **GET** /api/v1/platform/otel/config | Get Platform OTel Collector config
 [*PlatformApi*](doc/PlatformApi.md) | [**getPlatformOtelStatus**](doc/PlatformApi.md#getplatformotelstatus) | **GET** /api/v1/platform/otel/status | Get Platform OTel Collector status
@@ -372,6 +385,7 @@ Class | Method | HTTP request | Description
 [*PlatformApi*](doc/PlatformApi.md) | [**listPlatformAuditEvents**](doc/PlatformApi.md#listplatformauditevents) | **GET** /api/v1/platform/audit/events | List Platform / System and Cross-Org Audit Events (Platform Admin)
 [*PlatformApi*](doc/PlatformApi.md) | [**listPlatformBifrostModels**](doc/PlatformApi.md#listplatformbifrostmodels) | **GET** /api/v1/platform/bifrost/models | List upstream models and their Cloud Bifrost Router enablement state (Platform Admin)
 [*PlatformApi*](doc/PlatformApi.md) | [**listPlatformBifrostProviders**](doc/PlatformApi.md#listplatformbifrostproviders) | **GET** /api/v1/platform/bifrost/providers | List Platform Bifrost provider pools
+[*PlatformApi*](doc/PlatformApi.md) | [**listPlatformJevProfiles**](doc/PlatformApi.md#listplatformjevprofiles) | **GET** /api/v1/platform/jev/profiles | List Platform Default JEV routing profiles
 [*PlatformApi*](doc/PlatformApi.md) | [**listPlatformOrgs**](doc/PlatformApi.md#listplatformorgs) | **GET** /api/v1/platform/orgs | List Teams/Orgs and Personal Workspaces (Platform Admin)
 [*PlatformApi*](doc/PlatformApi.md) | [**listPlatformPipelinePrompts**](doc/PlatformApi.md#listplatformpipelineprompts) | **GET** /api/v1/platform/pipeline-prompts | List platform pipeline &amp; prompt releases
 [*PlatformApi*](doc/PlatformApi.md) | [**listPlatformPlans**](doc/PlatformApi.md#listplatformplans) | **GET** /api/v1/platform/plans | List Platform subscription plans
@@ -386,6 +400,7 @@ Class | Method | HTTP request | Description
 [*PlatformApi*](doc/PlatformApi.md) | [**putPlatformBifrostConfig**](doc/PlatformApi.md#putplatformbifrostconfig) | **PUT** /api/v1/platform/bifrost/config | Put Platform Bifrost config
 [*PlatformApi*](doc/PlatformApi.md) | [**putPlatformBifrostModels**](doc/PlatformApi.md#putplatformbifrostmodels) | **PUT** /api/v1/platform/bifrost/models | Update enabled models on the Cloud Bifrost Router (Platform Admin)
 [*PlatformApi*](doc/PlatformApi.md) | [**putPlatformBifrostProviderSecret**](doc/PlatformApi.md#putplatformbifrostprovidersecret) | **PUT** /api/v1/platform/bifrost/providers/{providerId}/secret | Put Platform Bifrost provider secret ref
+[*PlatformApi*](doc/PlatformApi.md) | [**putPlatformJevSettings**](doc/PlatformApi.md#putplatformjevsettings) | **PUT** /api/v1/platform/jev/settings | Update Platform JEV decisioning settings and mandatory dip fee pricing
 [*PlatformApi*](doc/PlatformApi.md) | [**putPlatformMaintenance**](doc/PlatformApi.md#putplatformmaintenance) | **PUT** /api/v1/platform/maintenance | Update Platform maintenance state
 [*PlatformApi*](doc/PlatformApi.md) | [**putPlatformOtelConfig**](doc/PlatformApi.md#putplatformotelconfig) | **PUT** /api/v1/platform/otel/config | Put Platform OTel Collector config
 [*PlatformApi*](doc/PlatformApi.md) | [**putPlatformPromptOverride**](doc/PlatformApi.md#putplatformpromptoverride) | **PUT** /api/v1/platform/prompt-overrides/{slotId} | Replace the platform default of a slot
@@ -402,6 +417,7 @@ Class | Method | HTTP request | Description
 [*PlatformApi*](doc/PlatformApi.md) | [**rotatePlatformSecret**](doc/PlatformApi.md#rotateplatformsecret) | **POST** /api/v1/platform/secrets/{secretId}/rotate | Rotate a Platform secret
 [*PlatformApi*](doc/PlatformApi.md) | [**testPlatformBifrostProvider**](doc/PlatformApi.md#testplatformbifrostprovider) | **POST** /api/v1/platform/bifrost/providers/{providerId}/test | Test Platform Bifrost provider connectivity
 [*PlatformApi*](doc/PlatformApi.md) | [**updatePlatformAdmin**](doc/PlatformApi.md#updateplatformadmin) | **PATCH** /api/v1/platform/admins/{adminId} | Update Platform Admin metadata
+[*PlatformApi*](doc/PlatformApi.md) | [**updatePlatformJevProfile**](doc/PlatformApi.md#updateplatformjevprofile) | **PATCH** /api/v1/platform/jev/profiles/{profileId} | Update a Platform Default JEV routing profile
 [*PlatformApi*](doc/PlatformApi.md) | [**updatePlatformOrg**](doc/PlatformApi.md#updateplatformorg) | **PATCH** /api/v1/platform/orgs/{accountId} | Update a Team/Org (Platform Admin)
 [*PlatformApi*](doc/PlatformApi.md) | [**updatePlatformPlan**](doc/PlatformApi.md#updateplatformplan) | **PATCH** /api/v1/platform/plans/{planId} | Update a Platform subscription plan
 [*PlatformApi*](doc/PlatformApi.md) | [**updatePlatformUser**](doc/PlatformApi.md#updateplatformuser) | **PATCH** /api/v1/platform/users/{userId} | Update a Platform User display name or status (Platform Admin)
@@ -660,6 +676,7 @@ Class | Method | HTTP request | Description
  - [CreateByokKeyRequest](doc/CreateByokKeyRequest.md)
  - [CreateConversationRunRequest](doc/CreateConversationRunRequest.md)
  - [CreateCredentialRequest](doc/CreateCredentialRequest.md)
+ - [CreateJevRoutingProfileRequest](doc/CreateJevRoutingProfileRequest.md)
  - [CreateModelProfileRequest](doc/CreateModelProfileRequest.md)
  - [CreatePlatformAdminRequest](doc/CreatePlatformAdminRequest.md)
  - [CreatePlatformPlanRequest](doc/CreatePlatformPlanRequest.md)
@@ -723,6 +740,21 @@ Class | Method | HTTP request | Description
  - [IntegrationDomainPolicy](doc/IntegrationDomainPolicy.md)
  - [IntegrationTemplate](doc/IntegrationTemplate.md)
  - [Invoice](doc/Invoice.md)
+ - [JevCompletionBillingSource](doc/JevCompletionBillingSource.md)
+ - [JevDecideRequest](doc/JevDecideRequest.md)
+ - [JevDecideResponse](doc/JevDecideResponse.md)
+ - [JevDipMetricsSummary](doc/JevDipMetricsSummary.md)
+ - [JevKeySource](doc/JevKeySource.md)
+ - [JevMaxCostTier](doc/JevMaxCostTier.md)
+ - [JevPlatformProfileAvailability](doc/JevPlatformProfileAvailability.md)
+ - [JevProfileScope](doc/JevProfileScope.md)
+ - [JevPromptComplexityTier](doc/JevPromptComplexityTier.md)
+ - [JevPromptSignals](doc/JevPromptSignals.md)
+ - [JevReasoningTier](doc/JevReasoningTier.md)
+ - [JevRoutingProfile](doc/JevRoutingProfile.md)
+ - [JevRoutingProfileListResponse](doc/JevRoutingProfileListResponse.md)
+ - [JevRoutingRules](doc/JevRoutingRules.md)
+ - [JevSelectionMode](doc/JevSelectionMode.md)
  - [KVBotNamespace](doc/KVBotNamespace.md)
  - [KVEntry](doc/KVEntry.md)
  - [KVEntryList](doc/KVEntryList.md)
@@ -804,6 +836,7 @@ Class | Method | HTTP request | Description
  - [ModelReasoningEffort](doc/ModelReasoningEffort.md)
  - [ModelRoutingMode](doc/ModelRoutingMode.md)
  - [ModelSelection](doc/ModelSelection.md)
+ - [MyJevRoutingConfig](doc/MyJevRoutingConfig.md)
  - [MyPermissions](doc/MyPermissions.md)
  - [NotificationDelivery](doc/NotificationDelivery.md)
  - [NotificationDeliveryStatus](doc/NotificationDeliveryStatus.md)
@@ -864,6 +897,8 @@ Class | Method | HTTP request | Description
  - [PlatformBifrostStatus](doc/PlatformBifrostStatus.md)
  - [PlatformConfigValidationResult](doc/PlatformConfigValidationResult.md)
  - [PlatformInferenceMeteringSummary](doc/PlatformInferenceMeteringSummary.md)
+ - [PlatformJevOverview](doc/PlatformJevOverview.md)
+ - [PlatformJevSettings](doc/PlatformJevSettings.md)
  - [PlatformMaintenanceState](doc/PlatformMaintenanceState.md)
  - [PlatformOrg](doc/PlatformOrg.md)
  - [PlatformOrgCreateRequest](doc/PlatformOrgCreateRequest.md)
@@ -960,11 +995,13 @@ Class | Method | HTTP request | Description
  - [PutPlanRequest](doc/PutPlanRequest.md)
  - [PutPlatformBifrostModelsRequest](doc/PutPlatformBifrostModelsRequest.md)
  - [PutPlatformBifrostProviderSecretRequest](doc/PutPlatformBifrostProviderSecretRequest.md)
+ - [PutPlatformJevSettingsRequest](doc/PutPlatformJevSettingsRequest.md)
  - [PutPlatformMaintenanceRequest](doc/PutPlatformMaintenanceRequest.md)
  - [PutPriceListEntryRequest](doc/PutPriceListEntryRequest.md)
  - [PutRoutineAttachmentsRequest](doc/PutRoutineAttachmentsRequest.md)
  - [PutStoragePolicyRequest](doc/PutStoragePolicyRequest.md)
  - [PutTeamInferenceConfigRequest](doc/PutTeamInferenceConfigRequest.md)
+ - [PutTeamJevPolicyRequest](doc/PutTeamJevPolicyRequest.md)
  - [PutTeamPermissionsRequest](doc/PutTeamPermissionsRequest.md)
  - [ReauthDecision](doc/ReauthDecision.md)
  - [ReauthRequest](doc/ReauthRequest.md)
@@ -1097,6 +1134,7 @@ Class | Method | HTTP request | Description
  - [TeamByokKeyList](doc/TeamByokKeyList.md)
  - [TeamInferenceCatalogModel](doc/TeamInferenceCatalogModel.md)
  - [TeamInferenceConfig](doc/TeamInferenceConfig.md)
+ - [TeamJevConfig](doc/TeamJevConfig.md)
  - [TeamMcpServer](doc/TeamMcpServer.md)
  - [TeamMcpServerList](doc/TeamMcpServerList.md)
  - [TeamPermissionDeleteResult](doc/TeamPermissionDeleteResult.md)
@@ -1117,6 +1155,7 @@ Class | Method | HTTP request | Description
  - [UndoKnowledgeEntryRequest](doc/UndoKnowledgeEntryRequest.md)
  - [UpdateBrowserBackendRequest](doc/UpdateBrowserBackendRequest.md)
  - [UpdateCredentialRequest](doc/UpdateCredentialRequest.md)
+ - [UpdateJevRoutingProfileRequest](doc/UpdateJevRoutingProfileRequest.md)
  - [UpdateModelProfileRequest](doc/UpdateModelProfileRequest.md)
  - [UpdateOrgLimitsRequest](doc/UpdateOrgLimitsRequest.md)
  - [UpdatePlatformAdminRequest](doc/UpdatePlatformAdminRequest.md)

@@ -902,7 +902,7 @@ func (h *Handler) CreateMyByokKey(w http.ResponseWriter, r *http.Request, _ gen.
 	if !ok {
 		return
 	}
-	if !h.requirePersonalByokAllowed(w, r, accountID, userID) || !h.checkPersonalByokAllowed(w, r, accountID, userID) {
+	if !h.checkPersonalByokAllowed(w, r, accountID, userID) || !h.requirePersonalByokAllowed(w, r, accountID, userID) {
 		return
 	}
 
@@ -955,7 +955,7 @@ func (h *Handler) RotateMyByokKey(w http.ResponseWriter, r *http.Request, keyId 
 	if !ok {
 		return
 	}
-	if !h.requirePersonalByokAllowed(w, r, accountID, userID) || !h.checkPersonalByokAllowed(w, r, accountID, userID) {
+	if !h.checkPersonalByokAllowed(w, r, accountID, userID) || !h.requirePersonalByokAllowed(w, r, accountID, userID) {
 		return
 	}
 
@@ -1061,7 +1061,7 @@ func (h *Handler) CreateMyByokModel(w http.ResponseWriter, r *http.Request, _ ge
 	if !ok {
 		return
 	}
-	if !h.requirePersonalByokAllowed(w, r, accountID, userID) || !h.checkPersonalByokAllowed(w, r, accountID, userID) {
+	if !h.checkPersonalByokAllowed(w, r, accountID, userID) || !h.requirePersonalByokAllowed(w, r, accountID, userID) {
 		return
 	}
 
@@ -1147,7 +1147,7 @@ func (h *Handler) UpdateMyByokModel(w http.ResponseWriter, r *http.Request, mode
 	disableOnly := req.Enabled != nil && !*req.Enabled &&
 		req.DisplayName == nil && req.SupportsTools == nil &&
 		req.SupportsVision == nil && req.ContextWindow == nil
-	if !disableOnly && (!h.requirePersonalByokAllowed(w, r, accountID, userID) || !h.checkPersonalByokAllowed(w, r, accountID, userID)) {
+	if !disableOnly && (!h.checkPersonalByokAllowed(w, r, accountID, userID) || !h.requirePersonalByokAllowed(w, r, accountID, userID)) {
 		return
 	}
 	updated, err := h.store.UpdateUserByokModel(r.Context(), accountID, userID, modelId, tiersstore.UserByokModelPatch{

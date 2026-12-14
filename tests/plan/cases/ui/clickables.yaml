@@ -137,7 +137,12 @@ clickables:
 - screen: S02
   route: /
   testid: user-settings-gear
-  expect: opens the lower-left User Mode Settings panel (Profile, Notifications, Personal BYOK Keys, Companions & Devices, Preferences) when in User Mode (`CR-028`)
+  expect: enters User Settings Mode from the lower-left User box (hiding workspace items above `Skills`, showing `← Back` + `Skills` downward governed by Team Permissions; hidden in Org Admin and Platform Admin modes) (`CR-028`, `CR-036`)
+  persona: owner@acme.test
+- screen: S02
+  route: /
+  testid: user-settings-back
+  expect: exits User Settings Mode from the top of the Settings sidebar menu and returns to Normal User Workspace Mode (`CR-036`)
   persona: owner@acme.test
 - screen: S03
   route: /bots/:botId/c/:conversationId
@@ -2064,6 +2069,301 @@ clickables:
   testid: models-catalog-search
   expect: filters the platform Cloud Inference model catalog by model display name, ID, or provider
   persona: operator@hugo.test
+- screen: S59
+  route: /devices/$deviceId
+  testid: device-details-back
+  expect: navigates back to `S16` Org Fleet & Bot Servers (`/devices`)
+  persona: owner@acme.test
+- screen: S59
+  route: /devices/$deviceId
+  testid: device-details-refresh
+  expect: re-fetches `getDeviceDetails` for the current Bot Server / node
+  persona: owner@acme.test
+- screen: S59
+  route: /devices/$deviceId
+  testid: device-details-revoke
+  expect: revokes the active device via `revokeDevice` and updates its status pill to `Revoked` (hidden without `device:admin`)
+  persona: owner@acme.test
+- screen: S60
+  route: /admin/platform/pipeline-prompts
+  testid: pipeline-prompts-stage-tab-<stageKey>
+  expect: selects one of the six pipeline stages for editing its prompt template, enabled toggle, and model role
+  persona: operator@hugo.test
+- screen: S60
+  route: /admin/platform/pipeline-prompts
+  testid: pipeline-prompts-stage-enabled
+  expect: enables or disables the selected pipeline stage in the draft configuration
+  persona: operator@hugo.test
+- screen: S60
+  route: /admin/platform/pipeline-prompts
+  testid: pipeline-prompts-publish
+  expect: validates and publishes an immutable monotonically increasing release version (`vN`, SHA-256 digest, release notes, hash-chained audit row) via `publishPlatformPipelinePrompts` (hidden without `platform_pipeline:write`)
+  persona: operator@hugo.test
+- screen: S60
+  route: /admin/platform/pipeline-prompts
+  testid: pipeline-prompts-inspect-<version>
+  expect: loads and displays an immutable historical version via `getPlatformPipelinePromptVersion`
+  persona: operator@hugo.test
+- screen: S60
+  route: /admin/platform/pipeline-prompts
+  testid: pipeline-prompts-restore-<version>
+  expect: restores a historical version into a new monotonically increasing release via `restorePlatformPipelinePromptVersion` (hidden without `platform_pipeline:write`)
+  persona: operator@hugo.test
+- screen: S60
+  route: /admin/platform/pipeline-prompts
+  testid: pipeline-prompts-refresh
+  expect: refreshes the latest release and version history from `listPlatformPipelinePrompts`
+  persona: operator@hugo.test
+- screen: S61
+  route: /portal/permissions
+  testid: team-perm-personal-mcp-toggle
+  expect: enables or disables member ability to add Personal MCP Servers (`team_permissions:admin`)
+  persona: owner@acme.test
+- screen: S61
+  route: /portal/permissions
+  testid: team-perm-mcp-allowlist-add
+  expect: adds a URL pattern, domain, or identifier entry to the Personal MCP Allow List (`team_permissions:admin`)
+  persona: owner@acme.test
+- screen: S61
+  route: /portal/permissions
+  testid: team-perm-mcp-allowlist-remove-<index>
+  expect: removes an entry from the Personal MCP Allow List (`team_permissions:admin`)
+  persona: owner@acme.test
+- screen: S61
+  route: /portal/permissions
+  testid: team-perm-mcp-add
+  expect: 'adds a Team-Enabled MCP Server shared with all Org members with `per_member_auth: true` via `createTeamMcpServer` (`team_permissions:admin`)'
+  persona: owner@acme.test
+- screen: S61
+  route: /portal/permissions
+  testid: team-perm-mcp-toggle-<id>
+  expect: enables or disables a Team-Enabled MCP Server via `updateTeamMcpServer` (`team_permissions:admin`)
+  persona: owner@acme.test
+- screen: S61
+  route: /portal/permissions
+  testid: team-perm-mcp-delete-<id>
+  expect: removes a Team-Enabled MCP Server via `deleteTeamMcpServer` (`team_permissions:admin`)
+  persona: owner@acme.test
+- screen: S61
+  route: /portal/permissions
+  testid: team-perm-personal-integrations-toggle
+  expect: toggles the checkbox allowing or disallowing Personal Integrations for Org members (`team_permissions:admin`)
+  persona: owner@acme.test
+- screen: S61
+  route: /portal/permissions
+  testid: team-perm-integration-add
+  expect: adds or updates a Team-Enabled Integration shared with Org members via `upsertTeamSharedIntegration` (`team_permissions:admin`)
+  persona: owner@acme.test
+- screen: S61
+  route: /portal/permissions
+  testid: team-perm-integration-toggle-<id>
+  expect: enables or disables a Team-Enabled Integration via `upsertTeamSharedIntegration` (`team_permissions:admin`)
+  persona: owner@acme.test
+- screen: S61
+  route: /portal/permissions
+  testid: team-perm-integration-delete-<id>
+  expect: removes a Team-Enabled Integration via `deleteTeamSharedIntegration` (`team_permissions:admin`)
+  persona: owner@acme.test
+- screen: S61
+  route: /portal/permissions
+  testid: team-perm-personal-skills-toggle
+  expect: toggles member ability to create or import Personal Skills (`team_permissions:admin`)
+  persona: owner@acme.test
+- screen: S61
+  route: /portal/permissions
+  testid: team-perm-skill-add
+  expect: adds a Team Skill shared with Org members via `upsertTeamSharedSkill` (`team_permissions:admin`)
+  persona: owner@acme.test
+- screen: S61
+  route: /portal/permissions
+  testid: team-perm-skill-toggle-<id>
+  expect: enables or disables a Team Skill via `upsertTeamSharedSkill` (`team_permissions:admin`)
+  persona: owner@acme.test
+- screen: S61
+  route: /portal/permissions
+  testid: team-perm-skill-delete-<id>
+  expect: removes a Team Skill via `deleteTeamSharedSkill` (`team_permissions:admin`)
+  persona: owner@acme.test
+- screen: S61
+  route: /portal/permissions
+  testid: team-perm-personal-plugins-toggle
+  expect: toggles member ability to install Personal Plugins (`team_permissions:admin`)
+  persona: owner@acme.test
+- screen: S61
+  route: /portal/permissions
+  testid: team-perm-plugin-add
+  expect: adds a Team Plugin shared with Org members via `upsertTeamSharedPlugin` (`team_permissions:admin`)
+  persona: owner@acme.test
+- screen: S61
+  route: /portal/permissions
+  testid: team-perm-plugin-toggle-<id>
+  expect: enables or disables a Team Plugin via `upsertTeamSharedPlugin` (`team_permissions:admin`)
+  persona: owner@acme.test
+- screen: S61
+  route: /portal/permissions
+  testid: team-perm-plugin-delete-<id>
+  expect: removes a Team Plugin via `deleteTeamSharedPlugin` (`team_permissions:admin`)
+  persona: owner@acme.test
+- screen: S61
+  route: /portal/permissions
+  testid: team-perm-personal-byok-toggle
+  expect: toggles member ability to add Personal Models and Personal BYOK keys (`team_permissions:admin`)
+  persona: owner@acme.test
+- screen: S61
+  route: /portal/permissions
+  testid: team-perm-cloud-inference-toggle
+  expect: toggles Cloud Inference availability for Org members synced with `team_inference_policies` (`team_permissions:admin`)
+  persona: owner@acme.test
+- screen: S61
+  route: /portal/permissions
+  testid: team-perm-model-toggle-<model>
+  expect: toggles whether a model is included in the Team's Allowed Models list (`team_permissions:admin`)
+  persona: owner@acme.test
+- screen: S61
+  route: /portal/permissions
+  testid: team-perm-save
+  expect: persists Team Permissions policy toggles, MCP Allow List, and Allowed Models via `putTeamPermissions` (`team_permissions:admin`)
+  persona: owner@acme.test
+- screen: S61
+  route: /portal/permissions
+  testid: team-perm-open-portal-storage
+  expect: navigates directly to Team / Org Portal Storage (`/portal/storage`)
+  persona: owner@acme.test
+- screen: S62
+  route: /admin/platform/model-routing
+  testid: platform-jev-enabled-toggle
+  expect: toggles Platform JEV decisioning enabled status in the engine settings draft (disabled without `platform_jev:write`)
+  persona: operator@hugo.test
+- screen: S62
+  route: /admin/platform/model-routing
+  testid: platform-jev-classifier-select
+  expect: selects the Platform JEV decisioning classifier model (e.g. `gemini-2.5-flash`, `gemini-3-flash`)
+  persona: operator@hugo.test
+- screen: S62
+  route: /admin/platform/model-routing
+  testid: platform-jev-dip-fee-input
+  expect: edits the mandatory JEV dip fee in micro-dollars per dip (showing equivalent USD per 1,000 dips synced to `price_list`)
+  persona: operator@hugo.test
+- screen: S62
+  route: /admin/platform/model-routing
+  testid: platform-jev-settings-save
+  expect: saves Platform JEV settings via `putPlatformJevSettings`, syncs `price_list` `jev-decision-dip`, and displays a confirmation banner (hidden without `platform_jev:write`)
+  persona: operator@hugo.test
+- screen: S62
+  route: /admin/platform/model-routing
+  testid: platform-jev-profile-create
+  expect: opens the Create Platform Routing Profile form with display name, slug, weights, thresholds, max cost tier, and candidate models (hidden without `platform_jev:write`)
+  persona: operator@hugo.test
+- screen: S62
+  route: /admin/platform/model-routing
+  testid: platform-jev-profile-edit-<id>
+  expect: opens the Edit Platform Routing Profile form pre-filled with the selected profile's routing weights, thresholds, and candidate models (hidden without `platform_jev:write`)
+  persona: operator@hugo.test
+- screen: S62
+  route: /admin/platform/model-routing
+  testid: platform-jev-profile-toggle-<id>
+  expect: enables or disables the Platform routing profile via `updatePlatformJevProfile` (hidden without `platform_jev:write`)
+  persona: operator@hugo.test
+- screen: S62
+  route: /admin/platform/model-routing
+  testid: platform-jev-profile-delete-<id>
+  expect: deletes a non-system Platform routing profile via `deletePlatformJevProfile` (hidden for system `Auto` or without `platform_jev:write`)
+  persona: operator@hugo.test
+- screen: S62
+  route: /admin/platform/model-routing
+  testid: platform-jev-profile-submit
+  expect: validates and saves the Platform routing profile via `createPlatformJevProfile` or `updatePlatformJevProfile`
+  persona: operator@hugo.test
+- screen: S62
+  route: /admin/platform/model-routing
+  testid: platform-jev-profile-cancel
+  expect: closes the Platform routing profile form without saving
+  persona: operator@hugo.test
+- screen: S63
+  route: /portal/model-routing
+  testid: team-jev-allow-personal-toggle
+  expect: toggles `allow_personal_routing_profiles` controlling whether Org members can create and maintain personal custom JEV routing profiles (disabled without `team_jev:admin`)
+  persona: owner@acme.test
+- screen: S63
+  route: /portal/model-routing
+  testid: team-jev-platform-toggle-<id>
+  expect: toggles whether a Platform default profile (such as `Auto` or `Cost Savings`) is enabled for Org members (disabled without `team_jev:admin`)
+  persona: owner@acme.test
+- screen: S63
+  route: /portal/model-routing
+  testid: team-jev-policy-save
+  expect: saves Team JEV policy and Platform profile availability via `putTeamJevPolicy` (hidden without `team_jev:admin`)
+  persona: owner@acme.test
+- screen: S63
+  route: /portal/model-routing
+  testid: team-jev-profile-create
+  expect: opens the Create Team Routing Profile form for Org-specific custom profiles (hidden without `team_jev:admin`)
+  persona: owner@acme.test
+- screen: S63
+  route: /portal/model-routing
+  testid: team-jev-profile-edit-<id>
+  expect: opens the Edit Team Routing Profile form pre-filled with the selected Team profile (hidden without `team_jev:admin`)
+  persona: owner@acme.test
+- screen: S63
+  route: /portal/model-routing
+  testid: team-jev-profile-delete-<id>
+  expect: deletes the selected Team routing profile via `deleteTeamJevProfile` (hidden without `team_jev:admin`)
+  persona: owner@acme.test
+- screen: S63
+  route: /portal/model-routing
+  testid: team-jev-profile-submit
+  expect: validates and saves the Team routing profile via `createTeamJevProfile` or `updateTeamJevProfile`
+  persona: owner@acme.test
+- screen: S63
+  route: /portal/model-routing
+  testid: team-jev-profile-cancel
+  expect: closes the Team routing profile form without saving
+  persona: owner@acme.test
+- screen: S16
+  route: /devices
+  testid: device-open-<id>
+  expect: navigates to `S59` Bot Server & Fleet Node Details (`/devices/<id>`) showing creator/runner attribution, costs, tasks, graphs, and history
+  persona: owner@acme.test
+- screen: S23
+  route: /portal/billing
+  testid: per-user-budget-enabled
+  expect: enables or disables the Org-wide global Per-User Budget policy (hidden/disabled without `billing:admin`)
+  persona: owner@acme.test
+- screen: S23
+  route: /portal/billing
+  testid: per-user-budget-save
+  expect: saves the Org Per-User Soft (email alert) and Hard (stop usage) budget thresholds via `putPerUserBudget` (hidden without `billing:admin`)
+  persona: owner@acme.test
+- screen: S24
+  route: /portal/plan
+  testid: plan-limits-edit-toggle
+  expect: opens inline configuration for Per-Member Limits and Aggregate Team Limits toggles & caps (hidden without `billing:admin`)
+  persona: owner@acme.test
+- screen: S24
+  route: /portal/plan
+  testid: plan-limits-save
+  expect: saves Per-Member Limits and Aggregate Team Limits configuration via `updateOrgLimits` and refreshes usage charts
+  persona: owner@acme.test
+- screen: S24
+  route: /portal/plan
+  testid: plan-trends-range-<days>
+  expect: switches the multi-day usage & cost trend SVG chart window (`7`, `14`, `30` days) via `getEntitlementUsageTrends`
+  persona: owner@acme.test
+- screen: S26
+  route: /portal/sso
+  testid: sso-activate-<id>
+  expect: atomically activates the selected IdP and deactivates any previously active IdP for the Organization via `activateOidcProvider` (enforcing at most 1 active IdP per Org)
+  persona: owner@acme.test
+- screen: S56
+  route: /admin/platform/plans
+  testid: platform-plan-per-member-enabled
+  expect: enables or disables configurable Per-Member Limits on the plan in the Create/Edit Plan modal
+  persona: operator@hugo.test
+- screen: S56
+  route: /admin/platform/plans
+  testid: platform-plan-team-limits-enabled
+  expect: enables or disables configurable Aggregate Team Limits on the plan in the Create/Edit Plan modal
+  persona: operator@hugo.test
 - screen: S05
   route: /bots/:botId/panel
   testid: bot-handle-edit
@@ -2083,6 +2383,36 @@ clickables:
   route: /bots/:botId/panel
   testid: bot-tasks-open
   expect: lists named tasks via `listBotTasks`
+  persona: owner@acme.test
+- screen: S05
+  route: /bots/:botId/panel
+  testid: bot-selection-direct-model-pick
+  expect: picks a concrete direct model (`cloud:*`, `team_byok:*`, or `personal_byok:*`) labeled `Direct · No JEV dip` so JEV decisioning is bypassed with zero dip charge
+  persona: owner@acme.test
+- screen: S55
+  route: /settings/models
+  testid: my-jev-profile-create
+  expect: opens the Create Personal JEV Routing Profile form when `can_manage_personal_profiles` is true (disabled with Team policy notice when disabled by Team/Org Admin)
+  persona: owner@acme.test
+- screen: S55
+  route: /settings/models
+  testid: my-jev-profile-edit-<id>
+  expect: opens the Edit Personal JEV Routing Profile form for a caller-owned personal profile
+  persona: owner@acme.test
+- screen: S55
+  route: /settings/models
+  testid: my-jev-profile-delete-<id>
+  expect: deletes a caller-owned personal JEV routing profile via `deleteMyJevProfile`
+  persona: owner@acme.test
+- screen: S55
+  route: /settings/models
+  testid: my-jev-profile-submit
+  expect: saves a personal JEV routing profile via `createMyJevProfile` or `updateMyJevProfile`
+  persona: owner@acme.test
+- screen: S55
+  route: /settings/models
+  testid: my-jev-profile-cancel
+  expect: closes the personal JEV routing profile form without saving
   persona: owner@acme.test
 - screen: S10
   route: /approvals
