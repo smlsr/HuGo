@@ -31,7 +31,11 @@ const PLATFORM_PERMS: readonly PermissionCheck[] = [
   { obj: 'self', act: 'read' },
 ];
 
-function renderWithAuth(customFetch: typeof fetch, children: React.ReactNode) {
+function renderWithAuth(
+  customFetch: typeof fetch,
+  children: React.ReactNode,
+  sharedQueryClient?: QueryClient,
+) {
   const tokenStore = createMemoryTokenStore({ accessToken: 'test-token' });
   const { client } = createHugoApiClient({
     baseUrl: 'http://localhost',
@@ -53,9 +57,11 @@ function renderWithAuth(customFetch: typeof fetch, children: React.ReactNode) {
       permissionsLoaded: true,
     },
   });
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  });
+  const queryClient =
+    sharedQueryClient ??
+    new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
   return render(
     <QueryClientProvider client={queryClient}>
       <ApiClientProvider client={client}>
@@ -564,5 +570,86 @@ describe('CR-034 End-to-End Platform Governance, Plans, Bifrost Router, Org Poli
 
     renderWithAuth(driftedFetch, <HealthRoute buildInfo={buildInfo} />);
     expect(await screen.findByTestId('health-card-corpus')).toHaveTextContent('DEGRADED');
+  });
+
+  it('shares the bifrost models QueryClient cache cleanly between S43 and S58 without shape crash', async () => {
+    const sharedQueryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: 60_000 } },
+    });
+    const fetchMock: typeof fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/api/v1/platform/bifrost/models')) {
+        return new Response(
+          JSON.stringify({
+            revision: 'rev-1',
+            enabled_models: ['hugo/fast'],
+            items: [
+              {
+                model_id: 'hugo/fast',
+                display_name: 'HuGo Fast',
+                provider: 'openai',
+                provider_display_name: 'OpenAI',
+                enabled_in_router: true,
+                catalog_enabled: true,
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/platform/bifrost/providers')) {
+        return new Response(JSON.stringify({ items: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/platform/bifrost/config')) {
+        return new Response(
+          JSON.stringify({ revision: 'rev-1', config_text: 'providers: {}', google_backend_mode: 'google_vertex' }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/platform/bifrost/overview')) {
+        return new Response(
+          JSON.stringify({
+            service_name: 'HuGo Inference Service',
+            routing_plane: 'cloud_bifrost',
+            boundary_policy: 'Cloud Bifrost only',
+            router_health: 'ok',
+            google_backend_mode: 'google_vertex',
+            active_provider_pools: ['openai'],
+            upstream_providers: [],
+            offered_models: [],
+            enabled_models: ['hugo/fast'],
+            metering: {
+              period_days: 30,
+              total_requests: 0,
+              total_input_tokens: 0,
+              total_output_tokens: 0,
+              total_cost_micros: 0,
+              active_org_accounts: 1,
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(
+        JSON.stringify({ service: 'hugo-bifrost', health: 'ok', google_backend_mode: 'google_vertex' }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    };
+
+    // Navigate S43 -> S58 -> S43 reusing the exact same QueryClient cache.
+    const s43First = renderWithAuth(fetchMock, <PlatformBifrostPage />, sharedQueryClient);
+    expect(await screen.findByTestId('bifrost-model-toggle-hugo/fast')).toBeChecked();
+    s43First.unmount();
+
+    const s58 = renderWithAuth(fetchMock, <PlatformModelsKeysPage />, sharedQueryClient);
+    expect(await screen.findByTestId('models-catalog-row-hugo/fast')).toBeVisible();
+    s58.unmount();
+
+    const s43Second = renderWithAuth(fetchMock, <PlatformBifrostPage />, sharedQueryClient);
+    expect(await screen.findByTestId('bifrost-model-toggle-hugo/fast')).toBeChecked();
+    s43Second.unmount();
   });
 });

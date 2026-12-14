@@ -23,7 +23,7 @@ import {
 } from '../byok/RevealableIdLabel';
 
 type PlatformBifrostConfig = components['schemas']['PlatformBifrostConfig'];
-type PlatformBifrostModel = components['schemas']['PlatformBifrostModel'];
+type PlatformBifrostModelList = components['schemas']['PlatformBifrostModelList'];
 type PlatformBifrostProvider = components['schemas']['PlatformBifrostProvider'];
 type PlatformConfigValidationResult = components['schemas']['PlatformConfigValidationResult'];
 
@@ -151,12 +151,16 @@ export function PlatformModelsKeysPage() {
     queryKey: BIFROST_MODELS_KEY,
     enabled: canRead && online,
     retry: false,
-    queryFn: async (): Promise<PlatformBifrostModel[]> => {
-      const { data, response } = await api.GET('/api/v1/platform/bifrost/models');
-      if (!response.ok || !data) {
-        return [];
+    queryFn: async (): Promise<PlatformBifrostModelList | null> => {
+      try {
+        const { data, response } = await api.GET('/api/v1/platform/bifrost/models');
+        if (!response.ok || !data || !Array.isArray(data.items)) {
+          return null;
+        }
+        return data;
+      } catch {
+        return null;
       }
-      return data.items ?? [];
     },
   });
 
@@ -166,7 +170,7 @@ export function PlatformModelsKeysPage() {
     [canRead, providersQuery.data],
   );
   const models = useMemo(
-    () => (canRead ? (modelsQuery.data ?? []) : []),
+    () => (canRead && Array.isArray(modelsQuery.data?.items) ? modelsQuery.data.items : []),
     [canRead, modelsQuery.data],
   );
 
