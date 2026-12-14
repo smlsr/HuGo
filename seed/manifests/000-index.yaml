@@ -135,3 +135,6 @@ manifests:
   - file: 296-cr035-fleet-budgets-prompts.yaml
     owner: CR-035
     description: Acme org per-user soft/hard budget fixture ($15 soft / $50 hard) and versioned Platform Pipeline & Prompts releases (v1 baseline + v2 active).
+  - file: 297-team-permissions.yaml
+    owner: CR-036
+    description: Team / Org Permissions governance policy, MCP Allow List, per-member-auth Team MCP servers (metadata-only member auth), and Team-shared Integrations, Skills, and Plugins for acme.

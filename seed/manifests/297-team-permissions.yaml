@@ -1,0 +1,160 @@
+# CR-036: Team / Org Permissions governance policy, MCP Allow List, Team-Enabled
+# MCP Servers (per_member_auth: true, metadata-only member auth rows with zero
+# plaintext secrets), and Team-shared Integrations, Skills, and Plugins for acme.
+#
+# Loaded after 020-accounts, 030-users, 130-skills, 150-mcp, 260-registry,
+# 291-message-boards, 295-inference-tiers; idempotent natural-key upserts.
+version: 1
+name: 297-team-permissions
+depends_on:
+  - 020-accounts
+  - 030-users
+  - 130-skills
+  - 150-mcp
+  - 260-registry
+  - 291-message-boards
+  - 295-inference-tiers
+sections:
+  - entity: team_permissions_policies
+    natural_key: [account_id]
+    tenant_scoped: true
+    records:
+      - account_id: 01J0000000000000000000ACME
+        allow_personal_mcp: true
+        mcp_allowlist:
+          - https://hugo.localtest.me/*
+          - https://mcp.linear.app/*
+          - https://api.githubcopilot.com/*
+          - "*.acme.test"
+        allow_personal_integrations: true
+        allow_personal_skills: true
+        allow_personal_plugins: true
+        allow_personal_byok: true
+        cloud_inference_enabled: true
+        allowed_models:
+          - hugo/fast
+          - hugo/smart
+          - fake-fast
+          - fake-smart
+          - claude-sonnet-4-6
+          - gemini-2.5-pro
+          - team_byok:openai/gpt-4.1-mini
+        version: 1
+        updated_by: owner@acme.test
+        created_at: "2026-12-14T10:00:00Z"
+        updated_at: "2026-12-14T10:00:00Z"
+
+  - entity: team_mcp_servers
+    natural_key: [account_id, name]
+    tenant_scoped: true
+    records:
+      - id: 01J0000000000000000TMCP001
+        account_id: 01J0000000000000000000ACME
+        name: team-linear
+        display_name: Linear Workspace MCP
+        description: Shared Acme engineering issue tracker MCP. Every member signs in with their own Linear OAuth credentials.
+        server_url: https://mcp.linear.app/mcp
+        transport: streamable_http
+        auth_type: oauth
+        required_scopes:
+          - read
+          - write
+        per_member_auth: true
+        enabled: true
+        created_by: owner@acme.test
+        version: 1
+        created_at: "2026-12-14T10:00:00Z"
+        updated_at: "2026-12-14T10:00:00Z"
+      - id: 01J0000000000000000TMCP002
+        account_id: 01J0000000000000000000ACME
+        name: team-github
+        display_name: GitHub Engineering MCP
+        description: Shared Acme source control MCP. Each member authenticates with their own GitHub account for repository permissions.
+        server_url: https://api.githubcopilot.com/mcp
+        transport: streamable_http
+        auth_type: oauth
+        required_scopes:
+          - repo
+          - read:org
+        per_member_auth: true
+        enabled: true
+        created_by: owner@acme.test
+        version: 1
+        created_at: "2026-12-14T10:00:00Z"
+        updated_at: "2026-12-14T10:00:00Z"
+
+  - entity: team_shared_integrations
+    natural_key: [account_id, integration_key]
+    tenant_scoped: true
+    records:
+      - id: 01J0000000000000000TNG0001
+        account_id: 01J0000000000000000000ACME
+        integration_key: linear
+        display_name: Linear Issue Tracking
+        category: engineering
+        description: Shared Acme Linear connector; members link their own Linear identity.
+        auth_mode: per_member_oauth
+        enabled: true
+        updated_by: owner@acme.test
+        created_at: "2026-12-14T10:00:00Z"
+        updated_at: "2026-12-14T10:00:00Z"
+      - id: 01J0000000000000000TNG0002
+        account_id: 01J0000000000000000000ACME
+        integration_key: github
+        display_name: GitHub Repositories
+        category: engineering
+        description: Shared Acme GitHub integration for PR triage and issue lookup.
+        auth_mode: per_member_oauth
+        enabled: true
+        updated_by: owner@acme.test
+        created_at: "2026-12-14T10:00:00Z"
+        updated_at: "2026-12-14T10:00:00Z"
+      - id: 01J0000000000000000TNG0003
+        account_id: 01J0000000000000000000ACME
+        integration_key: slack
+        display_name: Slack Workspace Messaging
+        category: communications
+        description: Approved Acme Slack integration for notifications and channel digests.
+        auth_mode: org_app
+        enabled: true
+        updated_by: owner@acme.test
+        created_at: "2026-12-14T10:00:00Z"
+        updated_at: "2026-12-14T10:00:00Z"
+
+  - entity: team_shared_skills
+    natural_key: [account_id, skill_key]
+    tenant_scoped: true
+    records:
+      - id: 01J0000000000000000TSK0001
+        account_id: 01J0000000000000000000ACME
+        skill_key: weekly-report
+        display_name: Weekly Executive Report
+        description: Curated Acme weekly operating report skill shared across all org members.
+        enabled: true
+        updated_by: owner@acme.test
+        created_at: "2026-12-14T10:00:00Z"
+        updated_at: "2026-12-14T10:00:00Z"
+      - id: 01J0000000000000000TSK0002
+        account_id: 01J0000000000000000000ACME
+        skill_key: export-leads
+        display_name: Export CRM Leads
+        description: Taught Acme CRM export workflow vetted for all team bots.
+        enabled: true
+        updated_by: owner@acme.test
+        created_at: "2026-12-14T10:00:00Z"
+        updated_at: "2026-12-14T10:00:00Z"
+
+  - entity: team_shared_plugins
+    natural_key: [account_id, plugin_name]
+    tenant_scoped: true
+    records:
+      - id: 01J0000000000000000TPG0001
+        account_id: 01J0000000000000000000ACME
+        plugin_name: acme-crm
+        display_name: Acme CRM Connector
+        description: Signed Acme CRM plugin approved for organization-wide deployment.
+        pinned_version: 1.4.0
+        enabled: true
+        updated_by: owner@acme.test
+        created_at: "2026-12-14T10:00:00Z"
+        updated_at: "2026-12-14T10:00:00Z"

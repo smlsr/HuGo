@@ -385,6 +385,12 @@ echo "Current build version: $(make version)"
 - **Screenshot (current build):** `verification/screenshots/s60-platform-pipeline-prompts-<hash>.png` (indexed in `verification/report.html`)
 - **What you can do:** View, edit, version, and publish the Platform-wide 6-stage agent pipeline configuration and prompt templates (Pre-AI Safety & Routing, Context Assembly, Core Execution System Prompt, Tool-Use & Action Policy, Compaction, and Reflection) (`pipeline-prompts-stage-tab-<stageKey>`, `pipeline-prompts-stage-enabled`, `pipeline-prompts-publish`), inspect historical immutable versions (`pipeline-prompts-inspect-<version>`), and restore any prior version into a new monotonically increasing release (`pipeline-prompts-restore-<version>`) that automatically syncs to members, companions, and `hugod` nodes.
 
+### S61 Team Permissions (`CR-036`)
+
+- **Route:** `/portal/permissions` · **Clients:** Web Portal (`W`, Team / Org Admins)
+- **Screenshot (current build):** `verification/screenshots/s61-team-permissions-<hash>.png` (indexed in `verification/report.html`)
+- **What you can do:** Govern what Org members can use and add across Personal & Team MCP Servers (including a host-bound MCP Allow List and Team-Enabled MCP Servers where every member authenticates strictly with their own per-user OAuth/bearer/header credentials), Team-Enabled Integrations + Personal Integrations checkbox, Team Skills + Personal Skills toggle, Team Plugins + Personal Plugins toggle, Allowed Models + Personal Models & BYOK + Cloud Inference toggles (synced with Team Inference & BYOK), and centralized Team / Org Portal Storage (`/portal/storage`). In User Workspace mode, click the lower-left Gear button (`user-settings-gear`) or `Settings` (`nav-settings`) to switch into Settings Mode (`← Back` at top + `Skills` downward dynamically reflecting Team Permissions, with `Prompts` restricted to individuals/admins and `Storage` shown for individuals).
+
 ### Global Version Footer & About Surface
 
 - **Route:** Persistent on every Web, Flutter, and Extension screen

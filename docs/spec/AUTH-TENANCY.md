@@ -488,4 +488,30 @@ Added to `config/casbin/policy.csv` and verified by `internal/authz/matrix` (`go
 
 Reused existing Casbin pairs in `CR-035`: `device:read` (`getDeviceDetails`), `billing:read` (`getPerUserBudget`), `billing:admin` (`putPerUserBudget`, `updateOrgLimits`), `entitlement:read` (`getEntitlementUsageTrends`), `oidc_provider:admin` (`activateOidcProvider`), `self:read` (`getLatestRuntimePipelinePrompts`).
 
+## 16. Team Manager Permissions Governance & Per-Member Auth (`CR-036`)
+
+### 16.1 Org governance scope & fail-closed enforcement
+
+- **Org-only configuration (`accounts.kind == 'org'`):** `GET/PUT /api/v1/accounts/{accountId}/permissions` and its Team MCP / Team Integrations / Team Skills / Team Plugins sub-resources apply strictly to organization accounts (`accounts.kind == 'org'`). Standalone `personal` (`individual`) accounts receive `403 team_permissions_org_required`, and cross-tenant `{accountId}` lookups return `404`.
+- **Fail-closed member write enforcement (`403`):** When an Org account has an active `team_permissions_policies` record:
+  - Personal MCP creation (`POST /api/v1/mcp/servers`) returns `403 personal_mcp_disabled` when `allow_personal_mcp = false`, and returns `403 mcp_not_allowlisted` when `mcp_allowlist` is non-empty and the target server URL/domain/identifier does not strictly match any allowlisted entry (host-bound URL parsing prevents open-prefix or userinfo spoofing).
+  - Personal Integrations (`POST /api/v1/integrations/discovered/{id}/decide` approve, `PUT /api/v1/integrations/policies` non-deny) return `403 personal_integrations_disabled` when `allow_personal_integrations = false`.
+  - Personal Skills (`POST /api/v1/skills`, `POST /api/v1/skills/import`) return `403 personal_skills_disabled` when `allow_personal_skills = false`.
+  - Personal Plugins (`POST /api/v1/plugins/install`) return `403 personal_plugins_disabled` when `allow_personal_plugins = false`.
+  - Personal BYOK (`POST /api/v1/me/byok/keys`, `POST /api/v1/me/byok/models`) returns `403 personal_byok_disabled` when `allow_personal_byok = false`.
+  - Cloud Inference & Allowed Models (`cloud_inference_enabled`, `allowed_models`) stay synchronized bidirectionally with `team_inference_policies` (`team_token_enabled`, `cloud_inference_enabled`, `allow_personal_byok`, `enabled_models`) and are enforced fail-closed (`403`) on `/api/v1/inference/*` and `/api/v1/me/available-models`.
+- **Strict per-member auth invariant for Team-Enabled MCP Servers (`per_member_auth: true`):** Team/Org Admins define shared MCP server definitions (`team_mcp_servers`, DB `CHECK (per_member_auth = true)`), while every Org member authenticates with their own per-user OAuth/bearer/header credentials via `PUT /api/v1/me/team-mcp-servers/{serverId}/auth`. Member credentials are envelope-encrypted under per-member AAD (`team_mcp_member:<account_id>:<user_id>:<server_id>`), scrubbed on disconnect, never returned in plaintext, and never shared across members or exposed to Org admins.
+- **Prompts & Storage tenancy visibility (`GET /api/v1/me/workspace-capabilities`):**
+  - **Prompts:** Maintained primarily at the Platform layer; visible in User Settings ONLY when `membership_status == 'individual'` or the caller holds Platform/Org admin permissions (`can_access_prompts = true`), and hidden for regular Org `member`s (`can_access_prompts = false`).
+  - **Storage:** For Org `member`s, Storage is managed centrally on the Team / Org Portal (`/portal/storage`) and hidden in User Settings (`can_access_user_storage = false`); for `individual` users, Storage is shown in User Settings (`can_access_user_storage = true`).
+
+### 16.2 CR-036 Casbin matrix extensions
+
+Added to `config/casbin/policy.csv` and verified by `internal/authz/matrix` (`go generate ./internal/authz/matrix/...`) and `internal/authz/load`:
+
+| obj | act | owner | admin | member | viewer | approver | operator | operations |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `team_permissions` | `read` | allow | allow | allow | allow | deny | deny | getTeamPermissions, listTeamMcpServers |
+| `team_permissions` | `admin` | allow | allow | deny | deny | deny | deny | putTeamPermissions, createTeamMcpServer, updateTeamMcpServer, deleteTeamMcpServer, upsertTeamSharedIntegration, deleteTeamSharedIntegration, upsertTeamSharedSkill, deleteTeamSharedSkill, upsertTeamSharedPlugin, deleteTeamSharedPlugin |
+
 

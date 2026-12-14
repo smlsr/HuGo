@@ -18,6 +18,7 @@ import 'package:hugo_api/src/model/problem.dart';
 import 'package:hugo_api/src/model/user_profile.dart';
 import 'package:hugo_api/src/model/user_profile_update_request.dart';
 import 'package:hugo_api/src/model/user_token_list.dart';
+import 'package:hugo_api/src/model/workspace_capabilities.dart';
 
 class MeApi {
 
@@ -355,6 +356,86 @@ _responseData = rawData == null ? null : deserialize<UserProfile, UserProfile>(r
     }
 
     return Response<UserProfile>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
+  /// Get caller&#39;s effective User Workspace Settings capabilities governed by tenancy and Team Permissions
+  /// Returns the authenticated caller&#39;s effective workspace capabilities, combining account tenancy (&#x60;individual&#x60; vs Org &#x60;member&#x60;), Casbin admin capabilities, and (for Org members) the organization&#39;s active Team Permissions policy (&#x60;allow_personal_mcp&#x60;, &#x60;mcp_allowlist&#x60;, &#x60;allow_personal_integrations&#x60;, &#x60;allow_personal_skills&#x60;, &#x60;allow_personal_plugins&#x60;, &#x60;allow_personal_byok&#x60;, &#x60;cloud_inference_enabled&#x60;, &#x60;allowed_models&#x60;), enabled Team-shared resources (Team MCP servers annotated strictly with the caller&#39;s own per-member auth status, Team Integrations, Team Skills, Team Plugins), and computed visibility/enablement for User Settings menu entries (&#x60;Prompts&#x60; visible only for &#x60;individual&#x60; or admins; &#x60;Storage&#x60; visible in User Settings only for &#x60;individual&#x60; and managed on &#x60;/portal/storage&#x60; for Org members).  - Enforced by Casbin (&#x60;x-authz: {obj: self, act: read}&#x60;). - Never exposes secrets or another member&#39;s auth credentials. 
+  ///
+  /// Parameters:
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [WorkspaceCapabilities] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<WorkspaceCapabilities>> getMyWorkspaceCapabilities({ 
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/me/workspace-capabilities';
+    final _options = Options(
+      method: r'GET',
+      headers: <String, dynamic>{
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      validateStatus: validateStatus,
+    );
+
+    final _response = await _dio.request<Object>(
+      _path,
+      options: _options,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    WorkspaceCapabilities? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<WorkspaceCapabilities, WorkspaceCapabilities>(rawData, 'WorkspaceCapabilities', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<WorkspaceCapabilities>(
       data: _responseData,
       headers: _response.headers,
       isRedirect: _response.isRedirect,

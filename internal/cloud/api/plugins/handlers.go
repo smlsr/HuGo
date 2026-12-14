@@ -27,6 +27,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/plugins/bundle"
 	"github.com/hugo-ai/hugo/internal/plugins/install"
 	mcpskills "github.com/hugo-ai/hugo/internal/store/mcp-skills"
+	permstore "github.com/hugo-ai/hugo/internal/store/teampermissions"
 	"github.com/hugo-ai/hugo/pkg/ports"
 )
 
@@ -122,22 +123,26 @@ type Config struct {
 
 	// Logger receives structured api.api_plugins telemetry logs.
 	Logger *slog.Logger
+
+	// TeamPermissions optionally resolves the CR-036 Team Permissions store for fail-closed checks.
+	TeamPermissions func() *permstore.Store
 }
 
 // Handler implements the 5 OpenAPI plugin operations (`listInstalledPlugins`,
 // `installPlugin`, `getInstalledPlugin`, `updatePlugin`, `uninstallPlugin`)
 // using generated OpenAPI types (`api/gen`) and `pkg/ports` interfaces.
 type Handler struct {
-	repo        ports.PluginInstallRepo[mcpskills.PluginInstalled]
-	tx          ports.Tx
-	commands    ports.Commands
-	forwarder   ports.Forwarder
-	idempotency *httpx.IdempotencyMiddleware
-	bus         ports.Bus
-	revocations RevocationChecker
-	policy      ports.Policy
-	clock       ports.Clock
-	logger      *slog.Logger
+	repo            ports.PluginInstallRepo[mcpskills.PluginInstalled]
+	tx              ports.Tx
+	commands        ports.Commands
+	forwarder       ports.Forwarder
+	idempotency     *httpx.IdempotencyMiddleware
+	bus             ports.Bus
+	revocations     RevocationChecker
+	policy          ports.Policy
+	clock           ports.Clock
+	logger          *slog.Logger
+	teamPermissions func() *permstore.Store
 }
 
 // NewHandler constructs a plugins API Handler from cfg.
@@ -161,16 +166,17 @@ func NewHandler(cfg Config) (*Handler, error) {
 		})
 	}
 	return &Handler{
-		repo:        cfg.Repo,
-		tx:          cfg.Tx,
-		commands:    cfg.Commands,
-		forwarder:   cfg.Forwarder,
-		idempotency: idem,
-		bus:         cfg.Bus,
-		revocations: cfg.Revocations,
-		policy:      cfg.Policy,
-		clock:       clk,
-		logger:      logger,
+		repo:            cfg.Repo,
+		tx:              cfg.Tx,
+		commands:        cfg.Commands,
+		forwarder:       cfg.Forwarder,
+		idempotency:     idem,
+		bus:             cfg.Bus,
+		revocations:     cfg.Revocations,
+		policy:          cfg.Policy,
+		clock:           clk,
+		logger:          logger,
+		teamPermissions: cfg.TeamPermissions,
 	}, nil
 }
 
@@ -552,7 +558,70 @@ type permissionSnapshot struct {
 	SkillScripts map[string]string // "<skill>/<script>" -> lowercase sha256
 }
 
+// checkTeamPluginAllowed enforces CR-036 Team Permissions for both HTTP and strict
+// plugin install/update paths, including pinned_version verification on Team-approved plugins.
+func (h *Handler) checkTeamPluginAllowed(ctx context.Context, acct, pluginName, requestedVersion string) error {
+	if h == nil || h.teamPermissions == nil {
+		return nil
+	}
+	st := h.teamPermissions()
+	if st == nil {
+		return nil
+	}
+	eff, pErr := st.EffectivePolicy(ctx, acct)
+	if pErr != nil {
+		return httpx.Problem{
+			Type:   httpx.DefaultProblemType,
+			Title:  http.StatusText(http.StatusInternalServerError),
+			Status: http.StatusInternalServerError,
+			Code:   httpx.CodeInternal,
+			Detail: "failed to evaluate team permissions policy",
+		}
+	}
+	if !eff.Enforced || eff.AllowPersonalPlugins {
+		return nil
+	}
+	teamPlugins, tpErr := st.ListTeamSharedPlugins(ctx, acct, true)
+	if tpErr != nil {
+		return httpx.Problem{
+			Type:   httpx.DefaultProblemType,
+			Title:  http.StatusText(http.StatusInternalServerError),
+			Status: http.StatusInternalServerError,
+			Code:   httpx.CodeInternal,
+			Detail: "failed to evaluate team shared plugins",
+		}
+	}
+	targetName := strings.TrimSpace(pluginName)
+	targetVer := strings.TrimPrefix(strings.TrimSpace(requestedVersion), "v")
+	for _, tp := range teamPlugins {
+		if !strings.EqualFold(tp.PluginName, targetName) {
+			continue
+		}
+		pinned := strings.TrimPrefix(strings.TrimSpace(tp.PinnedVersion), "v")
+		if pinned != "" && targetVer != pinned {
+			return httpx.Problem{
+				Type:   httpx.DefaultProblemType,
+				Title:  http.StatusText(http.StatusForbidden),
+				Status: http.StatusForbidden,
+				Code:   permstore.CodePersonalPluginsDisabled,
+				Detail: fmt.Sprintf("plugin %q must match Team pinned version %s", targetName, tp.PinnedVersion),
+			}
+		}
+		return nil
+	}
+	return httpx.Problem{
+		Type:   httpx.DefaultProblemType,
+		Title:  http.StatusText(http.StatusForbidden),
+		Status: http.StatusForbidden,
+		Code:   permstore.CodePersonalPluginsDisabled,
+		Detail: "personal plugins are disabled by Team Permissions",
+	}
+}
+
 func (h *Handler) executeInstall(ctx context.Context, acct string, req parsedInstallRequest, idemKey string) (mcpskills.PluginInstalled, string, error) {
+	if err := h.checkTeamPluginAllowed(ctx, acct, req.Name, req.Version); err != nil {
+		return mcpskills.PluginInstalled{}, "", err
+	}
 	if err := h.checkPolicy(ctx, acct, "plugin.install", req.Name); err != nil {
 		return mcpskills.PluginInstalled{}, "", err
 	}
@@ -649,6 +718,9 @@ func (h *Handler) executeInstall(ctx context.Context, acct string, req parsedIns
 }
 
 func (h *Handler) executeUpdate(ctx context.Context, acct string, req parsedUpdateRequest, idemKey string) (mcpskills.PluginInstalled, string, error) {
+	if err := h.checkTeamPluginAllowed(ctx, acct, req.Name, req.Version); err != nil {
+		return mcpskills.PluginInstalled{}, "", err
+	}
 	if err := h.checkPolicy(ctx, acct, "plugin.update", req.Name); err != nil {
 		return mcpskills.PluginInstalled{}, "", err
 	}
@@ -1548,6 +1620,14 @@ func WireApp(a *app.App) {
 		Policy:      a.Policy,
 		Clock:       a.Clock,
 		Logger:      a.Logger,
+		TeamPermissions: func() *permstore.Store {
+			if raw, ok := a.Repos.Lookup(permstore.RepoKeyStore); ok {
+				if st, ok := raw.(*permstore.Store); ok {
+					return st
+				}
+			}
+			return nil
+		},
 	})
 	if err != nil {
 		if a.Logger != nil {

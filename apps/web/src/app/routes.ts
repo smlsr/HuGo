@@ -60,7 +60,8 @@ export type ScreenId =
   | 'S57'
   | 'S58'
   | 'S59'
-  | 'S60';
+  | 'S60'
+  | 'S61';
 
 export type ShellTheme = 'dark' | 'light' | 'high-contrast';
 
@@ -265,6 +266,24 @@ export const SHELL_NAV_ITEMS: readonly ShellNavItem[] = [
     testId: 'nav-portal-policies',
     section: 'portal',
     requiredPermissions: [{ obj: 'policy', act: 'read' }],
+  },
+  {
+    id: 'portal-permissions',
+    screenId: 'S61',
+    label: 'Permissions',
+    to: '/portal/permissions',
+    testId: 'nav-portal-permissions',
+    section: 'portal',
+    requiredPermissions: [{ obj: 'team_permissions', act: 'read' }],
+  },
+  {
+    id: 'portal-storage',
+    screenId: 'S36',
+    label: 'Org Storage',
+    to: '/portal/storage',
+    testId: 'nav-portal-storage',
+    section: 'portal',
+    requiredPermissions: [{ obj: 'storage', act: 'read' }],
   },
   {
     id: 'portal-team-inference',
@@ -800,5 +819,13 @@ export const WEB_SCREEN_ROUTES: readonly ScreenRouteDefinition[] = [
     description: 'Manage versioned platform-wide multi-stage agent pipeline configuration and prompt templates.',
     testId: 'screen-platform-pipeline-prompts',
     requiredPermissions: [{ obj: 'platform_pipeline', act: 'read' }],
+  },
+  {
+    id: 'S61',
+    path: '/portal/permissions',
+    title: 'Team / Org Permissions',
+    description: 'Manage Personal MCP & Allow List, Team-Enabled MCP Servers (per-member auth), Team Integrations, Skills, Plugins, Models/BYOK/Cloud Inference, and Prompts & Storage policies.',
+    testId: 'screen-team-permissions',
+    requiredPermissions: [{ obj: 'team_permissions', act: 'read' }],
   },
 ] as const;

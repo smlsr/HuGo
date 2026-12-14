@@ -17,6 +17,11 @@ import {
 } from '../../components/ui';
 import { PermissionGate, useOnlineStatus, usePermissions } from '../../app/auth';
 import {
+  TeamPolicyBanner,
+  TeamSharedIntegrationsSection,
+  useCurrentWorkspaceCapabilities,
+} from '../team-permissions/MemberGovernanceWidgets';
+import {
   useConnectTemplateMutation,
   useDecideDiscoveredIntegrationMutation,
   useDiscoverDomainIntegrationsMutation,
@@ -108,6 +113,8 @@ function protocolKindLabel(kind: string): string {
  */
 export function IntegrationsScreen() {
   const online = useOnlineStatus();
+  const capabilities = useCurrentWorkspaceCapabilities();
+  const personalIntegrationsAllowed = capabilities ? capabilities.allow_personal_integrations : true;
   const { permissionsLoaded, hasPermission } = usePermissions();
 
   const canRead = hasPermission('integration_policy', 'read');
@@ -405,6 +412,20 @@ export function IntegrationsScreen() {
         </div>
       )}
 
+      {!personalIntegrationsAllowed && (
+        <TeamPolicyBanner
+          testId="integrations-personal-disabled-banner"
+          title="Personal Integrations are disabled by your Team"
+          description="Your organization administrator allows only Team-Enabled Integrations. Personal integration connections and approvals are disabled."
+        />
+      )}
+      {capabilities && (capabilities.team_integrations?.length ?? 0) > 0 && (
+        <TeamSharedIntegrationsSection
+          items={capabilities.team_integrations}
+          accountName={capabilities.account_name || capabilities.account_slug}
+        />
+      )}
+
       <ScreenState
         state={lifecycle}
         emptyTitle="No integration templates available"
@@ -528,7 +549,7 @@ export function IntegrationsScreen() {
                                 variant="primary"
                                 size="sm"
                                 data-testid={`integration-consent-approve-${candidate.id}`}
-                                disabled={!online || decideMutation.isPending}
+                                disabled={!online || decideMutation.isPending || !personalIntegrationsAllowed}
                                 onClick={() =>
                                   void handleDecision(
                                     candidate.id,
@@ -676,10 +697,10 @@ export function IntegrationsScreen() {
                             variant="primary"
                             size="sm"
                             data-testid={`integration-connect-btn-${tpl.id}`}
-                            disabled={!online}
+                            disabled={!online || !personalIntegrationsAllowed}
                             onClick={() => openConnectDrawer(tpl)}
                           >
-                            Connect
+                            {!personalIntegrationsAllowed ? 'Disabled by Team' : 'Connect'}
                           </Button>
                         </PermissionGate>
                       </CardFooter>
@@ -735,7 +756,12 @@ export function IntegrationsScreen() {
                       variant="outline"
                       size="sm"
                       data-testid="integration-policy-digital"
-                      disabled={!online || !policyDomainInput.trim() || putPolicyMutation.isPending}
+                      disabled={
+                        !online ||
+                        !personalIntegrationsAllowed ||
+                        !policyDomainInput.trim() ||
+                        putPolicyMutation.isPending
+                      }
                       onClick={() =>
                         void handleSaveDomainPolicy(
                           policyDomainInput,
@@ -750,7 +776,12 @@ export function IntegrationsScreen() {
                       variant="outline"
                       size="sm"
                       data-testid="integration-policy-ask"
-                      disabled={!online || !policyDomainInput.trim() || putPolicyMutation.isPending}
+                      disabled={
+                        !online ||
+                        !personalIntegrationsAllowed ||
+                        !policyDomainInput.trim() ||
+                        putPolicyMutation.isPending
+                      }
                       onClick={() =>
                         void handleSaveDomainPolicy(
                           policyDomainInput,
@@ -830,10 +861,16 @@ export function IntegrationsScreen() {
                           color: 'var(--hugo-ink-primary)',
                         }}
                       >
-                        <option value="digital_preferred">Digital Preferred</option>
-                        <option value="ask_on_discover">Ask on Discover</option>
+                        <option value="digital_preferred" disabled={!personalIntegrationsAllowed}>
+                          Digital Preferred
+                        </option>
+                        <option value="ask_on_discover" disabled={!personalIntegrationsAllowed}>
+                          Ask on Discover
+                        </option>
                         <option value="force_browser">Force Browser</option>
-                        <option value="digital_only">Digital Only</option>
+                        <option value="digital_only" disabled={!personalIntegrationsAllowed}>
+                          Digital Only
+                        </option>
                       </select>
                     </li>
                   ))}
@@ -1054,9 +1091,13 @@ export function IntegrationsScreen() {
                   type="submit"
                   variant="primary"
                   data-testid="integration-top20-connect"
-                  disabled={connectMutation.isPending}
+                  disabled={connectMutation.isPending || !personalIntegrationsAllowed}
                 >
-                  {connectMutation.isPending ? 'Connecting…' : 'Confirm Connect'}
+                  {!personalIntegrationsAllowed
+                    ? 'Disabled by Team Policy'
+                    : connectMutation.isPending
+                      ? 'Connecting…'
+                      : 'Confirm Connect'}
                 </Button>
               </div>
             </form>

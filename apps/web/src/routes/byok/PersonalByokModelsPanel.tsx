@@ -1,6 +1,10 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { PermissionGate, useOnlineStatus, usePermissions } from '../../app/auth';
 import {
+  TeamPolicyBanner,
+  useCurrentWorkspaceCapabilities,
+} from '../team-permissions/MemberGovernanceWidgets';
+import {
   Button,
   Card,
   CardContent,
@@ -53,6 +57,8 @@ export function PersonalByokModelsPanel({ compact = false }: PersonalByokModelsP
   const permissionsLoaded = perms.permissionsLoaded;
   const canRead = permissionsLoaded && perms.hasPermission('user_byok', 'read');
   const canWrite = permissionsLoaded && perms.hasPermission('user_byok', 'write');
+  const capabilities = useCurrentWorkspaceCapabilities();
+  const personalByokAllowed = capabilities ? capabilities.allow_personal_byok : true;
 
   const keysQuery = useMyByokKeysQuery(canRead && online);
   const modelsQuery = useMyByokModelsQuery(canRead && online);
@@ -88,6 +94,14 @@ export function PersonalByokModelsPanel({ compact = false }: PersonalByokModelsP
   const [modelSupportsVision, setModelSupportsVision] = useState(true);
 
   useEffect(() => {
+    if (!personalByokAllowed) {
+      setShowAddKeyForm(false);
+      setShowAddModelForm(false);
+      setNewKeySecret('');
+    }
+  }, [personalByokAllowed]);
+
+  useEffect(() => {
     return () => {
       setNewKeySecret('');
       setRotateSecret('');
@@ -107,6 +121,7 @@ export function PersonalByokModelsPanel({ compact = false }: PersonalByokModelsP
   const models = modelsQuery.data?.items ?? [];
   const available = availableQuery.data;
   const personalTokensAllowed = available?.personal_tokens_allowed !== false;
+  const canUsePersonalByok = personalTokensAllowed && personalByokAllowed;
   const cloudInferenceEnabled = available?.cloud_inference_enabled !== false;
 
   useEffect(() => {
@@ -454,6 +469,12 @@ export function PersonalByokModelsPanel({ compact = false }: PersonalByokModelsP
               'Personal BYOK tokens are disabled by Organization policy. Contact your Organization Admin to enable Personal BYOK or use approved Organization models.'}
           </span>
         </div>
+      ) : !personalByokAllowed ? (
+        <TeamPolicyBanner
+          testId="byok-team-policy-disabled"
+          title="Personal Models & BYOK are disabled by your Team"
+          description="Your organization administrator has disabled adding personal BYOK keys and custom models. Use Team-enabled models or Cloud Inference per your organization policy."
+        />
       ) : null}
 
       <ScreenState
@@ -568,7 +589,7 @@ export function PersonalByokModelsPanel({ compact = false }: PersonalByokModelsP
                 <Button
                   size="sm"
                   data-testid="my-byok-key-add"
-                  disabled={!online || !canWrite || !personalTokensAllowed}
+                  disabled={!online || !canWrite || !canUsePersonalByok}
                   onClick={() => setShowAddKeyForm((v) => !v)}
                 >
                   {showAddKeyForm ? 'Cancel' : 'Add personal key'}
@@ -577,7 +598,7 @@ export function PersonalByokModelsPanel({ compact = false }: PersonalByokModelsP
             </div>
           </CardHeader>
           <CardContent className="space-y-3">
-            {showAddKeyForm && canWrite ? (
+            {showAddKeyForm && canWrite && canUsePersonalByok ? (
               <form
                 onSubmit={handleAddKeySubmit}
                 data-testid="my-byok-key-form"
@@ -701,7 +722,7 @@ export function PersonalByokModelsPanel({ compact = false }: PersonalByokModelsP
                               size="sm"
                               variant="outline"
                               data-testid={`my-byok-key-rotate-${k.id}`}
-                              disabled={!online || !canWrite || !personalTokensAllowed}
+                              disabled={!online || !canWrite || !canUsePersonalByok}
                               onClick={() => {
                                 setRotatingKeyId((cur) => (cur === k.id ? null : k.id));
                                 setRotateSecret('');
@@ -765,7 +786,7 @@ export function PersonalByokModelsPanel({ compact = false }: PersonalByokModelsP
                 <Button
                   size="sm"
                   data-testid="my-byok-model-add"
-                  disabled={!online || !canWrite || !personalTokensAllowed || activeKeys.length === 0}
+                  disabled={!online || !canWrite || !canUsePersonalByok || activeKeys.length === 0}
                   onClick={() => setShowAddModelForm((v) => !v)}
                 >
                   {showAddModelForm ? 'Cancel' : 'Add personal model'}
@@ -774,7 +795,7 @@ export function PersonalByokModelsPanel({ compact = false }: PersonalByokModelsP
             </div>
           </CardHeader>
           <CardContent className="space-y-3">
-            {showAddModelForm && canWrite ? (
+            {showAddModelForm && canWrite && canUsePersonalByok ? (
               <form
                 onSubmit={handleAddModelSubmit}
                 data-testid="my-byok-model-form"
@@ -918,7 +939,7 @@ export function PersonalByokModelsPanel({ compact = false }: PersonalByokModelsP
                           size="sm"
                           variant="outline"
                           data-testid={`my-byok-model-toggle-${m.id}`}
-                          disabled={!online || !canWrite || !personalTokensAllowed || updateModelMut.isPending}
+                          disabled={!online || !canWrite || !canUsePersonalByok || updateModelMut.isPending}
                           onClick={() => void handleToggleModel(m.id, !m.enabled)}
                         >
                           {m.enabled ? 'Disable' : 'Enable'}
@@ -948,7 +969,7 @@ export function PersonalByokModelsPanel({ compact = false }: PersonalByokModelsP
             <Button
               size="sm"
               data-testid="my-byok-key-add"
-              disabled={!online || !canWrite || !personalTokensAllowed}
+              disabled={!online || !canWrite || !canUsePersonalByok}
               onClick={() => setShowAddKeyForm(true)}
             >
               Add Personal Key

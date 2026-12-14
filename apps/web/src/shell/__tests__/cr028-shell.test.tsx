@@ -543,10 +543,14 @@ describe('CR-028 Three-Mode Workspace Switcher, Individual vs Member Status, Use
 
     expect(await screen.findByTestId('screen-roster')).toBeInTheDocument();
 
-    // User Mode -> gear button visible
+    // User Mode -> gear button visible; clicking enters User Settings Mode (`<- Back` + Skills downward)
     const gear = screen.getByTestId('user-settings-gear');
     expect(gear).toBeInTheDocument();
     await user.click(gear);
+    expect(await screen.findByTestId('user-settings-back')).toBeInTheDocument();
+
+    // Open Quick Preferences & Profile drawer with all 5 tabs inside Settings Mode
+    await user.click(screen.getByTestId('user-settings-quick-open'));
 
     expect(await screen.findByTestId('user-settings-panel')).toBeInTheDocument();
     expect(screen.getByTestId('user-settings-section-profile')).toBeInTheDocument();
@@ -953,6 +957,7 @@ describe('CR-028 Three-Mode Workspace Switcher, Individual vs Member Status, Use
 
     // User Settings tabs: WAI-ARIA tabpanel + ArrowRight navigation + non-spinning Notifications tab without notification:read
     await user.click(screen.getByTestId('user-settings-gear'));
+    await user.click(await screen.findByTestId('user-settings-quick-open'));
     const profileTab = await screen.findByTestId('user-settings-tab-profile');
     expect(profileTab).toHaveAttribute('aria-controls', 'user-settings-panel-profile');
     expect(screen.getByRole('tabpanel')).toHaveAttribute(
@@ -1007,6 +1012,7 @@ describe('CR-028 Three-Mode Workspace Switcher, Individual vs Member Status, Use
       );
     });
     await user.click(screen.getByTestId('user-settings-gear'));
+    await user.click(await screen.findByTestId('user-settings-quick-open'));
     expect(await screen.findByText('alpha@acme.test')).toBeInTheDocument();
     renderA.unmount();
 
@@ -1035,6 +1041,7 @@ describe('CR-028 Three-Mode Workspace Switcher, Individual vs Member Status, Use
       );
     });
     await user.click(screen.getByTestId('user-settings-gear'));
+    await user.click(await screen.findByTestId('user-settings-quick-open'));
     expect(await screen.findByText('beta@other.test')).toBeInTheDocument();
     expect(screen.queryByText('alpha@acme.test')).not.toBeInTheDocument();
     renderB.unmount();

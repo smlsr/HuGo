@@ -62,6 +62,7 @@ var expectedCloudMigrations = []struct {
 	{30, "0030_three_tier_inference_byok.sql"},
 	{31, "0031_platform_admin_governance.sql"},
 	{32, "0032_fleet_budgets_limits_sso_prompts.sql"},
+	{33, "0033_team_permissions_governance.sql"},
 }
 
 var expectedBotMigrations = []struct {

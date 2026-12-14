@@ -16,6 +16,10 @@ import {
 } from '../../components/ui';
 import { PermissionGate, useOnlineStatus, usePermissions } from '../../app/auth';
 import {
+  TeamMcpServersMemberSection,
+  useCurrentWorkspaceCapabilities,
+} from '../team-permissions/MemberGovernanceWidgets';
+import {
   isMcpOfflineError,
   useCreateMcpServerMutation,
   useDeleteMcpServerMutation,
@@ -96,6 +100,8 @@ export function McpServersRoute({ onOpenAuthUrl }: McpServersRouteProps = {}) {
   const canWrite = hasPermission('mcp_server', 'write');
   const canDomainPolicyRead = hasPermission('integration_policy', 'read');
   const canDomainPolicyAdmin = hasPermission('integration_policy', 'admin');
+  const capabilities = useCurrentWorkspaceCapabilities();
+  const personalMcpAllowed = capabilities ? capabilities.allow_personal_mcp : true;
 
   const [selectedServerId, setSelectedServerId] = useState<string>('');
   const [pasteInput, setPasteInput] = useState<string>('');
@@ -417,6 +423,8 @@ export function McpServersRoute({ onOpenAuthUrl }: McpServersRouteProps = {}) {
           </div>
         </header>
 
+        <TeamMcpServersMemberSection />
+
         {/* Paste-anything box (gated by mcp_server:write) */}
         <PermissionGate require={{ obj: 'mcp_server', act: 'write' }}>
           <Card data-testid="mcp-paste-card">
@@ -433,6 +441,7 @@ export function McpServersRoute({ onOpenAuthUrl }: McpServersRouteProps = {}) {
                 aria-label="Paste MCP server URL, command, or JSON"
                 data-testid="mcp-paste-input"
                 rows={3}
+                disabled={!personalMcpAllowed}
                 placeholder='https://mcp.acme.test/v1 or {"mcpServers":{"crm":{"url":"https://mcp.acme.test/v1"}}}'
                 value={pasteInput}
                 onChange={(e) => setPasteInput(e.target.value)}
@@ -445,7 +454,7 @@ export function McpServersRoute({ onOpenAuthUrl }: McpServersRouteProps = {}) {
                 }}
               />
 
-              {parsedDraft && (
+              {parsedDraft && personalMcpAllowed && (
                 <div
                   data-testid="mcp-parsed-form"
                   className="space-y-3 border p-3"
@@ -515,7 +524,7 @@ export function McpServersRoute({ onOpenAuthUrl }: McpServersRouteProps = {}) {
                       size="sm"
                       variant="primary"
                       data-testid="mcp-draft-save"
-                      disabled={createMutation.isPending}
+                      disabled={!online || createMutation.isPending || !personalMcpAllowed}
                       onClick={() => void handleSaveParsedDraft()}
                     >
                       {createMutation.isPending ? 'Adding…' : 'Add MCP server'}
@@ -531,10 +540,14 @@ export function McpServersRoute({ onOpenAuthUrl }: McpServersRouteProps = {}) {
               <Button
                 variant="primary"
                 data-testid="mcp-paste-add"
-                disabled={!online || parseMutation.isPending}
+                disabled={!online || parseMutation.isPending || !personalMcpAllowed}
                 onClick={() => void handleParsePaste()}
               >
-                {parseMutation.isPending ? 'Parsing…' : 'Parse & add'}
+                {!personalMcpAllowed
+                  ? 'Disabled by Team Policy'
+                  : parseMutation.isPending
+                    ? 'Parsing…'
+                    : 'Parse & add'}
               </Button>
             </CardFooter>
           </Card>

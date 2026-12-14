@@ -52,6 +52,7 @@ import (
 	storebilling "github.com/hugo-ai/hugo/internal/store/billing"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	tiersstore "github.com/hugo-ai/hugo/internal/store/inferencetiers"
+	permstore "github.com/hugo-ai/hugo/internal/store/teampermissions"
 	"github.com/hugo-ai/hugo/internal/vault"
 	"github.com/hugo-ai/hugo/pkg/ports"
 	"github.com/hugo-ai/hugo/pkg/ports/core/fakes"
@@ -98,20 +99,22 @@ type Config struct {
 	Enforcer        Authorizer
 	Auditor         AuditAppender
 	IdempotencyRepo ports.Repo[httpx.IdempotencyRecord]
+	TeamPermissions func() *permstore.Store
 	Clock           ports.Clock
 	Logger          *slog.Logger
 }
 
 // Handler implements the CR-031 Tier 2 and Tier 3 operations on gen.ServerInterface.
 type Handler struct {
-	store       *tiersstore.Store
-	db          *gorm.DB
-	prices      ports.PriceCatalog
-	enforcer    Authorizer
-	auditor     AuditAppender
-	idempotency *httpx.IdempotencyMiddleware
-	clock       ports.Clock
-	logger      *slog.Logger
+	store           *tiersstore.Store
+	db              *gorm.DB
+	prices          ports.PriceCatalog
+	enforcer        Authorizer
+	auditor         AuditAppender
+	idempotency     *httpx.IdempotencyMiddleware
+	teamPermissions func() *permstore.Store
+	clock           ports.Clock
+	logger          *slog.Logger
 }
 
 // New constructs a Handler from cfg.
@@ -144,8 +147,9 @@ func New(cfg Config) (*Handler, error) {
 			Repo:  idemRepo,
 			Clock: clk,
 		}),
-		clock:  clk,
-		logger: logger,
+		teamPermissions: cfg.TeamPermissions,
+		clock:           clk,
+		logger:          logger,
 	}, nil
 }
 
@@ -677,6 +681,13 @@ func (h *Handler) PutTeamInferenceConfig(w http.ResponseWriter, r *http.Request,
 			"version":                 updated.Version,
 		})
 
+		// Keep CR-036 team_permissions_policies synchronized with Cloud Inference & Allowed Models.
+		if h.teamPermissions != nil {
+			if permSt := h.teamPermissions(); permSt != nil {
+				_ = permSt.SyncInferencePolicy(r.Context(), accountID, updated.TeamTokenEnabled, updated.EnabledModels, updated.UpdatedBy)
+			}
+		}
+
 		resp, err := h.buildTeamInferenceConfigResponse(r.Context(), acct)
 		if err != nil {
 			h.writeStoreError(w, r, err)
@@ -856,6 +867,28 @@ func (h *Handler) ListMyByokKeys(w http.ResponseWriter, r *http.Request) {
 	_ = httpx.WriteJSON(w, http.StatusOK, gen.UserByokKeyList{Items: out})
 }
 
+func (h *Handler) checkPersonalByokAllowed(w http.ResponseWriter, r *http.Request, accountID, userID string) bool {
+	if h == nil || h.teamPermissions == nil {
+		return true
+	}
+	st := h.teamPermissions()
+	if st == nil {
+		return true
+	}
+	eff, err := st.EffectivePolicy(r.Context(), accountID)
+	if err != nil {
+		h.logOutcome(r.Context(), accountID, userID, "team_permissions_error")
+		httpx.ErrorContext(w, r.Context(), http.StatusInternalServerError, httpx.CodeInternal, errors.New("failed to evaluate team permissions policy"))
+		return false
+	}
+	if eff.Enforced && !eff.AllowPersonalBYOK {
+		h.logOutcome(r.Context(), accountID, userID, permstore.CodePersonalBYOKDisabled)
+		httpx.ErrorContext(w, r.Context(), http.StatusForbidden, permstore.CodePersonalBYOKDisabled, errors.New("personal models and BYOK are disabled by Team Permissions"))
+		return false
+	}
+	return true
+}
+
 // CreateMyByokKey handles POST /api/v1/me/byok/keys.
 func (h *Handler) CreateMyByokKey(w http.ResponseWriter, r *http.Request, _ gen.CreateMyByokKeyParams) {
 	buildinfo.WriteHealthHeader(w)
@@ -869,7 +902,7 @@ func (h *Handler) CreateMyByokKey(w http.ResponseWriter, r *http.Request, _ gen.
 	if !ok {
 		return
 	}
-	if !h.requirePersonalByokAllowed(w, r, accountID, userID) {
+	if !h.requirePersonalByokAllowed(w, r, accountID, userID) || !h.checkPersonalByokAllowed(w, r, accountID, userID) {
 		return
 	}
 
@@ -922,7 +955,7 @@ func (h *Handler) RotateMyByokKey(w http.ResponseWriter, r *http.Request, keyId 
 	if !ok {
 		return
 	}
-	if !h.requirePersonalByokAllowed(w, r, accountID, userID) {
+	if !h.requirePersonalByokAllowed(w, r, accountID, userID) || !h.checkPersonalByokAllowed(w, r, accountID, userID) {
 		return
 	}
 
@@ -1028,7 +1061,7 @@ func (h *Handler) CreateMyByokModel(w http.ResponseWriter, r *http.Request, _ ge
 	if !ok {
 		return
 	}
-	if !h.requirePersonalByokAllowed(w, r, accountID, userID) {
+	if !h.requirePersonalByokAllowed(w, r, accountID, userID) || !h.checkPersonalByokAllowed(w, r, accountID, userID) {
 		return
 	}
 
@@ -1103,13 +1136,18 @@ func (h *Handler) UpdateMyByokModel(w http.ResponseWriter, r *http.Request, mode
 	if !ok {
 		return
 	}
-	if !h.requirePersonalByokAllowed(w, r, accountID, userID) {
-		return
-	}
 
 	var req gen.UpdateUserByokModelRequest
 	if err := decodeJSONBody(r, &req); err != nil {
 		httpx.ErrorContext(w, r.Context(), http.StatusBadRequest, httpx.CodeInvalidRequest, err)
+		return
+	}
+	// CR-034 + CR-036 fail-closed enforcement: allow disabling an existing personal BYOK model
+	// (`enabled: false` only), while re-enabling or mutating model metadata requires `allow_personal_byok`.
+	disableOnly := req.Enabled != nil && !*req.Enabled &&
+		req.DisplayName == nil && req.SupportsTools == nil &&
+		req.SupportsVision == nil && req.ContextWindow == nil
+	if !disableOnly && (!h.requirePersonalByokAllowed(w, r, accountID, userID) || !h.checkPersonalByokAllowed(w, r, accountID, userID)) {
 		return
 	}
 	updated, err := h.store.UpdateUserByokModel(r.Context(), accountID, userID, modelId, tiersstore.UserByokModelPatch{
@@ -1211,6 +1249,22 @@ func (h *Handler) ListMyAvailableModels(w http.ResponseWriter, r *http.Request) 
 	var teamByokAvailable bool
 	activeTeamKeys := make(map[string]tiersstore.TeamByokKey)
 
+	var (
+		permEff        permstore.EffectivePolicy
+		hasTeamPermEff bool
+	)
+	if h.teamPermissions != nil {
+		if permSt := h.teamPermissions(); permSt != nil {
+			eff, pErr := permSt.EffectivePolicy(r.Context(), accountID)
+			if pErr != nil {
+				httpx.ErrorContext(w, r.Context(), http.StatusInternalServerError, httpx.CodeInternal, errors.New("failed to evaluate team permissions policy"))
+				return
+			}
+			permEff = eff
+			hasTeamPermEff = true
+		}
+	}
+
 	if isOrg {
 		if !polFound {
 			pol = tiersstore.TeamInferencePolicy{
@@ -1223,6 +1277,9 @@ func (h *Handler) ListMyAvailableModels(w http.ResponseWriter, r *http.Request) 
 		}
 		spend := h.queryCurrentMonthSpendMicros(r.Context(), accountID)
 		teamTokenAvailable = gov.CloudInferenceEnabled && pol.TeamTokenEnabled && (pol.MonthlyBudgetMicros == 0 || pol.MonthlyBudgetMicros-spend > 0)
+		if hasTeamPermEff && permEff.Enforced && !permEff.CloudInferenceEnabled {
+			teamTokenAvailable = false
+		}
 
 		tKeys, err := h.store.ListTeamByokKeys(r.Context(), accountID)
 		if err != nil {
@@ -1263,7 +1320,11 @@ func (h *Handler) ListMyAvailableModels(w http.ResponseWriter, r *http.Request) 
 		planAllows := gov.PlanHugoInferenceEnabled && (!gov.PlanModelsConfigured || tiersstore.ModelMatchesAllowlist(m.Id, aliases, gov.PlanCloudInferenceModels))
 		orgRestrictsModels := polFound && pol.IsEnabledModelsRestricted()
 		orgAllows := !isOrg || (gov.OrgCloudInferenceEnabled && (!orgRestrictsModels || tiersstore.ModelMatchesAllowlist(m.Id, aliases, pol.EnabledModels)))
-		canUseHugoInference := gov.CloudInferenceEnabled && bifrostAllows && planAllows && ((!isOrg) || (teamTokenAvailable && orgAllows))
+		if isOrg && hasTeamPermEff && permEff.Enforced && len(permEff.AllowedModels) > 0 {
+			orgAllows = orgAllows && tiersstore.ModelMatchesAllowlist(m.Id, aliases, permEff.AllowedModels)
+		}
+		effectiveCloudInf := gov.CloudInferenceEnabled && !(hasTeamPermEff && permEff.Enforced && !permEff.CloudInferenceEnabled)
+		canUseHugoInference := effectiveCloudInf && bifrostAllows && planAllows && ((!isOrg) || (teamTokenAvailable && orgAllows))
 
 		// Tier 1: Platform HuGo Inference (Cloud Bifrost)
 		if canUseHugoInference {
@@ -1376,8 +1437,12 @@ func (h *Handler) ListMyAvailableModels(w http.ResponseWriter, r *http.Request) 
 	}
 
 	// Tier 3: User Personal BYOK models (direct_provider — never Cloud Bifrost),
-	// suppressed when the active Organization policy disables personal tokens (CR-034).
-	if gov.PersonalTokensAllowed {
+	// suppressed when the active Organization policy or Team Permissions disables personal tokens (CR-034 + CR-036).
+	allowPersonalByok := gov.PersonalTokensAllowed
+	if hasTeamPermEff && permEff.Enforced && !permEff.AllowPersonalBYOK {
+		allowPersonalByok = false
+	}
+	if allowPersonalByok {
 		myKeys, err := h.store.ListUserByokKeys(r.Context(), accountID, userID)
 		if err != nil {
 			h.writeStoreError(w, r, err)
@@ -1427,8 +1492,8 @@ func (h *Handler) ListMyAvailableModels(w http.ResponseWriter, r *http.Request) 
 		acctKind = gen.AvailableModelsResponseAccountKindOrg
 	}
 
-	cloudInfEnabled := gov.CloudInferenceEnabled
-	personalAllowed := gov.PersonalTokensAllowed
+	cloudInfEnabled := gov.CloudInferenceEnabled && !(hasTeamPermEff && permEff.Enforced && !permEff.CloudInferenceEnabled)
+	personalAllowed := allowPersonalByok
 	var personalNote *string
 	if !personalAllowed {
 		note := PersonalTokensDisabledNote
@@ -1684,8 +1749,16 @@ func WireApp(a *app.App) {
 		Enforcer:        &dynamicAppAuthorizer{app: a},
 		Auditor:         auditor,
 		IdempotencyRepo: a.Repos.Idempotency,
-		Clock:           a.Clock,
-		Logger:          a.Logger,
+		TeamPermissions: func() *permstore.Store {
+			if raw, ok := a.Repos.Lookup(permstore.RepoKeyStore); ok {
+				if st, ok := raw.(*permstore.Store); ok {
+					return st
+				}
+			}
+			return nil
+		},
+		Clock:  a.Clock,
+		Logger: a.Logger,
 	})
 	if err != nil {
 		return

@@ -3,6 +3,10 @@ import { useQuery } from '@tanstack/react-query';
 import { useApiClient, type ApiClient } from '../app/api';
 import type { AuthUser, PermissionCheck } from '../app/auth';
 import type { ScreenId } from '../app/routes';
+import type {
+  SettingsMenuItemCapability,
+  WorkspaceCapabilities,
+} from './workspaceCapabilities';
 import type { StatusTone } from '../components/ui';
 
 export type WorkspaceMode = 'platform-admin' | 'org-admin' | 'user';
@@ -73,6 +77,7 @@ export const ORG_ADMIN_ELIGIBILITY_PERMS: readonly PermissionCheck[] = [
   { obj: 'oidc_provider', act: 'admin' },
   { obj: 'token_policy', act: 'admin' },
   { obj: 'team_inference', act: 'admin' },
+  { obj: 'team_permissions', act: 'admin' },
   { obj: 'model_policy', act: 'admin' },
   { obj: 'knowledge', act: 'admin' },
   { obj: 'browser_backend', act: 'admin' },
@@ -319,6 +324,24 @@ export const MODE_NAV_ITEMS: Readonly<Record<WorkspaceMode, readonly ModeNavItem
       testId: 'nav-portal-policies',
       mode: 'org-admin',
       requiredPermissions: [{ obj: 'policy', act: 'read' }],
+    },
+    {
+      id: 'portal-permissions',
+      screenId: 'S61',
+      label: 'Permissions',
+      to: '/portal/permissions',
+      testId: 'nav-portal-permissions',
+      mode: 'org-admin',
+      requiredPermissions: [{ obj: 'team_permissions', act: 'read' }],
+    },
+    {
+      id: 'portal-storage',
+      screenId: 'S36',
+      label: 'Org Storage',
+      to: '/portal/storage',
+      testId: 'nav-portal-storage',
+      mode: 'org-admin',
+      requiredPermissions: [{ obj: 'storage', act: 'read' }],
     },
     {
       id: 'org-fleet',
@@ -691,6 +714,158 @@ export function getModeNavItems(
       resolved.push(item);
     }
   }
+  return resolved;
+}
+
+/**
+ * CR-036: Everything from `Skills` downward belongs strictly to User Settings Mode.
+ * When NOT in Settings Mode, these items are hidden from the User sidebar menu.
+ * When IN Settings Mode, ONLY these items are shown below the `<- Back` button.
+ */
+export const USER_SETTINGS_NAV_IDS: ReadonlySet<string> = new Set([
+  'skills',
+  'plugins',
+  'mcp',
+  'S37',
+  'browser-backends',
+  'credentials',
+  'models',
+  'my-byok-models',
+  'S38',
+  'prompts',
+  'S36',
+  'settings',
+]);
+
+export function isUserSettingsPath(pathname: string): boolean {
+  const clean = pathname.split('?')[0]?.split('#')[0] ?? '/';
+  return (
+    clean === '/skills' ||
+    clean.startsWith('/skills/') ||
+    clean === '/plugins' ||
+    clean.startsWith('/plugins/') ||
+    clean === '/mcp' ||
+    clean.startsWith('/mcp/') ||
+    clean === '/integrations' ||
+    clean.startsWith('/integrations/') ||
+    clean === '/browser-backends' ||
+    clean.startsWith('/browser-backends/') ||
+    clean === '/credentials' ||
+    clean.startsWith('/credentials/') ||
+    clean === '/models' ||
+    clean.startsWith('/models/') ||
+    clean === '/model-profiles' ||
+    clean === '/storage' ||
+    clean.startsWith('/storage/') ||
+    clean === '/settings' ||
+    clean.startsWith('/settings/')
+  );
+}
+
+export interface ResolvedUserSettingsNavItem extends ModeNavItem {
+  readonly enabled: boolean;
+  readonly personalAllowed: boolean;
+  readonly teamSharedCount: number;
+  readonly policyBadge?: 'Team only' | 'Disabled';
+  readonly policyReason?: string;
+}
+
+function capabilityForUserSettingsItem(
+  itemId: string,
+  capabilities: WorkspaceCapabilities | null | undefined,
+): SettingsMenuItemCapability | null {
+  const menu = capabilities?.settings_menu;
+  if (!menu) return null;
+  switch (itemId) {
+    case 'skills':
+      return menu.skills;
+    case 'plugins':
+      return menu.plugins;
+    case 'mcp':
+      return menu.mcp;
+    case 'S37':
+      return menu.integrations;
+    case 'models':
+    case 'S38':
+      return menu.models;
+    case 'my-byok-models':
+      return menu.byok;
+    case 'prompts':
+      return menu.prompts;
+    case 'S36':
+      return menu.storage;
+    default:
+      return null;
+  }
+}
+
+export function getUserPrimaryNavItems(
+  hasAnyPermission: (checks: readonly PermissionCheck[]) => boolean,
+): ModeNavItem[] {
+  return getModeNavItems('user', hasAnyPermission).filter(
+    (item) => !USER_SETTINGS_NAV_IDS.has(item.id),
+  );
+}
+
+export function getUserSettingsNavItems(
+  hasAnyPermission: (checks: readonly PermissionCheck[]) => boolean,
+  accountContext: AccountContextSummary,
+  capabilities?: WorkspaceCapabilities | null,
+): ResolvedUserSettingsNavItem[] {
+  const allSettingsItems = getModeNavItems('user', hasAnyPermission).filter((item) =>
+    USER_SETTINGS_NAV_IDS.has(item.id),
+  );
+
+  const isIndividualFallback = accountContext.status === 'individual';
+  const isAdminFallback =
+    hasAnyPermission([
+      { obj: 'team_permissions', act: 'admin' },
+      { obj: 'account', act: 'admin' },
+      { obj: 'platform_admin', act: 'read' },
+      { obj: 'platform', act: 'admin' },
+    ]) || accountContext.platformAdminVerified === true;
+
+  const canAccessPrompts =
+    capabilities != null
+      ? capabilities.can_access_prompts
+      : isIndividualFallback || isAdminFallback;
+  const canAccessUserStorage =
+    capabilities != null ? capabilities.can_access_user_storage : isIndividualFallback;
+
+  const resolved: ResolvedUserSettingsNavItem[] = [];
+  for (const item of allSettingsItems) {
+    // CR-036 #7: Prompts is shown ONLY if user is an individual or an admin.
+    if (item.id === 'prompts' && !canAccessPrompts) {
+      continue;
+    }
+    // CR-036 #8: Storage is shown in User Settings ONLY if individual; Org members manage Storage on Team Org Portal.
+    if (item.id === 'S36' && !canAccessUserStorage) {
+      continue;
+    }
+
+    const cap = capabilityForUserSettingsItem(item.id, capabilities);
+    const enabled = cap ? cap.enabled : true;
+    const personalAllowed = cap ? cap.personal_allowed : true;
+    const teamSharedCount = cap ? cap.team_shared_count : 0;
+
+    let policyBadge: 'Team only' | 'Disabled' | undefined;
+    if (!enabled) {
+      policyBadge = 'Disabled';
+    } else if (!personalAllowed && teamSharedCount > 0) {
+      policyBadge = 'Team only';
+    }
+
+    resolved.push({
+      ...item,
+      label: item.id === 'settings' ? 'Account Settings' : item.label,
+      enabled,
+      personalAllowed,
+      teamSharedCount,
+      policyBadge,
+      policyReason: cap?.reason,
+    });
+  }
+
   return resolved;
 }
 
