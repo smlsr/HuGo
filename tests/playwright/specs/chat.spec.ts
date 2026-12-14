@@ -47,7 +47,9 @@ test.describe('WEB-CHAT (S03 Chat)', () => {
 
     await personaPage.getByTestId('composer-input').fill('Ping from Playwright S03');
     await personaPage.getByTestId('composer-send').click();
-    await expect(personaPage.getByText('Ping from Playwright S03')).toBeVisible();
+    await expect(
+      personaPage.getByTestId('message-list').getByText('Ping from Playwright S03').first(),
+    ).toBeVisible();
 
     await personaPage.getByTestId('bot-panel-open').click();
     await expect(personaPage.getByTestId('screen-bot-panel')).toBeVisible();

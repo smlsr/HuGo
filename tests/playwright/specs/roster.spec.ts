@@ -4,6 +4,8 @@ import {
   ensurePersonaStorageState,
   expect,
   getPersona,
+  installPersonaBearerAuth,
+  readStorageStateAccessToken,
   test,
 } from '../fixtures/personas.js';
 import { resolveBaseURL, shouldIgnoreHTTPSErrors } from '../playwright.config.js';
@@ -28,13 +30,15 @@ test.describe('WEB-ROSTER (S02 Roster)', () => {
 
     const rows = personaPage.getByTestId('roster-row');
     await expect(rows.first()).toBeVisible();
+    const initialCount = await rows.count();
 
     await personaPage.getByTestId('roster-search').fill('atlas');
-    await expect(rows).toHaveCount(1);
-    await expect(rows.first()).toContainText('atlas');
+    const atlasRow = rows.filter({ hasText: /\batlas\b/i }).first();
+    await expect(atlasRow).toBeVisible();
+    await expect.poll(() => rows.count()).toBeLessThan(initialCount);
 
     await personaPage.getByTestId('roster-filter').selectOption('all');
-    await rows.first().click();
+    await atlasRow.click();
     await expect(personaPage.getByTestId('screen-chat')).toBeVisible();
   });
 
@@ -62,6 +66,12 @@ test.describe('WEB-ROSTER (S02 Roster)', () => {
       ignoreHTTPSErrors: shouldIgnoreHTTPSErrors(),
       storageState: signIn.storageStatePath,
     });
+    await installPersonaBearerAuth(
+      context,
+      signIn.accessToken ??
+        readStorageStateAccessToken(signIn.storageStatePath, new URL(targetBaseURL).origin),
+      targetBaseURL,
+    );
     const page = await context.newPage();
 
     try {

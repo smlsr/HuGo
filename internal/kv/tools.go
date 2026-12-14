@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/hugo-ai/hugo/internal/agent/loop"
 	"github.com/hugo-ai/hugo/internal/policy/audit"
 	"github.com/hugo-ai/hugo/internal/store/approvals"
 	storekv "github.com/hugo-ai/hugo/internal/store/kv"
@@ -48,6 +49,9 @@ type ToolContext struct {
 	Mode           ports.PolicyMode
 	Tainted        bool
 	Provenance     string // optional override (e.g. "routine" or "a2a")
+	// PolicyApproved is true when loop.Runner already ran Policy.Decide,
+	// awaited any required human approval, and recorded the audit row.
+	PolicyApproved bool
 }
 
 // ToolboxConfig configures the policy-gated KV agent tools.
@@ -111,6 +115,53 @@ func (tb *Toolbox) ToolSpecs() []ports.ToolSpec {
 			InputSchema: kvListSchema,
 		},
 	}
+}
+
+// Register registers kv_get, kv_set, kv_delete, and kv_list onto reg, propagating
+// PolicyApproved from loop.Runner so human approvals are never prompted twice.
+func (tb *Toolbox) Register(reg *loop.ToolRegistry) error {
+	if reg == nil || tb == nil {
+		return fmt.Errorf("%w: tool registry and kv toolbox are required", ports.ErrInvalidInput)
+	}
+	for _, spec := range tb.ToolSpecs() {
+		spec := spec
+		var (
+			ann  *ports.ToolAnnotations
+			opts = []loop.ToolOption{
+				loop.WithDescription(spec.Description),
+				loop.WithInputSchema(spec.InputSchema),
+				loop.WithClass(loop.ToolClassBuiltin),
+			}
+		)
+		switch spec.Name {
+		case ToolKVGet, ToolKVList:
+			ann = &ports.ToolAnnotations{ReadOnlyHint: true}
+		case ToolKVDelete:
+			opts = append(opts, loop.WithActionKind(ports.ActionKindDelete))
+		default:
+			opts = append(opts, loop.WithActionKind(ports.ActionKindChange))
+		}
+		if err := reg.Register(spec.Name, func(ctx context.Context, ltc loop.ToolContext) (loop.ToolResult, error) {
+			out := tb.Execute(ctx, ToolContext{
+				AccountID:      ltc.AccountID,
+				BotID:          ltc.BotID,
+				ConversationID: ltc.ConversationID,
+				RunID:          ltc.RunID,
+				Origin:         ltc.Origin,
+				Mode:           ltc.Mode,
+				Tainted:        ltc.Tainted,
+				PolicyApproved: ltc.PolicyApproved,
+			}, ltc.Call)
+			return loop.ToolResult{
+				Content: out.Content,
+				IsError: out.IsError,
+				Summary: spec.Name,
+			}, nil
+		}, ann, opts...); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 type kvGetArgs struct {
@@ -315,6 +366,11 @@ func (tb *Toolbox) authorizeAndAudit(
 	target string,
 	forceAsk bool,
 ) error {
+	if tc.PolicyApproved && !forceAsk {
+		// loop.Runner already evaluated Policy.Decide, awaited any required
+		// human approval, and durably recorded the audit row.
+		return nil
+	}
 	if tb == nil || tb.policy == nil {
 		return fmt.Errorf("%w: policy engine unavailable", ErrPolicyDenied)
 	}

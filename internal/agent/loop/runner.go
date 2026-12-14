@@ -2,6 +2,8 @@ package loop
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -26,6 +28,19 @@ import (
 	"github.com/hugo-ai/hugo/internal/telemetry"
 	"github.com/hugo-ai/hugo/pkg/ports"
 )
+
+func deriveApprovalID(runID string, stepNum, callNum int, callID string) string {
+	candidate := fmt.Sprintf("appr_%s_s%d_c%d", runID, stepNum, callNum)
+	if len(candidate) <= 26 {
+		return candidate
+	}
+	hashInput := candidate
+	if cid := strings.TrimSpace(callID); cid != "" {
+		hashInput = candidate + ":" + cid
+	}
+	sum := sha256.Sum256([]byte(hashInput))
+	return "01AP" + strings.ToUpper(hex.EncodeToString(sum[:]))[:22]
+}
 
 const (
 	// DefaultMaxSteps is the default hard step bound per run (DESIGN.md §5, DOMAIN-FLOWS.md F1).
@@ -892,7 +907,7 @@ func (r *Runner) handleToolCall(
 			return StatusFailed, "approvals_unconfigured", "approval handler is not configured", fmt.Errorf("%w: approvals handler is required for policy ask", ports.ErrInvalidInput)
 		}
 
-		approvalID = fmt.Sprintf("appr_%s_s%d_c%d", run.ID, step+1, callIdx+1)
+		approvalID = deriveApprovalID(run.ID, step+1, callIdx+1, call.ID)
 		summary := fmt.Sprintf("Approve %s (%s)", call.Name, effKind)
 		if status, code, msg, err := r.appendEventOrFail(ctx, run, gen.ApprovalRequestedEvent{
 			ID:         approvalID,
@@ -1042,6 +1057,9 @@ func (r *Runner) handleToolCall(
 		Origin:         origin,
 		Call:           call,
 		Decision:       decision,
+		PolicyApproved: true,
+		Mode:           mode,
+		Tainted:        tc.Tainted(),
 	})
 	durMs := r.clock.Now().UTC().Sub(toolStart).Milliseconds()
 	if durMs < 0 {

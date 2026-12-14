@@ -529,6 +529,15 @@ export async function runAxeAudit(page: Page): Promise<AxeAuditResult> {
       if (isElementHidden(el)) continue;
       // Skip decorative aria-hidden child dots inside a compliant StatusPill container.
       if (el.getAttribute('aria-hidden') === 'true') continue;
+      // Skip TanStack Router active navigation links (`<a data-status="active">`), which are not status pills.
+      if (
+        el.tagName === 'A' &&
+        el.getAttribute('data-status') === 'active' &&
+        !el.hasAttribute('data-tone') &&
+        el.getAttribute('role') !== 'status'
+      ) {
+        continue;
+      }
       const visibleText = collectVisibleText(el);
       const style = window.getComputedStyle(el);
       const parsedFg = parseRgba(style.color);

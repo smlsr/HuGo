@@ -35,20 +35,32 @@ func wireCloudPolicy(a *app.App) {
 			}
 
 			if chain == nil {
-				if rawCore, ok := a.Repos.Lookup("core.store"); ok {
-					if cs, ok := rawCore.(*corestore.Store); ok && cs != nil && cs.DB() != nil {
-						var appOpts []approvals.Option
-						if a.Logger != nil {
-							appOpts = append(appOpts, approvals.WithLogger(a.Logger))
-						}
-						if a.Clock != nil {
-							appOpts = append(appOpts, approvals.WithClock(a.Clock))
-						}
-						if appStore, err := approvals.OpenGORM(cs.DB(), appOpts...); err == nil {
-							chain = appStore.AuditChain()
-							a.Repos.Register("approvals.audit_chain", appStore.AuditChain())
+				var appStore *approvals.Store
+				if rawStore, ok := a.Repos.Lookup("approvals.store"); ok {
+					if existing, ok := rawStore.(*approvals.Store); ok && existing != nil {
+						appStore = existing
+					}
+				}
+				if appStore == nil {
+					if rawCore, ok := a.Repos.Lookup("core.store"); ok {
+						if cs, ok := rawCore.(*corestore.Store); ok && cs != nil && cs.DB() != nil {
+							var appOpts []approvals.Option
+							if a.Logger != nil {
+								appOpts = append(appOpts, approvals.WithLogger(a.Logger))
+							}
+							if a.Clock != nil {
+								appOpts = append(appOpts, approvals.WithClock(a.Clock))
+							}
+							if opened, err := approvals.OpenGORM(cs.DB(), appOpts...); err == nil {
+								appStore = opened
+								a.Repos.Register("approvals.store", appStore)
+							}
 						}
 					}
+				}
+				if appStore != nil {
+					chain = appStore.AuditChain()
+					a.Repos.Register("approvals.audit_chain", chain)
 				}
 			}
 

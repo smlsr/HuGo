@@ -4,6 +4,7 @@ package google
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -47,6 +48,12 @@ const (
 	DefaultVertexProjectID = "hugo-517401"
 	// DefaultVertexRegion is HuGo's default GCP region for Vertex AI.
 	DefaultVertexRegion = "us-central1"
+	// GlobalVertexLocation is the Vertex AI global location required by Gemini 3 preview models.
+	GlobalVertexLocation = "global"
+	// DefaultVertexGlobalAPIVersion is the Vertex AI API version used for global Gemini endpoints.
+	DefaultVertexGlobalAPIVersion = "v1"
+	// GlobalVertexBaseURL is the global Vertex AI endpoint URL (without regional host prefix).
+	GlobalVertexBaseURL = "https://aiplatform.googleapis.com/"
 )
 
 // Config configures a Google Gemini ports.Driver supporting both explicit
@@ -82,12 +89,65 @@ type Config struct {
 // Driver implements ports.Driver backed by Google Gemini (Vertex AI ADC or AI Studio API key).
 type Driver struct {
 	client          *genai.Client
+	globalMu        sync.Mutex
+	globalClient    *genai.Client
+	httpClient      *http.Client
+	baseURL         string
+	apiVersion      string
 	backendMode     string
 	vertexProjectID string
 	vertexRegion    string
 	apiKey          string
 	logger          *slog.Logger
 	staticModels    []ports.ModelInfo
+}
+
+// DefaultCatalog returns the curated Google Gemini model catalog supported by HUGO,
+// including Gemini 3 preview models served on Vertex AI global endpoints.
+func DefaultCatalog() []ports.ModelInfo {
+	return []ports.ModelInfo{
+		{
+			ID:            "gemini-3-flash-preview",
+			DisplayName:   "Gemini 3 Flash Preview",
+			Vision:        true,
+			ToolCalls:     true,
+			ContextWindow: 1048576,
+			InputPerMTok:  0.50,
+			OutputPerMTok: 3.00,
+		},
+		{
+			ID:            "gemini-3.1-pro-preview",
+			DisplayName:   "Gemini 3.1 Pro Preview",
+			Vision:        true,
+			ToolCalls:     true,
+			ContextWindow: 1048576,
+			InputPerMTok:  2.00,
+			OutputPerMTok: 12.00,
+		},
+		{
+			ID:            "gemini-2.5-pro",
+			DisplayName:   "Gemini 2.5 Pro",
+			Vision:        true,
+			ToolCalls:     true,
+			ContextWindow: 1048576,
+			InputPerMTok:  1.25,
+			OutputPerMTok: 10.00,
+		},
+		{
+			ID:            "gemini-2.5-flash",
+			DisplayName:   "Gemini 2.5 Flash",
+			Vision:        true,
+			ToolCalls:     true,
+			ContextWindow: 1048576,
+			InputPerMTok:  0.30,
+			OutputPerMTok: 2.50,
+		},
+	}
+}
+
+func isGlobalGeminiModel(modelID string) bool {
+	id := strings.ToLower(normalizeModelID(modelID))
+	return strings.HasPrefix(id, "gemini-3")
 }
 
 // Compile-time check that *Driver implements ports.Driver.
@@ -132,6 +192,7 @@ func New(ctx context.Context, cfg Config) (*Driver, error) {
 		clientCfg       *genai.ClientConfig
 		vertexProjectID string
 		vertexRegion    string
+		vertexHTTP      *http.Client
 	)
 
 	switch backendMode {
@@ -145,22 +206,33 @@ func New(ctx context.Context, cfg Config) (*Driver, error) {
 			}
 		}
 
-		var httpClient *http.Client
 		if cfg.HTTPClient != nil {
-			httpClient = wrapHTTPClient(cfg.HTTPClient)
+			vertexHTTP = wrapHTTPClient(cfg.HTTPClient)
 		} else if baseURL != "" {
 			// Local fake or explicit proxy URL: use wrapped HTTP client without requiring live GCP metadata.
-			httpClient = wrapHTTPClient(nil)
+			vertexHTTP = wrapHTTPClient(nil)
+		}
+
+		effBaseURL := baseURL
+		effAPIVersion := apiVersion
+		if strings.EqualFold(vertexRegion, GlobalVertexLocation) {
+			vertexRegion = GlobalVertexLocation
+			if effBaseURL == "" {
+				effBaseURL = GlobalVertexBaseURL
+			}
+			if effAPIVersion == "" {
+				effAPIVersion = DefaultVertexGlobalAPIVersion
+			}
 		}
 
 		clientCfg = &genai.ClientConfig{
 			Backend:    genai.BackendVertexAI,
 			Project:    vertexProjectID,
 			Location:   vertexRegion,
-			HTTPClient: httpClient,
+			HTTPClient: vertexHTTP,
 			HTTPOptions: genai.HTTPOptions{
-				BaseURL:    baseURL,
-				APIVersion: apiVersion,
+				BaseURL:    effBaseURL,
+				APIVersion: effAPIVersion,
 			},
 		}
 		// Never retain or leak a static API key in google_vertex ADC mode.
@@ -206,6 +278,9 @@ func New(ctx context.Context, cfg Config) (*Driver, error) {
 
 	return &Driver{
 		client:          client,
+		httpClient:      vertexHTTP,
+		baseURL:         baseURL,
+		apiVersion:      apiVersion,
 		backendMode:     backendMode,
 		vertexProjectID: vertexProjectID,
 		vertexRegion:    vertexRegion,
@@ -213,6 +288,45 @@ func New(ctx context.Context, cfg Config) (*Driver, error) {
 		logger:          logger,
 		staticModels:    staticModels,
 	}, nil
+}
+
+// clientForModel returns the genai.Client to invoke for modelID. In Vertex AI mode,
+// Gemini 3 preview models (`gemini-3*`) are only published on the `global` endpoint
+// (`aiplatform.googleapis.com/v1/projects/<proj>/locations/global/publishers/google/models/...`),
+// so when the driver's default location is regional, we lazily initialize and reuse a
+// global Vertex AI client for those models.
+func (d *Driver) clientForModel(ctx context.Context, modelID string) (*genai.Client, error) {
+	if d.backendMode != BackendModeVertex || !isGlobalGeminiModel(modelID) || strings.EqualFold(d.vertexRegion, GlobalVertexLocation) {
+		return d.client, nil
+	}
+	d.globalMu.Lock()
+	defer d.globalMu.Unlock()
+	if d.globalClient != nil {
+		return d.globalClient, nil
+	}
+	effBaseURL := d.baseURL
+	if effBaseURL == "" {
+		effBaseURL = GlobalVertexBaseURL
+	}
+	effAPIVersion := d.apiVersion
+	if effAPIVersion == "" {
+		effAPIVersion = DefaultVertexGlobalAPIVersion
+	}
+	c, err := genai.NewClient(ctx, &genai.ClientConfig{
+		Backend:    genai.BackendVertexAI,
+		Project:    d.vertexProjectID,
+		Location:   GlobalVertexLocation,
+		HTTPClient: d.httpClient,
+		HTTPOptions: genai.HTTPOptions{
+			BaseURL:    effBaseURL,
+			APIVersion: effAPIVersion,
+		},
+	})
+	if err != nil {
+		return nil, classifyNewClientError(ctx, d.backendMode, d.vertexProjectID, GlobalVertexLocation, "", err)
+	}
+	d.globalClient = c
+	return c, nil
 }
 
 // BackendMode returns the active Gemini backend mode (`google_vertex` or `google_ai_studio`).
@@ -329,6 +443,19 @@ func (d *Driver) Describe() ports.EngineDescriptor {
 	}
 }
 
+func isVertexListUnsupportedErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	var apiErr genai.APIError
+	if errors.As(err, &apiErr) {
+		return apiErr.Code == http.StatusNotFound ||
+			apiErr.Code == http.StatusBadRequest ||
+			apiErr.Code == http.StatusNotImplemented
+	}
+	return false
+}
+
 // Models returns the catalog of Gemini models available to this driver.
 func (d *Driver) Models(ctx context.Context) ([]ports.ModelInfo, error) {
 	if err := ctx.Err(); err != nil {
@@ -346,11 +473,17 @@ func (d *Driver) Models(ctx context.Context) ([]ports.ModelInfo, error) {
 	var models []ports.ModelInfo
 	for m, err := range d.client.Models.All(reqCtx) {
 		if err != nil {
+			if d.backendMode == BackendModeVertex && d.baseURL == "" && ctx.Err() == nil && isVertexListUnsupportedErr(err) {
+				return DefaultCatalog(), nil
+			}
 			return nil, mapProviderError(err, holder.get(), d.apiKey)
 		}
 		if info, ok := mapModelInfo(m); ok {
 			models = append(models, info)
 		}
+	}
+	if d.backendMode == BackendModeVertex && d.baseURL == "" && len(models) == 0 {
+		return DefaultCatalog(), nil
 	}
 	return models, nil
 }
@@ -375,16 +508,23 @@ func (d *Driver) Stream(ctx context.Context, req ports.TurnRequest, out chan<- p
 	reqCtx := context.WithValue(ctx, retryAfterContextKey{}, holder)
 
 	var (
-		thinkingBuf  strings.Builder
-		textBuf      strings.Builder
-		pendingCalls []ports.ToolCall
-		usage        ports.TokenUsage
-		hasUsage     bool
-		finishReason genai.FinishReason
-		blocked      bool
+		thinkingBuf    strings.Builder
+		textBuf        strings.Builder
+		pendingCalls   []ports.ToolCall
+		lastThoughtSig string
+		usage          ports.TokenUsage
+		hasUsage       bool
+		finishReason   genai.FinishReason
+		blocked        bool
 	)
 
-	stream := d.client.Models.GenerateContentStream(reqCtx, modelID, contents, genCfg)
+	client, err := d.clientForModel(reqCtx, modelID)
+	if err != nil {
+		d.logOutcome(ctx, req, modelID, "error")
+		return nil, err
+	}
+
+	stream := client.Models.GenerateContentStream(reqCtx, modelID, contents, genCfg)
 	for resp, streamErr := range stream {
 		if err := ctx.Err(); err != nil {
 			d.logOutcome(ctx, req, modelID, "cancelled")
@@ -430,6 +570,12 @@ func (d *Driver) Stream(ctx context.Context, req ports.TurnRequest, out chan<- p
 			if part == nil {
 				continue
 			}
+			if len(part.ThoughtSignature) > 0 {
+				lastThoughtSig = base64.StdEncoding.EncodeToString(part.ThoughtSignature)
+				if len(pendingCalls) > 0 && pendingCalls[0].ThoughtSignature == "" {
+					pendingCalls[0].ThoughtSignature = lastThoughtSig
+				}
+			}
 			if part.Thought && part.Text != "" {
 				thinkingBuf.WriteString(part.Text)
 				if err := sendDelta(ctx, out, ports.Delta{
@@ -466,10 +612,17 @@ func (d *Driver) Stream(ctx context.Context, req ports.TurnRequest, out chan<- p
 				if callID == "" {
 					callID = fmt.Sprintf("call_%d", len(pendingCalls)+1)
 				}
+				var thoughtSig string
+				if len(part.ThoughtSignature) > 0 {
+					thoughtSig = base64.StdEncoding.EncodeToString(part.ThoughtSignature)
+				} else if len(pendingCalls) == 0 && lastThoughtSig != "" {
+					thoughtSig = lastThoughtSig
+				}
 				pendingCalls = append(pendingCalls, ports.ToolCall{
-					ID:        callID,
-					Name:      part.FunctionCall.Name,
-					Arguments: argsJSON,
+					ID:               callID,
+					Name:             part.FunctionCall.Name,
+					Arguments:        argsJSON,
+					ThoughtSignature: thoughtSig,
 				})
 			}
 		}
@@ -478,6 +631,12 @@ func (d *Driver) Stream(ctx context.Context, req ports.TurnRequest, out chan<- p
 	if err := ctx.Err(); err != nil {
 		d.logOutcome(ctx, req, modelID, "cancelled")
 		return nil, err
+	}
+
+	// Backfill turn-level thought signature onto the first function call if it arrived
+	// on a separate thought, text, or trailing signature-only part.
+	if !blocked && len(pendingCalls) > 0 && pendingCalls[0].ThoughtSignature == "" && lastThoughtSig != "" {
+		pendingCalls[0].ThoughtSignature = lastThoughtSig
 	}
 
 	// Emit buffered tool-call deltas only when the turn was not safety-blocked so a

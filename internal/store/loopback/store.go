@@ -317,7 +317,7 @@ func (s *Store) Complete(ctx context.Context, params CompleteParams) (AppAuthHan
 		return AppAuthHandoff{}, fmt.Errorf("store/loopback: complete handoff: %w", txErr)
 	}
 	if domErr != nil {
-		s.logOutcome(ctx, slog.LevelWarn, params.AccountID, "complete_rejected")
+		s.logOutcome(ctx, slog.LevelInfo, params.AccountID, "complete_rejected")
 		return AppAuthHandoff{}, domErr
 	}
 	s.logOutcome(ctx, slog.LevelInfo, params.AccountID, "complete_ok")
@@ -411,7 +411,7 @@ func (s *Store) ConsumeAtomic(
 		return AppAuthHandoff{}, fmt.Errorf("store/loopback: consume handoff: %w", txErr)
 	}
 	if domErr != nil {
-		s.logOutcome(ctx, slog.LevelWarn, "", "consume_rejected")
+		s.logOutcome(ctx, slog.LevelInfo, "", "consume_rejected")
 		return AppAuthHandoff{}, domErr
 	}
 	acct := ""

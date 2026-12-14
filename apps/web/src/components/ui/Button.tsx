@@ -20,9 +20,9 @@ function getVariantStyle(variant: ButtonVariant): CSSProperties {
       };
     case 'primary':
       return {
-        backgroundColor: 'var(--hugo-bot-accent, var(--hugo-identity-teal))',
+        backgroundColor: 'var(--hugo-bot-accent, var(--hugo-identity-indigo))',
         color: 'var(--hugo-ink-inverse)',
-        borderColor: 'var(--hugo-bot-accent, var(--hugo-identity-teal))',
+        borderColor: 'var(--hugo-bot-accent, var(--hugo-identity-indigo))',
       };
     case 'danger':
       return {

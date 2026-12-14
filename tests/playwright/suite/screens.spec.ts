@@ -1,5 +1,5 @@
 // Ticket: VER-PW-JOURNEYS
-import { expect, test } from '../fixtures/personas.js';
+import { expect, readStorageStateAccessToken, test } from '../fixtures/personas.js';
 import { shouldIgnoreHTTPSErrors } from '../playwright.config.js';
 import {
   SCREEN_ROOT_TESTIDS,
@@ -28,6 +28,7 @@ const operatorScreens = webScreens.filter((s) => screenPersonaFor(s) === 'operat
 async function installG083ScreenFallback(
   page: import('@playwright/test').Page,
   screen: ScreenCase,
+  accessToken?: string,
 ): Promise<void> {
   if (screen.id !== 'S07' && screen.id !== 'S08') {
     return;
@@ -39,12 +40,22 @@ async function installG083ScreenFallback(
     });
   }
   if (screen.id === 'S08') {
+    const buildHeaders = (route: import('@playwright/test').Route): Record<string, string> => {
+      const headers = { ...route.request().headers() };
+      if (
+        accessToken &&
+        !Object.keys(headers).some((k) => k.toLowerCase() === 'authorization')
+      ) {
+        headers.authorization = `Bearer ${accessToken}`;
+      }
+      return headers;
+    };
     await page.routeWebSocket(`**/api/v1/computers/${compId}/terminal**`, (ws) => {
       ws.send(JSON.stringify({ type: 'started', cols: 80, rows: 24 }));
     });
     await page.route(`**/api/v1/computers/${compId}/files**`, async (route) => {
       try {
-        const res = await route.fetch();
+        const res = await route.fetch({ headers: buildHeaders(route) });
         if (res.status() < 500) {
           await route.fulfill({ response: res });
           return;
@@ -72,7 +83,7 @@ async function installG083ScreenFallback(
     });
     await page.route(`**/api/v1/computers/${compId}/processes**`, async (route) => {
       try {
-        const res = await route.fetch();
+        const res = await route.fetch({ headers: buildHeaders(route) });
         if (res.status() < 500) {
           await route.fulfill({ response: res });
           return;
@@ -157,6 +168,7 @@ test.describe('VER-PW-JOURNEYS: Every W screen loads in ready state (screens.yam
     for (const screen of tenantScreens) {
       test(`VER-PW-JOURNEYS AC1 ${screen.id} ${screen.title} (${screen.route})`, async ({
         personaPage: page,
+        personaStorageState,
         baseURL,
       }, testInfo) => {
         const targetBaseURL = resolveTargetBaseURL(baseURL);
@@ -168,7 +180,11 @@ test.describe('VER-PW-JOURNEYS: Every W screen loads in ready state (screens.yam
         const pageErrors: string[] = [];
         page.on('pageerror', (err) => pageErrors.push(err.message));
 
-        await installG083ScreenFallback(page, screen);
+        const accessToken = readStorageStateAccessToken(
+          personaStorageState,
+          new URL(targetBaseURL).origin,
+        );
+        await installG083ScreenFallback(page, screen, accessToken);
 
         const resp = await page.goto(fullURL, { waitUntil: 'domcontentloaded' });
         expect(resp?.status() ?? 0).toBeLessThan(400);

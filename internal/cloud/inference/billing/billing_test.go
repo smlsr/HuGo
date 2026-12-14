@@ -2339,3 +2339,41 @@ func TestBugbotR2_1_WireAppUpgradesBareBillingMeterAndOpensAuditChain(t *testing
 		t.Fatalf("decode usage.budget.exceeded envelope: %v", err)
 	}
 }
+
+// TestBugbotR1_PutBudgetAPIKeyPrincipalFitsChar26 verifies that an API-key
+// principal (`Subject: "key:<26-char-ulid>"`, `UserID: ""`) strips its subject
+// kind prefix so `usage_budgets.updated_by` never exceeds PostgreSQL char(26).
+func TestBugbotR1_PutBudgetAPIKeyPrincipalFitsChar26(t *testing.T) {
+	f := newTestFixture(t, fixtureOpts{initialAcmeBal: 10_000_000})
+	const keyULID = "01J00000000000000000KEY001"
+	apiKeyPrincipal := enforcer.Principal{
+		Subject:   "key:" + keyULID,
+		UserID:    "",
+		AccountID: acctAcme,
+	}
+	if _, err := f.enforcer.AddGroupingPolicy(context.Background(), apiKeyPrincipal.Subject, "role:owner", enforcer.DomainForAccount(acctAcme)); err != nil {
+		t.Fatalf("grant role:owner to api key subject: %v", err)
+	}
+
+	rec := f.doReq(
+		http.MethodPut,
+		"/api/v1/billing/budget",
+		[]byte(`{"monthly_limit_micros":25000000,"alert_threshold_pct":80,"hard_stop_enabled":false,"base_version":0}`),
+		&apiKeyPrincipal,
+		nil,
+	)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT /api/v1/billing/budget as API key status=%d want 200; body=%s", rec.Code, rec.Body.String())
+	}
+
+	saved, err := f.meter.Budgets().GetForScope(ports.WithAccount(context.Background(), acctAcme), "")
+	if err != nil {
+		t.Fatalf("GetForScope: %v", err)
+	}
+	if len(saved.UpdatedBy) > 26 {
+		t.Fatalf("saved.UpdatedBy=%q len=%d exceeds char(26)", saved.UpdatedBy, len(saved.UpdatedBy))
+	}
+	if saved.UpdatedBy != keyULID {
+		t.Fatalf("saved.UpdatedBy=%q, want %q", saved.UpdatedBy, keyULID)
+	}
+}
