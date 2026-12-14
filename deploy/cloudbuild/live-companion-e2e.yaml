@@ -1,0 +1,48 @@
+# Google Cloud Build pipeline for repeatable 0- LIVE Companion E2E verification (CR-039, CR-041).
+# Submitted by `scripts/cloud/gcp-live-companion-e2e.sh` (`make verify-live-companion-gcp`) in `hugo-517401`.
+#
+# Runs on a dedicated 32-vCPU E2_HIGHCPU_32 worker with warm GCS toolchain caches, stamps real
+# `bin/hugod` and `bin/hugo` binaries via `scripts/buildinfo.sh --ldflags`, executes the full
+# 5-stage live companion suite (`scripts/verify-live-companion-e2e.sh`) with `HUGO_VERIFY_GCP_LOGS=1`,
+# and archives `artifacts/live-companion-e2e/` (summary JSON, screenshots, companion.log, billing
+# and history proofs) to `${_ARTIFACTS_URI}` on both pass and failure.
+timeout: "1800s"
+
+options:
+  machineType: "E2_HIGHCPU_32"
+  diskSizeGb: 100
+  logging: "GCS_ONLY"
+
+substitutions:
+  _ENV: "dev"
+  _PROJECT_ID: "hugo-517401"
+  _REGION: "us-central1"
+  _BASE_URL: "https://hugoai.smldev.net"
+  _USER_EMAIL: "live-companion-e2e@hugoai.smldev.net"
+  _BOT_NAME: "Muse Companion Validator"
+  _COMPANION_NAME: "Live VM Companion"
+  _VERIFY_GCP_LOGS: "1"
+  _ARTIFACTS_URI: ""
+  _CACHE_PREFIX: ""
+  _VERSION: ""
+
+steps:
+  - id: "run-live-companion-e2e"
+    name: "gcr.io/google.com/cloudsdktool/google-cloud-cli:slim"
+    entrypoint: "bash"
+    args:
+      - "scripts/cloud/cloudbuild-live-companion-worker.sh"
+    env:
+      - "CI=true"
+      - "HUGO_CLOUDBUILD=1"
+      - "HUGO_ENV=${_ENV}"
+      - "GCP_PROJECT_ID=${_PROJECT_ID}"
+      - "GCP_REGION=${_REGION}"
+      - "HUGO_BASE_URL=${_BASE_URL}"
+      - "HUGO_E2E_USER_EMAIL=${_USER_EMAIL}"
+      - "HUGO_E2E_BOT_NAME=${_BOT_NAME}"
+      - "HUGO_E2E_COMPANION_NAME=${_COMPANION_NAME}"
+      - "HUGO_VERIFY_GCP_LOGS=${_VERIFY_GCP_LOGS}"
+      - "CLOUDBUILD_ARTIFACTS_URI=${_ARTIFACTS_URI}"
+      - "CLOUDBUILD_CACHE_PREFIX=${_CACHE_PREFIX}"
+      - "EXPECTED_BUILD_VERSION=${_VERSION}"

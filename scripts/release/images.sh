@@ -346,8 +346,9 @@ build_one_image() {
     extra_build_args+=(--build-arg "BIN=${name}")
   fi
 
-  tag_ref="${image_repo}/${name}:${version}"
-  digest=""
+  local tag_ref="${image_repo}/${name}:${version}"
+  local digest=""
+  local digest_ref=""
 
   if [ "$push_mode" = "1" ]; then
     local meta_file="$work_dir/${name}.metadata.json"
@@ -371,12 +372,6 @@ build_one_image() {
     fi
     digest="$(extract_metadata_digest "$meta_file")"
     digest_ref="${image_repo}/${name}@${digest}"
-
-    if [ -n "$cosign_key" ]; then
-      "$cosign_bin" sign --yes --key "$cosign_key" "$digest_ref"
-    else
-      "$cosign_bin" sign --yes "$digest_ref"
-    fi
   else
     local iid_file="$work_dir/${name}.iid"
     DOCKER_BUILDKIT=1 "$docker_bin" build \
@@ -391,7 +386,7 @@ build_one_image() {
       --iidfile "$iid_file" \
       "$REPO_ROOT"
 
-    local raw_id
+    local raw_id=""
     if [ -s "$iid_file" ]; then
       raw_id="$(cat "$iid_file")"
     else
@@ -404,13 +399,205 @@ build_one_image() {
   printf '%s=%s\n' "$name" "$digest_ref" > "$record_file"
 }
 
+fetch_sigstore_id_token() {
+  if [ -n "${SIGSTORE_ID_TOKEN:-}" ]; then
+    printf '%s' "${SIGSTORE_ID_TOKEN}"
+    return 0
+  fi
+  # GitHub Actions OIDC is detected natively by cosign; do not override it.
+  if [ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
+    return 1
+  fi
+  # Explicit test/override endpoint (for offline unit tests or custom metadata proxies).
+  if [ -n "${HUGO_COSIGN_IDENTITY_TOKEN_URL:-}" ] && command -v curl >/dev/null 2>&1; then
+    local tok=""
+    tok="$(curl -fsSL --max-time 5 -H "Metadata-Flavor: Google" "${HUGO_COSIGN_IDENTITY_TOKEN_URL}" 2>/dev/null | tr -d '\r\n' || true)"
+    if [ -n "$tok" ]; then
+      printf '%s' "$tok"
+      return 0
+    fi
+  fi
+  # Inside Cloud Build or GCE: try IAM Credentials generateIdToken first (works on Cloud Build
+  # where /default/identity is not served), then standard GCE /default/identity, then the
+  # ephemeral Secret Manager token version staged by gcp-dev-deploy.sh (HUGO_SIGSTORE_TOKEN_SECRET_VERSION).
+  if [ "${HUGO_CLOUDBUILD:-0}" = "1" ] || [ -n "${CLOUDBUILD_ARTIFACTS_URI:-}" ] || [ -n "${HUGO_SIGSTORE_TOKEN_SECRET_VERSION:-}" ]; then
+    local tok=""
+    if command -v python3 >/dev/null 2>&1; then
+      tok="$(python3 - <<'PYEOF' 2>/dev/null || true
+import base64, json, os, sys, urllib.parse, urllib.request
+
+meta_base = os.environ.get("HUGO_GCE_METADATA_BASE", "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default").rstrip("/")
+iam_base = os.environ.get("HUGO_IAM_CREDENTIALS_BASE", "https://iamcredentials.googleapis.com/v1").rstrip("/")
+sm_base = os.environ.get("HUGO_SECRET_MANAGER_BASE", "https://secretmanager.googleapis.com/v1").rstrip("/")
+secret_ver = (os.environ.get("HUGO_SIGSTORE_TOKEN_SECRET_VERSION") or "").strip()
+
+def meta_get(suffix: str) -> str:
+    req = urllib.request.Request(f"{meta_base}/{suffix.lstrip('/')}", headers={"Metadata-Flavor": "Google"})
+    with urllib.request.urlopen(req, timeout=3) as resp:
+        return resp.read().decode("utf-8").strip()
+
+# 1. IAM Credentials API generateIdToken using ambient Cloud Build / GCE access token.
+access_tok = ""
+try:
+    access_tok = str(json.loads(meta_get("token")).get("access_token") or "").strip()
+    email = meta_get("email")
+    if access_tok and email:
+        gen_url = f"{iam_base}/projects/-/serviceAccounts/{urllib.parse.quote(email, safe='')}:generateIdToken"
+        greq = urllib.request.Request(
+            gen_url,
+            data=json.dumps({"audience": "sigstore", "includeEmail": True}).encode("utf-8"),
+            headers={"Authorization": f"Bearer {access_tok}", "Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(greq, timeout=10) as resp:
+            tok = str(json.loads(resp.read().decode("utf-8")).get("token") or "").strip()
+        if tok:
+            sys.stdout.write(tok)
+            sys.exit(0)
+except Exception:
+    pass
+
+# 2. Standard GCE metadata /identity endpoint (standard GCE VMs).
+try:
+    tok = meta_get("identity?audience=sigstore")
+    if tok:
+        sys.stdout.write(tok)
+        sys.exit(0)
+except Exception:
+    pass
+
+# 3. Ephemeral aud=sigstore OIDC ID token version stored in Secret Manager by gcp-dev-deploy.sh.
+if secret_ver and access_tok:
+    try:
+        surl = f"{sm_base}/{secret_ver.lstrip('/')}:access"
+        sreq = urllib.request.Request(surl, headers={"Authorization": f"Bearer {access_tok}"})
+        with urllib.request.urlopen(sreq, timeout=15) as resp:
+            data = json.loads(resp.read().decode("utf-8")).get("payload", {}).get("data", "")
+        tok = base64.b64decode(data).decode("utf-8").strip() if data else ""
+        if tok:
+            sys.stdout.write(tok)
+            sys.exit(0)
+    except Exception:
+        pass
+
+sys.exit(1)
+PYEOF
+)"
+      if [ -n "$tok" ]; then
+        printf '%s' "$tok"
+        return 0
+      fi
+    fi
+    if [ -n "${HUGO_SIGSTORE_TOKEN_SECRET_VERSION:-}" ] && command -v "${GCLOUD_BIN:-gcloud}" >/dev/null 2>&1; then
+      # Format: projects/<proj>/secrets/<secret>/versions/<ver>
+      local sv_proj sv_sec sv_num
+      sv_proj="$(printf '%s' "${HUGO_SIGSTORE_TOKEN_SECRET_VERSION}" | awk -F/ '{print $2}')"
+      sv_sec="$(printf '%s' "${HUGO_SIGSTORE_TOKEN_SECRET_VERSION}" | awk -F/ '{print $4}')"
+      sv_num="$(printf '%s' "${HUGO_SIGSTORE_TOKEN_SECRET_VERSION}" | awk -F/ '{print $6}')"
+      if [[ "$sv_proj" =~ ^[0-9]+$ ]] && [ -n "${PROJECT:-${GCP_PROJECT_ID:-}}" ]; then
+        sv_proj="${PROJECT:-${GCP_PROJECT_ID:-}}"
+      fi
+      if [ -n "$sv_proj" ] && [ -n "$sv_sec" ] && [ -n "$sv_num" ] && [[ ! "$sv_proj" =~ ^[0-9]+$ ]]; then
+        tok="$("${GCLOUD_BIN:-gcloud}" secrets versions access "$sv_num" --secret="$sv_sec" --project="$sv_proj" 2>/dev/null | tr -d '\r\n' || true)"
+      else
+        tok="$("${GCLOUD_BIN:-gcloud}" secrets versions access "${HUGO_SIGSTORE_TOKEN_SECRET_VERSION}" 2>/dev/null | tr -d '\r\n' || true)"
+      fi
+      if [ -n "$tok" ]; then
+        printf '%s' "$tok"
+        return 0
+      fi
+    fi
+  fi
+  # Fallback for non-GCE hosts carrying GCP_SA JSON (mints OIDC ID token with target_audience=sigstore).
+  if [ -n "${GCP_SA:-}" ] && command -v python3 >/dev/null 2>&1 && command -v openssl >/dev/null 2>&1; then
+    python3 - <<'PYEOF'
+import base64, json, os, subprocess, sys, tempfile, time, urllib.parse, urllib.request
+raw = (os.environ.get("GCP_SA") or "").strip()
+if not raw:
+    sys.exit(1)
+try:
+    if os.path.isfile(raw):
+        sa = json.load(open(raw, "r", encoding="utf-8"))
+    else:
+        try:
+            sa = json.loads(raw)
+        except Exception:
+            sa = json.loads(base64.b64decode(raw).decode("utf-8"))
+    def b64u(b: bytes) -> str:
+        return base64.urlsafe_b64encode(b).rstrip(b"=").decode("ascii")
+    now = int(time.time())
+    tok_uri = str(sa.get("token_uri") or "https://oauth2.googleapis.com/token")
+    hdr = b64u(json.dumps({"alg": "RS256", "typ": "JWT"}).encode("utf-8"))
+    clm = b64u(json.dumps({
+        "iss": sa["client_email"],
+        "target_audience": "sigstore",
+        "aud": tok_uri,
+        "iat": now,
+        "exp": now + 3600,
+    }).encode("utf-8"))
+    si = f"{hdr}.{clm}".encode("ascii")
+    with tempfile.NamedTemporaryFile("w", delete=False) as kf:
+        kf.write(sa["private_key"])
+        kp = kf.name
+    try:
+        os.chmod(kp, 0o600)
+        sig = subprocess.check_output(["openssl", "dgst", "-sha256", "-sign", kp], input=si, stderr=subprocess.DEVNULL)
+    finally:
+        try:
+            os.unlink(kp)
+        except OSError:
+            pass
+    assertion = si.decode("ascii") + "." + b64u(sig)
+    form = urllib.parse.urlencode({
+        "grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
+        "assertion": assertion,
+    }).encode("utf-8")
+    req = urllib.request.Request(tok_uri, data=form, headers={"Content-Type": "application/x-www-form-urlencoded"}, method="POST")
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        tok = str(json.loads(resp.read().decode("utf-8")).get("id_token") or "").strip()
+    if not tok:
+        sys.exit(1)
+    sys.stdout.write(tok)
+except Exception:
+    sys.exit(1)
+PYEOF
+    return $?
+  fi
+  return 1
+}
+
+RESOLVED_SIGSTORE_ID_TOKEN=""
+
+sign_image_record() {
+  local name="$1"
+  local digest_ref="$2"
+  if [ "$push_mode" = "1" ]; then
+    printf '[images] signing %s\n' "$name"
+    if [ -n "$cosign_key" ]; then
+      "$cosign_bin" sign --yes --key "$cosign_key" "$digest_ref"
+    else
+      if [ -z "$RESOLVED_SIGSTORE_ID_TOKEN" ] && [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
+        RESOLVED_SIGSTORE_ID_TOKEN="$(fetch_sigstore_id_token || true)"
+      fi
+      if [ -n "$RESOLVED_SIGSTORE_ID_TOKEN" ]; then
+        SIGSTORE_ID_TOKEN="$RESOLVED_SIGSTORE_ID_TOKEN" \
+          "$cosign_bin" sign --yes --identity-token "$RESOLVED_SIGSTORE_ID_TOKEN" "$digest_ref"
+      else
+        "$cosign_bin" sign --yes "$digest_ref"
+      fi
+    fi
+  fi
+}
+
 image_records=()
 
 if [ "$image_build_jobs" -eq 1 ] || [ "${#selected_images[@]}" -le 1 ]; then
   for name in "${selected_images[@]}"; do
     rec_file="$work_dir/${name}.record"
     build_one_image "$name" "$rec_file"
-    image_records+=("$(cat "$rec_file")")
+    rec="$(cat "$rec_file")"
+    sign_image_record "$name" "${rec#*=}"
+    image_records+=("$rec")
   done
 else
   printf '[images] building %d image(s) concurrently (jobs=%s, push=%s)\n' \
@@ -473,7 +660,9 @@ else
       echo "error: missing build record for image '$name'" >&2
       exit 1
     fi
-    image_records+=("$(cat "$rec_file")")
+    rec="$(cat "$rec_file")"
+    sign_image_record "$name" "${rec#*=}"
+    image_records+=("$rec")
   done
 fi
 

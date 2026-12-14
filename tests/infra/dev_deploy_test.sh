@@ -666,7 +666,7 @@ assert_contains "AC4c explains immutable by-hash collision clearly" "$OUT_LOG" "
 assert_not_contains "AC4c does not invoke docker buildx on broken by-hash" "$CALL_LOG" "DOCKER"
 
 # ---------------------------------------------------------------------------
-# AC5: .github/workflows/dev-deploy.yml contract and injection safety
+# AC5: .github/workflows/dev-deploy.yml CR-041 Cloud Build offload & injection safety
 # ---------------------------------------------------------------------------
 if python3 - "${ROOT_DIR}/.github/workflows/dev-deploy.yml" <<'PY'; then
 import re, sys, yaml
@@ -678,36 +678,66 @@ doc = yaml.safe_load(raw)
 triggers = doc.get("on") or doc.get(True)
 assert isinstance(triggers, dict), "missing on: triggers"
 assert "workflow_dispatch" in triggers, "missing workflow_dispatch"
+wd_inputs = triggers["workflow_dispatch"].get("inputs") or {}
+assert wd_inputs.get("run_live_companion_e2e", {}).get("default") is True, "run_live_companion_e2e must default to true"
 assert triggers.get("push", {}).get("branches") == ["deploy/dev"], "push trigger must target deploy/dev only"
 assert triggers.get("pull_request", {}).get("paths") == [".deploy/dev-trigger"], "pull_request trigger must be path-scoped"
 
+val_job = doc["jobs"]["validate"]
+assert val_job["runs-on"] == "ubuntu-slim", f"validate runs-on={val_job.get('runs-on')}"
+assert val_job["timeout-minutes"] <= 10, f"validate timeout-minutes={val_job.get('timeout-minutes')}"
+val_if = str(val_job.get("if") or "")
+assert "draft == false" in val_if and "head.repo.full_name == github.repository" in val_if, f"unsafe PR guard: {val_if}"
+assert "secrets." not in yaml.safe_dump(val_job), "validate job must never reference secrets.*"
+
 job = doc["jobs"]["dev-deploy"]
-assert job["timeout-minutes"] == 120, f"timeout-minutes={job.get('timeout-minutes')}"
+assert job.get("needs") == "validate" or "validate" in (job.get("needs") or []), "dev-deploy must depend on validate"
+assert job["timeout-minutes"] >= 70, f"timeout-minutes={job.get('timeout-minutes')} must exceed 3720s Cloud Build wait"
 conc = job["concurrency"]
 assert conc["group"] == "dev-deploy-hugo-517401", f"concurrency.group={conc.get('group')}"
 assert conc["cancel-in-progress"] is False, "cancel-in-progress must be false"
 
-job_if = str(job.get("if") or "")
-assert "draft == false" in job_if and "head.repo.full_name == github.repository" in job_if, f"unsafe PR guard: {job_if}"
-
 env = job["env"]
-assert env["NO_IMPERSONATE"] == "1"
-assert env["CLOUD_SEED"] == "1"
 assert env["TF_VAR_edge_manage_dns_zone"] == "false"
 assert env["TF_VAR_edge_enable_adaptive_protection"] == "false"
+assert "RUN_LIVE_COMPANION_E2E" in env
+run_e2e_expr = str(env["RUN_LIVE_COMPANION_E2E"])
+assert "workflow_dispatch" in run_e2e_expr, f"RUN_LIVE_COMPANION_E2E must guard workflow_dispatch so push/PR default to 1: {run_e2e_expr}"
 
 auth_steps = [s for s in job["steps"] if str(s.get("uses", "")).startswith("google-github-actions/auth@")]
 assert len(auth_steps) == 1, "expected exactly one google-github-actions/auth step"
 assert "secrets.GCP_SA" in str(auth_steps[0].get("with", {}).get("credentials_json", ""))
 
-for step in job["steps"]:
-    run_cmd = step.get("run")
-    if isinstance(run_cmd, str):
-        assert not re.search(r"\$\{\{\s*(inputs|github\.event)\.", run_cmd), f"inline expression in run: {step.get('name')}"
+# CR-041: Zero heavy Docker/Terraform/Helm/Go/Node/Playwright setup on GitHub Actions runners.
+forbidden_uses = (
+    "docker/setup-buildx-action",
+    "sigstore/cosign-installer",
+    "azure/setup-helm",
+    "hashicorp/setup-terraform",
+    "actions/setup-go",
+    "actions/setup-node",
+    "pnpm/action-setup",
+)
+for jname, jdoc in (doc.get("jobs") or {}).items():
+    job_env_yaml = yaml.safe_dump(jdoc.get("env") or {})
+    assert "runner." not in job_env_yaml, f"{jname}.env must not use runner.* context (GitHub Actions only allows runner.* in steps)"
+    for step in jdoc.get("steps") or []:
+        uses_val = str(step.get("uses") or "")
+        for f in forbidden_uses:
+            assert f not in uses_val, f"{jname} must not install heavy tool {f} on GitHub Actions"
+        run_cmd = step.get("run")
+        if isinstance(run_cmd, str):
+            assert not re.search(r"\$\{\{\s*(inputs|github\.event)\.", run_cmd), f"inline expression in run: {step.get('name')}"
+            assert "playwright install" not in run_cmd, "must not install Playwright on GitHub Actions"
+
+run_cmds = "\n".join(str(s.get("run") or "") for s in job["steps"])
+assert "scripts/cloud/gcp-dev-deploy.sh" in run_cmds, "dev-deploy job must invoke scripts/cloud/gcp-dev-deploy.sh"
+cancel_steps = [s for s in job["steps"] if s.get("if") == "cancelled()" and "--cancel-from-state" in str(s.get("run") or "")]
+assert len(cancel_steps) == 1, "dev-deploy job must cancel active Cloud Build on workflow cancellation"
 PY
-  ok "AC5 .github/workflows/dev-deploy.yml contract and safety checks pass"
+  ok "AC5 .github/workflows/dev-deploy.yml CR-041 Cloud Build offload and safety checks pass"
 else
-  bad "AC5 .github/workflows/dev-deploy.yml contract and safety checks pass"
+  bad "AC5 .github/workflows/dev-deploy.yml CR-041 Cloud Build offload and safety checks pass"
 fi
 
 # ---------------------------------------------------------------------------
@@ -1655,6 +1685,325 @@ PY
 else
   cat "${TMP_DIR}/ac13b.out" >&2
   bad "AC13b SKIP_DEPLOY=1 + SKIP_SEED=1 ready-only run exited non-zero"
+fi
+
+# ---------------------------------------------------------------------------
+# AC14: CR-041 GCP Cloud Build E2_HIGHCPU_32 dev-deploy runner, YAML, guards & fake-gcloud submit
+# ---------------------------------------------------------------------------
+GCP_DEV_SCRIPT="${ROOT_DIR}/scripts/cloud/gcp-dev-deploy.sh"
+GCP_DEV_WORKER="${ROOT_DIR}/scripts/cloud/cloudbuild-dev-deploy-worker.sh"
+CB_DEV_YAML="${ROOT_DIR}/deploy/cloudbuild/dev-deploy.yaml"
+SUBMITTER_PY="${ROOT_DIR}/scripts/cloud/cloudbuild_submit.py"
+
+if [ -x "$GCP_DEV_SCRIPT" ] && [ -x "$GCP_DEV_WORKER" ] && [ -f "$CB_DEV_YAML" ] \
+  && bash -n "$GCP_DEV_SCRIPT" && bash -n "$GCP_DEV_WORKER"; then
+  ok "AC14 gcp-dev-deploy.sh & cloudbuild-dev-deploy-worker.sh are executable and syntax-valid"
+else
+  bad "AC14 gcp-dev-deploy.sh & cloudbuild-dev-deploy-worker.sh are executable and syntax-valid"
+fi
+
+if bash "$GCP_DEV_SCRIPT" --validate-config >/dev/null 2>&1; then
+  ok "AC14 deploy/cloudbuild/dev-deploy.yaml passes --validate-config (E2_HIGHCPU_32, GCS_ONLY)"
+else
+  bad "AC14 deploy/cloudbuild/dev-deploy.yaml passes --validate-config (E2_HIGHCPU_32, GCS_ONLY)"
+fi
+
+DEV_GCP_DRY="${TMP_DIR}/dev-gcp-dry.out"
+bash "$GCP_DEV_SCRIPT" --dry-run --project hugo-517401 --site-domain hugoai.smldev.net >"$DEV_GCP_DRY"
+assert_contains "AC14 --dry-run targets E2_HIGHCPU_32" "$DEV_GCP_DRY" "machine_type:            E2_HIGHCPU_32"
+assert_contains "AC14 --dry-run defaults run_live_companion_e2e=1" "$DEV_GCP_DRY" "run_live_companion_e2e:  1"
+assert_contains "AC14 --dry-run archives to dev-hugo-releases bucket" "$DEV_GCP_DRY" "gs://hugo-517401-dev-hugo-releases/dev-deploy/"
+
+if make --no-print-directory -C "$ROOT_DIR" -n dev-deploy-gcp | grep -Fq "scripts/cloud/gcp-dev-deploy.sh"; then
+  ok "AC14 Makefile target dev-deploy-gcp delegates to scripts/cloud/gcp-dev-deploy.sh"
+else
+  bad "AC14 Makefile target dev-deploy-gcp delegates to scripts/cloud/gcp-dev-deploy.sh"
+fi
+
+set +e
+bash "$GCP_DEV_SCRIPT" --env prod --dry-run >/dev/null 2>&1
+rc_gcp_prod=$?
+TF_VAR_edge_manage_dns_zone=true bash "$GCP_DEV_SCRIPT" --env dev --dry-run >/dev/null 2>&1
+rc_gcp_dns=$?
+set -e
+assert_eq "AC14 gcp-dev-deploy.sh refuses ENV=prod" "$rc_gcp_prod" "2"
+assert_eq "AC14 gcp-dev-deploy.sh refuses TF_VAR_edge_manage_dns_zone=true" "$rc_gcp_dns" "2"
+
+# Fake gcloud submission with multi-platform comma delimiter + seal-pubkey copy + cancel-from-state + compute SA refusal
+CB_FAKE_BIN="${TMP_DIR}/cb-fake-bin"
+mkdir -p "$CB_FAKE_BIN"
+CB_FAKE_LOG="${TMP_DIR}/cb-fake-gcloud.log"
+: > "$CB_FAKE_LOG"
+cat > "${CB_FAKE_BIN}/gcloud" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+printf 'GCLOUD %s\n' "$*" >> "$TEST_CB_FAKE_LOG"
+case "${1:-} ${2:-} ${3:-}" in
+  "auth list "*)
+    printf 'deployer@hugo-517401.iam.gserviceaccount.com\n'
+    ;;
+  "storage cp "*)
+    if [[ "$*" == *"--recursive"* ]]; then
+      dst="${*: -1:1}"
+      mkdir -p "$dst"
+      printf -- '-----BEGIN PUBLIC KEY-----\nTEST\n-----END PUBLIC KEY-----\n' > "$dst/seal-pubkey.pem"
+    fi
+    ;;
+  "builds submit "*)
+    printf 'cb-dev-deploy-4242\n'
+    ;;
+  "builds log "*)
+    printf '[dev-deploy-worker] PASS\n'
+    ;;
+  "builds describe "*)
+    printf '%s\n' "${TEST_CB_BUILD_STATUS:-SUCCESS}"
+    ;;
+  "builds cancel "*)
+    printf 'cancelled\n'
+    ;;
+esac
+EOF
+chmod +x "${CB_FAKE_BIN}/gcloud"
+
+CB_DEV_STATE="${TMP_DIR}/cb-dev.state"
+CB_DEV_ART="${TMP_DIR}/cb-dev-art"
+CB_SEAL_OUT="${TMP_DIR}/cb-seal-pubkey.pem"
+if TEST_CB_FAKE_LOG="$CB_FAKE_LOG" \
+GCLOUD_BIN="${CB_FAKE_BIN}/gcloud" \
+SEAL_PUBKEY_OUT="$CB_SEAL_OUT" \
+  bash "$GCP_DEV_SCRIPT" \
+    --project hugo-517401 \
+    --region us-central1 \
+    --site-domain hugoai.smldev.net \
+    --platforms "linux/amd64,linux/arm64" \
+    --state-file "$CB_DEV_STATE" \
+    --artifacts-dir "$CB_DEV_ART" \
+    --poll-interval 1 >/dev/null 2>&1; then
+  assert_contains "AC14 submits staged tarball to Cloud Build" "$CB_FAKE_LOG" "builds submit gs://hugo-517401-hugo-ci-cache/staging/"
+  assert_contains "AC14 uses custom delimiter for comma-separated _PLATFORMS" "$CB_FAKE_LOG" "--substitutions=^|^"
+  assert_contains "AC14 sets default CACHE_PREFIX to /caches matching CI lifecycle" "$CB_FAKE_LOG" "_CACHE_PREFIX=gs://hugo-517401-hugo-ci-cache/caches"
+  assert_contains "AC14 sets non-compute serviceAccount" "$CB_FAKE_LOG" "--service-account=projects/hugo-517401/serviceAccounts/deployer@hugo-517401.iam.gserviceaccount.com"
+  assert_contains "AC14 cleans up staged source tarball after build" "$CB_FAKE_LOG" "storage rm --quiet gs://hugo-517401-hugo-ci-cache/staging/"
+  assert_contains "AC14 copies downloaded seal-pubkey.pem to SEAL_PUBKEY_OUT" "$CB_SEAL_OUT" "BEGIN PUBLIC KEY"
+  assert_contains "AC14 records BUILD_ID in state file" "$CB_DEV_STATE" "BUILD_ID=cb-dev-deploy-4242"
+else
+  bad "AC14 fake-gcloud dev-deploy submit failed"
+fi
+
+assert_contains "AC14 dev-deploy worker installs tflint in shared tools-infra cache" \
+  "${ROOT_DIR}/scripts/cloud/cloudbuild-dev-deploy-worker.sh" "tflint_linux_amd64.zip"
+assert_not_contains "AC14 dev-deploy worker does not fall back to stale playwright-chromium-v1-latest cache" \
+  "${ROOT_DIR}/scripts/cloud/cloudbuild-dev-deploy-worker.sh" "playwright-chromium-v1-latest"
+
+: > "$CB_FAKE_LOG"
+TEST_CB_FAKE_LOG="$CB_FAKE_LOG" TEST_CB_BUILD_STATUS="WORKING" GCLOUD_BIN="${CB_FAKE_BIN}/gcloud" \
+  bash "$GCP_DEV_SCRIPT" --cancel-from-state --state-file "$CB_DEV_STATE" >/dev/null 2>&1
+assert_contains "AC14 --cancel-from-state cancels WORKING Cloud Build" "$CB_FAKE_LOG" "builds cancel cb-dev-deploy-4242 --project=hugo-517401 --region=us-central1"
+
+# AC14b: unauthenticated gcloud with no GCP_SA must fail closed on --cancel-from-state (not silently return 0)
+CB_UNAUTH_BIN="${TMP_DIR}/cb-unauth-bin"
+mkdir -p "$CB_UNAUTH_BIN"
+cat > "${CB_UNAUTH_BIN}/gcloud" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+chmod +x "${CB_UNAUTH_BIN}/gcloud"
+set +e
+GCP_SA="" GOOGLE_APPLICATION_CREDENTIALS="" CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE="" \
+  GCLOUD_BIN="${CB_UNAUTH_BIN}/gcloud" \
+  bash "$GCP_DEV_SCRIPT" --cancel-from-state --state-file "$CB_DEV_STATE" >/dev/null 2>&1
+rc_unauth_cancel=$?
+set -e
+if [ "$rc_unauth_cancel" -ne 0 ]; then
+  ok "AC14b --cancel-from-state fails closed when gcloud has no active account and GCP_SA is unset"
+else
+  bad "AC14b --cancel-from-state fails closed when gcloud has no active account and GCP_SA is unset"
+fi
+
+set +e
+TEST_CB_FAKE_LOG="$CB_FAKE_LOG" GCLOUD_BIN="${CB_FAKE_BIN}/gcloud" \
+  bash "$GCP_DEV_SCRIPT" --service-account "123456-compute@developer.gserviceaccount.com" --state-file "$CB_DEV_STATE" --artifacts-dir "$CB_DEV_ART" >/dev/null 2>&1
+rc_compute_sa=$?
+set -e
+if [ "$rc_compute_sa" -ne 0 ]; then
+  ok "AC14 refuses default Compute Engine service account"
+else
+  bad "AC14 refuses default Compute Engine service account"
+fi
+
+# ---------------------------------------------------------------------------
+# AC15: deploy/dev parity fixes (post-Phase-(d) CLEAN_LOGS_SINCE_SECONDS & sequential cosign sign)
+# ---------------------------------------------------------------------------
+assert_contains "AC15 dev-deploy.sh scopes CLEAN_LOGS_SINCE_SECONDS to post-Phase-(d) window" \
+  "${ROOT_DIR}/scripts/cloud/dev-deploy.sh" "DEPLOY_COMPLETED_EPOCH"
+assert_contains "AC15 images.sh runs sequential sign_image_record after builds complete" \
+  "${ROOT_DIR}/scripts/release/images.sh" "sign_image_record"
+
+# Verify sequential cosign signing runs strictly AFTER all docker buildx builds in parallel mode (-j 2).
+SEQ_BIN="${TMP_DIR}/seq-bin"
+mkdir -p "$SEQ_BIN"
+SEQ_LOG="${TMP_DIR}/seq-order.log"
+: > "$SEQ_LOG"
+cat > "${SEQ_BIN}/docker" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+printf 'DOCKER_BUILD %s\n' "$*" >> "$TEST_SEQ_LOG"
+meta=""
+tag=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --metadata-file) meta="$2"; shift 2 ;;
+    --tag) tag="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+if [ -n "$meta" ]; then
+  h="$(printf '%s' "$tag" | sha256sum | awk '{print $1}')"
+  printf '{"containerimage.digest":"sha256:%s"}\n' "$h" > "$meta"
+fi
+EOF
+chmod +x "${SEQ_BIN}/docker"
+cat > "${SEQ_BIN}/cosign" <<'EOF'
+#!/usr/bin/env bash
+printf 'COSIGN_SIGN %s\n' "$*" >> "$TEST_SEQ_LOG"
+EOF
+chmod +x "${SEQ_BIN}/cosign"
+
+if TEST_SEQ_LOG="$SEQ_LOG" DOCKER_BIN="${SEQ_BIN}/docker" COSIGN_BIN="${SEQ_BIN}/cosign" \
+  bash "${ROOT_DIR}/scripts/release/images.sh" --push --images "hugo-cloud,hugod,web" --jobs 2 \
+    --repo "us-central1-docker.pkg.dev/hugo-517401/hugo" --platforms "linux/amd64" \
+    --out "${TMP_DIR}/seq-release.json" >/dev/null 2>&1; then
+  if python3 - "$SEQ_LOG" <<'PY'; then
+import sys
+lines = [l.strip() for l in open(sys.argv[1], encoding="utf-8") if l.strip()]
+builds = [i for i, l in enumerate(lines) if l.startswith("DOCKER_BUILD ")]
+signs = [i for i, l in enumerate(lines) if l.startswith("COSIGN_SIGN ")]
+assert len(builds) == 3 and len(signs) == 3, f"builds={len(builds)} signs={len(signs)}"
+assert max(builds) < min(signs), f"cosign sign overlapped docker build: builds={builds} signs={signs}"
+PY
+    ok "AC15 images.sh --push --jobs 2 completes all docker builds strictly before sequential cosign signing"
+  else
+    bad "AC15 images.sh --push --jobs 2 completes all docker builds strictly before sequential cosign signing"
+  fi
+else
+  bad "AC15 images.sh --push --jobs 2 failed"
+fi
+
+# AC15b: Non-interactive keyless cosign signing inside Cloud Build fetches fresh audience=sigstore OIDC ID token
+SIG_PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
+SIG_FAKE_TOK="eyJhbGciOiJSUzI1NiJ9.eyJhdWQiOiJzaWdzdG9yZSJ9.fake-gce-sigstore-id-token-never-print"
+python3 - "$SIG_PORT" "$SIG_FAKE_TOK" >"${TMP_DIR}/sig-meta.log" 2>&1 <<'PY' &
+import http.server, sys
+port, tok = int(sys.argv[1]), sys.argv[2]
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.headers.get("Metadata-Flavor") == "Google":
+            b = tok.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(b)))
+            self.end_headers()
+            self.wfile.write(b)
+        else:
+            self.send_response(403)
+            self.end_headers()
+    def log_message(self, *args): pass
+srv = http.server.HTTPServer(("127.0.0.1", port), H)
+srv.timeout = 10
+srv.handle_request()
+PY
+SIG_SRV_PID=$!
+sleep 0.2
+SIG_CAPTURE="${TMP_DIR}/sig-cosign.capture"
+cat > "${SEQ_BIN}/cosign-sig" <<'EOF'
+#!/usr/bin/env bash
+printf 'ENV_LEN=%d ARGS=%s\n' "${#SIGSTORE_ID_TOKEN}" "$*" > "$TEST_SIG_CAPTURE"
+EOF
+chmod +x "${SEQ_BIN}/cosign-sig"
+SIG_OUT="${TMP_DIR}/sig-images.out"
+if TEST_SEQ_LOG="$SEQ_LOG" TEST_SIG_CAPTURE="$SIG_CAPTURE" \
+  HUGO_CLOUDBUILD=1 \
+  ACTIONS_ID_TOKEN_REQUEST_URL="" \
+  SIGSTORE_ID_TOKEN="" \
+  HUGO_COSIGN_IDENTITY_TOKEN_URL="http://127.0.0.1:${SIG_PORT}/identity?audience=sigstore" \
+  DOCKER_BIN="${SEQ_BIN}/docker" COSIGN_BIN="${SEQ_BIN}/cosign-sig" \
+  bash "${ROOT_DIR}/scripts/release/images.sh" --push --images "hugod" --jobs 1 \
+    --repo "us-central1-docker.pkg.dev/hugo-517401/hugo" --platforms "linux/amd64" \
+    --out "${TMP_DIR}/sig-release.json" >"$SIG_OUT" 2>&1; then
+  assert_contains "AC15b cosign receives fresh Sigstore ID token via SIGSTORE_ID_TOKEN env" "$SIG_CAPTURE" "ENV_LEN=${#SIG_FAKE_TOK}"
+  assert_contains "AC15b cosign passes --identity-token for non-interactive Fulcio auth" "$SIG_CAPTURE" "--identity-token ${SIG_FAKE_TOK}"
+  assert_not_contains "AC15b images.sh stdout/stderr never logs Sigstore ID token" "$SIG_OUT" "$SIG_FAKE_TOK"
+else
+  cat "$SIG_OUT" >&2
+  bad "AC15b images.sh Cloud Build Sigstore OIDC ID token fetch failed"
+fi
+kill "$SIG_SRV_PID" 2>/dev/null || true
+wait "$SIG_SRV_PID" 2>/dev/null || true
+
+# AC15c: Real Cloud Build metadata server (no /identity endpoint, 403 generateIdToken) falls back cleanly to ephemeral Secret Manager aud=sigstore token
+CB_META_PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
+CB_SIG_TOK="eyJhbGciOiJSUzI1NiJ9.eyJhdWQiOiJzaWdzdG9yZSJ9.ephemeral-secret-mgr-sigstore-token-never-print"
+python3 - "$CB_META_PORT" "$CB_SIG_TOK" >"${TMP_DIR}/cb-meta.log" 2>&1 <<'PY' &
+import base64, http.server, json, sys
+port, tok = int(sys.argv[1]), sys.argv[2]
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == "/meta/token" and self.headers.get("Metadata-Flavor") == "Google":
+            b = json.dumps({"access_token": "ya29.fake-cb-access-token"}).encode()
+            self.send_response(200); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+        elif self.path == "/meta/email" and self.headers.get("Metadata-Flavor") == "Google":
+            b = b"deployer@hugo-517401.iam.gserviceaccount.com"
+            self.send_response(200); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+        elif self.path.startswith("/meta/identity"):
+            self.send_response(404); self.end_headers()
+        elif self.path == "/sm/projects/hugo-517401/secrets/hugo-cloudbuild-sigstore-token/versions/7:access" and self.headers.get("Authorization") == "Bearer ya29.fake-cb-access-token":
+            b = json.dumps({"payload": {"data": base64.b64encode(tok.encode()).decode()}}).encode()
+            self.send_response(200); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+        else:
+            self.send_response(404); self.end_headers()
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length", "0") or 0))
+        self.send_response(403); self.end_headers()
+    def log_message(self, *args): pass
+srv = http.server.HTTPServer(("127.0.0.1", port), H)
+srv.serve_forever()
+PY
+CB_META_PID=$!
+sleep 0.2
+: > "$SIG_CAPTURE"
+CB_SIG_OUT="${TMP_DIR}/cb-sig-images.out"
+if TEST_SEQ_LOG="$SEQ_LOG" TEST_SIG_CAPTURE="$SIG_CAPTURE" \
+  HUGO_CLOUDBUILD=1 \
+  ACTIONS_ID_TOKEN_REQUEST_URL="" \
+  SIGSTORE_ID_TOKEN="" \
+  HUGO_GCE_METADATA_BASE="http://127.0.0.1:${CB_META_PORT}/meta" \
+  HUGO_IAM_CREDENTIALS_BASE="http://127.0.0.1:${CB_META_PORT}/iam" \
+  HUGO_SECRET_MANAGER_BASE="http://127.0.0.1:${CB_META_PORT}/sm" \
+  HUGO_SIGSTORE_TOKEN_SECRET_VERSION="projects/hugo-517401/secrets/hugo-cloudbuild-sigstore-token/versions/7" \
+  DOCKER_BIN="${SEQ_BIN}/docker" COSIGN_BIN="${SEQ_BIN}/cosign-sig" \
+  bash "${ROOT_DIR}/scripts/release/images.sh" --push --images "hugod" --jobs 1 \
+    --repo "us-central1-docker.pkg.dev/hugo-517401/hugo" --platforms "linux/amd64" \
+    --out "${TMP_DIR}/cb-sig-release.json" >"$CB_SIG_OUT" 2>&1; then
+  assert_contains "AC15c Cloud Build fallback fetches aud=sigstore token from Secret Manager version" "$SIG_CAPTURE" "--identity-token ${CB_SIG_TOK}"
+  assert_not_contains "AC15c images.sh never prints Secret Manager sigstore token" "$CB_SIG_OUT" "$CB_SIG_TOK"
+else
+  cat "$CB_SIG_OUT" >&2
+  bad "AC15c Cloud Build Secret Manager sigstore token fallback failed"
+fi
+kill "$CB_META_PID" 2>/dev/null || true
+wait "$CB_META_PID" 2>/dev/null || true
+
+# AC15d: canonicalize_secret_version_name replaces numeric project number with alphanumeric project ID
+if python3 - "$ROOT_DIR/scripts/cloud/cloudbuild_submit.py" <<'PY'; then
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("cb_sub", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+got = mod.canonicalize_secret_version_name("projects/115763022108/secrets/hugo-cloudbuild-sigstore-token/versions/2", "hugo-517401")
+assert got == "projects/hugo-517401/secrets/hugo-cloudbuild-sigstore-token/versions/2", got
+PY
+  ok "AC15d canonicalize_secret_version_name rewrites numeric project number to alphanumeric project ID"
+else
+  bad "AC15d canonicalize_secret_version_name rewrites numeric project number to alphanumeric project ID"
 fi
 
 printf '\nSummary: %d passed, %d failed\n' "$pass" "$fail"

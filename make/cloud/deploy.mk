@@ -1,4 +1,4 @@
-.PHONY: deploy rollback cloud-seed cloud-creds cloud-up cloud-down dev-deploy
+.PHONY: deploy rollback cloud-seed cloud-creds cloud-up cloud-down dev-deploy dev-deploy-gcp
 
 deploy: ## Deploy release REL=<build|hash|version|latest> to ENV=<env> with tier-parity and smoke verification
 	@set -euo pipefail; \
@@ -549,3 +549,6 @@ cloud-down: ## Tear down Helm release and Terraform infrastructure for ENV=<env>
 
 dev-deploy: ## Turnkey resumable GCP dev bring-up: tfstate, tf-apply, images, deploy, seed, TLS wait, ready, Playwright
 	@bash scripts/cloud/dev-deploy.sh
+
+dev-deploy-gcp: ## Offload turnkey GCP dev deploy + public Playwright + Live Companion E2E onto GCP Cloud Build (E2_HIGHCPU_32 in hugo-517401)
+	@bash scripts/cloud/gcp-dev-deploy.sh

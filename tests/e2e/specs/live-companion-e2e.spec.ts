@@ -46,6 +46,7 @@ interface EvidenceState {
   auto_selected_models: string[];
   checks: {
     ui_companion_connected: boolean;
+    ui_devices_verified: boolean;
     prompt_identity_interpolated: boolean;
     task1_validated: boolean;
     task2_validated: boolean;
@@ -57,6 +58,7 @@ interface EvidenceState {
     total_tokens: number;
     billed_micros: number;
     jev_decision_dip_found: boolean;
+    jev_dip_count: number;
     starting_balance_micros?: number;
     ending_balance_micros?: number;
   };
@@ -80,6 +82,7 @@ const evidence: EvidenceState = {
   auto_selected_models: [],
   checks: {
     ui_companion_connected: false,
+    ui_devices_verified: false,
     prompt_identity_interpolated: false,
     task1_validated: false,
     task2_validated: false,
@@ -91,6 +94,7 @@ const evidence: EvidenceState = {
     total_tokens: 0,
     billed_micros: 0,
     jev_decision_dip_found: false,
+    jev_dip_count: 0,
   },
   screenshots: [],
   task1_excerpt: '',
@@ -110,13 +114,25 @@ function writeArtifactJSON(filename: string, data: unknown): string {
   return target;
 }
 
-function assertNoTemplateLeaks(text: string, contextLabel: string): void {
+function assertNoTemplateLeaks(
+  text: string,
+  contextLabel: string,
+  forbiddenIds: string[] = [],
+): void {
   for (const pattern of UNRESOLVED_PATTERNS) {
     const match = pattern.exec(text);
     expect(
       match,
       `${contextLabel} leaked unresolved template token: ${match?.[0] ?? ''}`,
     ).toBeNull();
+  }
+  for (const rawId of forbiddenIds) {
+    const trimmed = rawId.trim();
+    if (!trimmed) continue;
+    expect(
+      text,
+      `${contextLabel} leaked raw internal ULID ${trimmed}`,
+    ).not.toContain(trimmed);
   }
 }
 
@@ -316,65 +332,73 @@ async function selectAutoModel(
   resolvedModel?: string;
   decisionSource?: string;
 }> {
-  const payloadVariants: Array<Record<string, unknown>> = [
-    {
+  // Probe CR-037 JEV AUTO decisioning in dry-run mode first so we confirm JEV
+  // eligibility and capture the AUTO-selected target model without double-billing
+  // a dip before CloudExecutor invokes JEV live on the actual run.
+  const jevResp = await request.post(`${BASE_URL}/api/v1/inference/jev/decide`, {
+    headers: authHeaders(token),
+    data: {
+      selection_mode: 'auto',
+      bot_id: botId,
       conversation_id: conversationId,
-      task_excerpt: promptText.slice(0, 500),
-      selection: {
-        selection_mode: 'auto',
-        mode: 'cloud',
-        reasoning_effort: 'auto',
-      },
-      prompt_payload: {
-        blocks: [{ kind: 'text', text: promptText }],
-      },
-      stage_prompt: false,
+      prompt: promptText.slice(0, 2000),
+      dry_run: true,
     },
-    {
-      conversation_id: conversationId,
-      task_excerpt: promptText.slice(0, 500),
-      selection: {
-        mode: 'cloud',
-        reasoning_effort: 'auto',
-      },
-      prompt_payload: {
-        blocks: [{ kind: 'text', text: promptText }],
-      },
-      stage_prompt: false,
-    },
-  ];
-
-  for (const body of payloadVariants) {
-    const resp = await request.post(
-      `${BASE_URL}/api/v1/bots/${encodeURIComponent(botId)}/runs/select`,
-      {
-        headers: authHeaders(token),
-        data: body,
-      },
-    );
-    if (resp.ok()) {
-      const data = (await resp.json()) as {
-        selection_id?: string;
-        resolved_target?: string;
-        model_id?: string;
-        target?: string;
-        resolved_model?: string;
-        decision_source?: string;
-      };
+  });
+  if (jevResp.ok()) {
+    const jevData = (await jevResp.json()) as {
+      decision_id?: string;
+      resolved_model?: string;
+      selection_mode?: string;
+      jev_invoked?: boolean;
+    };
+    if (jevData.resolved_model) {
       return {
-        selectionId: data.selection_id,
-        resolvedModel:
-          data.resolved_target ||
-          data.resolved_model ||
-          data.model_id ||
-          data.target ||
-          'auto',
-        decisionSource: data.decision_source || 'auto',
+        selectionId: jevData.decision_id,
+        resolvedModel: jevData.resolved_model,
+        decisionSource: jevData.jev_invoked ? 'jev_auto' : 'auto',
       };
     }
-    if (resp.status() !== 422 && resp.status() !== 400) {
-      break;
-    }
+  }
+
+  // Fallback probe via CR-010 POST /api/v1/bots/{botId}/runs/select using canonical ModelSelection.
+  const resp = await request.post(
+    `${BASE_URL}/api/v1/bots/${encodeURIComponent(botId)}/runs/select`,
+    {
+      headers: authHeaders(token),
+      data: {
+        conversation_id: conversationId,
+        task_excerpt: promptText.slice(0, 500),
+        selection: {
+          mode: 'cloud',
+          reasoning_effort: 'auto',
+        },
+        prompt_payload: {
+          blocks: [{ kind: 'text', text: promptText }],
+        },
+        stage_prompt: false,
+      },
+    },
+  );
+  if (resp.ok()) {
+    const data = (await resp.json()) as {
+      selection_id?: string;
+      resolved_target?: string;
+      model_id?: string;
+      target?: string;
+      resolved_model?: string;
+      decision_source?: string;
+    };
+    return {
+      selectionId: data.selection_id,
+      resolvedModel:
+        data.resolved_target ||
+        data.resolved_model ||
+        data.model_id ||
+        data.target ||
+        'auto',
+      decisionSource: data.decision_source || 'auto',
+    };
   }
   return { resolvedModel: 'auto', decisionSource: 'auto' };
 }
@@ -393,16 +417,16 @@ async function sendTaskAndWaitForReply(
   const idempKey = `live-e2e-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
   let runId = '';
 
+  // Omit inline `selection` so SendMessage leaves pin.ResolvedModel empty and
+  // CloudExecutor.resolveWithJevIfConfigured resolves the bot's persisted
+  // `default_selection: { mode: "cloud", reasoning_effort: "auto" }` through
+  // live CR-037 JEV AUTO routing (billing mandatory `jev-decision-dip` + LLM tokens).
   const msgResp = await request.post(
     `${BASE_URL}/api/v1/conversations/${encodeURIComponent(conversationId)}/messages`,
     {
       headers: authHeaders(token, { 'Idempotency-Key': idempKey }),
       data: {
         blocks: [{ kind: 'text', text: promptText }],
-        selection: {
-          mode: 'cloud',
-          reasoning_effort: 'auto',
-        },
       },
     },
   );
@@ -588,6 +612,33 @@ test.describe.serial('0- LIVE E2E: Individual Companion + HuGo Inference AUTO Mo
     await page.screenshot({ path: ss2, fullPage: true });
     evidence.screenshots.push(ss2);
 
+    // Visit Devices screen (`screen-devices`) and verify paired companion appears linked/online with clean attribution.
+    await page.goto(`${BASE_URL}/devices`, { waitUntil: 'domcontentloaded' });
+    await expect(page.getByTestId('screen-devices')).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByTestId('devices-list')).toBeVisible({ timeout: 20_000 });
+    const companionRow = COMPANION_DEVICE_ID
+      ? page.locator(
+          `[data-testid="device-row"][data-device-id="${COMPANION_DEVICE_ID}"]`,
+        )
+      : page
+          .getByTestId('device-row')
+          .filter({ hasText: COMPANION_NAME })
+          .first();
+    await expect(
+      companionRow,
+      `Expected paired companion "${COMPANION_NAME}" (${COMPANION_DEVICE_ID || 'by name'}) in /devices list`,
+    ).toBeVisible({ timeout: 20_000 });
+    await expect(companionRow).toContainText(COMPANION_NAME);
+    await expect(companionRow).toContainText(/COMPANION/i);
+    const statusPill = companionRow.getByTestId('device-status-pill');
+    await expect(statusPill).toBeVisible({ timeout: 10_000 });
+    await expect(statusPill).toHaveText(/Linked/i);
+    assertNoTemplateLeaks(await companionRow.innerText(), '/devices companion row');
+    const ss2b = path.join(ARTIFACTS_DIR, '02b-devices-view.png');
+    await page.screenshot({ path: ss2b, fullPage: true });
+    evidence.screenshots.push(ss2b);
+    evidence.checks.ui_devices_verified = true;
+
     // Create or reuse companion-targeted bot configured for HuGo Inference + AUTO mode.
     const listBotsResp = await request.get(`${BASE_URL}/api/v1/bots`, {
       headers: authHeaders(token),
@@ -684,7 +735,10 @@ test.describe.serial('0- LIVE E2E: Individual Companion + HuGo Inference AUTO Mo
       soulBlock,
       `core.soul must interpolate {{bot_name}} -> "${BOT_NAME}"`,
     ).toContain(BOT_NAME);
-    assertNoTemplateLeaks(combinedPreview, 'POST /api/v1/prompt-preview');
+    assertNoTemplateLeaks(combinedPreview, 'POST /api/v1/prompt-preview', [
+      evidence.bot_id,
+      evidence.account_id,
+    ]);
 
     // Capture Prompt Studio screenshot on the registered bot-scoped S46 route.
     await page.goto(
@@ -761,7 +815,11 @@ test.describe.serial('0- LIVE E2E: Individual Companion + HuGo Inference AUTO Mo
     expect(t1.replyText).toContain('hugo-companion-service');
     expect(t1.replyText).toContain('us-central1');
     expect(t1.replyText).toMatch(/99\.95/);
-    assertNoTemplateLeaks(t1.replyText, 'Task 1 assistant response');
+    assertNoTemplateLeaks(t1.replyText, 'Task 1 assistant response', [
+      evidence.bot_id,
+      evidence.account_id,
+      evidence.companion_device_id,
+    ]);
     evidence.checks.task1_validated = true;
 
     // Task 2: Multi-turn Release-Readiness Checklist + Deterministic Math Validation.
@@ -794,7 +852,11 @@ test.describe.serial('0- LIVE E2E: Individual Companion + HuGo Inference AUTO Mo
     expect(t2.replyText, 'Task 2 must include structured markdown checklist items').toMatch(
       /(^|\n)\s*([-*]|\d+\.)\s+/m,
     );
-    assertNoTemplateLeaks(t2.replyText, 'Task 2 assistant response');
+    assertNoTemplateLeaks(t2.replyText, 'Task 2 assistant response', [
+      evidence.bot_id,
+      evidence.account_id,
+      evidence.companion_device_id,
+    ]);
     evidence.checks.task2_validated = true;
 
     // Reload chat UI in Playwright on the registered conversation route to verify durable persisted history rendering.
@@ -805,7 +867,17 @@ test.describe.serial('0- LIVE E2E: Individual Companion + HuGo Inference AUTO Mo
     );
     await page.waitForTimeout(2_000);
     await page.reload({ waitUntil: 'domcontentloaded' });
-    await page.waitForTimeout(2_000);
+    await expect
+      .poll(
+        async () => (await page.locator('body').innerText()).includes('hugo-companion-service'),
+        {
+          timeout: 20_000,
+          message: 'Expected reloaded chat UI to render persisted Task 1 conversation history',
+        },
+      )
+      .toBe(true);
+    const renderedChatText = await page.locator('body').innerText();
+    assertNoTemplateLeaks(renderedChatText, 'Reloaded chat UI history');
 
     const ss4 = path.join(ARTIFACTS_DIR, '04-chat-history-verified.png');
     await page.screenshot({ path: ss4, fullPage: true });
@@ -839,9 +911,23 @@ test.describe.serial('0- LIVE E2E: Individual Companion + HuGo Inference AUTO Mo
     });
 
     const userCount = messages.filter((m) => getMessageRole(m) === 'user').length;
-    const assistantCount = messages.filter((m) => getMessageRole(m) === 'assistant').length;
+    const assistantMessages = messages.filter((m) => getMessageRole(m) === 'assistant');
     expect(userCount, 'Expected >= 2 persisted user messages').toBeGreaterThanOrEqual(2);
-    expect(assistantCount, 'Expected >= 2 persisted assistant messages').toBeGreaterThanOrEqual(2);
+    expect(assistantMessages.length, 'Expected >= 2 persisted assistant messages').toBeGreaterThanOrEqual(2);
+    const combinedAssistantHistory = assistantMessages.map(extractMessageText).join('\n');
+    for (const [idx, am] of assistantMessages.entries()) {
+      assertNoTemplateLeaks(
+        extractMessageText(am),
+        `Persisted assistant message #${idx + 1}`,
+        [evidence.bot_id, evidence.account_id, evidence.companion_device_id],
+      );
+    }
+    for (const needle of [BOT_NAME, 'hugo-companion-service', 'us-central1', '99.95', '500', '99.75', '408']) {
+      expect(
+        combinedAssistantHistory,
+        `Persisted assistant history missing expected verified fact "${needle}"`,
+      ).toContain(needle);
+    }
     evidence.checks.history_persisted = true;
 
     // 2. Verify billing & usage metering records for the individual account.
@@ -876,11 +962,21 @@ test.describe.serial('0- LIVE E2E: Individual Companion + HuGo Inference AUTO Mo
       evidence.billing.ending_balance_micros = endBalData.balance_micros;
     }
 
+    const knownRunIds = new Set(
+      evidence.task_run_ids.filter((id) => Boolean(id) && id !== 'unknown'),
+    );
+    const runScopedItems =
+      knownRunIds.size > 0
+        ? usageItems.filter((item) => knownRunIds.has(String(item.run_id ?? '')))
+        : [];
+    const inspectedItems = runScopedItems.length > 0 ? runScopedItems : usageItems;
+
     let totalTokens = 0;
     let billedMicros = 0;
-    let jevDipFound = false;
-    for (const item of usageItems) {
-      // gen.RunUsageItem nests token counts under `tokens` and cost under `billed_cost_micros`.
+    let jevDipCount = 0;
+    const executedModels: string[] = [];
+    for (const item of inspectedItems) {
+      // gen.RunUsageItem nests token counts under `tokens` and exposes `sku`, `kind`, `call_kind`, `model`, `model_ref`, `billed_cost_micros`.
       const nestedTokens =
         item.tokens && typeof item.tokens === 'object'
           ? (item.tokens as Record<string, unknown>)
@@ -892,18 +988,42 @@ test.describe.serial('0- LIVE E2E: Individual Companion + HuGo Inference AUTO Mo
       billedMicros += Number(
         item.billed_cost_micros ?? item.billed_micros ?? item.cost_micros ?? 0,
       );
-      const kind = String(item.kind ?? item.call_kind ?? item.event_type ?? item.model ?? '').toLowerCase();
-      if (kind === 'jev-decision-dip' || kind.includes('jev') || kind === 'router' || kind.includes('decision-dip')) {
-        jevDipFound = true;
+      const sku = String(item.sku ?? '').toLowerCase();
+      const modelRef = String(item.model_ref ?? '').toLowerCase();
+      const kind = String(item.kind ?? '').toLowerCase();
+      const callKind = String(item.call_kind ?? '').toLowerCase();
+      const model = String(item.model ?? '').toLowerCase();
+      const isJevDip =
+        sku === 'jev-decision-dip' ||
+        sku.includes('jev') ||
+        modelRef.includes('jev-decision-dip') ||
+        kind === 'router' ||
+        callKind === 'router' ||
+        model.includes('jev-decision-dip');
+      if (isJevDip) {
+        jevDipCount += 1;
+      } else {
+        const execModel = String(item.model_ref ?? item.model ?? '').trim();
+        if (execModel) {
+          executedModels.push(execModel);
+        }
       }
     }
 
-    evidence.billing.usage_event_count = usageItems.length;
+    if (executedModels.length > 0) {
+      evidence.auto_selected_models = executedModels;
+    }
+
+    const jevDipFound = jevDipCount > 0;
+    evidence.billing.usage_event_count = inspectedItems.length;
     evidence.billing.total_tokens = totalTokens;
     evidence.billing.billed_micros = billedMicros;
     evidence.billing.jev_decision_dip_found = jevDipFound;
+    evidence.billing.jev_dip_count = jevDipCount;
 
     writeArtifactJSON('billing.json', {
+      run_ids: Array.from(knownRunIds),
+      inspected_item_count: inspectedItems.length,
       usage_items: usageItems,
       usage_summary: summaryData,
       balance: endBalData,
@@ -911,12 +1031,24 @@ test.describe.serial('0- LIVE E2E: Individual Companion + HuGo Inference AUTO Mo
     });
 
     expect(
-      usageItems.length,
-      'Expected >= 1 billing/usage ledger entry recorded for HuGo Inference tasks',
-    ).toBeGreaterThanOrEqual(1);
+      inspectedItems.length,
+      'Expected >= 2 billing/usage ledger entries (mandatory jev-decision-dip + LLM completion tokens)',
+    ).toBeGreaterThanOrEqual(2);
+    expect(
+      jevDipFound,
+      'Expected mandatory jev-decision-dip billing entry recorded for AUTO-routed runs',
+    ).toBe(true);
+    expect(
+      jevDipCount,
+      `Expected >= ${Math.max(1, knownRunIds.size)} mandatory jev-decision-dip entries (1 per AUTO task run)`,
+    ).toBeGreaterThanOrEqual(Math.max(1, knownRunIds.size));
     expect(
       totalTokens,
       'Expected positive token usage recorded in billing ledger',
+    ).toBeGreaterThan(0);
+    expect(
+      billedMicros,
+      'Expected positive billed_cost_micros recorded in billing ledger',
     ).toBeGreaterThan(0);
     evidence.checks.billing_metered = true;
   });
