@@ -142,6 +142,19 @@ type catalogRow struct {
 // List returns one cursor-paginated page of enabled, currently-effective
 // inference catalog entries sorted deterministically by logical model ID.
 func (c *Catalog) List(ctx context.Context, cursorRaw string, limitRaw int, now time.Time) ([]gen.InferenceModel, string, error) {
+	return c.ListFiltered(ctx, cursorRaw, limitRaw, now, nil)
+}
+
+// ListFiltered returns one cursor-paginated page of enabled, currently-effective
+// inference catalog entries after applying an optional keep predicate BEFORE
+// cursor/limit slicing so pagination counts and next_cursor remain exact.
+func (c *Catalog) ListFiltered(
+	ctx context.Context,
+	cursorRaw string,
+	limitRaw int,
+	now time.Time,
+	keep func(modelID, upstreamModel string, aliases []string) bool,
+) ([]gen.InferenceModel, string, error) {
 	if now.IsZero() {
 		now = time.Now().UTC()
 	} else {
@@ -177,6 +190,9 @@ func (c *Catalog) List(ctx context.Context, cursorRaw string, limitRaw int, now 
 	filtered := make([]catalogRow, 0, len(rows))
 	for _, r := range rows {
 		if !isInferenceSKUKind(r.SKUKind) {
+			continue
+		}
+		if keep != nil && !keep(r.Model, r.UpstreamModel, parseAliases(r.AliasesRaw)) {
 			continue
 		}
 		if afterID != "" && r.Model <= afterID {

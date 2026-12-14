@@ -212,4 +212,39 @@ func TestStore_ByokKeyEncryptionRotationRevokeScrubAndUserIsolation(t *testing.T
 	}); !errors.Is(err, ports.ErrNotFound) {
 		t.Fatalf("expected ErrNotFound when binding another user's personal key, got %v", err)
 	}
+
+	// Bugbot R2 regression: monthly Team/Org Token budget exhaustion blocks HuGo Inference.
+	if err := db.Exec(`CREATE TABLE usage_ledger (
+		id TEXT PRIMARY KEY,
+		account_id TEXT NOT NULL,
+		hosted_by TEXT NOT NULL,
+		billed_cost_micros INTEGER NOT NULL,
+		created_at DATETIME NOT NULL
+	)`).Error; err != nil {
+		t.Fatalf("create usage_ledger: %v", err)
+	}
+	if _, err := st.PutTeamPolicy(ctx, inferencetiers.TeamInferencePolicy{
+		AccountID:           "01J0000000000000000000ACME",
+		TeamTokenEnabled:    true,
+		TeamByokEnabled:     true,
+		MonthlyBudgetMicros: 5_000_000,
+		EnabledModels:       []string{"hugo/fast", "team_byok:openai/gpt-4.1-mini"},
+		UpdatedBy:           "01J00000000000000000ACME01",
+	}, nil); err != nil {
+		t.Fatalf("PutTeamPolicy budget: %v", err)
+	}
+	if err := st.EvaluateOrgInferenceAccess(ctx, "01J0000000000000000000ACME", "hugo/fast", nil); err != nil {
+		t.Fatalf("expected allow before budget exhausted, got %v", err)
+	}
+	if err := db.Exec(`INSERT INTO usage_ledger (id, account_id, hosted_by, billed_cost_micros, created_at)
+		VALUES ('ul1', '01J0000000000000000000ACME', 'hugo_cloud', 5000000, CURRENT_TIMESTAMP)`).Error; err != nil {
+		t.Fatalf("insert usage_ledger: %v", err)
+	}
+	if err := st.EvaluateOrgInferenceAccess(ctx, "01J0000000000000000000ACME", "hugo/fast", nil); !errors.Is(err, inferencetiers.ErrTeamTokenDisabled) {
+		t.Fatalf("expected ErrTeamTokenDisabled when monthly Team/Org budget exhausted, got %v", err)
+	}
+	// Team BYOK continues working directly even when Org Token monthly budget is exhausted.
+	if err := st.EvaluateOrgInferenceAccess(ctx, "01J0000000000000000000ACME", "team_byok:openai/gpt-4.1-mini", nil); err != nil {
+		t.Fatalf("Team BYOK should not be blocked by Org Token budget: %v", err)
+	}
 }

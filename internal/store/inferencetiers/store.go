@@ -449,11 +449,79 @@ func (s *Store) PutTeamPolicy(ctx context.Context, pol TeamInferencePolicy, expe
 	return saved, nil
 }
 
+// MonthlyCloudTokenSpendMicros sums current-month HuGo Cloud usage_ledger spend for an account.
+// If the usage_ledger table does not exist in a minimal test schema, it returns 0, nil.
+func (s *Store) MonthlyCloudTokenSpendMicros(ctx context.Context, accountID string, now time.Time) (int64, error) {
+	if s == nil || s.db == nil {
+		return 0, nil
+	}
+	if now.IsZero() {
+		now = s.clock.Now().UTC()
+	}
+	monthStart := time.Date(now.UTC().Year(), now.UTC().Month(), 1, 0, 0, 0, 0, time.UTC)
+	var total int64
+	err := s.db.WithContext(ctx).
+		Raw(`SELECT COALESCE(SUM(billed_cost_micros), 0) FROM usage_ledger WHERE account_id = ? AND hosted_by = 'hugo_cloud' AND created_at >= ?`,
+			strings.TrimSpace(accountID), monthStart).
+		Scan(&total).Error
+	if err != nil {
+		low := strings.ToLower(err.Error())
+		if strings.Contains(low, "no such table") || strings.Contains(low, "does not exist") || strings.Contains(low, "undefined_table") {
+			return 0, nil
+		}
+		return 0, fmt.Errorf("inferencetiers: query monthly cloud spend: %w", err)
+	}
+	return total, nil
+}
+
+// BuildOrgCloudModelFilter loads the account and Team/Org policy ONCE and returns a
+// predicate for filtering HuGo Inference (Cloud Bifrost) catalog models without N+1 queries.
+func (s *Store) BuildOrgCloudModelFilter(ctx context.Context, accountID string) (func(modelID, upstreamModel string, aliases []string) bool, error) {
+	acct, err := s.LookupAccount(ctx, accountID)
+	if err != nil {
+		if errors.Is(err, ports.ErrNotFound) {
+			return func(string, string, []string) bool { return true }, nil
+		}
+		return nil, err
+	}
+	if acct.Kind != AccountKindOrg {
+		return func(string, string, []string) bool { return true }, nil
+	}
+	pol, found, err := s.GetTeamPolicy(ctx, acct.ID)
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return func(string, string, []string) bool { return true }, nil
+	}
+	if !pol.TeamTokenEnabled {
+		return func(string, string, []string) bool { return false }, nil
+	}
+	if pol.MonthlyBudgetMicros > 0 {
+		spend, err := s.MonthlyCloudTokenSpendMicros(ctx, acct.ID, s.clock.Now().UTC())
+		if err != nil {
+			return nil, err
+		}
+		if spend >= pol.MonthlyBudgetMicros {
+			return func(string, string, []string) bool { return false }, nil
+		}
+	}
+	enabled := append([]string(nil), pol.EnabledModels...)
+	return func(modelID, upstreamModel string, aliases []string) bool {
+		allAliases := aliases
+		if strings.TrimSpace(upstreamModel) != "" {
+			allAliases = append(append([]string(nil), aliases...), upstreamModel)
+		}
+		return ModelMatchesAllowlist(modelID, allAliases, enabled)
+	}, nil
+}
+
 // EvaluateOrgInferenceAccess enforces CR-031 Tier 2 Org-Admin rules on inference execution
 // and bot model assignment:
 //   - Standalone `personal` accounts cannot invoke `team_byok:*` / `org_byok:*` models (ErrOrgRequired).
 //   - For `org` accounts with an active `team_inference_policies` row:
-//   - HuGo Inference models require `team_token_enabled == true` AND membership in `enabled_models`.
+//   - HuGo Inference models require `team_token_enabled == true`, remaining monthly budget
+//     (when `monthly_budget_micros > 0`), AND membership in `enabled_models`.
 //   - Team BYOK models require `team_byok_enabled == true` AND membership in `enabled_models`.
 func (s *Store) EvaluateOrgInferenceAccess(ctx context.Context, accountID, modelRef string, aliases []string) error {
 	acct, err := s.LookupAccount(ctx, accountID)
@@ -495,6 +563,15 @@ func (s *Store) EvaluateOrgInferenceAccess(ctx context.Context, accountID, model
 	// HuGo Inference model on an org account draws on Team/Org Token.
 	if !pol.TeamTokenEnabled {
 		return ErrTeamTokenDisabled
+	}
+	if pol.MonthlyBudgetMicros > 0 {
+		spend, err := s.MonthlyCloudTokenSpendMicros(ctx, acct.ID, s.clock.Now().UTC())
+		if err != nil {
+			return err
+		}
+		if spend >= pol.MonthlyBudgetMicros {
+			return fmt.Errorf("%w: monthly Team/Org Token budget exhausted", ErrTeamTokenDisabled)
+		}
 	}
 	if !ModelMatchesAllowlist(modelRef, aliases, pol.EnabledModels) {
 		return ErrModelNotEnabledByOrgAdmin

@@ -335,7 +335,7 @@ echo "Current build version: $(make version)"
 
 - **Route:** `/portal/team-inference` · **Clients:** Web Portal (`W`)
 - **Screenshot (current build):** `verification/screenshots/s52-team-inference-<hash>.png` (indexed in `verification/report.html`)
-- **What you can do:** Available to Organization accounts (`accounts.kind = "org"`, gated by Casbin `team_inference:read` / `team_inference:admin`). Toggle Team/Org Token availability (`team-token-enabled-toggle`) and Team BYOK usage (`team-byok-enabled-toggle`), set a monthly Org Token budget (`team-monthly-budget-input`), choose which HuGo Inference and Team BYOK models Org members may run (`team-model-toggle-*`, `team-inference-save`), and vault, rotate, or revoke write-only Team BYOK provider keys (`team-byok-key-provider`, `team-byok-key-label`, `team-byok-key-secret`, `team-byok-key-submit`, `team-byok-key-revoke-*`). Team BYOK traffic routes directly to the upstream provider and never enters Cloud Bifrost.
+- **What you can do:** Available to Organization accounts (`accounts.kind = "org"`, gated by Casbin `team_inference:read` / `team_inference:admin`). Toggle Team/Org Token availability (`team-token-toggle`) and Team BYOK usage (`team-byok-toggle`), set a monthly Org Token budget (`team-budget-input`), choose which HuGo Inference and Team BYOK models Org members may run (`team-model-toggle-*`, `team-inference-save`), and vault, rotate, or revoke write-only Team BYOK provider keys (`team-byok-key-provider`, `team-byok-key-label`, `team-byok-key-secret`, `team-byok-key-submit`, `team-byok-key-revoke-*`). Team BYOK traffic routes directly to the upstream provider and never enters Cloud Bifrost.
 
 ### S53 Personal BYOK & Bot Models
 

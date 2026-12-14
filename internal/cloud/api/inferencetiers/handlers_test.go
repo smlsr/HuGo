@@ -399,3 +399,61 @@ func TestAC5_CasbinAllowDenyMatrix(t *testing.T) {
 		t.Fatalf("unauthenticated status=%d want 401", recUnauth.Code)
 	}
 }
+
+func TestBugbotR2_EmptyAllowlistDeniesAllAndCloudPrefixCanonical(t *testing.T) {
+	h, _, _ := newHandlerHarness(t)
+
+	// 1. Save an explicit policy with empty enabled_models -> denies all HuGo Inference models
+	//    in BOTH GET /api/v1/team/inference and GET /api/v1/me/available-models.
+	emptyPolBody, _ := json.Marshal(map[string]any{
+		"team_token_enabled":    true,
+		"team_byok_enabled":     true,
+		"monthly_budget_micros": 10_000_000,
+		"enabled_models":        []string{},
+	})
+	reqPut := withPrincipal(httptest.NewRequest(http.MethodPut, "/api/v1/team/inference", bytes.NewReader(emptyPolBody)), acmeAcctID, acmeOwnerID)
+	recPut := httptest.NewRecorder()
+	h.PutTeamInferenceConfig(recPut, reqPut, gen.PutTeamInferenceConfigParams{})
+	if recPut.Code != http.StatusOK {
+		t.Fatalf("PutTeamInferenceConfig empty allowlist status=%d body=%s", recPut.Code, recPut.Body.String())
+	}
+	var cfg gen.TeamInferenceConfig
+	_ = json.Unmarshal(recPut.Body.Bytes(), &cfg)
+	for _, m := range cfg.AvailableCatalogModels {
+		if m.Enabled {
+			t.Fatalf("empty saved allowlist must NOT mark %q enabled", m.ModelRef)
+		}
+	}
+
+	reqAvail := withPrincipal(httptest.NewRequest(http.MethodGet, "/api/v1/me/available-models", nil), acmeAcctID, acmeMemberID)
+	recAvail := httptest.NewRecorder()
+	h.ListMyAvailableModels(recAvail, reqAvail)
+	var avail gen.AvailableModelsResponse
+	_ = json.Unmarshal(recAvail.Body.Bytes(), &avail)
+	if len(avail.HugoInference) != 0 || len(avail.TeamOrg) != 0 {
+		t.Fatalf("empty saved allowlist must advertise 0 HuGo/Team models, got hugo=%d team=%d", len(avail.HugoInference), len(avail.TeamOrg))
+	}
+
+	// 2. Re-enable hugo/fast and verify canonical cloud: prefix on available-models.
+	allowPolBody, _ := json.Marshal(map[string]any{
+		"team_token_enabled":    true,
+		"team_byok_enabled":     true,
+		"monthly_budget_micros": 10_000_000,
+		"enabled_models":        []string{"hugo/fast", "org_byok:openai/gpt-4.1-mini"},
+	})
+	reqPut2 := withPrincipal(httptest.NewRequest(http.MethodPut, "/api/v1/team/inference", bytes.NewReader(allowPolBody)), acmeAcctID, acmeOwnerID)
+	recPut2 := httptest.NewRecorder()
+	h.PutTeamInferenceConfig(recPut2, reqPut2, gen.PutTeamInferenceConfigParams{})
+	if recPut2.Code != http.StatusOK {
+		t.Fatalf("PutTeamInferenceConfig re-enable status=%d body=%s", recPut2.Code, recPut2.Body.String())
+	}
+
+	reqAvail2 := withPrincipal(httptest.NewRequest(http.MethodGet, "/api/v1/me/available-models", nil), acmeAcctID, acmeMemberID)
+	recAvail2 := httptest.NewRecorder()
+	h.ListMyAvailableModels(recAvail2, reqAvail2)
+	var avail2 gen.AvailableModelsResponse
+	_ = json.Unmarshal(recAvail2.Body.Bytes(), &avail2)
+	if len(avail2.HugoInference) == 0 || avail2.HugoInference[0].ModelRef != "cloud:hugo/fast" {
+		t.Fatalf("expected canonical cloud:hugo/fast in available-models, got %+v", avail2.HugoInference)
+	}
+}

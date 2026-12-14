@@ -509,29 +509,72 @@ func (h *Handler) ListInferenceModels(w http.ResponseWriter, r *http.Request, pa
 		return
 	}
 
-	items, nextCursor, err := h.catalog.List(ctx, cursor, limit, h.clock.Now().UTC())
+	var keepFn func(modelID, upstreamModel string, aliases []string) bool
+	if orgEval := h.resolveOrgAccess(); orgEval != nil && strings.TrimSpace(principal.AccountID) != "" {
+		if builder, ok := orgEval.(interface {
+			BuildOrgCloudModelFilter(ctx context.Context, accountID string) (func(modelID, upstreamModel string, aliases []string) bool, error)
+		}); ok {
+			var filterErr error
+			keepFn, filterErr = builder.BuildOrgCloudModelFilter(ctx, principal.AccountID)
+			if filterErr != nil {
+				h.logEvent(ctx, slog.LevelError, principal.AccountID, "", "", "", "", "", "org_policy_error", 0)
+				httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("failed to evaluate organization inference policy"))
+				return
+			}
+		} else {
+			var evalFatal error
+			keepFn = func(modelID, upstreamModel string, aliases []string) bool {
+				if evalFatal != nil {
+					return false
+				}
+				allAliases := aliases
+				if strings.TrimSpace(upstreamModel) != "" {
+					allAliases = append(append([]string(nil), aliases...), upstreamModel)
+				}
+				evalErr := orgEval.EvaluateOrgInferenceAccess(ctx, principal.AccountID, modelID, allAliases)
+				if evalErr == nil {
+					return true
+				}
+				if errors.Is(evalErr, inferencetiers.ErrTeamTokenDisabled) ||
+					errors.Is(evalErr, inferencetiers.ErrTeamByokDisabled) ||
+					errors.Is(evalErr, inferencetiers.ErrModelNotEnabledByOrgAdmin) ||
+					errors.Is(evalErr, inferencetiers.ErrOrgRequired) {
+					return false
+				}
+				evalFatal = evalErr
+				return false
+			}
+			items, nextCursor, err := h.catalog.ListFiltered(ctx, cursor, limit, h.clock.Now().UTC(), keepFn)
+			if evalFatal != nil {
+				h.logEvent(ctx, slog.LevelError, principal.AccountID, "", "", "", "", "", "org_policy_error", 0)
+				httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("failed to evaluate organization inference policy"))
+				return
+			}
+			if err != nil {
+				h.logEvent(ctx, slog.LevelWarn, principal.AccountID, "", "", "", "", "", "catalog_error", 0)
+				httpx.FromError(w, r, err)
+				return
+			}
+			h.writeListModelsResponse(w, r, principal.AccountID, limRes.Remaining, items, nextCursor)
+			return
+		}
+	}
+
+	items, nextCursor, err := h.catalog.ListFiltered(ctx, cursor, limit, h.clock.Now().UTC(), keepFn)
 	if err != nil {
 		h.logEvent(ctx, slog.LevelWarn, principal.AccountID, "", "", "", "", "", "catalog_error", 0)
 		httpx.FromError(w, r, err)
 		return
 	}
-	if orgEval := h.resolveOrgAccess(); orgEval != nil && strings.TrimSpace(principal.AccountID) != "" {
-		filtered := make([]gen.InferenceModel, 0, len(items))
-		for _, item := range items {
-			var aliases []string
-			if item.Aliases != nil {
-				aliases = *item.Aliases
-			}
-			if evalErr := orgEval.EvaluateOrgInferenceAccess(ctx, principal.AccountID, item.Id, aliases); evalErr == nil {
-				filtered = append(filtered, item)
-			}
-		}
-		items = filtered
-	}
 
-	h.logEvent(ctx, slog.LevelInfo, principal.AccountID, "", "", "", "", "", "ok", 0)
+	h.writeListModelsResponse(w, r, principal.AccountID, limRes.Remaining, items, nextCursor)
+}
+
+func (h *Handler) writeListModelsResponse(w http.ResponseWriter, r *http.Request, accountID string, remaining int, items []gen.InferenceModel, nextCursor string) {
+	ctx := r.Context()
+	h.logEvent(ctx, slog.LevelInfo, accountID, "", "", "", "", "", "ok", 0)
 	ver := buildinfo.FullVersion()
-	rem := limRes.Remaining
+	rem := remaining
 	w.Header().Set(buildinfo.HeaderCommit, buildinfo.ShortHash())
 	if nextCursor != "" {
 		httpx.WriteNextLink(w, r, nextCursor)
@@ -817,14 +860,23 @@ func (h *Handler) proxyEndpoint(w http.ResponseWriter, r *http.Request, spec end
 			aliases = append(aliases, resolved.UpstreamModel)
 		}
 		if evalErr := orgEval.EvaluateOrgInferenceAccess(acctCtx, acctID, resolved.LogicalModel, aliases); evalErr != nil {
-			h.logEvent(acctCtx, slog.LevelWarn, acctID, attr.botID, attr.runID, attr.selectionID, resolved.LogicalModel, resolved.Provider, "org_model_denied", 0)
-			code := "model_not_enabled_by_org_admin"
-			if errors.Is(evalErr, inferencetiers.ErrTeamTokenDisabled) {
-				code = "team_token_disabled"
-			} else if errors.Is(evalErr, inferencetiers.ErrOrgRequired) {
-				code = "team_inference_org_required"
+			switch {
+			case errors.Is(evalErr, inferencetiers.ErrTeamTokenDisabled):
+				h.logEvent(acctCtx, slog.LevelWarn, acctID, attr.botID, attr.runID, attr.selectionID, resolved.LogicalModel, resolved.Provider, "org_model_denied", 0)
+				httpx.ErrorContext(w, acctCtx, http.StatusForbidden, "team_token_disabled", inferencetiers.ErrTeamTokenDisabled)
+			case errors.Is(evalErr, inferencetiers.ErrOrgRequired):
+				h.logEvent(acctCtx, slog.LevelWarn, acctID, attr.botID, attr.runID, attr.selectionID, resolved.LogicalModel, resolved.Provider, "org_model_denied", 0)
+				httpx.ErrorContext(w, acctCtx, http.StatusForbidden, "team_inference_org_required", inferencetiers.ErrOrgRequired)
+			case errors.Is(evalErr, inferencetiers.ErrModelNotEnabledByOrgAdmin):
+				h.logEvent(acctCtx, slog.LevelWarn, acctID, attr.botID, attr.runID, attr.selectionID, resolved.LogicalModel, resolved.Provider, "org_model_denied", 0)
+				httpx.ErrorContext(w, acctCtx, http.StatusForbidden, "model_not_enabled_by_org_admin", inferencetiers.ErrModelNotEnabledByOrgAdmin)
+			case errors.Is(evalErr, inferencetiers.ErrTeamByokDisabled):
+				h.logEvent(acctCtx, slog.LevelWarn, acctID, attr.botID, attr.runID, attr.selectionID, resolved.LogicalModel, resolved.Provider, "org_model_denied", 0)
+				httpx.ErrorContext(w, acctCtx, http.StatusForbidden, "team_byok_disabled", inferencetiers.ErrTeamByokDisabled)
+			default:
+				h.logEvent(acctCtx, slog.LevelError, acctID, attr.botID, attr.runID, attr.selectionID, resolved.LogicalModel, resolved.Provider, "org_policy_error", 0)
+				httpx.ErrorContext(w, acctCtx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("failed to evaluate organization inference policy"))
 			}
-			httpx.ErrorContext(w, acctCtx, http.StatusForbidden, code, evalErr)
 			return
 		}
 	}
@@ -1142,7 +1194,7 @@ func (h *Handler) consumeStagedPrompt(
 		return false
 	}
 
-	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(staged.ResolvedTarget)), "local:") {
+	if inferencetiers.IsBYOKModelRef(staged.ResolvedTarget) {
 		h.logEvent(acctCtx, slog.LevelWarn, principal.AccountID, staged.BotID, attr.runID, staged.SelectionID, staged.ResolvedTarget, "", "byok_rejected", 0)
 		httpx.FromError(w, r, &httpx.FieldError{
 			Field:   "/selection_id",

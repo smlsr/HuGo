@@ -2298,14 +2298,63 @@ func (s *Server) enforceModelSelectionPolicy(
 					})
 					return false
 				}
-			} else if !strings.HasPrefix(strings.ToLower(sel.ModelRef), "local:") {
-				if err := tiers.EvaluateOrgInferenceAccess(ctx, accountID, sel.ModelRef, nil); err != nil {
-					s.recordPolicyViolationAudit(ctx, accountID, "org_model_not_enabled")
+				key, err := tiers.GetUserByokKey(ctx, accountID, principal.UserID, m.KeyID)
+				if err != nil {
+					if errors.Is(err, ports.ErrNotFound) {
+						s.recordPolicyViolationAudit(ctx, accountID, "personal_byok_key_missing")
+						s.logOutcome(ctx, accountID, botID, "model_policy_violation")
+						httpx.ErrorContext(w, ctx, http.StatusForbidden, CodeModelPolicyViolation, &httpx.FieldError{
+							Field:   "/default_selection/model_ref",
+							Message: "personal BYOK key is not available for this model",
+						})
+						return false
+					}
+					s.writeStoreError(w, r, accountID, botID, "get_user_byok_key", err)
+					return false
+				}
+				if key.Status != inferencetiers.StatusActive {
+					s.recordPolicyViolationAudit(ctx, accountID, "personal_byok_key_revoked")
 					s.logOutcome(ctx, accountID, botID, "model_policy_violation")
 					httpx.ErrorContext(w, ctx, http.StatusForbidden, CodeModelPolicyViolation, &httpx.FieldError{
 						Field:   "/default_selection/model_ref",
-						Message: err.Error(),
+						Message: "personal BYOK key backing this model has been revoked",
 					})
+					return false
+				}
+			} else if !strings.HasPrefix(strings.ToLower(sel.ModelRef), "local:") {
+				if err := tiers.EvaluateOrgInferenceAccess(ctx, accountID, sel.ModelRef, nil); err != nil {
+					switch {
+					case errors.Is(err, inferencetiers.ErrTeamTokenDisabled):
+						s.recordPolicyViolationAudit(ctx, accountID, "org_team_token_disabled")
+						s.logOutcome(ctx, accountID, botID, "model_policy_violation")
+						httpx.ErrorContext(w, ctx, http.StatusForbidden, CodeModelPolicyViolation, &httpx.FieldError{
+							Field:   "/default_selection/model_ref",
+							Message: "Team/Org Token inference access is unavailable or disabled by the Team/Org Admin",
+						})
+					case errors.Is(err, inferencetiers.ErrTeamByokDisabled):
+						s.recordPolicyViolationAudit(ctx, accountID, "org_team_byok_disabled")
+						s.logOutcome(ctx, accountID, botID, "model_policy_violation")
+						httpx.ErrorContext(w, ctx, http.StatusForbidden, CodeModelPolicyViolation, &httpx.FieldError{
+							Field:   "/default_selection/model_ref",
+							Message: "Team BYOK access is disabled by the Team/Org Admin",
+						})
+					case errors.Is(err, inferencetiers.ErrOrgRequired):
+						s.recordPolicyViolationAudit(ctx, accountID, "org_account_required")
+						s.logOutcome(ctx, accountID, botID, "model_policy_violation")
+						httpx.ErrorContext(w, ctx, http.StatusForbidden, CodeModelPolicyViolation, &httpx.FieldError{
+							Field:   "/default_selection/model_ref",
+							Message: "Team/Org models are only available to organization accounts",
+						})
+					case errors.Is(err, inferencetiers.ErrModelNotEnabledByOrgAdmin):
+						s.recordPolicyViolationAudit(ctx, accountID, "org_model_not_enabled")
+						s.logOutcome(ctx, accountID, botID, "model_policy_violation")
+						httpx.ErrorContext(w, ctx, http.StatusForbidden, CodeModelPolicyViolation, &httpx.FieldError{
+							Field:   "/default_selection/model_ref",
+							Message: "model is not enabled by the Team/Org Admin",
+						})
+					default:
+						s.writeStoreError(w, r, accountID, botID, "evaluate_org_inference_access", err)
+					}
 					return false
 				}
 			}

@@ -45,14 +45,16 @@ func (h *Handler) GetPlatformBifrostOverview(w http.ResponseWriter, r *http.Requ
 	}
 
 	providersOut := make([]gen.PlatformBifrostProvider, 0, len(pools))
-	activePools := append([]string(nil), st.ActiveProviderPools...)
+	activePools := make([]string, 0, len(st.ActiveProviderPools)+len(pools))
+	activePools = append(activePools, st.ActiveProviderPools...)
 	seenPool := make(map[string]bool, len(activePools))
 	for _, p := range activePools {
 		seenPool[p] = true
 	}
 	for _, p := range pools {
 		providersOut = append(providersOut, bifrostProviderToGen(p))
-		if !seenPool[p.ProviderID] && (strings.EqualFold(p.Health, "healthy") || strings.EqualFold(p.Health, "ok") || strings.EqualFold(p.Health, "ready") || p.RevokedAt == nil) {
+		isHealthy := strings.EqualFold(p.Health, "healthy") || strings.EqualFold(p.Health, "ok") || strings.EqualFold(p.Health, "ready")
+		if !seenPool[p.ProviderID] && p.RevokedAt == nil && isHealthy {
 			if strings.TrimSpace(p.Fingerprint) != "" || strings.EqualFold(p.AuthMode, "adc") {
 				activePools = append(activePools, p.ProviderID)
 				seenPool[p.ProviderID] = true

@@ -250,4 +250,120 @@ describe('S52 Team / Org Inference & BYOK Governance (TeamInferenceRoute)', () =
     });
     expect(screen.getByTestId('shell-forbidden')).toBeInTheDocument();
   });
+
+  it('initializes checkboxes from server-evaluated m.enabled on uninitialized org and preserves unsaved draft across key refetch', async () => {
+    const user = userEvent.setup();
+    let capturedPut: Record<string, unknown> | null = null;
+    let state = {
+      account_id: '01J0000000000000000000ACME',
+      account_name: 'Acme Corp',
+      account_kind: 'org',
+      team_token_enabled: true,
+      team_token_available: true,
+      monthly_budget_micros: 0,
+      remaining_budget_micros: 0,
+      team_byok_enabled: true,
+      enabled_models: [] as string[],
+      available_catalog_models: [
+        {
+          model_ref: 'cloud:hugo/fast',
+          display_name: 'HuGo Fast',
+          provider: 'hugo',
+          provider_display_name: 'HuGo Inference',
+          source: 'hugo_inference',
+          routing_plane: 'cloud_bifrost',
+          enabled: true,
+        },
+      ],
+      byok_keys: [] as Array<Record<string, unknown>>,
+      version: 0,
+      updated_at: '2026-12-13T12:00:00Z',
+    };
+
+    const customFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
+      const pathname = new URL(url, 'http://localhost').pathname;
+      const rawBody = async () =>
+        typeof init?.body === 'string' ? init.body : input instanceof Request ? await input.clone().text() : '{}';
+
+      if (pathname === '/api/v1/team/inference' && method === 'GET') {
+        return new Response(JSON.stringify(state), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (pathname === '/api/v1/team/inference' && method === 'PUT') {
+        capturedPut = JSON.parse((await rawBody()) || '{}');
+        state = {
+          ...state,
+          enabled_models: (capturedPut?.enabled_models as string[]) ?? [],
+          monthly_budget_micros: Number(capturedPut?.monthly_budget_micros ?? 0),
+          version: state.version + 1,
+        };
+        return new Response(JSON.stringify(state), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (pathname === '/api/v1/team/inference/byok-keys' && method === 'POST') {
+        const body = JSON.parse((await rawBody()) || '{}');
+        const created = {
+          id: '01J0000000000000000TBK7777',
+          account_id: '01J0000000000000000000ACME',
+          provider: body.provider,
+          provider_display_name: 'OpenAI',
+          label: body.label,
+          fingerprint: 'sha256:k7777',
+          status: 'active',
+          routing_plane: 'direct_provider',
+          version: 1,
+          created_at: '2026-12-13T12:05:00Z',
+        };
+        state = { ...state, byok_keys: [...state.byok_keys, created] };
+        return new Response(JSON.stringify(created), {
+          status: 201,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('{}', { status: 404 });
+    };
+
+    renderWithAuth({
+      permissions: [
+        { obj: 'team_inference', act: 'read' },
+        { obj: 'team_inference', act: 'admin' },
+      ],
+      customFetch,
+      children: <TeamInferenceRoute />,
+    });
+
+    const cb = (await screen.findByTestId('team-model-toggle-cloud:hugo/fast')) as HTMLInputElement;
+    expect(cb.checked).toBe(true);
+
+    // Edit budget draft, add a BYOK key (triggering cfg refetch), and verify draft budget survives!
+    const budgetInput = screen.getByTestId('team-budget-input');
+    await user.clear(budgetInput);
+    await user.type(budgetInput, '420');
+
+    await user.click(screen.getByTestId('team-byok-key-add'));
+    await user.type(screen.getByTestId('team-byok-key-label'), 'Draft Safe Key');
+    await user.type(screen.getByTestId('team-byok-key-secret'), 'sk-draft-safe-123');
+    await user.click(screen.getByTestId('team-byok-key-submit'));
+    expect(await screen.findByText('Draft Safe Key')).toBeInTheDocument();
+
+    // Unsaved budget edit must NOT have been wiped by key refetch
+    expect(Number((screen.getByTestId('team-budget-input') as HTMLInputElement).value)).toBe(420);
+
+    // Saving preserves server-enabled cloud:hugo/fast and sends expected_version: 0
+    await user.click(screen.getByTestId('team-inference-save'));
+    expect(await screen.findByTestId('team-inference-banner')).toHaveTextContent(
+      'Team/Org inference policy saved',
+    );
+    expect(capturedPut).toMatchObject({
+      expected_version: 0,
+      monthly_budget_micros: 420_000_000,
+      enabled_models: ['cloud:hugo/fast'],
+    });
+  });
 });

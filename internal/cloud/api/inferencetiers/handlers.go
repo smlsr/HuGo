@@ -29,7 +29,7 @@ package inferencetiers
 
 import (
 	"context"
-	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -438,10 +438,10 @@ func (h *Handler) buildTeamInferenceConfigResponse(ctx context.Context, acct tie
 		if m.Aliases != nil {
 			aliases = *m.Aliases
 		}
-		enabled := !found || len(pol.EnabledModels) == 0 || tiersstore.ModelMatchesAllowlist(m.Id, aliases, pol.EnabledModels)
+		enabled := !found || tiersstore.ModelMatchesAllowlist(m.Id, aliases, pol.EnabledModels)
 		provStr := string(m.Provider)
 		catalogOut = append(catalogOut, gen.TeamInferenceCatalogModel{
-			ModelRef:            m.Id,
+			ModelRef:            tiersstore.CanonicalCloudModelRef(provStr, m.Id),
 			DisplayName:         m.DisplayName,
 			Provider:            provStr,
 			ProviderDisplayName: tiersstore.ProviderDisplayName(provStr),
@@ -450,6 +450,7 @@ func (h *Handler) buildTeamInferenceConfigResponse(ctx context.Context, acct tie
 			Enabled:             enabled,
 		})
 		seenRefs[strings.ToLower(m.Id)] = true
+		seenRefs[strings.ToLower(tiersstore.CanonicalCloudModelRef(provStr, m.Id))] = true
 	}
 
 	// Surface Team BYOK models backed by active Team BYOK keys (direct_provider plane).
@@ -483,15 +484,19 @@ func (h *Handler) buildTeamInferenceConfigResponse(ctx context.Context, acct tie
 		}
 	}
 
-	// Include any additional team_byok:* entries explicitly present in enabled_models.
+	// Include any additional team_byok:* / org_byok:* entries explicitly present in enabled_models.
 	for _, raw := range pol.EnabledModels {
 		norm := strings.ToLower(strings.TrimSpace(raw))
-		if !tiersstore.IsTeamByokModelRef(norm) || seenRefs[norm] {
+		if !tiersstore.IsTeamByokModelRef(norm) {
 			continue
 		}
-		rest := strings.TrimPrefix(norm, "team_byok:")
+		rest := tiersstore.TrimTeamByokPrefix(norm)
 		prov, mod, ok := strings.Cut(rest, "/")
 		if !ok || prov == "" || mod == "" {
+			continue
+		}
+		canonical := tiersstore.CanonicalTeamByokModelRef(prov, mod)
+		if seenRefs[strings.ToLower(canonical)] || seenRefs[norm] {
 			continue
 		}
 		var keyIDPtr, keyLabelPtr *string
@@ -502,7 +507,7 @@ func (h *Handler) buildTeamInferenceConfigResponse(ctx context.Context, acct tie
 			keyLabelPtr = &lblCopy
 		}
 		catalogOut = append(catalogOut, gen.TeamInferenceCatalogModel{
-			ModelRef:            raw,
+			ModelRef:            canonical,
 			DisplayName:         fmt.Sprintf("%s (%s Team BYOK)", mod, tiersstore.ProviderDisplayName(prov)),
 			Provider:            prov,
 			ProviderDisplayName: tiersstore.ProviderDisplayName(prov),
@@ -512,6 +517,7 @@ func (h *Handler) buildTeamInferenceConfigResponse(ctx context.Context, acct tie
 			KeyLabel:            keyLabelPtr,
 			Enabled:             pol.TeamByokEnabled,
 		})
+		seenRefs[strings.ToLower(canonical)] = true
 		seenRefs[norm] = true
 	}
 
@@ -1179,13 +1185,15 @@ func (h *Handler) ListMyAvailableModels(w http.ResponseWriter, r *http.Request) 
 		vision := m.Vision != nil && *m.Vision
 		provStr := string(m.Provider)
 		provDisplay := tiersstore.ProviderDisplayName(provStr)
+		cloudModelRef := tiersstore.CanonicalCloudModelRef(provStr, m.Id)
 
-		orgAllows := !isOrg || !polFound || len(pol.EnabledModels) == 0 || tiersstore.ModelMatchesAllowlist(m.Id, aliases, pol.EnabledModels)
+		orgAllows := !isOrg || !polFound || tiersstore.ModelMatchesAllowlist(m.Id, aliases, pol.EnabledModels)
+		canUseHugoInference := (!isOrg) || (teamTokenAvailable && orgAllows)
 
 		// Tier 1: Platform HuGo Inference (Cloud Bifrost)
-		if !isOrg || orgAllows {
+		if canUseHugoInference {
 			hugoOut = append(hugoOut, gen.TieredSelectableModel{
-				ModelRef:            m.Id,
+				ModelRef:            cloudModelRef,
 				DisplayName:         m.DisplayName,
 				Provider:            provStr,
 				ProviderDisplayName: provDisplay,
@@ -1202,7 +1210,7 @@ func (h *Handler) ListMyAvailableModels(w http.ResponseWriter, r *http.Request) 
 		// Tier 2a: Team/Org Token backed HuGo Inference models enabled by Org Admin
 		if isOrg && teamTokenAvailable && orgAllows {
 			teamOrgOut = append(teamOrgOut, gen.TieredSelectableModel{
-				ModelRef:            m.Id,
+				ModelRef:            cloudModelRef,
 				DisplayName:         m.DisplayName,
 				Provider:            provStr,
 				ProviderDisplayName: provDisplay,
@@ -1254,12 +1262,16 @@ func (h *Handler) ListMyAvailableModels(w http.ResponseWriter, r *http.Request) 
 		}
 		for _, raw := range pol.EnabledModels {
 			norm := strings.ToLower(strings.TrimSpace(raw))
-			if !tiersstore.IsTeamByokModelRef(norm) || seenTeamByok[norm] {
+			if !tiersstore.IsTeamByokModelRef(norm) {
 				continue
 			}
-			rest := strings.TrimPrefix(norm, "team_byok:")
+			rest := tiersstore.TrimTeamByokPrefix(norm)
 			prov, mod, ok := strings.Cut(rest, "/")
-			if !ok {
+			if !ok || prov == "" || mod == "" {
+				continue
+			}
+			canonical := tiersstore.CanonicalTeamByokModelRef(prov, mod)
+			if seenTeamByok[strings.ToLower(canonical)] || seenTeamByok[norm] {
 				continue
 			}
 			k, hasActive := activeTeamKeys[prov]
@@ -1269,7 +1281,7 @@ func (h *Handler) ListMyAvailableModels(w http.ResponseWriter, r *http.Request) 
 			keyID := k.ID
 			keyLabel := k.Label
 			teamOrgOut = append(teamOrgOut, gen.TieredSelectableModel{
-				ModelRef:            raw,
+				ModelRef:            canonical,
 				DisplayName:         fmt.Sprintf("%s (%s Team BYOK)", mod, tiersstore.ProviderDisplayName(prov)),
 				Provider:            prov,
 				ProviderDisplayName: tiersstore.ProviderDisplayName(prov),
@@ -1283,6 +1295,7 @@ func (h *Handler) ListMyAvailableModels(w http.ResponseWriter, r *http.Request) 
 				SupportsVision:      false,
 				ContextWindow:       128000,
 			})
+			seenTeamByok[strings.ToLower(canonical)] = true
 			seenTeamByok[norm] = true
 		}
 	}
@@ -1543,11 +1556,9 @@ func WireApp(a *app.App) {
 		}
 	}
 	if cipher == nil && isNonProdEnv(a.Config.Env) {
-		var rawKey [32]byte
-		if _, err := rand.Read(rawKey[:]); err == nil {
-			if ring, err := vault.NewLocalKeyRing("byok-dev-v1", map[string][]byte{"byok-dev-v1": rawKey[:]}); err == nil {
-				cipher, _ = vault.NewEnvelopeCipher(ring)
-			}
+		rawKey := sha256.Sum256([]byte("hugo-local-dev-byok-kek-v1"))
+		if ring, err := vault.NewLocalKeyRing("byok-dev-v1", map[string][]byte{"byok-dev-v1": rawKey[:]}); err == nil {
+			cipher, _ = vault.NewEnvelopeCipher(ring)
 		}
 	}
 

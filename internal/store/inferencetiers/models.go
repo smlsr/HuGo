@@ -111,6 +111,40 @@ func CanonicalTeamByokModelRef(provider, modelID string) string {
 	return "team_byok:" + p + "/" + m
 }
 
+// CanonicalCloudModelRef formats a canonical Tier 1 / Team Token cloud model ref
+// guaranteed to satisfy modelselect.ParseModelRef ("cloud:<provider>/<model>").
+func CanonicalCloudModelRef(provider, modelID string) string {
+	raw := strings.TrimSpace(modelID)
+	if raw == "" {
+		return ""
+	}
+	if len(raw) >= len("cloud:") && strings.EqualFold(raw[:len("cloud:")], "cloud:") {
+		raw = strings.TrimSpace(raw[len("cloud:"):])
+	}
+	if strings.Contains(raw, "/") {
+		return "cloud:" + raw
+	}
+	p := strings.ToLower(strings.TrimSpace(provider))
+	if p == "" {
+		p = "hugo"
+	}
+	return "cloud:" + p + "/" + raw
+}
+
+// TrimTeamByokPrefix strips either "team_byok:" or "org_byok:" (case-insensitive).
+func TrimTeamByokPrefix(ref string) string {
+	s := strings.TrimSpace(ref)
+	low := strings.ToLower(s)
+	switch {
+	case strings.HasPrefix(low, "team_byok:"):
+		return strings.TrimSpace(s[len("team_byok:"):])
+	case strings.HasPrefix(low, "org_byok:"):
+		return strings.TrimSpace(s[len("org_byok:"):])
+	default:
+		return s
+	}
+}
+
 // IsBYOKModelRef reports whether modelRef targets a BYOK or local direct-to-provider
 // model that must NEVER route through Cloud Bifrost.
 func IsBYOKModelRef(modelRef string) bool {
@@ -163,6 +197,11 @@ func ModelMatchesAllowlist(modelID string, aliases []string, enabledModels []str
 		}
 		allowed[trimmed] = struct{}{}
 		allowed[NormalizeModelToken(trimmed)] = struct{}{}
+		if IsTeamByokModelRef(trimmed) {
+			rest := TrimTeamByokPrefix(trimmed)
+			allowed["team_byok:"+rest] = struct{}{}
+			allowed["org_byok:"+rest] = struct{}{}
+		}
 		// Also accept suffix after provider/ if both sides omit/include provider prefix for cloud models.
 		if !IsBYOKModelRef(trimmed) {
 			norm := NormalizeModelToken(trimmed)

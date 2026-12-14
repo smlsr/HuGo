@@ -319,12 +319,17 @@ func (r StoreKeyResolver) ResolveTeamByokCredential(ctx context.Context, account
 	if err != nil {
 		return ResolvedDirectCredential{}, err
 	}
+	sawUnsealed := false
 	for _, k := range keys {
 		if k.Status != inferencetiers.StatusActive || !strings.EqualFold(k.Provider, provider) {
 			continue
 		}
 		secret, err := r.Store.UnsealTeamByokKey(ctx, accountID, k.ID)
 		if err != nil {
+			if errors.Is(err, inferencetiers.ErrKeyNotSealed) {
+				sawUnsealed = true
+				continue
+			}
 			return ResolvedDirectCredential{}, err
 		}
 		return ResolvedDirectCredential{
@@ -333,6 +338,9 @@ func (r StoreKeyResolver) ResolveTeamByokCredential(ctx context.Context, account
 			APIKey:   secret,
 			BaseURL:  k.BaseURL,
 		}, nil
+	}
+	if sawUnsealed {
+		return ResolvedDirectCredential{}, inferencetiers.ErrKeyNotSealed
 	}
 	return ResolvedDirectCredential{}, ports.ErrNotFound
 }
@@ -343,35 +351,54 @@ func (r StoreKeyResolver) ResolvePersonalByokCredential(ctx context.Context, acc
 	if r.Store == nil {
 		return ResolvedDirectCredential{}, ErrDriverUnavailable
 	}
-	if m, err := r.Store.GetUserByokModelByRef(ctx, accountID, userID, modelRef); err == nil {
-		if !m.Enabled {
-			return ResolvedDirectCredential{}, fmt.Errorf("personal BYOK model %q is disabled", modelRef)
+	lookupRefs := make([]string, 0, 2)
+	if route, err := ResolveRoute(modelRef); err == nil && route.Tier == TierPersonalBYOK && route.Provider != "" && route.ModelID != "" {
+		lookupRefs = append(lookupRefs, inferencetiers.CanonicalPersonalModelRef(route.Provider, route.ModelID))
+	}
+	trimmed := strings.TrimSpace(modelRef)
+	if trimmed != "" && (len(lookupRefs) == 0 || !strings.EqualFold(lookupRefs[0], trimmed)) {
+		lookupRefs = append(lookupRefs, trimmed)
+	}
+	for _, ref := range lookupRefs {
+		m, err := r.Store.GetUserByokModelByRef(ctx, accountID, userID, ref)
+		if err == nil {
+			if !m.Enabled {
+				return ResolvedDirectCredential{}, fmt.Errorf("personal BYOK model %q is disabled", modelRef)
+			}
+			k, err := r.Store.GetUserByokKey(ctx, accountID, userID, m.KeyID)
+			if err != nil {
+				return ResolvedDirectCredential{}, err
+			}
+			secret, err := r.Store.UnsealUserByokKey(ctx, accountID, userID, k.ID)
+			if err != nil {
+				return ResolvedDirectCredential{}, err
+			}
+			return ResolvedDirectCredential{
+				KeyID:    k.ID,
+				Provider: k.Provider,
+				APIKey:   secret,
+				BaseURL:  k.BaseURL,
+			}, nil
 		}
-		k, err := r.Store.GetUserByokKey(ctx, accountID, userID, m.KeyID)
-		if err != nil {
+		if !errors.Is(err, ports.ErrNotFound) {
 			return ResolvedDirectCredential{}, err
 		}
-		secret, err := r.Store.UnsealUserByokKey(ctx, accountID, userID, k.ID)
-		if err != nil {
-			return ResolvedDirectCredential{}, err
-		}
-		return ResolvedDirectCredential{
-			KeyID:    k.ID,
-			Provider: k.Provider,
-			APIKey:   secret,
-			BaseURL:  k.BaseURL,
-		}, nil
 	}
 	keys, err := r.Store.ListUserByokKeys(ctx, accountID, userID)
 	if err != nil {
 		return ResolvedDirectCredential{}, err
 	}
+	sawUnsealed := false
 	for _, k := range keys {
 		if k.Status != inferencetiers.StatusActive || !strings.EqualFold(k.Provider, provider) {
 			continue
 		}
 		secret, err := r.Store.UnsealUserByokKey(ctx, accountID, userID, k.ID)
 		if err != nil {
+			if errors.Is(err, inferencetiers.ErrKeyNotSealed) {
+				sawUnsealed = true
+				continue
+			}
 			return ResolvedDirectCredential{}, err
 		}
 		return ResolvedDirectCredential{
@@ -380,6 +407,9 @@ func (r StoreKeyResolver) ResolvePersonalByokCredential(ctx context.Context, acc
 			APIKey:   secret,
 			BaseURL:  k.BaseURL,
 		}, nil
+	}
+	if sawUnsealed {
+		return ResolvedDirectCredential{}, inferencetiers.ErrKeyNotSealed
 	}
 	return ResolvedDirectCredential{}, ports.ErrNotFound
 }

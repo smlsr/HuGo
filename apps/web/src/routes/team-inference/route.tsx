@@ -79,17 +79,42 @@ export function TeamInferenceRoute() {
   const [rotateSecret, setRotateSecret] = useState('');
 
   const [banner, setBanner] = useState<{ tone: StatusTone; text: string } | null>(null);
+  const [initializedAccountId, setInitializedAccountId] = useState<string | null>(null);
 
   useEffect(() => {
     if (!cfg) {
       return;
     }
+    if (dirty && initializedAccountId === cfg.account_id) {
+      return;
+    }
     setTeamTokenEnabled(cfg.team_token_enabled);
     setTeamByokEnabled(cfg.team_byok_enabled);
     setBudgetUSDInput(String(Math.round(cfg.monthly_budget_micros / 1_000_000)));
-    setEnabledModelsDraft(cfg.enabled_models);
+    const catalogEnabledRefs = (cfg.available_catalog_models ?? [])
+      .filter((m) => m.enabled)
+      .map((m) => m.model_ref);
+    const catalogSet = new Set(
+      (cfg.available_catalog_models ?? []).map((m) => m.model_ref.toLowerCase()),
+    );
+    const extraCustomRefs = (cfg.enabled_models ?? []).filter((raw) => {
+      const lower = raw.trim().toLowerCase();
+      if (!lower || catalogSet.has(lower)) {
+        return false;
+      }
+      if (catalogSet.has(`cloud:${lower}`)) {
+        return false;
+      }
+      return !(cfg.available_catalog_models ?? []).some(
+        (m) =>
+          m.model_ref.toLowerCase() === lower ||
+          m.model_ref.toLowerCase().replace(/^cloud:/, '') === lower.replace(/^cloud:/, ''),
+      );
+    });
+    setEnabledModelsDraft(Array.from(new Set([...catalogEnabledRefs, ...extraCustomRefs])));
+    setInitializedAccountId(cfg.account_id);
     setDirty(false);
-  }, [cfg]);
+  }, [cfg, dirty, initializedAccountId]);
 
   useEffect(() => {
     return () => {
