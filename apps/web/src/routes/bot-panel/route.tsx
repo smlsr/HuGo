@@ -425,7 +425,9 @@ export function BotPanelRoute({
     };
     appendJev(jevData.platform_profiles ?? [], 'Platform');
     appendJev(jevData.team_profiles ?? [], 'Team');
-    appendJev(jevData.personal_profiles ?? [], 'Personal');
+    if (jevData.can_manage_personal_profiles) {
+      appendJev(jevData.personal_profiles ?? [], 'Personal');
+    }
     return merged;
   }, [modelProfilesQuery.data, jevRoutingQuery.data, user?.id, resolvedBotId]);
 
@@ -448,10 +450,11 @@ export function BotPanelRoute({
       for (const m of tiers.personal_byok ?? []) {
         add(m.model_ref, `${m.display_name} (Personal BYOK · Direct · No JEV dip)`);
       }
-    }
-    for (const m of modelsQuery.data ?? []) {
-      const ref = formatCanonicalModelRef(m);
-      add(ref, `${m.display_name} (${providerBadgeLabel(m.provider)} · Direct · No JEV dip)`);
+    } else {
+      for (const m of modelsQuery.data ?? []) {
+        const ref = formatCanonicalModelRef(m);
+        add(ref, `${m.display_name} (${providerBadgeLabel(m.provider)} · Direct · No JEV dip)`);
+      }
     }
     if (defaultSelection.model_ref && !seen.has(defaultSelection.model_ref)) {
       add(defaultSelection.model_ref, `${defaultSelection.model_ref} (Direct · No JEV dip)`);
@@ -471,13 +474,19 @@ export function BotPanelRoute({
       setFeedback(null);
       let nextSelection: ModelSelection;
       if (nextMode === 'manual') {
+        const resolvedModelRef =
+          defaultSelection.model_ref ?? directModelOptions[0]?.value;
+        if (!resolvedModelRef) {
+          setFeedback({
+            tone: 'error',
+            message:
+              'No eligible direct models are available under your current inference policy.',
+          });
+          return;
+        }
         nextSelection = {
           mode: 'manual',
-          model_ref:
-            defaultSelection.model_ref ??
-            (modelsQuery.data?.[0]
-              ? formatCanonicalModelRef(modelsQuery.data[0])
-              : 'local:fake/fake-smart'),
+          model_ref: resolvedModelRef,
         };
       } else if (nextMode === 'profile') {
         const currentSavedVisible =
@@ -528,7 +537,7 @@ export function BotPanelRoute({
       updateBot,
       defaultSelection.model_ref,
       defaultSelection.profile_id,
-      modelsQuery.data,
+      directModelOptions,
       availableProfiles,
     ],
   );
@@ -943,10 +952,10 @@ export function BotPanelRoute({
                     </label>
                     <StatusPill
                       data-testid="bot-selection-dip-badge"
-                      tone={defaultSelection.mode === 'manual' ? 'ok' : 'warn'}
+                      tone={!selectionLocked && defaultSelection.mode === 'manual' ? 'ok' : 'warn'}
                       className="px-3.5 py-0.5"
                       label={
-                        defaultSelection.mode === 'manual'
+                        !selectionLocked && defaultSelection.mode === 'manual'
                           ? 'Direct · No JEV dip'
                           : jevRoutingQuery.data
                             ? `JEV Dip · ${formatDipPer1kUsd(jevRoutingQuery.data.dip_fee_micros)}`

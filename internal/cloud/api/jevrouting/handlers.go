@@ -88,28 +88,30 @@ type PlatformAuditAppender interface {
 
 // Config configures the CR-037 JEV Routing API Handler.
 type Config struct {
-	Store           *jevstore.Store
-	Engine          *jev.Engine
-	Prices          ports.PriceCatalog
-	Enforcer        Authorizer
-	Auditor         AuditAppender
-	PlatformAuditor PlatformAuditAppender
-	IdempotencyRepo ports.Repo[httpx.IdempotencyRecord]
-	Clock           ports.Clock
-	Logger          *slog.Logger
+	Store              *jevstore.Store
+	Engine             *jev.Engine
+	Prices             ports.PriceCatalog
+	Enforcer           Authorizer
+	Auditor            AuditAppender
+	PlatformAdminStore *platformadmin.Store
+	PlatformAuditor    PlatformAuditAppender
+	IdempotencyRepo    ports.Repo[httpx.IdempotencyRecord]
+	Clock              ports.Clock
+	Logger             *slog.Logger
 }
 
 // Handler serves all 16 CR-037 JEV Routing endpoints.
 type Handler struct {
-	store           *jevstore.Store
-	engine          *jev.Engine
-	prices          ports.PriceCatalog
-	enforcer        Authorizer
-	auditor         AuditAppender
-	platformAuditor PlatformAuditAppender
-	idempotency     *httpx.IdempotencyMiddleware
-	clock           ports.Clock
-	logger          *slog.Logger
+	store              *jevstore.Store
+	engine             *jev.Engine
+	prices             ports.PriceCatalog
+	enforcer           Authorizer
+	auditor            AuditAppender
+	platformAdminStore *platformadmin.Store
+	platformAuditor    PlatformAuditAppender
+	idempotency        *httpx.IdempotencyMiddleware
+	clock              ports.Clock
+	logger             *slog.Logger
 }
 
 // New constructs a CR-037 Handler.
@@ -135,13 +137,18 @@ func New(cfg Config) (*Handler, error) {
 			fakes.WithClone(httpx.CloneIdempotencyRecord),
 		)
 	}
+	paAud := cfg.PlatformAuditor
+	if paAud == nil && cfg.PlatformAdminStore != nil {
+		paAud = cfg.PlatformAdminStore.Audit()
+	}
 	return &Handler{
-		store:           cfg.Store,
-		engine:          cfg.Engine,
-		prices:          cfg.Prices,
-		enforcer:        cfg.Enforcer,
-		auditor:         cfg.Auditor,
-		platformAuditor: cfg.PlatformAuditor,
+		store:              cfg.Store,
+		engine:             cfg.Engine,
+		prices:             cfg.Prices,
+		enforcer:           cfg.Enforcer,
+		auditor:            cfg.Auditor,
+		platformAdminStore: cfg.PlatformAdminStore,
+		platformAuditor:    paAud,
 		idempotency: httpx.NewIdempotencyMiddleware(httpx.IdempotencyConfig{
 			Repo:  idemRepo,
 			Clock: clk,
@@ -255,29 +262,62 @@ func (h *Handler) withIdempotency(w http.ResponseWriter, r *http.Request, scopeK
 	h.idempotency.Middleware(http.HandlerFunc(next)).ServeHTTP(w, r.WithContext(ctx))
 }
 
-func (h *Handler) recordPlatformAudit(ctx context.Context, actor, action, targetID, reason string, metadata map[string]any) {
-	if h == nil || h.platformAuditor == nil {
-		return
-	}
+// runPlatformMutation executes mutate and appends an immutable platform_admin_audit
+// row atomically inside platformadmin.Store.InSerializedTx (fail-closed: an audit
+// failure rolls back the state mutation).
+func (h *Handler) runPlatformMutation(
+	ctx context.Context,
+	actor, action, reason string,
+	mutate func(txCtx context.Context, txStore *jevstore.Store) (targetID string, metadata map[string]any, err error),
+) error {
 	if actor == "" {
 		actor = "platform-admin"
 	}
-	meta := platformadmin.JSONMap{}
-	for k, v := range metadata {
-		meta[k] = v
+	buildAudit := func(targetID string, metadata map[string]any) platformadmin.PlatformAdminAudit {
+		meta := platformadmin.JSONMap{}
+		for k, v := range metadata {
+			meta[k] = v
+		}
+		return platformadmin.PlatformAdminAudit{
+			At:           h.clock.Now().UTC(),
+			Actor:        actor,
+			Action:       action,
+			ResourceType: "jev_routing",
+			ResourceID:   targetID,
+			Outcome:      "allow",
+			Reason:       strings.TrimSpace(reason),
+			Metadata:     meta,
+		}
 	}
-	if _, err := h.platformAuditor.Append(ctx, platformadmin.PlatformAdminAudit{
-		At:           h.clock.Now().UTC(),
-		Actor:        actor,
-		Action:       action,
-		ResourceType: "jev_routing",
-		ResourceID:   targetID,
-		Outcome:      "allow",
-		Reason:       strings.TrimSpace(reason),
-		Metadata:     meta,
-	}); err != nil && h.logger != nil {
-		h.logger.Warn("platform_jev: failed to append platform_admin_audit", "action", action, "error", err)
+	if h.platformAdminStore != nil {
+		return h.platformAdminStore.InSerializedTx(ctx, "hugo:platform_admin:jev", func(txCtx context.Context) error {
+			txStore := h.store.WithTx(h.platformAdminStore.TxDB(txCtx))
+			targetID, meta, err := mutate(txCtx, txStore)
+			if err != nil {
+				return err
+			}
+			if _, err := h.platformAdminStore.Audit().Append(txCtx, buildAudit(targetID, meta)); err != nil {
+				if h.logger != nil {
+					h.logger.ErrorContext(txCtx, "platform_jev: failed to append platform_admin_audit; rolling back mutation", "action", action, "error", err)
+				}
+				return fmt.Errorf("platform_jev: append audit: %w", err)
+			}
+			return nil
+		})
 	}
+	targetID, meta, err := mutate(ctx, h.store)
+	if err != nil {
+		return err
+	}
+	if h.platformAuditor != nil {
+		if _, err := h.platformAuditor.Append(ctx, buildAudit(targetID, meta)); err != nil {
+			if h.logger != nil {
+				h.logger.ErrorContext(ctx, "platform_jev: failed to append platform_admin_audit", "action", action, "error", err)
+			}
+			return fmt.Errorf("platform_jev: append audit: %w", err)
+		}
+	}
+	return nil
 }
 
 func (h *Handler) recordTenantAudit(ctx context.Context, accountID, actor, action, target string) {
@@ -434,29 +474,36 @@ func (h *Handler) PutPlatformJevSettings(w http.ResponseWriter, r *http.Request,
 			httpx.ErrorContext(w, r.Context(), http.StatusBadRequest, httpx.CodeInvalidRequest, err)
 			return
 		}
-		saved, err := h.store.UpsertPlatformSettings(r.Context(), jevstore.UpsertPlatformSettingsInput{
-			Enabled:                 body.Enabled,
-			ClassifierModel:         body.ClassifierModel,
-			DipFeeMicros:            body.DipFeeMicros,
-			IncludeClassifierTokens: body.IncludeClassifierTokens,
-			ExpectedVersion:         body.ExpectedVersion,
-			UpdatedBy:               principal.Subject,
+		reason := ""
+		if body.Reason != nil {
+			reason = *body.Reason
+		}
+		var saved jevstore.PlatformSettings
+		err := h.runPlatformMutation(r.Context(), principal.Subject, "platform_jev.settings.updated", reason, func(txCtx context.Context, txStore *jevstore.Store) (string, map[string]any, error) {
+			var mErr error
+			saved, mErr = txStore.UpsertPlatformSettings(txCtx, jevstore.UpsertPlatformSettingsInput{
+				Enabled:                 body.Enabled,
+				ClassifierModel:         body.ClassifierModel,
+				DipFeeMicros:            body.DipFeeMicros,
+				IncludeClassifierTokens: body.IncludeClassifierTokens,
+				ExpectedVersion:         body.ExpectedVersion,
+				UpdatedBy:               principal.Subject,
+			})
+			if mErr != nil {
+				return "", nil, mErr
+			}
+			return saved.ID, map[string]any{
+				"enabled":                   saved.Enabled,
+				"classifier_model":          saved.ClassifierModel,
+				"dip_fee_micros":            saved.DipFeeMicros,
+				"include_classifier_tokens": saved.IncludeClassifierTokens,
+				"version":                   saved.Version,
+			}, nil
 		})
 		if err != nil {
 			h.writeStoreError(w, r, err)
 			return
 		}
-		reason := ""
-		if body.Reason != nil {
-			reason = *body.Reason
-		}
-		h.recordPlatformAudit(r.Context(), principal.Subject, "platform_jev.settings.updated", saved.ID, reason, map[string]any{
-			"enabled":                   saved.Enabled,
-			"classifier_model":          saved.ClassifierModel,
-			"dip_fee_micros":            saved.DipFeeMicros,
-			"include_classifier_tokens": saved.IncludeClassifierTokens,
-			"version":                   saved.Version,
-		})
 		httpx.WriteJSON(w, http.StatusOK, toGenPlatformSettings(saved))
 	})
 }
@@ -488,15 +535,22 @@ func (h *Handler) CreatePlatformJevProfile(w http.ResponseWriter, r *http.Reques
 			httpx.ErrorContext(w, r.Context(), http.StatusBadRequest, httpx.CodeInvalidRequest, err)
 			return
 		}
-		created, err := h.store.CreateProfile(r.Context(), fromCreateRequest(jevstore.ScopePlatform, "", "", principal.Subject, body))
+		var created jevstore.Profile
+		err := h.runPlatformMutation(r.Context(), principal.Subject, "platform_jev.profile.created", "", func(txCtx context.Context, txStore *jevstore.Store) (string, map[string]any, error) {
+			var mErr error
+			created, mErr = txStore.CreateProfile(txCtx, fromCreateRequest(jevstore.ScopePlatform, "", "", principal.Subject, body))
+			if mErr != nil {
+				return "", nil, mErr
+			}
+			return created.ID, map[string]any{
+				"slug":         created.Slug,
+				"display_name": created.DisplayName,
+			}, nil
+		})
 		if err != nil {
 			h.writeStoreError(w, r, err)
 			return
 		}
-		h.recordPlatformAudit(r.Context(), principal.Subject, "platform_jev.profile.created", created.ID, "", map[string]any{
-			"slug":         created.Slug,
-			"display_name": created.DisplayName,
-		})
 		httpx.WriteJSON(w, http.StatusCreated, toGenProfile(created))
 	})
 }
@@ -513,16 +567,23 @@ func (h *Handler) UpdatePlatformJevProfile(w http.ResponseWriter, r *http.Reques
 			httpx.ErrorContext(w, r.Context(), http.StatusBadRequest, httpx.CodeInvalidRequest, err)
 			return
 		}
-		updated, err := h.store.UpdateProfile(r.Context(), fromUpdateRequest(profileId, jevstore.ScopePlatform, "", "", principal.Subject, body))
+		var updated jevstore.Profile
+		err := h.runPlatformMutation(r.Context(), principal.Subject, "platform_jev.profile.updated", "", func(txCtx context.Context, txStore *jevstore.Store) (string, map[string]any, error) {
+			var mErr error
+			updated, mErr = txStore.UpdateProfile(txCtx, fromUpdateRequest(profileId, jevstore.ScopePlatform, "", "", principal.Subject, body))
+			if mErr != nil {
+				return "", nil, mErr
+			}
+			return updated.ID, map[string]any{
+				"slug":    updated.Slug,
+				"enabled": updated.Enabled,
+				"version": updated.Version,
+			}, nil
+		})
 		if err != nil {
 			h.writeStoreError(w, r, err)
 			return
 		}
-		h.recordPlatformAudit(r.Context(), principal.Subject, "platform_jev.profile.updated", updated.ID, "", map[string]any{
-			"slug":    updated.Slug,
-			"enabled": updated.Enabled,
-			"version": updated.Version,
-		})
 		httpx.WriteJSON(w, http.StatusOK, toGenProfile(updated))
 	})
 }
@@ -533,14 +594,19 @@ func (h *Handler) DeletePlatformJevProfile(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	deleted, err := h.store.DeleteProfile(r.Context(), jevstore.ScopePlatform, "", "", profileId)
+	err := h.runPlatformMutation(r.Context(), principal.Subject, "platform_jev.profile.deleted", "", func(txCtx context.Context, txStore *jevstore.Store) (string, map[string]any, error) {
+		deleted, mErr := txStore.DeleteProfile(txCtx, jevstore.ScopePlatform, "", "", profileId)
+		if mErr != nil {
+			return "", nil, mErr
+		}
+		return deleted.ID, map[string]any{
+			"slug": deleted.Slug,
+		}, nil
+	})
 	if err != nil {
 		h.writeStoreError(w, r, err)
 		return
 	}
-	h.recordPlatformAudit(r.Context(), principal.Subject, "platform_jev.profile.deleted", deleted.ID, "", map[string]any{
-		"slug": deleted.Slug,
-	})
 	w.WriteHeader(http.StatusNoContent)
 }
 

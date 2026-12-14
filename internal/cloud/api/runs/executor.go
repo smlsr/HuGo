@@ -24,6 +24,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/agent/pipeline/assemble"
 	"github.com/hugo-ai/hugo/internal/agent/pipeline/hydrate"
 	"github.com/hugo-ai/hugo/internal/attachments"
+	"github.com/hugo-ai/hugo/internal/authz/enforcer"
 	"github.com/hugo-ai/hugo/internal/billing/meter"
 	"github.com/hugo-ai/hugo/internal/boards"
 	boardtools "github.com/hugo-ai/hugo/internal/boards/tools"
@@ -454,7 +455,11 @@ func (e *CloudExecutor) EnqueueRun(
 	}
 	e.pruneExpiredLocked()
 
-	cancelCtx, cancelRun := context.WithCancel(ports.WithAccount(e.baseCtx, run.AccountID))
+	runBaseCtx := ports.WithAccount(e.baseCtx, run.AccountID)
+	if p, ok := enforcer.PrincipalFromContext(ctx); ok {
+		runBaseCtx = enforcer.WithPrincipal(runBaseCtx, p)
+	}
+	cancelCtx, cancelRun := context.WithCancel(runBaseCtx)
 	runCtx, cancelTimeout := context.WithTimeoutCause(cancelCtx, e.runTimeout, errCloudRunTimeout)
 	live := &cloudLiveRun{
 		accountID: run.AccountID,
@@ -957,7 +962,12 @@ func (e *CloudExecutor) executeRun(
 	}
 
 	if resolvedModel == "" {
-		resolvedModel = e.resolveWithJevIfConfigured(ctx, bot, conv, run, history)
+		var jErr error
+		resolvedModel, jErr = e.resolveWithJevIfConfigured(ctx, bot, conv, run, history)
+		if jErr != nil {
+			e.finishEarlyError(ctx, live, sink, run, fmt.Errorf("jev routing: %w", jErr))
+			return
+		}
 	}
 
 	models := e.resolveCloudModels(bot, resolvedModel)
@@ -2962,7 +2972,16 @@ func parseModelRefString(raw string) (engregistry.ModelRef, bool) {
 	if trimmed == "" {
 		return engregistry.ModelRef{}, false
 	}
-	for _, prefix := range []string{"cloud:", "team-byok:", "personal-byok:", "local:"} {
+	for _, prefix := range []string{
+		"cloud:",
+		"team_byok:",
+		"org_byok:",
+		"personal_byok:",
+		"user_byok:",
+		"team-byok:",
+		"personal-byok:",
+		"local:",
+	} {
 		if strings.HasPrefix(strings.ToLower(trimmed), prefix) {
 			trimmed = trimmed[len(prefix):]
 			break
@@ -2981,20 +3000,22 @@ func parseModelRefString(raw string) (engregistry.ModelRef, bool) {
 // resolveWithJevIfConfigured inspects bot.Models._default_selection at run dispatch.
 // Direct/manual selections bypass JEV with zero dip billing; Auto ("cloud") and
 // Profile ("profile") selections invoke JEV prompt inspection and bill the dip.
+// Errors from JEV decisioning or dip metering fail closed so runs never silently
+// fall back to an unbilled model.
 func (e *CloudExecutor) resolveWithJevIfConfigured(
 	ctx context.Context,
 	bot bots.Bot,
 	conv bots.Conversation,
 	run bots.Run,
 	history []ports.Message,
-) string {
+) (string, error) {
 	decider := e.getJevDecider()
 	if decider == nil {
-		return ""
+		return "", nil
 	}
 	raw := strings.TrimSpace(string(bot.Models))
 	if raw == "" {
-		return ""
+		return "", nil
 	}
 	var wrapper struct {
 		DefaultSelection *struct {
@@ -3004,22 +3025,27 @@ func (e *CloudExecutor) resolveWithJevIfConfigured(
 		} `json:"_default_selection"`
 	}
 	if err := json.Unmarshal([]byte(raw), &wrapper); err != nil || wrapper.DefaultSelection == nil {
-		return ""
+		return "", nil
 	}
 	sel := wrapper.DefaultSelection
 	mode := strings.ToLower(strings.TrimSpace(sel.Mode))
 	switch mode {
 	case "manual", "direct":
 		// Direct model explicitly chosen -> bypass JEV, ZERO dip charge.
-		return strings.TrimSpace(sel.ModelRef)
+		return strings.TrimSpace(sel.ModelRef), nil
 	case "cloud", "auto", "profile":
 		prompt := latestUserPrompt(history)
 		jevMode := jev.SelectionModeAuto
 		if mode == "profile" && strings.TrimSpace(sel.ProfileID) != "" {
 			jevMode = jev.SelectionModeProfile
 		}
+		userID := ""
+		if p, ok := enforcer.PrincipalFromContext(ctx); ok {
+			userID = strings.TrimSpace(p.UserID)
+		}
 		res, err := decider.Decide(ctx, jev.DecideInput{
 			AccountID:      run.AccountID,
+			UserID:         userID,
 			SelectionMode:  jevMode,
 			ProfileID:      strings.TrimSpace(sel.ProfileID),
 			Prompt:         prompt,
@@ -3028,11 +3054,15 @@ func (e *CloudExecutor) resolveWithJevIfConfigured(
 			ConversationID: conv.ID,
 			IdempotencyKey: "run-jev-dip:" + run.ID,
 		})
-		if err == nil && strings.TrimSpace(res.ResolvedModel) != "" {
-			return res.ResolvedModel
+		if err != nil {
+			return "", err
 		}
+		if strings.TrimSpace(res.ResolvedModel) == "" {
+			return "", errors.New("jev decider returned empty resolved model")
+		}
+		return res.ResolvedModel, nil
 	}
-	return ""
+	return "", nil
 }
 
 func latestUserPrompt(history []ports.Message) string {

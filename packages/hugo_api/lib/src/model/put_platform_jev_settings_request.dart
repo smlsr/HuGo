@@ -58,7 +58,7 @@ class PutPlatformJevSettingsRequest {
 
 
           // minimum: 0
-          // maximum: 100000000
+          // maximum: 10000000
   @JsonKey(
     
     name: r'dip_fee_micros',

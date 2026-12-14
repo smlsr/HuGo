@@ -87,10 +87,15 @@ export function usePutPlatformJevSettingsMutation() {
       }
       return data;
     },
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: PLATFORM_JEV_QUERY_KEY });
-      void queryClient.invalidateQueries({ queryKey: TEAM_JEV_QUERY_KEY });
-      void queryClient.invalidateQueries({ queryKey: MY_JEV_QUERY_KEY });
+    onSuccess: async (updated) => {
+      queryClient.setQueryData<PlatformJevOverview>(PLATFORM_JEV_QUERY_KEY, (prev) =>
+        prev ? { ...prev, settings: updated } : prev,
+      );
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: PLATFORM_JEV_QUERY_KEY }),
+        queryClient.invalidateQueries({ queryKey: TEAM_JEV_QUERY_KEY }),
+        queryClient.invalidateQueries({ queryKey: MY_JEV_QUERY_KEY }),
+      ]);
     },
   });
 }
@@ -106,10 +111,12 @@ export function useCreatePlatformJevProfileMutation() {
       }
       return data;
     },
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: PLATFORM_JEV_QUERY_KEY });
-      void queryClient.invalidateQueries({ queryKey: TEAM_JEV_QUERY_KEY });
-      void queryClient.invalidateQueries({ queryKey: MY_JEV_QUERY_KEY });
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: PLATFORM_JEV_QUERY_KEY }),
+        queryClient.invalidateQueries({ queryKey: TEAM_JEV_QUERY_KEY }),
+        queryClient.invalidateQueries({ queryKey: MY_JEV_QUERY_KEY }),
+      ]);
     },
   });
 }
@@ -134,10 +141,20 @@ export function useUpdatePlatformJevProfileMutation() {
       }
       return data;
     },
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: PLATFORM_JEV_QUERY_KEY });
-      void queryClient.invalidateQueries({ queryKey: TEAM_JEV_QUERY_KEY });
-      void queryClient.invalidateQueries({ queryKey: MY_JEV_QUERY_KEY });
+    onSuccess: async (updated) => {
+      queryClient.setQueryData<PlatformJevOverview>(PLATFORM_JEV_QUERY_KEY, (prev) =>
+        prev
+          ? {
+              ...prev,
+              profiles: prev.profiles.map((p) => (p.id === updated.id ? updated : p)),
+            }
+          : prev,
+      );
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: PLATFORM_JEV_QUERY_KEY }),
+        queryClient.invalidateQueries({ queryKey: TEAM_JEV_QUERY_KEY }),
+        queryClient.invalidateQueries({ queryKey: MY_JEV_QUERY_KEY }),
+      ]);
     },
   });
 }
@@ -154,10 +171,12 @@ export function useDeletePlatformJevProfileMutation() {
         throw new Error(extractApiError(error, 'Unable to delete Platform JEV profile.'));
       }
     },
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: PLATFORM_JEV_QUERY_KEY });
-      void queryClient.invalidateQueries({ queryKey: TEAM_JEV_QUERY_KEY });
-      void queryClient.invalidateQueries({ queryKey: MY_JEV_QUERY_KEY });
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: PLATFORM_JEV_QUERY_KEY }),
+        queryClient.invalidateQueries({ queryKey: TEAM_JEV_QUERY_KEY }),
+        queryClient.invalidateQueries({ queryKey: MY_JEV_QUERY_KEY }),
+      ]);
     },
   });
 }
@@ -210,9 +229,12 @@ export function usePutTeamJevPolicyMutation() {
       }
       return data;
     },
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: TEAM_JEV_QUERY_KEY });
-      void queryClient.invalidateQueries({ queryKey: MY_JEV_QUERY_KEY });
+    onSuccess: async (updated) => {
+      queryClient.setQueryData<TeamJevConfig>(TEAM_JEV_QUERY_KEY, updated);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: TEAM_JEV_QUERY_KEY }),
+        queryClient.invalidateQueries({ queryKey: MY_JEV_QUERY_KEY }),
+      ]);
     },
   });
 }
@@ -228,9 +250,11 @@ export function useCreateTeamJevProfileMutation() {
       }
       return data;
     },
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: TEAM_JEV_QUERY_KEY });
-      void queryClient.invalidateQueries({ queryKey: MY_JEV_QUERY_KEY });
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: TEAM_JEV_QUERY_KEY }),
+        queryClient.invalidateQueries({ queryKey: MY_JEV_QUERY_KEY }),
+      ]);
     },
   });
 }
@@ -252,9 +276,19 @@ export function useUpdateTeamJevProfileMutation() {
       }
       return data;
     },
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: TEAM_JEV_QUERY_KEY });
-      void queryClient.invalidateQueries({ queryKey: MY_JEV_QUERY_KEY });
+    onSuccess: async (updated) => {
+      queryClient.setQueryData<TeamJevConfig>(TEAM_JEV_QUERY_KEY, (prev) =>
+        prev
+          ? {
+              ...prev,
+              team_profiles: prev.team_profiles.map((p) => (p.id === updated.id ? updated : p)),
+            }
+          : prev,
+      );
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: TEAM_JEV_QUERY_KEY }),
+        queryClient.invalidateQueries({ queryKey: MY_JEV_QUERY_KEY }),
+      ]);
     },
   });
 }
@@ -271,9 +305,11 @@ export function useDeleteTeamJevProfileMutation() {
         throw new Error(extractApiError(error, 'Unable to delete Team JEV profile.'));
       }
     },
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: TEAM_JEV_QUERY_KEY });
-      void queryClient.invalidateQueries({ queryKey: MY_JEV_QUERY_KEY });
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: TEAM_JEV_QUERY_KEY }),
+        queryClient.invalidateQueries({ queryKey: MY_JEV_QUERY_KEY }),
+      ]);
     },
   });
 }
@@ -308,8 +344,8 @@ export function useCreateMyJevProfileMutation() {
       }
       return data;
     },
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: MY_JEV_QUERY_KEY });
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: MY_JEV_QUERY_KEY });
     },
   });
 }
@@ -331,8 +367,18 @@ export function useUpdateMyJevProfileMutation() {
       }
       return data;
     },
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: MY_JEV_QUERY_KEY });
+    onSuccess: async (updated) => {
+      queryClient.setQueryData<MyJevRoutingConfig>(MY_JEV_QUERY_KEY, (prev) =>
+        prev
+          ? {
+              ...prev,
+              personal_profiles: prev.personal_profiles.map((p) =>
+                p.id === updated.id ? updated : p,
+              ),
+            }
+          : prev,
+      );
+      await queryClient.invalidateQueries({ queryKey: MY_JEV_QUERY_KEY });
     },
   });
 }
@@ -349,8 +395,8 @@ export function useDeleteMyJevProfileMutation() {
         throw new Error(extractApiError(error, 'Unable to delete personal JEV routing profile.'));
       }
     },
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: MY_JEV_QUERY_KEY });
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: MY_JEV_QUERY_KEY });
     },
   });
 }

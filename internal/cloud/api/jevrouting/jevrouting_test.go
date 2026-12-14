@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -311,13 +312,14 @@ func newHarness(t *testing.T) *testHarness {
 	}
 
 	h, err := jevroutingapi.New(jevroutingapi.Config{
-		Store:           jStore,
-		Engine:          eng,
-		Prices:          m,
-		Enforcer:        enf,
-		Auditor:         appStore.AuditChain(),
-		PlatformAuditor: paStore.Audit(),
-		Clock:           clk,
+		Store:              jStore,
+		Engine:             eng,
+		Prices:             m,
+		Enforcer:           enf,
+		Auditor:            appStore.AuditChain(),
+		PlatformAdminStore: paStore,
+		PlatformAuditor:    paStore.Audit(),
+		Clock:              clk,
 	})
 	if err != nil {
 		t.Fatalf("jevroutingapi.New: %v", err)
@@ -880,6 +882,165 @@ func TestCR037_AC6_DryRunAndIdempotentDipBilling(t *testing.T) {
 	}
 	if n := countDipLedgerRows(t, h.db); n != 1 {
 		t.Fatalf("direct call must not add ledger rows, still want 1, got %d", n)
+	}
+}
+
+func TestCR037_BugbotRegressionGuards(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+
+	// 1. UpsertTeamPolicy rejects overlong default_profile_id, cross-tenant profile IDs,
+	//    and non-platform enabled_platform_profile_ids with HTTP 400 (never 500).
+	betaProf, err := h.jevStore.CreateProfile(ctx, jevroutingstore.CreateProfileInput{
+		Scope: jevroutingstore.ScopeTeam, AccountID: betaAcctID,
+		Slug: "beta-secret", DisplayName: "Beta Secret", Enabled: true,
+		CostWeight: 50, QualityWeight: 30, LatencyWeight: 20,
+		SimpleMaxChars: 300, ComplexMinChars: 1200, MaxCostTier: jevroutingstore.MaxCostTierStandard,
+		Actor: betaOwnerID,
+	})
+	if err != nil {
+		t.Fatalf("seed beta profile: %v", err)
+	}
+	for _, tc := range []struct {
+		name string
+		body gen.PutTeamJevPolicyRequest
+	}{
+		{
+			name: "overlong_default_profile_id",
+			body: gen.PutTeamJevPolicyRequest{
+				AllowPersonalRoutingProfiles: true,
+				EnabledPlatformProfileIds:    []string{h.autoProfileID},
+				DefaultProfileId:             ptrStr("01J000000000000000000000000000000000TOOLONG"),
+			},
+		},
+		{
+			name: "cross_tenant_default_profile_id",
+			body: gen.PutTeamJevPolicyRequest{
+				AllowPersonalRoutingProfiles: true,
+				EnabledPlatformProfileIds:    []string{h.autoProfileID},
+				DefaultProfileId:             ptrStr(betaProf.ID),
+			},
+		},
+		{
+			name: "non_platform_enabled_platform_id",
+			body: gen.PutTeamJevPolicyRequest{
+				AllowPersonalRoutingProfiles: true,
+				EnabledPlatformProfileIds:    []string{betaProf.ID},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, _ := json.Marshal(tc.body)
+			req := withPrincipal(httptest.NewRequest(http.MethodPut, "/api/v1/team/jev/policy", bytes.NewReader(raw)), acmeAcctID, acmeAdminID)
+			rec := httptest.NewRecorder()
+			h.handler.PutTeamJevPolicy(rec, req, gen.PutTeamJevPolicyParams{})
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("%s status=%d want 400; body=%s", tc.name, rec.Code, rec.Body.String())
+			}
+		})
+	}
+
+	// 2. AggregateDipMetrics handles NULL sku on a jev_dip-tagged usage_ledger row without error.
+	if err := h.db.Exec(
+		`INSERT INTO usage_ledger (
+			id, account_id, at, kind, model, cost_micros, billed_cost_micros, provider_cost_micros,
+			markup_micros, estimated_provider_cost_micros, sku, hosted_by, outcome, tags
+		) VALUES (?, ?, ?, 'router', 'gemini-2.5-flash', 500, 500, 500, 0, 0, NULL, 'hugo_cloud', 'ok', ?)`,
+		"01J000000000000000NULLSKU1",
+		acmeAcctID,
+		h.clk.Now().UTC(),
+		`{"usage_kind":"jev_dip","resolved_key_tier":"team_byok"}`,
+	).Error; err != nil {
+		t.Fatalf("insert NULL sku dip row: %v", err)
+	}
+	agg, err := h.jevStore.AggregateDipMetrics(ctx)
+	if err != nil {
+		t.Fatalf("AggregateDipMetrics with NULL sku failed: %v", err)
+	}
+	if agg.TotalDips != 1 || agg.TeamByokDipsBilled != 1 || agg.TotalDipRevenueMicros != 500 {
+		t.Fatalf("unexpected AggregateDipMetrics: %+v", agg)
+	}
+
+	// 3. Empty Org enabled_models allowlist denies ALL Cloud and Team BYOK candidates.
+	acmeCtx := ports.WithAccount(ctx, acmeAcctID)
+	if _, err := h.tierStore.PutTeamPolicy(acmeCtx, inferencetiers.TeamInferencePolicy{
+		AccountID:        acmeAcctID,
+		TeamTokenEnabled: true,
+		TeamByokEnabled:  true,
+		EnabledModels:    []string{},
+		UpdatedBy:        acmeAdminID,
+	}, nil); err != nil {
+		t.Fatalf("PutTeamPolicy empty allowlist: %v", err)
+	}
+	if _, err := h.engine.Decide(ctx, jev.DecideInput{
+		AccountID:     acmeAcctID,
+		UserID:        acmeOwnerID,
+		SelectionMode: jev.SelectionModeAuto,
+		Prompt:        "Hello",
+		DryRun:        true,
+	}); !errors.Is(err, jev.ErrNoEligibleCandidates) {
+		t.Fatalf("empty allowlist must yield ErrNoEligibleCandidates, got %v", err)
+	}
+
+	// 4. Dry-run and live dip billing stay identical with non-zero default markup AND
+	//    include_classifier_tokens=false never misattributes markup to token cost.
+	markupMeter, err := meter.New(h.billingStore, meter.WithClock(h.clk), meter.WithDefaultMarkupBPS(2000)) // 20% markup
+	if err != nil {
+		t.Fatalf("meter.New markup: %v", err)
+	}
+	if _, err := h.tierStore.PutTeamPolicy(acmeCtx, inferencetiers.TeamInferencePolicy{
+		AccountID:        acmeAcctID,
+		TeamTokenEnabled: true,
+		TeamByokEnabled:  true,
+		EnabledModels:    []string{"google/gemini-2.5-flash"},
+		UpdatedBy:        acmeAdminID,
+	}, nil); err != nil {
+		t.Fatalf("restore allowlist: %v", err)
+	}
+	if _, err := h.jevStore.UpsertPlatformSettings(ctx, jevroutingstore.UpsertPlatformSettingsInput{
+		Enabled:                 true,
+		ClassifierModel:         "gemini-2.5-flash",
+		DipFeeMicros:            500,
+		IncludeClassifierTokens: ptrBool(false),
+		UpdatedBy:               operatorUserID,
+	}); err != nil {
+		t.Fatalf("UpsertPlatformSettings include_classifier_tokens=false: %v", err)
+	}
+	markupEng, err := jev.New(jev.Config{
+		Store:      h.jevStore,
+		TiersStore: h.tierStore,
+		Prices:     markupMeter,
+		Meter:      markupMeter,
+		Clock:      h.clk,
+	})
+	if err != nil {
+		t.Fatalf("jev.New markupEng: %v", err)
+	}
+	dryRes, err := markupEng.Decide(ctx, jev.DecideInput{
+		AccountID:     acmeAcctID,
+		UserID:        acmeOwnerID,
+		SelectionMode: jev.SelectionModeAuto,
+		Prompt:        "Check dry-run vs live markup consistency.",
+		DryRun:        true,
+	})
+	if err != nil {
+		t.Fatalf("markup dry-run Decide: %v", err)
+	}
+	liveRes, err := markupEng.Decide(ctx, jev.DecideInput{
+		AccountID:      acmeAcctID,
+		UserID:         acmeOwnerID,
+		SelectionMode:  jev.SelectionModeAuto,
+		Prompt:         "Check dry-run vs live markup consistency.",
+		IdempotencyKey: "markup-parity-1",
+	})
+	if err != nil {
+		t.Fatalf("markup live Decide: %v", err)
+	}
+	// 500 base + 20% markup = 600 micros; classifier_token_cost_micros MUST be 0!
+	if dryRes.DipCostMicros != 600 || liveRes.DipCostMicros != 600 ||
+		dryRes.ClassifierTokenCostMicros != 0 || liveRes.ClassifierTokenCostMicros != 0 ||
+		dryRes.DipFeeMicros != 600 || liveRes.DipFeeMicros != 600 {
+		t.Fatalf("markup dry/live parity broken: dry=%+v live=%+v", dryRes, liveRes)
 	}
 }
 

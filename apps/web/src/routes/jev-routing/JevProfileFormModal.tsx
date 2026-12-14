@@ -103,6 +103,7 @@ export function JevProfileFormModal({
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (saving) return;
     setLocalError(null);
     const trimmedName = displayName.trim();
     const resolvedSlug = (isEditing ? initialProfile.slug : slug.trim() || slugifyName(trimmedName))
@@ -112,8 +113,8 @@ export function JevProfileFormModal({
       setLocalError('Display name is required.');
       return;
     }
-    if (!isEditing && !/^[a-z0-9][a-z0-9-]{0,62}$/.test(resolvedSlug)) {
-      setLocalError('Slug must use lowercase letters, digits, and hyphens.');
+    if (!isEditing && !/^[a-z0-9][a-z0-9-]{0,62}[a-z0-9]$/.test(resolvedSlug)) {
+      setLocalError('Slug must be 2–64 characters using lowercase letters, digits, and hyphens.');
       return;
     }
     if (complexMinChars < simpleMaxChars) {
@@ -373,7 +374,7 @@ export function JevProfileFormModal({
               data-testid={`${testIdPrefix}-input-candidates`}
               value={candidatesText}
               onChange={(e) => setCandidatesText(e.target.value)}
-              placeholder="cloud:google/gemini-2.5-flash, team-byok:openai/gpt-4o-mini, personal_byok:anthropic/claude-sonnet-4-6"
+              placeholder="cloud:google/gemini-2.5-flash, team_byok:openai/gpt-4.1-mini, personal_byok:anthropic/claude-sonnet-4-6"
               className="hugo-focus-ring w-full rounded-md border px-3.5 py-2 text-sm"
               style={{
                 backgroundColor: 'var(--hugo-fill-control)',

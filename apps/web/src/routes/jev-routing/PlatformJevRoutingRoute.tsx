@@ -49,6 +49,7 @@ export function PlatformJevRoutingRoute() {
   const [dipFeeMicros, setDipFeeMicros] = useState(500);
   const [includeTokens, setIncludeTokens] = useState(true);
   const [settingsReason, setSettingsReason] = useState('');
+  const [settingsDirty, setSettingsDirty] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
@@ -57,12 +58,12 @@ export function PlatformJevRoutingRoute() {
   const [modalError, setModalError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!query.data) return;
+    if (!query.data || settingsDirty) return;
     setEngineEnabled(query.data.settings.enabled);
     setClassifierModel(query.data.settings.classifier_model);
     setDipFeeMicros(query.data.settings.dip_fee_micros);
     setIncludeTokens(query.data.settings.include_classifier_tokens);
-  }, [query.data]);
+  }, [query.data, settingsDirty]);
 
   if (!online) {
     return (
@@ -119,6 +120,7 @@ export function PlatformJevRoutingRoute() {
         ...(settingsReason.trim() ? { reason: settingsReason.trim() } : {}),
       });
       setSettingsReason('');
+      setSettingsDirty(false);
       setFeedback('Platform JEV decisioning settings & dip pricing saved and synced to price_list.');
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : 'Unable to save Platform JEV settings.');
@@ -307,7 +309,10 @@ export function PlatformJevRoutingRoute() {
                   data-testid="platform-jev-classifier-select"
                   value={classifierModel}
                   disabled={!canWrite || saveSettings.isPending}
-                  onChange={(e) => setClassifierModel(e.target.value)}
+                  onChange={(e) => {
+                    setClassifierModel(e.target.value);
+                    setSettingsDirty(true);
+                  }}
                   className="hugo-focus-ring w-full rounded-md border px-3.5 py-2 text-sm disabled:opacity-60"
                   style={{
                     backgroundColor: 'var(--hugo-fill-control)',
@@ -332,7 +337,10 @@ export function PlatformJevRoutingRoute() {
                   data-testid="platform-jev-dip-fee-input"
                   value={dipFeeMicros}
                   disabled={!canWrite || saveSettings.isPending}
-                  onChange={(e) => setDipFeeMicros(Number(e.target.value))}
+                  onChange={(e) => {
+                    setDipFeeMicros(Number(e.target.value));
+                    setSettingsDirty(true);
+                  }}
                   className="hugo-focus-ring w-full rounded-md border px-3.5 py-2 text-sm disabled:opacity-60"
                   style={{
                     backgroundColor: 'var(--hugo-fill-control)',
@@ -372,7 +380,10 @@ export function PlatformJevRoutingRoute() {
                     data-testid="platform-jev-enabled-toggle"
                     checked={engineEnabled}
                     disabled={!canWrite || saveSettings.isPending}
-                    onChange={(e) => setEngineEnabled(e.target.checked)}
+                    onChange={(e) => {
+                      setEngineEnabled(e.target.checked);
+                      setSettingsDirty(true);
+                    }}
                   />
                   <span>Enable JEV Auto &amp; Custom Profile Decisioning</span>
                 </label>
@@ -383,7 +394,10 @@ export function PlatformJevRoutingRoute() {
                     data-testid="platform-jev-include-tokens-toggle"
                     checked={includeTokens}
                     disabled={!canWrite || saveSettings.isPending}
-                    onChange={(e) => setIncludeTokens(e.target.checked)}
+                    onChange={(e) => {
+                      setIncludeTokens(e.target.checked);
+                      setSettingsDirty(true);
+                    }}
                   />
                   <span>Include JEV classifier token usage in dip billing</span>
                 </label>

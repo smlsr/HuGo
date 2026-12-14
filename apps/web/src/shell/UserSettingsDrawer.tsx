@@ -90,6 +90,7 @@ export function UserSettingsDrawer({
   const canReadNotifications = hasPermission('notification', 'read');
   const canReadApiKeys = hasPermission('api_key', 'admin');
   const canReadUserByok = hasPermission('user_byok', 'read');
+  const canReadUserJev = hasPermission('user_jev', 'read');
   const canOpenModelProfiles =
     hasPermission('model_profile', 'read') || hasPermission('model_policy', 'read');
   const canOpenModels =
@@ -366,7 +367,7 @@ export function UserSettingsDrawer({
                     : `${(apiKeysQuery.data ?? []).filter((k) => !k.revoked_at).length} active workspace API keys`}
                 </div>
               )}
-              {canOpenModelProfiles || canOpenModels || canReadUserByok ? (
+              {canOpenModelProfiles || canOpenModels || canReadUserByok || canReadUserJev ? (
                 <div className="flex flex-wrap gap-2">
                   {canOpenModelProfiles && (
                     <Button
@@ -379,7 +380,7 @@ export function UserSettingsDrawer({
                       Personal BYOK &amp; Models
                     </Button>
                   )}
-                  {canReadUserByok && (
+                  {(canReadUserByok || canReadUserJev) && (
                     <Button
                       type="button"
                       size="sm"
@@ -394,7 +395,7 @@ export function UserSettingsDrawer({
                     <Button
                       type="button"
                       size="sm"
-                      variant={canOpenModelProfiles || canReadUserByok ? 'outline' : 'primary'}
+                      variant={canOpenModelProfiles || canReadUserByok || canReadUserJev ? 'outline' : 'primary'}
                       data-testid="user-settings-open-models"
                       onClick={() => navigateAndClose('/models')}
                     >
@@ -404,7 +405,7 @@ export function UserSettingsDrawer({
                 </div>
               ) : (
                 <p className="m-0 text-xs" style={{ color: 'var(--hugo-ink-muted)' }}>
-                  Personal BYOK and model profile management requires user_byok:read, model_profile:read, model_policy:read, or inference:use permissions.
+                  Personal BYOK and model profile management requires user_byok:read, user_jev:read, model_profile:read, model_policy:read, or inference:use permissions.
                 </p>
               )}
               {canReadUserByok && (
@@ -412,7 +413,7 @@ export function UserSettingsDrawer({
                   <PersonalByokModelsPanel compact />
                 </div>
               )}
-              {hasPermission('user_jev', 'read') && (
+              {canReadUserJev && (
                 <div className="border-t pt-3" style={{ borderColor: 'var(--hugo-fill-border)' }}>
                   <PersonalJevRoutingPanel compact />
                 </div>

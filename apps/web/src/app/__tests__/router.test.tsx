@@ -205,7 +205,7 @@ function createStubFetch(handlers?: {
         headers: { 'Content-Type': 'application/json' },
       });
     }
-    if (url.pathname === '/api/v1/admin/jev') {
+    if (url.pathname === '/api/v1/platform/jev') {
       return new Response(
         JSON.stringify({
           settings: {

@@ -186,9 +186,26 @@ func WireApp(a *app.App) {
 		}
 	}
 
-	var platformAud PlatformAuditAppender
-	if paStore, pErr := platformadmin.NewFromGORM(cs.DB(), paDialect, platformadmin.WithLogger(a.Logger), platformadmin.WithClock(a.Clock)); pErr == nil {
-		platformAud = paStore.Audit()
+	var (
+		paStore     *platformadmin.Store
+		platformAud PlatformAuditAppender
+	)
+	if rawStore, ok := a.Repos.Lookup(platformadmin.RepoNameStore); ok {
+		if existing, ok := rawStore.(*platformadmin.Store); ok && existing != nil {
+			paStore = existing
+			platformAud = existing.Audit()
+		}
+	}
+	if platformAud == nil {
+		if rawAud, ok := a.Repos.Lookup(platformadmin.RepoNameAdminAudit); ok {
+			platformAud, _ = rawAud.(PlatformAuditAppender)
+		}
+	}
+	if paStore == nil && platformAud == nil {
+		if built, pErr := platformadmin.NewFromGORM(cs.DB(), paDialect, platformadmin.WithLogger(a.Logger), platformadmin.WithClock(a.Clock)); pErr == nil {
+			paStore = built
+			platformAud = built.Audit()
+		}
 	}
 
 	engine, err := jev.New(jev.Config{
@@ -203,15 +220,16 @@ func WireApp(a *app.App) {
 	}
 
 	h, err := New(Config{
-		Store:           st,
-		Engine:          engine,
-		Prices:          prices,
-		Enforcer:        &dynamicAppAuthorizer{app: a},
-		Auditor:         auditor,
-		PlatformAuditor: platformAud,
-		IdempotencyRepo: a.Repos.Idempotency,
-		Clock:           a.Clock,
-		Logger:          a.Logger,
+		Store:              st,
+		Engine:             engine,
+		Prices:             prices,
+		Enforcer:           &dynamicAppAuthorizer{app: a},
+		Auditor:            auditor,
+		PlatformAdminStore: paStore,
+		PlatformAuditor:    platformAud,
+		IdempotencyRepo:    a.Repos.Idempotency,
+		Clock:              a.Clock,
+		Logger:             a.Logger,
 	})
 	if err != nil {
 		return

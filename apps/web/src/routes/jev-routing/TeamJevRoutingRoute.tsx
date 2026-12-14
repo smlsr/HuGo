@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { useOnlineStatus, usePermissions } from '../../app/auth';
 import { EntityLabel } from '../../components/EntityLabel';
 import {
@@ -52,6 +52,7 @@ export function TeamJevRoutingRoute() {
 
   const [allowPersonal, setAllowPersonal] = useState(true);
   const [enabledPlatformIds, setEnabledPlatformIds] = useState<string[]>([]);
+  const [policyDirty, setPolicyDirty] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
@@ -69,18 +70,36 @@ export function TeamJevRoutingRoute() {
   const [testResult, setTestResult] = useState<JevDecideResponse | null>(null);
   const [testError, setTestError] = useState<string | null>(null);
 
+  const allTestableProfiles = useMemo(() => {
+    if (!query.data) return [] as JevRoutingProfile[];
+    return [
+      ...query.data.team_profiles.filter((p) => p.enabled),
+      ...query.data.platform_profiles
+        .filter((item) => item.enabled_for_team && item.profile.enabled)
+        .map((item) => item.profile),
+    ];
+  }, [query.data]);
+
   useEffect(() => {
-    if (!query.data) return;
+    if (!query.data || policyDirty) return;
     setAllowPersonal(query.data.allow_personal_routing_profiles);
     const activeIds = query.data.platform_profiles
       .filter((item) => item.enabled_for_team)
       .map((item) => item.profile.id);
     setEnabledPlatformIds(activeIds);
-    if (!testProfileId) {
-      const firstCustom = query.data.team_profiles[0]?.id ?? query.data.platform_profiles[1]?.profile.id;
-      if (firstCustom) setTestProfileId(firstCustom);
+  }, [query.data, policyDirty]);
+
+  useEffect(() => {
+    if (allTestableProfiles.length === 0) {
+      if (testProfileId !== '') setTestProfileId('');
+      return;
     }
-  }, [query.data, testProfileId]);
+    if (!allTestableProfiles.some((p) => p.id === testProfileId)) {
+      const preferred =
+        allTestableProfiles.find((p) => p.slug !== 'auto') ?? allTestableProfiles[0];
+      setTestProfileId(preferred?.id ?? '');
+    }
+  }, [allTestableProfiles, testProfileId]);
 
   if (!online) {
     return (
@@ -143,6 +162,7 @@ export function TeamJevRoutingRoute() {
     setEnabledPlatformIds((prev) =>
       prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
     );
+    setPolicyDirty(true);
   };
 
   const handleSavePolicy = async (e: FormEvent) => {
@@ -155,6 +175,7 @@ export function TeamJevRoutingRoute() {
         enabled_platform_profile_ids: enabledPlatformIds,
         expected_version: data.version,
       });
+      setPolicyDirty(false);
       setFeedback('Team JEV routing policy and Platform profile availability saved.');
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : 'Unable to save Team JEV policy.');
@@ -198,6 +219,10 @@ export function TeamJevRoutingRoute() {
     e.preventDefault();
     setTestError(null);
     setTestResult(null);
+    if (testMode === 'profile' && !testProfileId) {
+      setTestError('No enabled routing profiles are available to preview.');
+      return;
+    }
     try {
       const res = await decideMutation.mutateAsync({
         selection_mode: testMode,
@@ -211,11 +236,6 @@ export function TeamJevRoutingRoute() {
       setTestError(err instanceof Error ? err.message : 'Preview decision failed.');
     }
   };
-
-  const allTestableProfiles = [
-    ...data.team_profiles,
-    ...data.platform_profiles.filter((item) => item.enabled_for_team).map((item) => item.profile),
-  ];
 
   return (
     <section data-testid="screen-team-jev-routing" className="space-y-6">
@@ -296,7 +316,10 @@ export function TeamJevRoutingRoute() {
                   data-testid="team-jev-allow-personal-toggle"
                   checked={allowPersonal}
                   disabled={!canAdmin || savePolicy.isPending}
-                  onChange={(e) => setAllowPersonal(e.target.checked)}
+                  onChange={(e) => {
+                    setAllowPersonal(e.target.checked);
+                    setPolicyDirty(true);
+                  }}
                   className="mt-1"
                 />
                 <span>

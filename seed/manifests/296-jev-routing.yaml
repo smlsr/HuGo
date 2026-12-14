@@ -111,10 +111,7 @@ sections:
         simple_max_chars: 800
         complex_min_chars: 3200
         max_cost_tier: economy
-        candidate_models:
-          - cloud:google/gemini-2.5-flash
-          - cloud:openai/gpt-4o-mini
-          - cloud:anthropic/claude-3-5-haiku
+        candidate_models: []
         routing_rules:
           prefer_byok: true
           prefer_tools_model: false
@@ -230,7 +227,7 @@ sections:
         complex_min_chars: 2400
         max_cost_tier: standard
         candidate_models:
-          - team-byok:openai/gpt-4o-mini
+          - team_byok:openai/gpt-4.1-mini
           - cloud:google/gemini-2.5-flash
         routing_rules:
           prefer_byok: true
@@ -258,9 +255,9 @@ sections:
         complex_min_chars: 1200
         max_cost_tier: flagship
         candidate_models:
-          - cloud:anthropic/claude-4.6-sonnet
-          - cloud:google/gemini-3.1-pro
-          - team-byok:openai/gpt-4o
+          - cloud:anthropic/claude-sonnet-4-6
+          - cloud:google/gemini-2.5-pro
+          - team_byok:openai/gpt-4.1-mini
         routing_rules:
           prefer_byok: false
           prefer_tools_model: true
@@ -461,7 +458,7 @@ sections:
           profile_scope: team
           profile_slug: acme-cost-savings
           resolved_key_tier: team_byok
-          resolved_model: team-byok:openai/gpt-4o-mini
+          resolved_model: team_byok:openai/gpt-4.1-mini
           selection_mode: profile
           usage_kind: jev_dip
         tool_call_id: null

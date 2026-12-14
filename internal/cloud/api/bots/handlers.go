@@ -2240,9 +2240,20 @@ func (s *Server) enforceModelSelectionPolicy(
 		// CR-037: Allow selecting an eligible Platform, Team, or Personal JEV routing profile.
 		jevHandled := false
 		if jevSt := s.resolveJevRouting(); jevSt != nil {
-			if jProf, jErr := jevSt.GetProfileByID(ctx, accountID, sel.ProfileID); jErr == nil {
+			jProf, jErr := jevSt.GetProfileByID(ctx, accountID, sel.ProfileID)
+			if jErr != nil && !errors.Is(jErr, ports.ErrNotFound) {
+				s.logOutcome(ctx, accountID, botID, "jev_profile_lookup_error")
+				httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("failed to verify JEV routing profile"))
+				return false
+			}
+			if jErr == nil {
 				jevHandled = true
-				acctInfo, _ := jevSt.LookupAccount(ctx, accountID)
+				acctInfo, aErr := jevSt.LookupAccount(ctx, accountID)
+				if aErr != nil {
+					s.logOutcome(ctx, accountID, botID, "jev_account_lookup_error")
+					httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("failed to verify account policy for JEV routing profile"))
+					return false
+				}
 				isOrg := strings.EqualFold(acctInfo.Kind, "org")
 				switch jProf.Scope {
 				case jevstore.ScopePlatform:
@@ -2256,7 +2267,12 @@ func (s *Server) enforceModelSelectionPolicy(
 					}
 					if isOrg {
 						pol, pErr := jevSt.GetTeamPolicy(ctx, accountID)
-						if pErr == nil && !jevstore.IsPlatformProfileEnabledForTeam(pol, jProf.ID) {
+						if pErr != nil {
+							s.logOutcome(ctx, accountID, botID, "jev_team_policy_lookup_error")
+							httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("failed to verify organization JEV routing policy"))
+							return false
+						}
+						if !jevstore.IsPlatformProfileEnabledForTeam(pol, jProf.ID) {
 							s.recordPolicyViolationAudit(ctx, accountID, "jev_profile_disabled_for_team")
 							httpx.ErrorContext(w, ctx, http.StatusForbidden, CodeModelPolicyViolation, &httpx.FieldError{
 								Field:   "/default_selection/profile_id",
@@ -2286,7 +2302,12 @@ func (s *Server) enforceModelSelectionPolicy(
 					}
 					if isOrg {
 						pol, pErr := jevSt.GetTeamPolicy(ctx, accountID)
-						if pErr == nil && !pol.AllowPersonalRoutingProfiles {
+						if pErr != nil {
+							s.logOutcome(ctx, accountID, botID, "jev_team_policy_lookup_error")
+							httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("failed to verify organization JEV routing policy"))
+							return false
+						}
+						if !pol.AllowPersonalRoutingProfiles {
 							s.recordPolicyViolationAudit(ctx, accountID, "personal_jev_profiles_disabled_by_team")
 							httpx.ErrorContext(w, ctx, http.StatusForbidden, CodeModelPolicyViolation, &httpx.FieldError{
 								Field:   "/default_selection/profile_id",

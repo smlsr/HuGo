@@ -499,9 +499,56 @@ func (e *Engine) ensureDipPriceEntry(ctx context.Context, now time.Time, setting
 
 func (e *Engine) estimateDipCosts(ctx context.Context, now time.Time, settings jevstore.PlatformSettings, rec ports.UsageRecord) (dipFeeMicros, tokenCostMicros, totalMicros int64) {
 	price := e.ensureDipPriceEntry(ctx, now, settings)
-	cb, err := meter.CalculateCost(rec, &price, 0)
+	feeRec := rec
+	feeRec.Tokens = ports.TokenCounts{}
+
+	if e.meter != nil {
+		acctCtx := ports.WithAccount(ctx, rec.AccountID)
+		totalCB, err := e.meter.EstimateCost(acctCtx, rec)
+		if err == nil {
+			if !settings.IncludeClassifierTokens {
+				return totalCB.BilledCostMicros, 0, totalCB.BilledCostMicros
+			}
+			feeCB, feeErr := e.meter.EstimateCost(acctCtx, feeRec)
+			if feeErr == nil {
+				fee := feeCB.BilledCostMicros
+				tok := totalCB.BilledCostMicros - fee
+				if tok < 0 {
+					tok = 0
+					fee = totalCB.BilledCostMicros
+				}
+				return fee, tok, totalCB.BilledCostMicros
+			}
+			fee := totalCB.UnitMicros
+			tok := totalCB.BilledCostMicros - fee
+			if tok < 0 {
+				tok = 0
+				fee = totalCB.BilledCostMicros
+			}
+			return fee, tok, totalCB.BilledCostMicros
+		}
+	}
+
+	defaultMarkup, err := meter.DefaultMarkupBPSFromEnv()
+	if err != nil {
+		defaultMarkup = 0
+	}
+	cb, err := meter.CalculateCost(rec, &price, defaultMarkup)
 	if err != nil {
 		return settings.DipFeeMicros, 0, settings.DipFeeMicros
+	}
+	if !settings.IncludeClassifierTokens {
+		return cb.BilledCostMicros, 0, cb.BilledCostMicros
+	}
+	feeCB, feeErr := meter.CalculateCost(feeRec, &price, defaultMarkup)
+	if feeErr == nil {
+		fee := feeCB.BilledCostMicros
+		tok := cb.BilledCostMicros - fee
+		if tok < 0 {
+			tok = 0
+			fee = cb.BilledCostMicros
+		}
+		return fee, tok, cb.BilledCostMicros
 	}
 	fee := cb.UnitMicros
 	tok := cb.BilledCostMicros - fee
@@ -535,6 +582,9 @@ func (e *Engine) recordAndBillDip(
 	}
 	if err != nil {
 		return ports.UsageLedgerRecord{}, 0, 0, fmt.Errorf("jev: meter dip failed: %w", err)
+	}
+	if !settings.IncludeClassifierTokens {
+		return saved, saved.BilledCostMicros, 0, nil
 	}
 	fee := feeEst
 	tok := saved.BilledCostMicros - fee
@@ -788,18 +838,22 @@ func (e *Engine) resolveEligibleModels(ctx context.Context, accountID, userID st
 	activeTeamKeys := make(map[string]tiersstore.TeamByokKey)
 
 	if e.tiers != nil && isOrg {
-		if pol, found, pErr := e.tiers.GetTeamPolicy(ctx, accountID); pErr == nil {
-			teamPolFound = found
-			if found {
-				teamPol = pol
-			}
+		pol, found, pErr := e.tiers.GetTeamPolicy(ctx, accountID)
+		if pErr != nil {
+			return nil, fmt.Errorf("jev: load team inference policy: %w", pErr)
 		}
-		if tKeys, kErr := e.tiers.ListTeamByokKeys(ctx, accountID); kErr == nil {
-			for _, k := range tKeys {
-				if k.Status == tiersstore.StatusActive {
-					if _, exists := activeTeamKeys[k.Provider]; !exists {
-						activeTeamKeys[k.Provider] = k
-					}
+		teamPolFound = found
+		if found {
+			teamPol = pol
+		}
+		tKeys, kErr := e.tiers.ListTeamByokKeys(ctx, accountID)
+		if kErr != nil {
+			return nil, fmt.Errorf("jev: list team byok keys: %w", kErr)
+		}
+		for _, k := range tKeys {
+			if k.Status == tiersstore.StatusActive {
+				if _, exists := activeTeamKeys[k.Provider]; !exists {
+					activeTeamKeys[k.Provider] = k
 				}
 			}
 		}
@@ -819,8 +873,17 @@ func (e *Engine) resolveEligibleModels(ctx context.Context, accountID, userID st
 		out = append(out, c)
 	}
 
-	// Tier 1: HuGo Cloud Inference models (respecting Org team_token_enabled + allowlist).
+	// Tier 1: HuGo Cloud Inference models (respecting Org team_token_enabled, monthly budget, + allowlist).
 	cloudAllowed := !isOrg || teamPol.TeamTokenEnabled
+	if isOrg && cloudAllowed && teamPol.MonthlyBudgetMicros > 0 && e.tiers != nil {
+		spend, sErr := e.tiers.MonthlyCloudTokenSpendMicros(ctx, accountID, e.clock.Now().UTC())
+		if sErr != nil {
+			return nil, fmt.Errorf("jev: load monthly cloud token spend: %w", sErr)
+		}
+		if spend >= teamPol.MonthlyBudgetMicros {
+			cloudAllowed = false
+		}
+	}
 	if cloudAllowed {
 		priceByModel := make(map[string]ports.PriceEntry)
 		if e.prices != nil {
@@ -882,7 +945,7 @@ func (e *Engine) resolveEligibleModels(ctx context.Context, accountID, userID st
 		for _, prov := range providers {
 			for _, preset := range teamByokPresetsByProvider[prov] {
 				ref := tiersstore.CanonicalTeamByokModelRef(prov, preset.modelID)
-				if teamPolFound && len(teamPol.EnabledModels) > 0 && !tiersstore.ModelMatchesAllowlist(ref, nil, teamPol.EnabledModels) {
+				if teamPolFound && !tiersstore.ModelMatchesAllowlist(ref, nil, teamPol.EnabledModels) {
 					continue
 				}
 				appendUnique(CandidateModel{
@@ -931,36 +994,39 @@ func (e *Engine) resolveEligibleModels(ctx context.Context, accountID, userID st
 	// Tier 3: Personal BYOK models (direct_provider; completion billed to personal_byok).
 	if e.tiers != nil && strings.TrimSpace(userID) != "" {
 		myKeys, kErr := e.tiers.ListUserByokKeys(ctx, accountID, userID)
+		if kErr != nil {
+			return nil, fmt.Errorf("jev: list personal byok keys: %w", kErr)
+		}
 		activeUserKeys := make(map[string]tiersstore.UserByokKey)
-		if kErr == nil {
-			for _, k := range myKeys {
-				if k.Status == tiersstore.StatusActive {
-					activeUserKeys[k.ID] = k
-				}
+		for _, k := range myKeys {
+			if k.Status == tiersstore.StatusActive {
+				activeUserKeys[k.ID] = k
 			}
 		}
 		if len(activeUserKeys) > 0 {
-			if myModels, mErr := e.tiers.ListUserByokModels(ctx, accountID, userID); mErr == nil {
-				for _, m := range myModels {
-					if !m.Enabled {
-						continue
-					}
-					if _, active := activeUserKeys[m.KeyID]; !active {
-						continue
-					}
-					appendUnique(CandidateModel{
-						ModelRef:                m.ModelRef,
-						ModelID:                 m.ModelID,
-						DisplayName:             m.DisplayName,
-						Provider:                m.Provider,
-						KeySource:               KeySourcePersonalBYOK,
-						CompletionBillingSource: CompletionBillingPersonalBYOK,
-						CostTier:                classifyCostTier(m.ModelID, 0),
-						SupportsTools:           m.SupportsTools,
-						SupportsVision:          m.SupportsVision,
-						ContextWindow:           m.ContextWindow,
-					})
+			myModels, mErr := e.tiers.ListUserByokModels(ctx, accountID, userID)
+			if mErr != nil {
+				return nil, fmt.Errorf("jev: list personal byok models: %w", mErr)
+			}
+			for _, m := range myModels {
+				if !m.Enabled {
+					continue
 				}
+				if _, active := activeUserKeys[m.KeyID]; !active {
+					continue
+				}
+				appendUnique(CandidateModel{
+					ModelRef:                m.ModelRef,
+					ModelID:                 m.ModelID,
+					DisplayName:             m.DisplayName,
+					Provider:                m.Provider,
+					KeySource:               KeySourcePersonalBYOK,
+					CompletionBillingSource: CompletionBillingPersonalBYOK,
+					CostTier:                classifyCostTier(m.ModelID, 0),
+					SupportsTools:           m.SupportsTools,
+					SupportsVision:          m.SupportsVision,
+					ContextWindow:           m.ContextWindow,
+				})
 			}
 		}
 	}

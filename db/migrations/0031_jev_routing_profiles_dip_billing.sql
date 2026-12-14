@@ -53,6 +53,17 @@ CREATE INDEX IF NOT EXISTS idx_jev_routing_profiles_scope_account
 CREATE INDEX IF NOT EXISTS idx_jev_routing_profiles_owner
   ON jev_routing_profiles (account_id, owner_user_id, enabled);
 ALTER TABLE jev_routing_profiles ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS jev_routing_profiles_tenant_isolation ON jev_routing_profiles;
+CREATE POLICY jev_routing_profiles_tenant_isolation
+  ON jev_routing_profiles
+  USING (
+    scope = 'platform'
+    OR account_id = NULLIF(current_setting('app.account_id', true), '')
+  )
+  WITH CHECK (
+    scope = 'platform'
+    OR account_id = NULLIF(current_setting('app.account_id', true), '')
+  );
 
 CREATE TABLE IF NOT EXISTS team_jev_policies (
   account_id char(26) PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
@@ -66,9 +77,16 @@ CREATE TABLE IF NOT EXISTS team_jev_policies (
   updated_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 ALTER TABLE team_jev_policies ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS team_jev_policies_tenant_isolation ON team_jev_policies;
+CREATE POLICY team_jev_policies_tenant_isolation
+  ON team_jev_policies
+  USING (account_id = NULLIF(current_setting('app.account_id', true), ''))
+  WITH CHECK (account_id = NULLIF(current_setting('app.account_id', true), ''));
 
 -- +goose Down
+DROP POLICY IF EXISTS team_jev_policies_tenant_isolation ON team_jev_policies;
 DROP TABLE IF EXISTS team_jev_policies;
+DROP POLICY IF EXISTS jev_routing_profiles_tenant_isolation ON jev_routing_profiles;
 DROP INDEX IF EXISTS idx_jev_routing_profiles_owner;
 DROP INDEX IF EXISTS idx_jev_routing_profiles_scope_account;
 DROP INDEX IF EXISTS uq_jev_routing_profiles_scope_slug;

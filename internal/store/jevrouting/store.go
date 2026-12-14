@@ -56,6 +56,18 @@ func New(dialect Dialect, db *gorm.DB, opts ...Option) (*Store, error) {
 	return s, nil
 }
 
+// WithTx returns a shallow Store clone bound to an existing GORM transaction so
+// callers can compose JEV mutations atomically with cross-store writes (such as
+// platform_admin_audit inside platformadmin.Store.InSerializedTx).
+func (s *Store) WithTx(tx *gorm.DB) *Store {
+	if s == nil || tx == nil {
+		return s
+	}
+	clone := *s
+	clone.db = tx
+	return &clone
+}
+
 // EnsureSchema applies an idempotent DDL mirror of 0031_jev_routing_profiles_dip_billing.sql
 // so SQLite unit/integration tests and auto-booted dev instances share identical tables.
 func (s *Store) EnsureSchema(ctx context.Context) error {
@@ -439,7 +451,7 @@ func (s *Store) UpsertPlatformSettings(ctx context.Context, in UpsertPlatformSet
 
 		// Sync price_list SKU row atomically if price_list exists in this DB.
 		if s.hasTableTx(tx, "price_list") {
-			if err := syncDipPriceListTx(tx, dipSKU, classifier, in.DipFeeMicros, now); err != nil {
+			if err := s.syncDipPriceListTx(tx, dipSKU, classifier, in.DipFeeMicros, now); err != nil {
 				return err
 			}
 		}
@@ -462,23 +474,52 @@ func (s *Store) hasTableTx(tx *gorm.DB, name string) bool {
 		return false
 	}
 	var exists bool
-	if err := tx.Raw(`SELECT to_regclass(?) IS NOT NULL`, "public."+name).Scan(&exists).Error; err == nil {
+	if err := tx.Raw(`SELECT to_regclass(?) IS NOT NULL`, name).Scan(&exists).Error; err == nil {
 		return exists
 	}
 	return tx.Migrator().HasTable(name)
 }
 
-func syncDipPriceListTx(tx *gorm.DB, dipSKU, classifierModel string, dipFeeMicros int64, _ time.Time) error {
+func (s *Store) hasColumnTx(tx *gorm.DB, tableName, columnName string) bool {
+	if s.dialect == DialectSQLite {
+		var count int64
+		if err := tx.Raw(`SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?`, tableName, columnName).Scan(&count).Error; err == nil {
+			return count > 0
+		}
+		return false
+	}
+	var exists bool
+	if err := tx.Raw(
+		`SELECT EXISTS (
+			SELECT 1
+			FROM information_schema.columns
+			WHERE table_schema = ANY(current_schemas(false))
+			  AND table_name = ?
+			  AND column_name = ?
+		)`,
+		tableName, columnName,
+	).Scan(&exists).Error; err == nil {
+		return exists
+	}
+	return false
+}
+
+func (s *Store) syncDipPriceListTx(tx *gorm.DB, dipSKU, classifierModel string, dipFeeMicros int64, _ time.Time) error {
+	hasRouterEligible := s.hasColumnTx(tx, "price_list", "router_eligible")
 	var existing priceListSyncRow
 	err := tx.Where("model = ?", dipSKU).Take(&existing).Error
 	if err == nil {
-		return mapErr(tx.Model(&priceListSyncRow{}).Where("model = ?", dipSKU).Updates(map[string]any{
+		updates := map[string]any{
 			"upstream_model":    classifierModel,
 			"sku_kind":          "router",
 			"unit_kind":         "execution",
 			"unit_price_micros": dipFeeMicros,
 			"enabled":           true,
-		}).Error)
+		}
+		if hasRouterEligible {
+			updates["router_eligible"] = false
+		}
+		return mapErr(tx.Model(&priceListSyncRow{}).Where("model = ?", dipSKU).Updates(updates).Error)
 	}
 	if !errors.Is(err, gorm.ErrRecordNotFound) {
 		return mapErr(err)
@@ -497,10 +538,16 @@ func syncDipPriceListTx(tx *gorm.DB, dipSKU, classifierModel string, dipFeeMicro
 		EffectiveFrom:       time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
 		Enabled:             true,
 	}
-	return mapErr(tx.Clauses(clause.OnConflict{
+	if err := mapErr(tx.Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "model"}},
 		UpdateAll: true,
-	}).Create(&newPrice).Error)
+	}).Create(&newPrice).Error); err != nil {
+		return err
+	}
+	if hasRouterEligible {
+		return mapErr(tx.Table("price_list").Where("model = ?", dipSKU).Update("router_eligible", false).Error)
+	}
+	return nil
 }
 
 // --- Profiles ---
@@ -968,15 +1015,23 @@ func (s *Store) ListPersonalProfiles(ctx context.Context, accountID, userID stri
 	return out, nil
 }
 
-// GetProfileByID loads a profile by ID within the tenant visibility context.
+// GetProfileByID loads a profile by ID strictly within the caller's tenant
+// visibility context (Platform profiles or profiles owned by accountID).
 func (s *Store) GetProfileByID(ctx context.Context, accountID, id string) (Profile, error) {
 	id = strings.TrimSpace(id)
 	if id == "" {
 		return Profile{}, ports.ErrNotFound
 	}
+	acctID := strings.TrimSpace(accountID)
 	var row profileRow
-	err := s.withTenantTx(ctx, accountID, func(tx *gorm.DB) error {
-		return mapErr(tx.Where("id = ?", id).Take(&row).Error)
+	err := s.withTenantTx(ctx, acctID, func(tx *gorm.DB) error {
+		q := tx.Where("id = ?", id)
+		if acctID == "" {
+			q = q.Where("scope = ?", string(ScopePlatform))
+		} else {
+			q = q.Where("(scope = ? OR account_id = ?)", string(ScopePlatform), acctID)
+		}
+		return mapErr(q.Take(&row).Error)
 	})
 	if err != nil {
 		return Profile{}, err
@@ -1068,9 +1123,18 @@ func (s *Store) UpsertTeamPolicy(ctx context.Context, in UpsertTeamPolicyInput) 
 		if id == "" {
 			continue
 		}
+		if len(id) > 26 {
+			return TeamPolicy{}, fmt.Errorf("%w: enabled_platform_profile_ids contains invalid profile id %q", ports.ErrInvalidInput, id)
+		}
 		if _, dup := seen[id]; !dup {
 			seen[id] = struct{}{}
 			cleanIDs = append(cleanIDs, id)
+		}
+	}
+	if in.DefaultProfileID != nil {
+		d := strings.TrimSpace(*in.DefaultProfileID)
+		if len(d) > 26 {
+			return TeamPolicy{}, fmt.Errorf("%w: default_profile_id must be at most 26 characters", ports.ErrInvalidInput)
 		}
 	}
 	idsJSON, err := json.Marshal(cleanIDs)
@@ -1081,6 +1145,19 @@ func (s *Store) UpsertTeamPolicy(ctx context.Context, in UpsertTeamPolicyInput) 
 	now := s.now()
 	var saved TeamPolicy
 	err = s.withTenantTx(ctx, acctID, func(tx *gorm.DB) error {
+		// Validate all referenced enabled_platform_profile_ids exist as Platform profiles.
+		if len(cleanIDs) > 0 {
+			var validCount int64
+			if err := tx.Model(&profileRow{}).
+				Where("scope = ? AND id IN ?", string(ScopePlatform), cleanIDs).
+				Count(&validCount).Error; err != nil {
+				return mapErr(err)
+			}
+			if int(validCount) != len(cleanIDs) {
+				return fmt.Errorf("%w: enabled_platform_profile_ids must reference existing platform routing profiles", ports.ErrInvalidInput)
+			}
+		}
+
 		var existing teamPolicyRow
 		err := tx.Where("account_id = ?", acctID).Take(&existing).Error
 		exists := true
@@ -1104,6 +1181,28 @@ func (s *Store) UpsertTeamPolicy(ctx context.Context, in UpsertTeamPolicyInput) 
 		if in.DefaultProfileID != nil {
 			d := strings.TrimSpace(*in.DefaultProfileID)
 			if d != "" {
+				var defRow profileRow
+				if err := tx.Where("id = ?", d).Take(&defRow).Error; err != nil {
+					if errors.Is(err, gorm.ErrRecordNotFound) {
+						return fmt.Errorf("%w: default_profile_id %q does not exist", ports.ErrInvalidInput, d)
+					}
+					return mapErr(err)
+				}
+				if !defRow.Enabled {
+					return fmt.Errorf("%w: default_profile_id %q is disabled", ports.ErrInvalidInput, d)
+				}
+				switch Scope(strings.TrimSpace(defRow.Scope)) {
+				case ScopePlatform:
+					if _, allowed := seen[d]; !allowed {
+						return fmt.Errorf("%w: default_profile_id %q is not enabled for this team", ports.ErrInvalidInput, d)
+					}
+				case ScopeTeam:
+					if defRow.AccountID == nil || strings.TrimSpace(*defRow.AccountID) != acctID {
+						return fmt.Errorf("%w: default_profile_id %q does not belong to this team", ports.ErrInvalidInput, d)
+					}
+				default:
+					return fmt.Errorf("%w: default_profile_id %q must reference a platform or team profile", ports.ErrInvalidInput, d)
+				}
 				defPtr = &d
 			}
 		} else {
@@ -1163,54 +1262,61 @@ func (s *Store) UpsertTeamPolicy(ctx context.Context, in UpsertTeamPolicyInput) 
 
 // --- Dip Billing Metrics Aggregation ---
 
-type dipLedgerRow struct {
-	SKU              string `gorm:"column:sku"`
-	BilledCostMicros int64  `gorm:"column:billed_cost_micros"`
-	Tags             string `gorm:"column:tags"`
+type dipMetricsAggRow struct {
+	TotalDips             int64 `gorm:"column:total_dips"`
+	TotalDipRevenueMicros int64 `gorm:"column:total_dip_revenue_micros"`
+	TeamByokDipsBilled    int64 `gorm:"column:team_byok_dips_billed"`
+	PersonalByokDipsBill  int64 `gorm:"column:personal_byok_dips_billed"`
 }
 
-// AggregateDipMetrics computes platform-wide JEV dip volume and revenue from usage_ledger,
-// broken down by whether JEV selected a HuGo Cloud, Team BYOK, or Personal BYOK target model.
+// AggregateDipMetrics computes platform-wide JEV dip volume and revenue directly
+// in SQL from usage_ledger, broken down by whether JEV selected a HuGo Cloud,
+// Team BYOK, or Personal BYOK target model.
 func (s *Store) AggregateDipMetrics(ctx context.Context) (DipMetrics, error) {
 	if !s.hasTableTx(s.db.WithContext(ctx), "usage_ledger") {
 		return DipMetrics{}, nil
 	}
-	var rows []dipLedgerRow
-	q := s.db.WithContext(ctx).
-		Table("usage_ledger").
-		Select("sku, billed_cost_micros, tags")
+	var agg dipMetricsAggRow
+	var err error
 	if s.dialect == DialectPostgres {
-		q = q.Where("sku = ? OR tags->>'usage_kind' = ?", DefaultDipSKU, "jev_dip")
+		err = s.db.WithContext(ctx).Raw(
+			`SELECT
+				COUNT(*) AS total_dips,
+				COALESCE(SUM(billed_cost_micros), 0) AS total_dip_revenue_micros,
+				COALESCE(SUM(CASE WHEN LOWER(TRIM(COALESCE(tags->>'resolved_key_tier', ''))) = 'team_byok' THEN 1 ELSE 0 END), 0) AS team_byok_dips_billed,
+				COALESCE(SUM(CASE WHEN LOWER(TRIM(COALESCE(tags->>'resolved_key_tier', ''))) = 'personal_byok' THEN 1 ELSE 0 END), 0) AS personal_byok_dips_billed
+			FROM usage_ledger
+			WHERE COALESCE(sku, '') = ? OR COALESCE(tags->>'usage_kind', '') = ?`,
+			DefaultDipSKU, "jev_dip",
+		).Scan(&agg).Error
 	} else {
-		q = q.Where("sku = ? OR tags LIKE ?", DefaultDipSKU, `%"usage_kind":"jev_dip"%`)
+		err = s.db.WithContext(ctx).Raw(
+			`SELECT
+				COUNT(*) AS total_dips,
+				COALESCE(SUM(billed_cost_micros), 0) AS total_dip_revenue_micros,
+				COALESCE(SUM(CASE WHEN json_valid(tags) AND LOWER(TRIM(COALESCE(json_extract(tags, '$.resolved_key_tier'), ''))) = 'team_byok' THEN 1 ELSE 0 END), 0) AS team_byok_dips_billed,
+				COALESCE(SUM(CASE WHEN json_valid(tags) AND LOWER(TRIM(COALESCE(json_extract(tags, '$.resolved_key_tier'), ''))) = 'personal_byok' THEN 1 ELSE 0 END), 0) AS personal_byok_dips_billed
+			FROM usage_ledger
+			WHERE COALESCE(sku, '') = ? OR (json_valid(tags) AND COALESCE(json_extract(tags, '$.usage_kind'), '') = ?)`,
+			DefaultDipSKU, "jev_dip",
+		).Scan(&agg).Error
 	}
-	if err := q.Find(&rows).Error; err != nil {
+	if err != nil {
 		return DipMetrics{}, mapErr(err)
 	}
-
-	var m DipMetrics
-	for _, r := range rows {
-		var tags map[string]string
-		if raw := strings.TrimSpace(r.Tags); raw != "" {
-			_ = json.Unmarshal([]byte(raw), &tags)
-		}
-		if r.SKU != DefaultDipSKU && tags["usage_kind"] != "jev_dip" {
-			continue
-		}
-		m.TotalDips++
-		m.TotalDipRevenueMicros += r.BilledCostMicros
-		switch strings.ToLower(strings.TrimSpace(tags["resolved_key_tier"])) {
-		case "team_byok":
-			m.TeamByokDipsBilled++
-			m.ByokDipsBilled++
-		case "personal_byok":
-			m.PersonalByokDipsBilled++
-			m.ByokDipsBilled++
-		default:
-			m.CloudDipsBilled++
-		}
+	byok := agg.TeamByokDipsBilled + agg.PersonalByokDipsBill
+	cloud := agg.TotalDips - byok
+	if cloud < 0 {
+		cloud = 0
 	}
-	return m, nil
+	return DipMetrics{
+		TotalDips:              agg.TotalDips,
+		CloudDipsBilled:        cloud,
+		ByokDipsBilled:         byok,
+		TeamByokDipsBilled:     agg.TeamByokDipsBilled,
+		PersonalByokDipsBilled: agg.PersonalByokDipsBill,
+		TotalDipRevenueMicros:  agg.TotalDipRevenueMicros,
+	}, nil
 }
 
 // --- Lightweight Lookups ---

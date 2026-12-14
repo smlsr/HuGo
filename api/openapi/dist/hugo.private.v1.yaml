@@ -50877,12 +50877,12 @@ components:
         fee.
       properties:
         classifier_model:
-          maxLength: 160
+          maxLength: 128
           minLength: 1
           type: string
         dip_fee_micros:
           format: int64
-          maximum: 100000000
+          maximum: 10000000
           minimum: 0
           type: integer
         enabled:

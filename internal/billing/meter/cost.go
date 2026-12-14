@@ -329,7 +329,8 @@ func hasBillableConsumption(rec ports.UsageRecord, tokens ports.TokenCounts) boo
 		rec.Seconds > 0 || rec.Bytes > 0 || rec.Quantity > 0 {
 		return true
 	}
-	if (rec.Kind == ports.UsageKindRoutine || rec.Kind == ports.UsageKindMCP) &&
+	if (rec.Kind == ports.UsageKindRoutine || rec.Kind == ports.UsageKindMCP ||
+		(rec.Kind == ports.UsageKindRouter && rec.UnitKind == ports.UsageUnitExecution)) &&
 		(rec.Outcome == "" || rec.Outcome == ports.UsageOutcomeOK) {
 		return true
 	}
