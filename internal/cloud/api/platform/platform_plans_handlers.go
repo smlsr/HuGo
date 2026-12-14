@@ -198,7 +198,7 @@ func (h *Handler) CreatePlatformPlan(w http.ResponseWriter, r *http.Request, _ g
 		bodyBytes, err := readBodyBytes(r)
 		if err != nil {
 			h.logOutcome(r.Context(), "invalid_body")
-			httpx.FromError(w, r, err)
+			writeBodyReadError(w, r, err)
 			return
 		}
 
@@ -328,7 +328,7 @@ func (h *Handler) UpdatePlatformPlan(w http.ResponseWriter, r *http.Request, pla
 		bodyBytes, err := readBodyBytes(r)
 		if err != nil {
 			h.logOutcome(r.Context(), "invalid_body")
-			httpx.FromError(w, r, err)
+			writeBodyReadError(w, r, err)
 			return
 		}
 

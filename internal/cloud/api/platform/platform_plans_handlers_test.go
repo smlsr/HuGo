@@ -812,4 +812,17 @@ func TestAC7_KeysetCursorResilienceAndStrictCreateEnumValidation(t *testing.T) {
 	if patchedLegacy.Quotas.MonthlyTokenLimit != highPrecisionTokens {
 		t.Fatalf("legacy-plan monthly_token_limit = %d, want %d", patchedLegacy.Quotas.MonthlyTokenLimit, highPrecisionTokens)
 	}
+
+	// Empty request body on POST and PATCH must return 400 Bad Request, not 500.
+	reqEmptyPost, recEmptyPost := env.do(http.MethodPost, "/api/v1/platform/plans", "operator@hugo.test", nil, nil)
+	if recEmptyPost.Code != http.StatusBadRequest {
+		t.Fatalf("POST empty body = %d, want 400 (body=%s)", recEmptyPost.Code, recEmptyPost.Body.String())
+	}
+	env.assertOpenAPIResponse(reqEmptyPost, recEmptyPost)
+
+	reqEmptyPatch, recEmptyPatch := env.do(http.MethodPatch, "/api/v1/platform/plans/pro", "operator@hugo.test", nil, nil)
+	if recEmptyPatch.Code != http.StatusBadRequest {
+		t.Fatalf("PATCH empty body = %d, want 400 (body=%s)", recEmptyPatch.Code, recEmptyPatch.Body.String())
+	}
+	env.assertOpenAPIResponse(reqEmptyPatch, recEmptyPatch)
 }
