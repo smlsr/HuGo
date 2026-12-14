@@ -177,7 +177,7 @@ Implemented in `pkg/ports/prodcap/` with thread-safe in-memory test fakes in `pk
 
 `pkg/ports/collab` lets the five `CR-018` lanes build in parallel: each port has one implementing lane and several consumers, and consumers test against `pkg/ports/collab/fake` instead of importing another lane's package (D-088).
 
-- `PromptResolver.Render(scope, slotID, vars)` returns the rendered slot with placement, sha256, bytes and the applied override layers. Implemented by `CAP-AGENT-PIPELINE`; consumed by autoreview, the channel router, compaction, memory upkeep, auto-learn, the JEV selector and computer mode. Rendered text never reaches logs, events or audit rows.
+- `PromptResolver.Render(scope, slotID, vars)` returns the rendered slot with placement, sha256, bytes and the applied override layers. Implemented by `CAP-AGENT-PIPELINE`; consumed by autoreview, the channel router, compaction, memory upkeep, auto-learn, the Gemini Flash model selector (`selector.jev` legacy slot ID, `D-107`) and computer mode. Rendered text never reaches logs, events or audit rows.
 - `KVSnapshot.Pinned(botID, taskSlug, maxBytes)` returns the frozen pinned-KV snapshot for hydrate and its `SnapshotVersion` for transfers. Implemented by `CAP-MEM-KV-CALENDAR`.
 - `CalendarWindow.Clock` resolves the timezone chain (`override` via `tz` query parameter, `task`, `bot`, `user_profile`, `account`, `default` UTC fallback) for `turn.clock` and reports the winning `TimezoneSource`; `Upcoming` returns the `turn.calendar` agenda with external items marked untrusted. Implemented by `CAP-MEM-KV-CALENDAR`.
 - `AttachmentStore.ListForRun` and `Attach` serve hydrate (`turn.attachments`), settle (outputs, `MEDIA:`), DMs, boards and transfers. Implemented by `CAP-TASK-TRANSFER-ATTACH`.

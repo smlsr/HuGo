@@ -83,7 +83,7 @@ Columns: placement; whether the slot is **locked** (lower scopes may only `appen
 | `memory.upkeep` | side_system | no | account | existing upkeep variables | S14 |
 | `skills.autolearn` | side_system | no | account | existing auto-learn variables | S14 |
 | `teach.compile` | side_system | no | account | existing teach-compile variables | — |
-| `selector.jev` | side_system | no | account | existing selector variables | — |
+| `selector.jev` *(legacy slot ID for Gemini Flash classifier, `D-107`)* | side_system | no | account | existing selector variables | — |
 | `subagent.system` | side_system | no | bot | `goal`, `constraints` | S15 |
 | `subagent.result_contract` | user_suffix | no | bot | — | S15 |
 | `repair.json` | side_user | **yes** | platform | `validation_error`, `previous_output` (4k runes), `original` (12k runes) | S16 |

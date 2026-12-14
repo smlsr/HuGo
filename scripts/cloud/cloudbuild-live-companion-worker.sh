@@ -205,6 +205,8 @@ setup_toolchains() {
     command -v curl >/dev/null 2>&1 || apt_pkgs+=(curl ca-certificates)
     command -v jq >/dev/null 2>&1 || apt_pkgs+=(jq)
     command -v ps >/dev/null 2>&1 || apt_pkgs+=(procps)
+    command -v diff >/dev/null 2>&1 || apt_pkgs+=(diffutils)
+    command -v unzip >/dev/null 2>&1 || apt_pkgs+=(unzip)
     command -v xz >/dev/null 2>&1 || apt_pkgs+=(xz-utils)
     command -v zstd >/dev/null 2>&1 || apt_pkgs+=(zstd)
     command -v openssl >/dev/null 2>&1 || apt_pkgs+=(openssl)
@@ -297,8 +299,29 @@ setup_toolchains() {
   pnpm --dir tests/playwright exec playwright install-deps chromium
   if [ ! -f "$pw_hit_flag" ] || [ -z "$(ls -A "$PLAYWRIGHT_BROWSERS_PATH" 2>/dev/null || true)" ]; then
     PW_BROWSERS_FRESH=1
-    pnpm --dir tests/playwright exec playwright install chromium --with-deps
+    pnpm --dir tests/playwright exec playwright install chromium
   fi
+  NODE_PATH="${REPO_ROOT}/tests/playwright/node_modules" node -e '
+    const fs = require("fs");
+    const { chromium } = require("@playwright/test");
+    const p = chromium.executablePath();
+    if (!p || !fs.existsSync(p)) {
+      console.error("[live-companion-worker] ERROR: Playwright Chromium executable missing:", p);
+      process.exit(1);
+    }
+    console.log("[live-companion-worker] verified Playwright Chromium:", p);
+  '
+
+  # Pre-flight verification that every required Live Companion E2E CLI is present on PATH.
+  local req_tools=(gcloud python3 curl jq openssl git go node pnpm)
+  local tool
+  for tool in "${req_tools[@]}"; do
+    if ! command -v "$tool" >/dev/null 2>&1; then
+      printf '[live-companion-worker] ERROR: required CLI missing after setup: %s\n' "$tool" >&2
+      exit 1
+    fi
+  done
+  printf '[live-companion-worker] verified CLIs: %s\n' "${req_tools[*]}"
 }
 
 if [ "$SKIP_TOOL_SETUP" != "1" ]; then
