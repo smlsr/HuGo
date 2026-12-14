@@ -665,7 +665,15 @@ func TestAC6_PlatformPlanReasonValidationAuditAndPreRegisteredPlanRepoTx(t *test
 	t.Cleanup(func() { _ = a.Close(context.Background()) })
 	a.Clock = clk
 	a.Repos.Register("core.store", store)
-	// Simulate entitlements.WireApp registering *computers.PlanRepository before platformapi.WireApp.
+	// Simulate production cmd/hugo-cloud/wire.go ordering:
+	// 1. wireCloudPolicy registers *approvals.AuditChain under approvals.audit_chain
+	// 2. entitlements.WireApp registers *computers.PlanRepository under computers.plans
+	// 3. platformapi.WireApp wraps *computers.PlanRepository in transactional dbPlanRepo.
+	appStore, err := approvals.OpenGORM(store.DB(), approvals.WithClock(clk))
+	if err != nil {
+		t.Fatalf("approvals.OpenGORM: %v", err)
+	}
+	a.Repos.Register(platformapi.RepoKeyAuditChain, appStore.AuditChain())
 	a.Repos.Register(platformapi.RepoKeyPlans, compStore.Plans())
 
 	enf, err := enforcer.New(enforcer.Config{DB: store.DB(), Clock: clk})
@@ -695,10 +703,6 @@ func TestAC6_PlatformPlanReasonValidationAuditAndPreRegisteredPlanRepoTx(t *test
 		t.Fatalf("pre-registered repo CreatePlatformPlan = %d, want 201 (body=%s)", recPost.Code, recPost.Body.String())
 	}
 
-	appStore, err := approvals.OpenGORM(store.DB(), approvals.WithClock(clk))
-	if err != nil {
-		t.Fatalf("approvals.OpenGORM: %v", err)
-	}
 	audPage, err := appStore.AuditEvents().List(ports.WithAccount(ctx, "00000000000000000000000000"), ports.ListOpts{Limit: 20})
 	if err != nil {
 		t.Fatalf("list sqlite audit: %v", err)

@@ -2617,10 +2617,12 @@ func (a *txAuditAppender) Append(ctx context.Context, ev approvals.AuditEvent) (
 
 type dbPlanRepo struct {
 	ports.PlanRepo[computers.Plan]
-	db      *gorm.DB
-	dialect computers.Dialect
-	clock   ports.Clock
-	logger  *slog.Logger
+	db              *gorm.DB
+	dialect         computers.Dialect
+	clock           ports.Clock
+	logger          *slog.Logger
+	useTxAuditChain bool
+	fallbackAuditor AuditAppender
 }
 
 // planMutationAdvisoryLockKey is a fixed 64-bit PostgreSQL transaction-scoped
@@ -2642,11 +2644,16 @@ func (r *dbPlanRepo) RunPlanUpdateTx(
 		if err != nil {
 			return err
 		}
-		auditDialect := approvals.DialectPostgres
-		if r.dialect == computers.DialectSQLite {
-			auditDialect = approvals.DialectSQLite
+		var txAuditor AuditAppender
+		if r.useTxAuditChain {
+			auditDialect := approvals.DialectPostgres
+			if r.dialect == computers.DialectSQLite {
+				auditDialect = approvals.DialectSQLite
+			}
+			txAuditor = &txAuditAppender{txDB: txDB, dialect: auditDialect, clock: r.clock}
+		} else {
+			txAuditor = r.fallbackAuditor
 		}
-		txAuditor := &txAuditAppender{txDB: txDB, dialect: auditDialect, clock: r.clock}
 		return fn(ctx, txCompStore.Plans(), txAuditor)
 	})
 }
@@ -3340,28 +3347,36 @@ func WireApp(a *app.App) {
 			if cs.Dialect() == corestore.DialectSQLite {
 				compDialect = computers.DialectSQLite
 			}
+			// wireCloudPolicy registers *approvals.AuditChain (backed by core.store)
+			// before platformapi.WireApp runs, so shareDBAudit is false in production.
+			// Wrapping *computers.PlanRepository whenever core.store is present keeps
+			// dbPlanRepo.RunPlanUpdateTx (SQL tx + pg_advisory_xact_lock) active in
+			// production while writing audit events on the same transaction when
+			// cfg.Auditor is core.store's *approvals.AuditChain.
+			_, isApprovalsAuditChain := cfg.Auditor.(*approvals.AuditChain)
+			usePlanTxAudit := shareDBAudit || isApprovalsAuditChain
 			if cfg.Plans == nil {
 				if compStore, err := computers.NewStore(cs.DB(), compDialect, computers.WithLogger(a.Logger)); err == nil {
-					if shareDBAudit {
-						cfg.Plans = &dbPlanRepo{
-							PlanRepo: compStore.Plans(),
-							db:       cs.DB(),
-							dialect:  compDialect,
-							clock:    a.Clock,
-							logger:   a.Logger,
-						}
-					} else {
-						cfg.Plans = compStore.Plans()
+					cfg.Plans = &dbPlanRepo{
+						PlanRepo:        compStore.Plans(),
+						db:              cs.DB(),
+						dialect:         compDialect,
+						clock:           a.Clock,
+						logger:          a.Logger,
+						useTxAuditChain: usePlanTxAudit,
+						fallbackAuditor: cfg.Auditor,
 					}
 				}
-			} else if shareDBAudit {
+			} else {
 				if _, isDBRepo := cfg.Plans.(*computers.PlanRepository); isDBRepo {
 					cfg.Plans = &dbPlanRepo{
-						PlanRepo: cfg.Plans,
-						db:       cs.DB(),
-						dialect:  compDialect,
-						clock:    a.Clock,
-						logger:   a.Logger,
+						PlanRepo:        cfg.Plans,
+						db:              cs.DB(),
+						dialect:         compDialect,
+						clock:           a.Clock,
+						logger:          a.Logger,
+						useTxAuditChain: usePlanTxAudit,
+						fallbackAuditor: cfg.Auditor,
 					}
 				}
 			}
