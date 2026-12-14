@@ -1,0 +1,233 @@
+package jev_test
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/hugo-ai/hugo/internal/billing/meter"
+	"github.com/hugo-ai/hugo/internal/cloud/jev"
+	storebilling "github.com/hugo-ai/hugo/internal/store/billing"
+	corestore "github.com/hugo-ai/hugo/internal/store/core"
+	"github.com/hugo-ai/hugo/internal/store/inferencetiers"
+	jevstore "github.com/hugo-ai/hugo/internal/store/jevrouting"
+	"github.com/hugo-ai/hugo/pkg/ports"
+)
+
+type fixedClock struct{ t time.Time }
+
+func (c fixedClock) Now() time.Time { return c.t }
+func (c fixedClock) After(d time.Duration) <-chan time.Time {
+	ch := make(chan time.Time, 1)
+	ch <- c.t.Add(d)
+	return ch
+}
+
+func ptrBool(v bool) *bool { return &v }
+
+func setupEngineFixture(t *testing.T, cls jev.ClassifierFunc) (*jev.Engine, string, string) {
+	t.Helper()
+	ctx := context.Background()
+	clk := fixedClock{t: time.Date(2026, 12, 14, 15, 0, 0, 0, time.UTC)}
+
+	cs, err := corestore.Open(ctx, corestore.Config{
+		Dialect: corestore.DialectSQLite,
+		DSN:     filepath.Join(t.TempDir(), "jev-engine.db"),
+		Clock:   clk,
+	})
+	if err != nil {
+		t.Fatalf("corestore.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = cs.Close() })
+	if err := cs.Migrate(ctx); err != nil {
+		t.Fatalf("corestore.Migrate: %v", err)
+	}
+
+	acctID := "01J0000000000000000000ACCT"
+	userID := "01J0000000000000000000USER"
+	if err := cs.DB().Exec(
+		`INSERT INTO accounts (id, slug, name, kind, plan_id, created_at) VALUES (?, 'acme', 'Acme Corp', 'org', 'pro', '2026-12-14T00:00:00Z')`,
+		acctID,
+	).Error; err != nil {
+		t.Fatalf("insert account: %v", err)
+	}
+	if err := cs.DB().Exec(
+		`INSERT INTO users (id, email, display_name, auth_type, status, created_at) VALUES (?, 'owner@acme.test', 'Owner', 'oidc', 'active', '2026-12-14T00:00:00Z')`,
+		userID,
+	).Error; err != nil {
+		t.Fatalf("insert user: %v", err)
+	}
+
+	bs, err := storebilling.New(storebilling.DialectSQLite, cs.DB(), storebilling.WithClock(clk))
+	if err != nil {
+		t.Fatalf("storebilling.New: %v", err)
+	}
+	if err := bs.MigrateSQLite(ctx); err != nil {
+		t.Fatalf("bs.MigrateSQLite: %v", err)
+	}
+	if err := meter.ApplySQLiteSchema(ctx, cs.DB()); err != nil {
+		t.Fatalf("meter.ApplySQLiteSchema: %v", err)
+	}
+	m, err := meter.New(bs, meter.WithClock(clk))
+	if err != nil {
+		t.Fatalf("meter.New: %v", err)
+	}
+
+	actx := ports.WithAccount(ctx, acctID)
+	if err := bs.CreditBalances().Put(actx, storebilling.CreditBalance{
+		AccountID:     acctID,
+		BalanceMicros: 50_000_000,
+		UpdatedAt:     clk.Now(),
+	}); err != nil {
+		t.Fatalf("seed credit balance: %v", err)
+	}
+
+	ts, err := inferencetiers.New(inferencetiers.DialectSQLite, cs.DB(), inferencetiers.WithClock(clk))
+	if err != nil {
+		t.Fatalf("inferencetiers.New: %v", err)
+	}
+	if err := ts.EnsureSchema(ctx); err != nil {
+		t.Fatalf("tiers EnsureSchema: %v", err)
+	}
+
+	js, err := jevstore.New(jevstore.DialectSQLite, cs.DB(), jevstore.WithClock(clk))
+	if err != nil {
+		t.Fatalf("jevstore.New: %v", err)
+	}
+	if err := js.EnsureSchema(ctx); err != nil {
+		t.Fatalf("jev EnsureSchema: %v", err)
+	}
+	if _, err := js.UpsertPlatformSettings(ctx, jevstore.UpsertPlatformSettingsInput{
+		Enabled:                 true,
+		ClassifierModel:         "gemini-2.5-flash",
+		DipFeeMicros:            500,
+		IncludeClassifierTokens: ptrBool(true),
+		UpdatedBy:               userID,
+	}); err != nil {
+		t.Fatalf("UpsertPlatformSettings: %v", err)
+	}
+
+	eng, err := jev.New(jev.Config{
+		Store:      js,
+		TiersStore: ts,
+		Prices:     m,
+		Meter:      m,
+		Classifier: cls,
+		Clock:      clk,
+	})
+	if err != nil {
+		t.Fatalf("jev.New: %v", err)
+	}
+	return eng, acctID, userID
+}
+
+func TestAccountIDFromContext(t *testing.T) {
+	if got := jev.AccountIDFromContext(nil); got != "" {
+		t.Fatalf("nil ctx = %q, want empty", got)
+	}
+	ctx := ports.WithAccount(context.Background(), "acct-from-ports")
+	if got := jev.AccountIDFromContext(ctx); got != "acct-from-ports" {
+		t.Fatalf("ports fallback = %q, want acct-from-ports", got)
+	}
+}
+
+func TestEngine_ClassifierAppliedAndFallbackDeterministic(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("classifier_overrides_tier_tokens_and_receives_account_id", func(t *testing.T) {
+		var seenAccountID, seenModel string
+		cls := func(c context.Context, model, prompt string, signals jev.PromptSignals, profile jevstore.Profile, candidates []jev.CandidateModel) (jev.ClassifierOutput, error) {
+			seenAccountID = jev.AccountIDFromContext(c)
+			seenModel = model
+			return jev.ClassifierOutput{
+				ReasoningTier: jev.ReasoningTierHigh,
+				InputTokens:   2000,
+				OutputTokens:  500,
+				Note:          "Gemini Flash escalated to high reasoning.",
+			}, nil
+		}
+
+		eng, acctID, userID := setupEngineFixture(t, cls)
+
+		res, err := eng.Decide(ctx, jev.DecideInput{
+			AccountID:     acctID,
+			UserID:        userID,
+			SelectionMode: jev.SelectionModeAuto,
+			Prompt:        "hi",
+		})
+		if err != nil {
+			t.Fatalf("Decide: %v", err)
+		}
+		if seenAccountID != acctID {
+			t.Fatalf("classifier saw accountID=%q, want %q", seenAccountID, acctID)
+		}
+		if seenModel != "gemini-2.5-flash" {
+			t.Fatalf("classifier saw model=%q, want gemini-2.5-flash", seenModel)
+		}
+		if res.ReasoningTier != jev.ReasoningTierHigh {
+			t.Fatalf("ReasoningTier=%q, want high", res.ReasoningTier)
+		}
+		if !res.DipBilled || res.DipFeeMicros != 500 {
+			t.Fatalf("expected billed dip=500, got billed=%v fee=%d", res.DipBilled, res.DipFeeMicros)
+		}
+		wantTokCost := (2000*jevstore.DefaultClassifierInMTok + 500*jevstore.DefaultClassifierOutMTok) / 1_000_000
+		if res.ClassifierTokenCostMicros != wantTokCost {
+			t.Fatalf("ClassifierTokenCostMicros=%d, want %d", res.ClassifierTokenCostMicros, wantTokCost)
+		}
+		if res.DipCostMicros != 500+wantTokCost {
+			t.Fatalf("DipCostMicros=%d, want %d", res.DipCostMicros, 500+wantTokCost)
+		}
+		if !strings.Contains(res.Rationale, "Gemini Flash escalated to high reasoning.") {
+			t.Fatalf("Rationale missing classifier note: %q", res.Rationale)
+		}
+	})
+
+	t.Run("classifier_error_falls_back_deterministically", func(t *testing.T) {
+		cls := func(c context.Context, model, prompt string, signals jev.PromptSignals, profile jevstore.Profile, candidates []jev.CandidateModel) (jev.ClassifierOutput, error) {
+			return jev.ClassifierOutput{}, errors.New("simulated upstream timeout")
+		}
+
+		eng, acctID, userID := setupEngineFixture(t, cls)
+
+		res, err := eng.Decide(ctx, jev.DecideInput{
+			AccountID:     acctID,
+			UserID:        userID,
+			SelectionMode: jev.SelectionModeAuto,
+			Prompt:        "hi",
+		})
+		if err != nil {
+			t.Fatalf("Decide fallback error: %v", err)
+		}
+		if res.ReasoningTier != jev.ReasoningTierLow {
+			t.Fatalf("fallback ReasoningTier=%q, want low", res.ReasoningTier)
+		}
+		if !res.DipBilled || res.DipFeeMicros != 500 {
+			t.Fatalf("fallback must still bill dip=500, got billed=%v fee=%d", res.DipBilled, res.DipFeeMicros)
+		}
+	})
+
+	t.Run("invalid_reasoning_tier_from_classifier_ignored", func(t *testing.T) {
+		cls := func(c context.Context, model, prompt string, signals jev.PromptSignals, profile jevstore.Profile, candidates []jev.CandidateModel) (jev.ClassifierOutput, error) {
+			return jev.ClassifierOutput{
+				ReasoningTier: jev.ReasoningTier("bogus_tier"),
+			}, nil
+		}
+
+		eng, acctID, userID := setupEngineFixture(t, cls)
+		res, err := eng.Decide(ctx, jev.DecideInput{
+			AccountID:     acctID,
+			UserID:        userID,
+			SelectionMode: jev.SelectionModeAuto,
+			Prompt:        "hi",
+		})
+		if err != nil {
+			t.Fatalf("Decide: %v", err)
+		}
+		if res.ReasoningTier != jev.ReasoningTierLow {
+			t.Fatalf("invalid tier should be ignored; got %q, want low", res.ReasoningTier)
+		}
+	})
+}
