@@ -31,6 +31,10 @@ class PlatformOrgCreateRequest {
      this.ownerEmail,
 
      this.ownerUserId,
+
+     this.cloudInferenceEnabled,
+
+     this.allowPersonalByok,
   });
 
   @JsonKey(
@@ -105,6 +109,32 @@ class PlatformOrgCreateRequest {
 
 
 
+      /// Initial Org-level Cloud Inference (Bifrost) toggle (`CR-034`, defaults to true).
+  @JsonKey(
+    
+    name: r'cloud_inference_enabled',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final bool? cloudInferenceEnabled;
+
+
+
+      /// Initial Org-level Personal BYOK token permission (`CR-034`, defaults to true).
+  @JsonKey(
+    
+    name: r'allow_personal_byok',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final bool? allowPersonalByok;
+
+
+
 
 
     @override
@@ -114,7 +144,9 @@ class PlatformOrgCreateRequest {
       other.planId == planId &&
       other.kind == kind &&
       other.ownerEmail == ownerEmail &&
-      other.ownerUserId == ownerUserId;
+      other.ownerUserId == ownerUserId &&
+      other.cloudInferenceEnabled == cloudInferenceEnabled &&
+      other.allowPersonalByok == allowPersonalByok;
 
     @override
     int get hashCode =>
@@ -123,7 +155,9 @@ class PlatformOrgCreateRequest {
         planId.hashCode +
         kind.hashCode +
         ownerEmail.hashCode +
-        ownerUserId.hashCode;
+        ownerUserId.hashCode +
+        cloudInferenceEnabled.hashCode +
+        allowPersonalByok.hashCode;
 
   factory PlatformOrgCreateRequest.fromJson(Map<String, dynamic> json) => _$PlatformOrgCreateRequestFromJson(json);
 

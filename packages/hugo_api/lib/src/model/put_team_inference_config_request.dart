@@ -24,6 +24,10 @@ class PutTeamInferenceConfigRequest {
 
     required  this.teamByokEnabled,
 
+     this.cloudInferenceEnabled,
+
+     this.allowPersonalByok,
+
     required  this.monthlyBudgetMicros,
 
     required  this.enabledModels,
@@ -52,6 +56,32 @@ class PutTeamInferenceConfigRequest {
 
 
   final bool teamByokEnabled;
+
+
+
+      /// Enable or disable HuGo Cloud Inference (Bifrost) at the Org level (`CR-034`).
+  @JsonKey(
+    
+    name: r'cloud_inference_enabled',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final bool? cloudInferenceEnabled;
+
+
+
+      /// Allow (`true`) or disable (`false`) Personal BYOK tokens for Org members (`CR-034`).
+  @JsonKey(
+    
+    name: r'allow_personal_byok',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final bool? allowPersonalByok;
 
 
 
@@ -99,6 +129,8 @@ class PutTeamInferenceConfigRequest {
     bool operator ==(Object other) => identical(this, other) || other is PutTeamInferenceConfigRequest &&
       other.teamTokenEnabled == teamTokenEnabled &&
       other.teamByokEnabled == teamByokEnabled &&
+      other.cloudInferenceEnabled == cloudInferenceEnabled &&
+      other.allowPersonalByok == allowPersonalByok &&
       other.monthlyBudgetMicros == monthlyBudgetMicros &&
       other.enabledModels == enabledModels &&
       other.expectedVersion == expectedVersion;
@@ -107,6 +139,8 @@ class PutTeamInferenceConfigRequest {
     int get hashCode =>
         teamTokenEnabled.hashCode +
         teamByokEnabled.hashCode +
+        cloudInferenceEnabled.hashCode +
+        allowPersonalByok.hashCode +
         monthlyBudgetMicros.hashCode +
         enabledModels.hashCode +
         expectedVersion.hashCode;

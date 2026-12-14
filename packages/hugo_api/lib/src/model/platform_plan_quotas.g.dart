@@ -37,6 +37,8 @@ abstract class _$PlatformPlanQuotasCWProxy {
 
   PlatformPlanQuotas hugoInferenceEnabled(bool hugoInferenceEnabled);
 
+  PlatformPlanQuotas cloudInferenceModels(List<String>? cloudInferenceModels);
+
   /// This function **does support** nullification of nullable fields. All `null` values passed to `non-nullable` fields will be ignored. You can also use `PlatformPlanQuotas(...).copyWith.fieldName(...)` to override fields one at a time with nullification support.
   ///
   /// Usage
@@ -57,6 +59,7 @@ abstract class _$PlatformPlanQuotasCWProxy {
     List<PlatformPlanQuotasAllowedSizesEnum> allowedSizes,
     List<PlatformPlanQuotasAllowedProvidersEnum> allowedProviders,
     bool hugoInferenceEnabled,
+    List<String>? cloudInferenceModels,
   });
 }
 
@@ -118,6 +121,10 @@ class _$PlatformPlanQuotasCWProxyImpl implements _$PlatformPlanQuotasCWProxy {
       this(hugoInferenceEnabled: hugoInferenceEnabled);
 
   @override
+  PlatformPlanQuotas cloudInferenceModels(List<String>? cloudInferenceModels) =>
+      this(cloudInferenceModels: cloudInferenceModels);
+
+  @override
   /// This function **does support** nullification of nullable fields. All `null` values passed to `non-nullable` fields will be ignored. You can also use `PlatformPlanQuotas(...).copyWith.fieldName(...)` to override fields one at a time with nullification support.
   ///
   /// Usage
@@ -138,6 +145,7 @@ class _$PlatformPlanQuotasCWProxyImpl implements _$PlatformPlanQuotasCWProxy {
     Object? allowedSizes = const $CopyWithPlaceholder(),
     Object? allowedProviders = const $CopyWithPlaceholder(),
     Object? hugoInferenceEnabled = const $CopyWithPlaceholder(),
+    Object? cloudInferenceModels = const $CopyWithPlaceholder(),
   }) {
     return PlatformPlanQuotas(
       maxBots: maxBots == const $CopyWithPlaceholder()
@@ -192,6 +200,10 @@ class _$PlatformPlanQuotasCWProxyImpl implements _$PlatformPlanQuotasCWProxy {
           ? _value.hugoInferenceEnabled
           // ignore: cast_nullable_to_non_nullable
           : hugoInferenceEnabled as bool,
+      cloudInferenceModels: cloudInferenceModels == const $CopyWithPlaceholder()
+          ? _value.cloudInferenceModels
+          // ignore: cast_nullable_to_non_nullable
+          : cloudInferenceModels as List<String>?,
     );
   }
 }
@@ -284,6 +296,10 @@ PlatformPlanQuotas _$PlatformPlanQuotasFromJson(
         'hugo_inference_enabled',
         (v) => v as bool,
       ),
+      cloudInferenceModels: $checkedConvert(
+        'cloud_inference_models',
+        (v) => (v as List<dynamic>?)?.map((e) => e as String).toList(),
+      ),
     );
     return val;
   },
@@ -301,6 +317,7 @@ PlatformPlanQuotas _$PlatformPlanQuotasFromJson(
     'allowedSizes': 'allowed_sizes',
     'allowedProviders': 'allowed_providers',
     'hugoInferenceEnabled': 'hugo_inference_enabled',
+    'cloudInferenceModels': 'cloud_inference_models',
   },
 );
 
@@ -323,6 +340,7 @@ Map<String, dynamic> _$PlatformPlanQuotasToJson(PlatformPlanQuotas instance) =>
           .map((e) => _$PlatformPlanQuotasAllowedProvidersEnumEnumMap[e]!)
           .toList(),
       'hugo_inference_enabled': instance.hugoInferenceEnabled,
+      'cloud_inference_models': ?instance.cloudInferenceModels,
     };
 
 const _$PlatformPlanQuotasAllowedSizesEnumEnumMap = {

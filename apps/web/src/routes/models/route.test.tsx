@@ -119,6 +119,9 @@ function renderModels(options: {
     if (url.pathname === '/api/v1/me/permissions') {
       return jsonResponse({ permissions: perms });
     }
+    if (url.pathname === '/api/v1/me/workspace-capabilities') {
+      return jsonResponse({ status: 'ok' });
+    }
     return options.fetch(input);
   };
 

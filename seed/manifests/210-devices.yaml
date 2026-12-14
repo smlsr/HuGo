@@ -1,6 +1,7 @@
-# SEED-OPS: one host device and one companion device for acme.
+# SEED-OPS + CR-035: one host device and one companion device for acme with creator/runner attribution.
 depends_on:
   - 020-accounts
+  - 030-users
 entity: devices
 name: 210-devices
 natural_key:
@@ -9,21 +10,25 @@ natural_key:
 records:
   - account_id: 01J0000000000000000000ACME
     created_at: "2026-01-01T00:00:00Z"
+    created_by_user_id: 01J00000000000000000ACME01
     id: 01J0SEED000000000000DEV001
     kind: desktop
     last_seen_at: "2026-01-08T11:55:00Z"
     name: acme-host-01
     public_key: base64:GjZn878fyuSa0SFzpkMikkeI3tG+YguwqNFc48HiyKY=
     revoked_at: null
+    run_by_user_id: 01J00000000000000000ACME01
     version: 0.1.0
   - account_id: 01J0000000000000000000ACME
     created_at: "2026-01-01T00:05:00Z"
+    created_by_user_id: 01J00000000000000000ACME02
     id: 01J0SEED000000000000DEV002
     kind: companion
     last_seen_at: "2026-01-08T11:58:00Z"
     name: acme-companion-01
     public_key: base64:fg04cSOHcIl4bNKhTGlWPllbGVIqTSlll5I0kRYk1jA=
     revoked_at: null
+    run_by_user_id: 01J00000000000000000ACME02
     version: 0.1.0
 tenant_scoped: true
 version: 1

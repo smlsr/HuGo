@@ -23,6 +23,14 @@ abstract class _$EntitlementsCWProxy {
 
   Entitlements memberAllocations(List<MemberAllocation> memberAllocations);
 
+  Entitlements priceMonthlyCents(int? priceMonthlyCents);
+
+  Entitlements currency(String? currency);
+
+  Entitlements perMemberLimits(PerMemberLimits? perMemberLimits);
+
+  Entitlements aggregateTeamLimits(AggregateTeamLimits? aggregateTeamLimits);
+
   /// This function **does support** nullification of nullable fields. All `null` values passed to `non-nullable` fields will be ignored. You can also use `Entitlements(...).copyWith.fieldName(...)` to override fields one at a time with nullification support.
   ///
   /// Usage
@@ -38,6 +46,10 @@ abstract class _$EntitlementsCWProxy {
     EntitlementUsage usage,
     List<EntitlementOverrideEntry> overrides,
     List<MemberAllocation> memberAllocations,
+    int? priceMonthlyCents,
+    String? currency,
+    PerMemberLimits? perMemberLimits,
+    AggregateTeamLimits? aggregateTeamLimits,
   });
 }
 
@@ -75,6 +87,21 @@ class _$EntitlementsCWProxyImpl implements _$EntitlementsCWProxy {
       this(memberAllocations: memberAllocations);
 
   @override
+  Entitlements priceMonthlyCents(int? priceMonthlyCents) =>
+      this(priceMonthlyCents: priceMonthlyCents);
+
+  @override
+  Entitlements currency(String? currency) => this(currency: currency);
+
+  @override
+  Entitlements perMemberLimits(PerMemberLimits? perMemberLimits) =>
+      this(perMemberLimits: perMemberLimits);
+
+  @override
+  Entitlements aggregateTeamLimits(AggregateTeamLimits? aggregateTeamLimits) =>
+      this(aggregateTeamLimits: aggregateTeamLimits);
+
+  @override
   /// This function **does support** nullification of nullable fields. All `null` values passed to `non-nullable` fields will be ignored. You can also use `Entitlements(...).copyWith.fieldName(...)` to override fields one at a time with nullification support.
   ///
   /// Usage
@@ -90,6 +117,10 @@ class _$EntitlementsCWProxyImpl implements _$EntitlementsCWProxy {
     Object? usage = const $CopyWithPlaceholder(),
     Object? overrides = const $CopyWithPlaceholder(),
     Object? memberAllocations = const $CopyWithPlaceholder(),
+    Object? priceMonthlyCents = const $CopyWithPlaceholder(),
+    Object? currency = const $CopyWithPlaceholder(),
+    Object? perMemberLimits = const $CopyWithPlaceholder(),
+    Object? aggregateTeamLimits = const $CopyWithPlaceholder(),
   }) {
     return Entitlements(
       accountId: accountId == const $CopyWithPlaceholder()
@@ -124,6 +155,22 @@ class _$EntitlementsCWProxyImpl implements _$EntitlementsCWProxy {
           ? _value.memberAllocations
           // ignore: cast_nullable_to_non_nullable
           : memberAllocations as List<MemberAllocation>,
+      priceMonthlyCents: priceMonthlyCents == const $CopyWithPlaceholder()
+          ? _value.priceMonthlyCents
+          // ignore: cast_nullable_to_non_nullable
+          : priceMonthlyCents as int?,
+      currency: currency == const $CopyWithPlaceholder()
+          ? _value.currency
+          // ignore: cast_nullable_to_non_nullable
+          : currency as String?,
+      perMemberLimits: perMemberLimits == const $CopyWithPlaceholder()
+          ? _value.perMemberLimits
+          // ignore: cast_nullable_to_non_nullable
+          : perMemberLimits as PerMemberLimits?,
+      aggregateTeamLimits: aggregateTeamLimits == const $CopyWithPlaceholder()
+          ? _value.aggregateTeamLimits
+          // ignore: cast_nullable_to_non_nullable
+          : aggregateTeamLimits as AggregateTeamLimits?,
     );
   }
 }
@@ -188,6 +235,23 @@ Entitlements _$EntitlementsFromJson(
             .map((e) => MemberAllocation.fromJson(e as Map<String, dynamic>))
             .toList(),
       ),
+      priceMonthlyCents: $checkedConvert(
+        'price_monthly_cents',
+        (v) => (v as num?)?.toInt(),
+      ),
+      currency: $checkedConvert('currency', (v) => v as String?),
+      perMemberLimits: $checkedConvert(
+        'per_member_limits',
+        (v) => v == null
+            ? null
+            : PerMemberLimits.fromJson(v as Map<String, dynamic>),
+      ),
+      aggregateTeamLimits: $checkedConvert(
+        'aggregate_team_limits',
+        (v) => v == null
+            ? null
+            : AggregateTeamLimits.fromJson(v as Map<String, dynamic>),
+      ),
     );
     return val;
   },
@@ -197,6 +261,9 @@ Entitlements _$EntitlementsFromJson(
     'planName': 'plan_name',
     'planDefaults': 'plan_defaults',
     'memberAllocations': 'member_allocations',
+    'priceMonthlyCents': 'price_monthly_cents',
+    'perMemberLimits': 'per_member_limits',
+    'aggregateTeamLimits': 'aggregate_team_limits',
   },
 );
 
@@ -212,4 +279,8 @@ Map<String, dynamic> _$EntitlementsToJson(Entitlements instance) =>
       'member_allocations': instance.memberAllocations
           .map((e) => e.toJson())
           .toList(),
+      'price_monthly_cents': ?instance.priceMonthlyCents,
+      'currency': ?instance.currency,
+      'per_member_limits': ?instance.perMemberLimits?.toJson(),
+      'aggregate_team_limits': ?instance.aggregateTeamLimits?.toJson(),
     };

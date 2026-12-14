@@ -4,7 +4,10 @@ Every screen of the Flutter app (F) and the React web app and portal (W). Design
 
 UX rules: five states on every screen (loading, empty, error, ready, offline); every clickable below has the `data-testid` (web) or widget `Key` (Flutter) shown and a user-event test asserting the stated result; actions the caller lacks in `getMyPermissions` are hidden or disabled; status is never shown by colour alone; the version footer `ui-version` is on every screen.
 
-Shell navigation (`CR-028` three-mode shell): users choose between their Casbin-eligible workspace modes via the bottom-left identity bar and upward mode switcher (`mode-switcher-trigger` / `mode-switcher-menu`, shown when eligible for 2+ modes), which displays the user's name, `Individual` vs `<Org Name> · Member` account status, active mode badge, and (in User Mode only) the lower-left User Settings gear button (`user-settings-gear` opening `user-settings-panel`, including **Personal BYOK & Models** linking to `/model-profiles` and `/settings/models` plus embedded `<PersonalByokModelsPanel compact />` when `user_byok:read` is allowed). Each mode changes the sidebar exclusively to that mode's items and applies distinct visual framing (`data-workspace-mode`): **Platform Admin Mode** (`platform-admin`: System Health, Teams / Orgs Manager, Organizations & Users at `/admin/platform/orgs`, Platform Plans at `/admin/platform/plans`, Platform Admins, Secrets Vault, **HuGo Inference & Bifrost Router**, OTel Collector, Maintenance, Platform Audit Logs at `/admin/platform/audit`); **Team / Org Admin Mode** (`org-admin`, member org admins only — never `individual` accounts: Team / Org Manager, Audit Logs, Policies & Rules, Fleet & Bot Servers, Org Billing & Budgets, Plan & Limits, SSO, Token Policies, **Team Inference & BYOK** at `/portal/team-inference`, **Team BYOK & Enabled Models** at `/model-profiles`, Model/Knowledge/Browser/Connectors Governance); and **User Mode** (`user`: Bots & Roster, Approvals Inbox, Message Boards, Routines & Calendar, Assignments, Knowledge, Research, Companions, Devices, Skills, Plugins, MCP, Integrations, Browser Backends, Credentials, Models & BYOK, **Personal BYOK & Models** at `/settings/models`, Model Profiles, Prompts, Storage, Settings). The upper-right header renders the live **Bot Server & Companion Status** control (`runtime-status-trigger` / `runtime-status-popover`, showing explicit counts such as `No Bot Server · 0 Companions` or `1 Local Bot Server · 2 Companions`, connected vs offline `hugod` Bot Servers with named bots, connected Companions, pairing shortcuts, and secondary `Platform Event Stream: Live / Polling` status).
+Shell navigation (`CR-028` three-mode shell, refined `CR-034`, `CR-035`, `CR-036` Settings Mode & Team Permissions): users choose between their Casbin-eligible workspace modes via the bottom-left identity bar and upward mode switcher (`mode-switcher-trigger` / `mode-switcher-menu`, shown when eligible for 2+ modes), which displays the user's name, `Individual` vs `<Org Name> · Member` account status, active mode badge, and (in User Mode only) the lower-left User Settings gear button (`user-settings-gear`). Each mode changes the sidebar exclusively to that mode's items and applies distinct visual framing (`data-workspace-mode`): **Platform Admin Mode** (`platform-admin`: System Health, **Operator Console** at `/operator`, **Manage Organizations** at `/admin/platform/orgs`, **Manage Users** at `/admin/platform/users` (`S57`), Platform Plans at `/admin/platform/plans` (`S56`), Platform Admins, Secrets Vault, **Models & Keys** at `/admin/platform/models` (`S58`), **Bifrost Manager** at `/admin/platform/bifrost` (`S43`), **Pipeline & Prompts** at `/admin/platform/pipeline-prompts` (`S60`), **Auto & Routing (JEV)** at `/admin/platform/model-routing` (`S62`), OTel Collector, Maintenance, Platform Audit Logs at `/admin/platform/audit`); **Team / Org Admin Mode** (`org-admin`, member org admins only — never `individual` accounts: Team / Org Manager, **Permissions** at `/portal/permissions` (`S61`), Audit Logs, Policies & Rules, Fleet & Bot Servers, Org Billing & Budgets, Plan & Limits, **Storage** at `/portal/storage`, SSO, Token Policies, **Team Inference & BYOK** at `/portal/team-inference`, **Team Routing (JEV)** at `/portal/model-routing` (`S63`), **Team BYOK & Enabled Models** at `/model-profiles`, Model/Knowledge/Browser/Connectors Governance); and **User Mode** (`user`), which splits cleanly into two sidebar views (`CR-036`):
+- **Normal User Workspace Mode** (default when NOT in Settings Mode): shows ONLY primary workspace items above `Skills` (`Bots & Roster`, `Approvals Inbox`, `Message Boards`, `Routines`, `Calendar & KV`, `Assignments`, `Knowledge`, `Research`, `Companions`, `Devices`) plus the `Settings` menu entry (`nav-settings`) and the lower-left Gear button (`user-settings-gear`). Everything from `Skills` downward is hidden from the sidebar menu list.
+- **User Settings Mode** (entered via `user-settings-gear`, `nav-settings`, or navigating directly to any Settings route from `Skills` downward): shows ONLY a **`← Back`** button (`user-settings-back`) at the top of the menu list (returning to Normal User Workspace Mode) followed by items from `Skills` downward (`Skills`, `Plugins`, `MCP Servers`, `Integrations`, `Browser Backends`, `Credentials`, `Models & BYOK`, **Personal BYOK & Models** at `/settings/models`, `Model Profiles`, `Prompts` — visible ONLY for `individual` users or Platform/Org admins, hidden for regular Org members, `Storage` — visible ONLY for `individual` users, hidden for Org members because Org Storage is managed on `/portal/storage`, and `Settings` at `/settings` plus quick preferences access `user-settings-quick-open`). Each capability item dynamically reflects the Team's enabled/disabled permissions from `GET /api/v1/me/workspace-capabilities`.
+The upper-right header renders the live **Bot Server & Companion Status** control (`runtime-status-trigger` / `runtime-status-popover`, showing explicit counts such as `No Bot Server · 0 Companions` or `1 Local Bot Server · 2 Companions`, connected vs offline `hugod` Bot Servers with named bots, connected Companions, pairing shortcuts, and secondary `Platform Event Stream: Live / Polling` status).
 
 ## Brand assets (`CR-006`, updated `CR-011`)
 
@@ -68,7 +71,8 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | `cmdk-open` | opens the command palette |
 | `runtime-status-trigger` | opens the upper-right Bot Server & Companion Status popover listing connected local `hugod` Bot Servers (with named bots), connected Companions, pairing shortcuts, and secondary Platform Event Stream state (`CR-028`) |
 | `mode-switcher-trigger` | opens the upward-positioned bottom-left workspace mode selector (`Platform Admin`, `Team / Org Admin`, `User`) when the user is eligible for 2+ modes (`CR-028`) |
-| `user-settings-gear` | opens the lower-left User Mode Settings panel (Profile, Notifications, Personal BYOK Keys, Companions & Devices, Preferences) when in User Mode (`CR-028`) |
+| `user-settings-gear` | enters User Settings Mode from the lower-left User box (hiding workspace items above `Skills`, showing `← Back` + `Skills` downward governed by Team Permissions; hidden in Org Admin and Platform Admin modes) (`CR-028`, `CR-036`) |
+| `user-settings-back` | exits User Settings Mode from the top of the Settings sidebar menu and returns to Normal User Workspace Mode (`CR-036`) |
 
 ## S03 Chat
 
@@ -368,8 +372,8 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 
 ## S21 System Health & Build Versions
 
-- Route: `/health` · Clients: FW · Tickets: FL-HEALTH, WEB-HEALTH
-- Job: Public fleet health and version parity page (VERSIONING V5).
+- Route: `/health` (and `/admin/system/health`, `/admin/health` aliases) · Clients: FW · Tickets: FL-HEALTH, WEB-HEALTH, CR-034
+- Job: Public fleet health and version parity page (VERSIONING V5), including production corpus artifact reporting (`computer-image` digest/version and `plugins-bundle` hash/version wired via `fleet.ManifestCorpusProvider`, closing `G-102`) alongside schema migration version so `Computer Image, Plugins & Schema` displays `HEALTHY` on version-matched deployments and `DEGRADED` on real artifact drift or unreachable services.
 - Binds to: `getFleetHealth`
 - States: loading, empty, error, ready, offline
 
@@ -480,7 +484,7 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 
 ## S29 Operator console
 
-- Route: `/operator` · Clients: W · Tickets: WEB-OPERATOR
+- Route: `/operator` (and `/admin/operator` alias; Platform Admin sidebar label **Operator Console**, `CR-034`) · Clients: W · Tickets: WEB-OPERATOR, CR-034
 - Job: Fleet detail, plans, per-account entitlement overrides, versioned SKU rate-card (`price_list`) management (`CR-012`, `D-071`, `D-074`), client version & force-update policy controls (`CR-009`, `D-051`), and known connector directory curation (`CR-009`, `D-058`) (platform operators).
 - Binds to: `getFleetDetail`, `listPlans`, `putPlan`, `putEntitlementOverrides`, `listInferenceModels`, `putPriceListEntry`, `getClientVersionPolicy`, `putClientVersionPolicy`, `listKnownDirectory`, `putKnownDirectoryEntry`
 - States: loading, empty, error, ready, offline
@@ -702,19 +706,20 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | `otel-reload` | requests hot reload / `SIGHUP` and reports post-reload health |
 | `otel-restart` | performs supervised restart when hot reload is unavailable and reports post-restart health |
 
-## S43 Platform Bifrost — HuGo Inference Service (`CR-014`, `D-076`, `CR-031`)
+## S43 Bifrost Manager (`CR-014`, `D-076`, `CR-031`, `CR-034`)
 
-- Route: `/admin/platform/bifrost` (and `/platform/bifrost` alias) · Clients: W · Tickets: CAP-PLAT-ADMIN-WEB, CR-031
-- Job: Manage the **HuGo Inference Service** (Cloud Bifrost Router, platform-owned upstream provider keys, platform-offered HuGo Inference models, routing / fallback / circuit-breaker state, Gemini backend mode `google_vertex` vs `google_ai_studio`, health, and metering). Enforces and clearly communicates that ONLY HuGo Inference traverses the Cloud Bifrost Router while Team BYOK and Personal BYOK connect directly to upstream providers.
-- Binds to: `getPlatformBifrostOverview`, `getPlatformBifrostStatus`, `getPlatformBifrostConfig`, `putPlatformBifrostConfig`, `validatePlatformBifrostConfig`, `reloadPlatformBifrostConfig`, `restartPlatformBifrost`, `listPlatformBifrostProviders`, `putPlatformBifrostProviderSecret`, `revokePlatformBifrostProviderSecret`, `testPlatformBifrostProvider`
+- Route: `/admin/platform/bifrost` (and `/platform/bifrost` alias) · Clients: W · Tickets: CAP-PLAT-ADMIN-WEB, CR-031, CR-034
+- Job: Dedicated **Bifrost Manager** for the Cloud Bifrost Router runtime (`hugo-bifrost`): router status & metering overview, interactive **Available Cloud Bifrost Router Models** toggle table (Layer 1 of the 4-layer Cloud Inference governance funnel), routing/fallback/circuit-breaker config editor & validator, and hot-reload / supervised restart controls. Upstream provider API keys and Gemini backend mode now live on `S58` (**Models & Keys** at `/admin/platform/models`). Strictly enforces that ONLY HuGo Inference traverses Cloud Bifrost while Team BYOK and Personal BYOK connect directly to upstream providers.
+- Binds to: `getPlatformBifrostOverview`, `getPlatformBifrostStatus`, `listPlatformBifrostModels`, `putPlatformBifrostModels`, `getPlatformBifrostConfig`, `putPlatformBifrostConfig`, `validatePlatformBifrostConfig`, `reloadPlatformBifrostConfig`, `restartPlatformBifrost`
 - States: loading, empty, error, ready, offline
 
 | Clickable (test id) | Result |
 | --- | --- |
-| `bifrost-provider-filter` | filters provider pool rows by provider, mode, or health |
-| `bifrost-google-mode-pick` | switches platform Gemini backend mode between `google_vertex` and `google_ai_studio` with a visible status label |
-| `bifrost-provider-secret-rotate` | rotates a platform-owned upstream provider secret without revealing plaintext |
-| `bifrost-provider-test` | runs a provider health / test-connection probe and shows the result |
+| `bifrost-models-search` | filters the Cloud Bifrost Router offered models table by model name, ID, or provider (`CR-034`) |
+| `bifrost-model-toggle-<modelId>` | toggles whether a platform catalog model is enabled in Cloud Bifrost Router (`CR-034`) |
+| `bifrost-models-select-all` | selects all catalog models for Cloud Bifrost Router enablement (`CR-034`) |
+| `bifrost-models-disable-all` | clears Cloud Bifrost Router enabled models (`CR-034`) |
+| `bifrost-models-save` | persists the Cloud Bifrost Router enabled-models allowlist via `putPlatformBifrostModels` (`CR-034`) |
 | `bifrost-config-validate` | validates Bifrost routing / fallback config before save |
 | `bifrost-config-save` | atomically saves Bifrost routing / fallback config and updates revision metadata |
 | `bifrost-reload` | requests Bifrost hot reload and shows post-reload health |
@@ -901,19 +906,19 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | `routine-attachments-file` | selects a real local file (`<input type="file">`) to add to a routine's standing context files |
 | `routine-attachments-save` | merges uploaded files with existing standing files (max 20) and saves via `putRoutineAttachments` (gated on `attachment:write`) |
 
-## S52 Platform Teams, Orgs & Users Manager (`CR-030`)
+## S52 Manage Organizations (`CR-030`, split `CR-034`)
 
-- Route: `/admin/platform/orgs` · Clients: W · Tickets: CR-030
-- Job: List all Teams/Orgs and Individual users, create/update Teams/Orgs, inspect member/bot/rule counts, and assign or move users between standalone `individual` workspaces and Org `member` / `admin` / `owner` roles.
-- Binds to: `listPlatformOrgs`, `createPlatformOrg`, `updatePlatformOrg`, `listPlatformUsers`, `assignPlatformUserMembership`, `getMyPermissions`
+- Route: `/admin/platform/orgs` (alias `/platform/orgs`) · Clients: W · Tickets: CR-030, CR-034
+- Job: Dedicated Organizations manager for Platform Admins. List all Organizations (`org`) and Personal (`personal`) workspaces with search and workspace-kind filters, create and edit Organizations with dynamic subscription plan selection (`listPlatformPlans`), inspect member/bot/rule/seat counts, and configure per-Org inference governance policies (`cloud_inference_enabled` and `allow_personal_byok`). User lifecycle and membership management moved to dedicated `S57` (**Manage Users** at `/admin/platform/users`).
+- Binds to: `listPlatformOrgs`, `createPlatformOrg`, `updatePlatformOrg`, `listPlatformPlans`, `getMyPermissions`
 - States: loading, empty, error, ready, offline
 
 | Clickable (test id) | Result |
 | --- | --- |
-| `platform-org-create-open` | reveals create Team/Org form (`platform-org-create-submit` creates Org via `createPlatformOrg`) |
-| `platform-org-edit-<id>` | opens inline edit form and updates Org details via `updatePlatformOrg` |
-| `platform-users-filter-<kind>` | filters users by `all`, `individual`, or `member` |
-| `platform-user-assign-save-<id>` | assigns user to an Org + role or reverts to standalone `individual` via `assignPlatformUserMembership` |
+| `platform-org-create-open` | reveals create Organization form (`platform-org-create-submit` creates Org via `createPlatformOrg` with selected plan and inference governance defaults) |
+| `platform-orgs-search` | filters organizations by display name, slug, ID, or plan (`CR-034`) |
+| `platform-orgs-kind-filter` | filters organizations by workspace kind (`all`, `org`, `personal`) (`CR-034`) |
+| `platform-org-edit-<id>` | opens inline edit form with plan selector, `cloud_inference_enabled`, and `allow_personal_byok` governance checkboxes and updates Org via `updatePlatformOrg` |
 
 ## S53 Platform Audit Logs (`CR-030`)
 
@@ -928,58 +933,211 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | `audit-export` | exports filtered Platform audit rows as CSV or JSON |
 | `audit-row-<id>` | opens `audit-detail-drawer` with metadata, actor, request/IP context, and hashes |
 
-## S54 Team / Org Inference & BYOK (`CR-031`)
+## S54 Team / Org Inference & BYOK (`CR-031`, updated `CR-034`)
 
-- Route: `/portal/team-inference` · Clients: W · Tickets: CR-031
-- Job: Configure Org-level inference access for Team/Org Admins (`accounts.kind == 'org'`): toggle Team/Org Token availability and monthly allowance, add/rotate/revoke write-only Team BYOK provider keys (direct-to-provider, bypassing Cloud Bifrost), and explicitly toggle which models are ENABLED by the Team/Org Admin for Org members. Displays human-readable display names with click/hover ID reveal.
+- Route: `/portal/team-inference` · Clients: W · Tickets: CR-031, CR-034
+- Job: Configure Org-level inference governance for Team/Org Admins (`accounts.kind == 'org'`): toggle Org Cloud Inference master switch (`cloud_inference_enabled`, capped by the Org's subscription plan ceiling), toggle Org Personal BYOK policy (`allow_personal_byok` — whether Org members may configure personal provider API keys), toggle Team/Org Token availability and monthly allowance, add/rotate/revoke write-only Team BYOK provider keys (direct-to-provider, bypassing Cloud Bifrost), and explicitly toggle which models from the Plan ∩ Bifrost Cloud Inference funnel (and Team BYOK) are ENABLED for Org members. Displays human-readable display names with click/hover ID reveal.
 - Binds to: `getTeamInferenceConfig`, `putTeamInferenceConfig`, `listTeamByokKeys`, `createTeamByokKey`, `rotateTeamByokKey`, `revokeTeamByokKey`, `getMyPermissions`
 - States: loading, empty, error, ready, offline
 
 | Clickable (test id) | Result |
 | --- | --- |
+| `team-cloud-inference-toggle` | enables or disables HuGo Cloud Inference for this Organization within its plan entitlement (`CR-034`, `team_inference:admin`) |
+| `team-personal-tokens-toggle` | allows or blocks Org members from adding/using Personal BYOK provider tokens (`allow_personal_byok`, `CR-034`, `team_inference:admin`) |
 | `team-token-toggle` | enables or disables Org member access to the Team/Org HuGo Inference Token (`team_inference:admin`) |
 | `team-byok-toggle` | enables or disables Org member access to Team BYOK provider keys (`team_inference:admin`) |
 | `team-model-toggle-<model>` | toggles whether a specific HuGo Inference or Team BYOK model is ENABLED for Org members (`team_inference:admin`) |
-| `team-inference-save` | saves Team/Org Token settings, budget allowance, and enabled-models allowlist via `putTeamInferenceConfig` |
+| `team-inference-save` | saves Org Cloud Inference policy, Personal BYOK policy, Team/Org Token settings, budget allowance, and enabled-models allowlist via `putTeamInferenceConfig` |
 | `team-byok-key-add` | adds a write-only Team BYOK provider key via `createTeamByokKey` (never displays plaintext; routes direct-to-provider) |
 | `team-byok-key-rotate-<keyId>` | rotates an active Team BYOK provider key via `rotateTeamByokKey` |
 | `team-byok-key-revoke-<keyId>` | revokes a Team BYOK provider key via `revokeTeamByokKey` and scrubs ciphertext |
 
-## S55 Personal BYOK & Models (`CR-031`)
+## S55 Personal BYOK & Models (`CR-031`, updated `CR-034`)
 
-- Route: `/settings/models` (also exported as reusable `<PersonalByokModelsPanel />` and linked from `S17` `/models` and `S38` `/models/profiles`) · Clients: W · Tickets: CR-031
-- Job: Allow any authenticated user (standalone `personal` or Org `member`) to manage their own write-only Personal BYOK provider keys and custom Personal Models for their bots (direct-to-provider, bypassing Cloud Bifrost), and inspect all bot-selectable models grouped cleanly into **HuGo Inference (Cloud Bifrost)**, **Team / Org Models (Org Admin Enabled)**, and **Personal BYOK Models (Direct to Provider)**. Displays human-readable display names with click/hover ID reveal.
+- Route: `/settings/models` (also exported as reusable `<PersonalByokModelsPanel />` and linked from `S17` `/models` and `S38` `/models/profiles`) · Clients: W · Tickets: CR-031, CR-034
+- Job: Allow any authenticated user (standalone `personal` or Org `member`) to manage their own write-only Personal BYOK provider keys and custom Personal Models for their bots (direct-to-provider, bypassing Cloud Bifrost), and inspect all bot-selectable models grouped cleanly into **HuGo Inference (Cloud Bifrost)**, **Team / Org Models (Org Admin Enabled)**, and **Personal BYOK Models (Direct to Provider)**. Respects Org governance policies (`CR-034`): when the user's Organization disables `allow_personal_byok`, displays an explicit policy notice (`my-byok-policy-disabled-notice`) and disables Personal BYOK key/model mutations (which also fail closed with `403 personal_byok_disabled_by_org`); when Cloud Inference is disabled by Plan or Org policy, renders an informative policy note (`available-hugo-disabled-notice`). Displays human-readable display names with click/hover ID reveal.
 - Binds to: `listMyByokKeys`, `createMyByokKey`, `rotateMyByokKey`, `revokeMyByokKey`, `listMyByokModels`, `createMyByokModel`, `updateMyByokModel`, `deleteMyByokModel`, `listMyAvailableModels`, `getMyPermissions`
 - States: loading, empty, error, ready, offline
 
 | Clickable (test id) | Result |
 | --- | --- |
-| `my-byok-key-add` | adds a write-only Personal BYOK provider key via `createMyByokKey` |
+| `my-byok-key-add` | adds a write-only Personal BYOK provider key via `createMyByokKey` (disabled when blocked by Org `allow_personal_byok=false`) |
 | `my-byok-key-rotate-<keyId>` | rotates a Personal BYOK provider key via `rotateMyByokKey` |
 | `my-byok-key-revoke-<keyId>` | revokes a Personal BYOK provider key via `revokeMyByokKey` |
-| `my-byok-model-add` | defines a new Personal BYOK model bound to an active personal key via `createMyByokModel` |
+| `my-byok-model-add` | defines a new Personal BYOK model bound to an active personal key via `createMyByokModel` (disabled when blocked by Org `allow_personal_byok=false`) |
 | `my-byok-model-toggle-<modelId>` | enables or disables a Personal BYOK model via `updateMyByokModel` |
 | `my-byok-model-delete-<modelId>` | deletes a Personal BYOK model via `deleteMyByokModel` |
 
-## S56 Platform Plans (`CR-033`)
+## S56 Platform Plans (`CR-033`, updated `CR-034`)
 
-- Route: `/admin/platform/plans` (alias `/platform/plans`) · Clients: W · Tickets: CR-033
-- Job: List, create, edit, and archive/activate subscription plans with human-readable display names (plus hover `ID: <id>` and click-to-pin monospace ID toggle), pricing, quotas/limits (bots, seats, companions, always-on, computer hours, routines/bot, monthly token/spend limits, storage, HuGo Inference eligibility), default/public flags, and live assigned account counts.
-- Binds to: `listPlatformPlans`, `createPlatformPlan`, `updatePlatformPlan`
+- Route: `/admin/platform/plans` (alias `/platform/plans`) · Clients: W · Tickets: CR-033, CR-034
+- Job: List, create, edit, and archive/activate subscription plans with human-readable display names (plus hover `ID: <id>` and click-to-pin monospace ID toggle), pricing, spacious 4-column responsive quota/limit grid (bots, seats, companions, always-on, computer hours, routines/bot, monthly token/spend limits, storage, HuGo Inference eligibility), per-plan **Included HuGo Cloud Inference Models** allowlist (`quotas.cloud_inference_models`, Layer 2 of the 4-layer Cloud Inference governance funnel), default/public flags, and live assigned account counts.
+- Binds to: `listPlatformPlans`, `createPlatformPlan`, `updatePlatformPlan`, `listPlatformBifrostModels`
 - States: loading, empty, error, ready, offline
 
 | Clickable (test id) | Result |
 | --- | --- |
-| `platform-plans-create` | opens the Create Plan form modal with slug, display name, description, tier/kind, pricing, quotas, HuGo Inference toggle, and default/public flags (hidden without `platform_plan:write`) |
+| `platform-plans-create` | opens the Create Plan form modal with slug, display name, description, tier/kind, pricing, quotas, HuGo Inference toggle, per-plan Cloud Inference Models picker, and default/public flags (hidden without `platform_plan:write`) |
 | `platform-plans-filter` | filters plans by display name, slug/code, tier, or description |
 | `platform-plans-status-filter` | filters plans by lifecycle status (`all`, `active`, `archived`) |
-| `platform-plan-edit-<id>` | opens the Edit Plan form pre-filled with the selected plan's display name, pricing, quotas, and status/default flags (hidden without `platform_plan:write`) |
+| `platform-plan-edit-<id>` | opens the Edit Plan form pre-filled with the selected plan's display name, pricing, quotas, `cloud_inference_models` selection, and status/default flags (hidden without `platform_plan:write`) |
 | `platform-plan-toggle-status-<id>` | archives or activates the selected plan via `updatePlatformPlan` without deleting plans referenced by accounts and updates its visible status pill (hidden without `platform_plan:write`) |
 | `platform-plan-id-toggle-<id>` | toggles and pins the monospace `ID: <id>` readout next to the plan's display name (reverts on second click, Escape, or outside click) |
+| `platform-plan-models-select-all` | selects all available HuGo Cloud Inference models for inclusion on the plan (`CR-034`) |
+| `platform-plan-models-clear-all` | clears all HuGo Cloud Inference models from the plan's allowlist (`CR-034`) |
+| `platform-plan-model-toggle-<modelId>` | toggles a specific Cloud Inference model on the plan's `quotas.cloud_inference_models` allowlist (`CR-034`) |
 | `platform-plan-form-submit` | validates and saves the Create or Edit Plan form via `createPlatformPlan` or `updatePlatformPlan` and refreshes the plan catalog |
 | `platform-plan-form-cancel` | closes the Create or Edit Plan form without saving changes |
 
-## Additive Clickables on Existing Screens (`CR-018`)
+## S57 Manage Users (`CR-034`)
+
+- Route: `/admin/platform/users` (alias `/platform/users`) · Clients: W · Tickets: CR-034
+- Job: Dedicated Platform Users manager split out from `S52`. List all users across the platform with search, tenancy type pills (`All`, `Individual`, `Org Member`), and Organization filter dropdown; create new Individual or Organization users (`createPlatformUser`); edit user display name and account status (`active` / `suspended`, `updatePlatformUser`); and assign, change role, or revert users between Organization membership and standalone Individual workspace (`assignPlatformUserMembership`).
+- Binds to: `listPlatformUsers`, `createPlatformUser`, `updatePlatformUser`, `assignPlatformUserMembership`, `listPlatformOrgs`, `getMyPermissions`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `platform-user-create-open` | reveals the Create User card (`platform-user-create-submit` provisions a new Individual or Org Member user via `createPlatformUser`) |
+| `platform-users-search` | filters users by display name, e-mail, or ID |
+| `platform-users-filter-all` | displays all platform users regardless of tenancy type |
+| `platform-users-filter-individual` | filters to standalone Individual users (`tenancy_type=individual`) |
+| `platform-users-filter-member` | filters to Organization Member users (`tenancy_type=member`) |
+| `platform-users-org-filter` | filters users belonging to a specific Organization (`org_id=<id>`) |
+| `platform-user-edit-<id>` | opens inline edit form to update display name or active/suspended status via `updatePlatformUser` |
+| `platform-user-assign-save-<id>` | assigns or updates the user's Organization membership and Casbin role via `assignPlatformUserMembership` |
+| `platform-user-set-individual-<id>` | reverts an Organization Member to a standalone Individual account via `assignPlatformUserMembership` |
+
+## S58 Platform Models & Keys (`CR-034`)
+
+- Route: `/admin/platform/models` (alias `/platform/models`) · Clients: W · Tickets: CR-034
+- Job: Dedicated Platform Models & Upstream Provider Keys catalog split out from `S43`. Manage platform-owned upstream provider API keys and Vertex ADC credentials (`openai`, `anthropic`, `xai`, `google_vertex`, `google_ai_studio`), switch platform Gemini backend mode (`google_vertex` vs `google_ai_studio`), run live upstream provider health probes, and inspect the complete platform HuGo Cloud Inference model catalog with each model's live Cloud Bifrost Router enablement status (linking to `S43` Bifrost Manager for router toggles).
+- Binds to: `listPlatformBifrostProviders`, `putPlatformBifrostProviderSecret`, `revokePlatformBifrostProviderSecret`, `testPlatformBifrostProvider`, `listPlatformBifrostModels`, `getPlatformBifrostStatus`, `getPlatformBifrostConfig`, `putPlatformBifrostConfig`, `getMyPermissions`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `models-provider-filter` | filters platform upstream provider pool rows by provider, auth mode, or health status |
+| `models-google-mode-pick` | switches platform Gemini backend mode between `google_vertex` and `google_ai_studio` with a visible status label |
+| `models-provider-secret-rotate` | rotates a write-only platform upstream provider API key without revealing plaintext via `putPlatformBifrostProviderSecret` |
+| `models-provider-test` | runs a provider health / test-connection probe via `testPlatformBifrostProvider` and shows the result |
+| `models-catalog-search` | filters the platform Cloud Inference model catalog by model display name, ID, or provider |
+
+## S59 Bot Server & Fleet Node Details (`CR-035`)
+
+- Route: `/devices/$deviceId` · Clients: W · Tickets: CR-035
+- Job: Inspect a single Org Fleet Bot Server / node / companion opened by clicking any row on `S16` (`/devices`), showing human-readable display name (`<EntityLabel />` hover/click ID toggle), status pill, who created and runs it (display name and account email), when created (`created_at`), current billing period cost (`$X.XX`), active and recent named tasks with status pills, inline SVG daily cost and token/task activity charts, and recent runs/heartbeats/lifecycle history.
+- Binds to: `getDeviceDetails`, `revokeDevice`, `getMyPermissions`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `device-details-back` | navigates back to `S16` Org Fleet & Bot Servers (`/devices`) |
+| `device-details-refresh` | re-fetches `getDeviceDetails` for the current Bot Server / node |
+| `device-details-revoke` | revokes the active device via `revokeDevice` and updates its status pill to `Revoked` (hidden without `device:admin`) |
+
+## S60 Platform Pipeline & Prompts (`CR-035`)
+
+- Route: `/admin/platform/pipeline-prompts` (alias `/platform/pipeline-prompts`) · Clients: W · Tickets: CR-035
+- Job: View, edit, version, publish, inspect, and restore the Platform-wide multi-stage agent execution pipeline configuration and prompt templates (Pre-AI Safety & Routing, Context Assembly, Core Execution System Prompt, Tool-Use & Action Policy, Compaction, and Reflection) distributed automatically to members, companions, and `hugod` nodes via `getLatestRuntimePipelinePrompts`.
+- Binds to: `listPlatformPipelinePrompts`, `publishPlatformPipelinePrompts`, `getPlatformPipelinePromptVersion`, `restorePlatformPipelinePromptVersion`, `getMyPermissions`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `pipeline-prompts-stage-tab-<stageKey>` | selects one of the six pipeline stages for editing its prompt template, enabled toggle, and model role |
+| `pipeline-prompts-stage-enabled` | enables or disables the selected pipeline stage in the draft configuration |
+| `pipeline-prompts-publish` | validates and publishes an immutable monotonically increasing release version (`vN`, SHA-256 digest, release notes, hash-chained audit row) via `publishPlatformPipelinePrompts` (hidden without `platform_pipeline:write`) |
+| `pipeline-prompts-inspect-<version>` | loads and displays an immutable historical version via `getPlatformPipelinePromptVersion` |
+| `pipeline-prompts-restore-<version>` | restores a historical version into a new monotonically increasing release via `restorePlatformPipelinePromptVersion` (hidden without `platform_pipeline:write`) |
+| `pipeline-prompts-refresh` | refreshes the latest release and version history from `listPlatformPipelinePrompts` |
+
+## S61 Team Permissions (`CR-036`)
+
+- Route: `/portal/permissions` · Clients: W · Tickets: CR-036
+- Job: Team / Org Admin governance hub (`accounts.kind == 'org'`) for controlling member capabilities across MCP Servers (Personal MCP toggle + MCP Allow List + Team-Enabled MCP Servers with mandatory `per_member_auth: true`), Team-Enabled Integrations + Allow Personal Integrations checkbox, Team Skills + Allow Personal Skills toggle, Team Plugins + Allow Personal Plugins toggle, Allowed Models + Allow Personal Models & BYOK + Enable Cloud Inference (synced with Team Inference & BYOK), and policy summaries for Platform-layer Prompts and Team / Org Portal Storage (`/portal/storage`). Displays human-readable display names (`<EntityLabel />`) with click/hover ID reveal and generous pill/button horizontal padding.
+- Binds to: `getTeamPermissions`, `putTeamPermissions`, `listTeamMcpServers`, `createTeamMcpServer`, `updateTeamMcpServer`, `deleteTeamMcpServer`, `upsertTeamSharedIntegration`, `deleteTeamSharedIntegration`, `upsertTeamSharedSkill`, `deleteTeamSharedSkill`, `upsertTeamSharedPlugin`, `deleteTeamSharedPlugin`, `getMyPermissions`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `team-perm-personal-mcp-toggle` | enables or disables member ability to add Personal MCP Servers (`team_permissions:admin`) |
+| `team-perm-mcp-allowlist-add` | adds a URL pattern, domain, or identifier entry to the Personal MCP Allow List (`team_permissions:admin`) |
+| `team-perm-mcp-allowlist-remove-<index>` | removes an entry from the Personal MCP Allow List (`team_permissions:admin`) |
+| `team-perm-mcp-add` | adds a Team-Enabled MCP Server shared with all Org members with `per_member_auth: true` via `createTeamMcpServer` (`team_permissions:admin`) |
+| `team-perm-mcp-toggle-<id>` | enables or disables a Team-Enabled MCP Server via `updateTeamMcpServer` (`team_permissions:admin`) |
+| `team-perm-mcp-delete-<id>` | removes a Team-Enabled MCP Server via `deleteTeamMcpServer` (`team_permissions:admin`) |
+| `team-perm-personal-integrations-toggle` | toggles the checkbox allowing or disallowing Personal Integrations for Org members (`team_permissions:admin`) |
+| `team-perm-integration-add` | adds or updates a Team-Enabled Integration shared with Org members via `upsertTeamSharedIntegration` (`team_permissions:admin`) |
+| `team-perm-integration-toggle-<id>` | enables or disables a Team-Enabled Integration via `upsertTeamSharedIntegration` (`team_permissions:admin`) |
+| `team-perm-integration-delete-<id>` | removes a Team-Enabled Integration via `deleteTeamSharedIntegration` (`team_permissions:admin`) |
+| `team-perm-personal-skills-toggle` | toggles member ability to create or import Personal Skills (`team_permissions:admin`) |
+| `team-perm-skill-add` | adds a Team Skill shared with Org members via `upsertTeamSharedSkill` (`team_permissions:admin`) |
+| `team-perm-skill-toggle-<id>` | enables or disables a Team Skill via `upsertTeamSharedSkill` (`team_permissions:admin`) |
+| `team-perm-skill-delete-<id>` | removes a Team Skill via `deleteTeamSharedSkill` (`team_permissions:admin`) |
+| `team-perm-personal-plugins-toggle` | toggles member ability to install Personal Plugins (`team_permissions:admin`) |
+| `team-perm-plugin-add` | adds a Team Plugin shared with Org members via `upsertTeamSharedPlugin` (`team_permissions:admin`) |
+| `team-perm-plugin-toggle-<id>` | enables or disables a Team Plugin via `upsertTeamSharedPlugin` (`team_permissions:admin`) |
+| `team-perm-plugin-delete-<id>` | removes a Team Plugin via `deleteTeamSharedPlugin` (`team_permissions:admin`) |
+| `team-perm-personal-byok-toggle` | toggles member ability to add Personal Models and Personal BYOK keys (`team_permissions:admin`) |
+| `team-perm-cloud-inference-toggle` | toggles Cloud Inference availability for Org members synced with `team_inference_policies` (`team_permissions:admin`) |
+| `team-perm-model-toggle-<model>` | toggles whether a model is included in the Team's Allowed Models list (`team_permissions:admin`) |
+| `team-perm-save` | persists Team Permissions policy toggles, MCP Allow List, and Allowed Models via `putTeamPermissions` (`team_permissions:admin`) |
+| `team-perm-open-portal-storage` | navigates directly to Team / Org Portal Storage (`/portal/storage`) |
+
+## S62 Auto & Routing Profiles (JEV) (`CR-037`)
+
+- Route: `/admin/platform/model-routing` (aliases `/admin/jev-routing`, `/platform/model-routing`) · Clients: W · Tickets: CR-037
+- Job: Configure the Platform JEV Prompt Decisioning Engine (enabled toggle, classifier model, mandatory per-dip fee synced to `price_list` SKU `jev-decision-dip`, classifier token metering), monitor live JEV dip metrics (total dips, BYOK dips billed, Cloud dips billed, total dip revenue), and maintain Platform Default Routing Profiles (`Auto`, `Cost Savings`, `Balanced`, `Deep Reasoning`, `Fast Triage`, and custom Platform profiles) with human-readable `<EntityLabel />` names and symmetric control/pill padding.
+- Binds to: `getPlatformJevConfig`, `putPlatformJevSettings`, `listPlatformJevProfiles`, `createPlatformJevProfile`, `updatePlatformJevProfile`, `deletePlatformJevProfile`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `platform-jev-enabled-toggle` | toggles Platform JEV decisioning enabled status in the engine settings draft (disabled without `platform_jev:write`) |
+| `platform-jev-classifier-select` | selects the Platform JEV decisioning classifier model (e.g. `gemini-2.5-flash`, `gemini-3-flash`) |
+| `platform-jev-dip-fee-input` | edits the mandatory JEV dip fee in micro-dollars per dip (showing equivalent USD per 1,000 dips synced to `price_list`) |
+| `platform-jev-settings-save` | saves Platform JEV settings via `putPlatformJevSettings`, syncs `price_list` `jev-decision-dip`, and displays a confirmation banner (hidden without `platform_jev:write`) |
+| `platform-jev-profile-create` | opens the Create Platform Routing Profile form with display name, slug, weights, thresholds, max cost tier, and candidate models (hidden without `platform_jev:write`) |
+| `platform-jev-profile-edit-<id>` | opens the Edit Platform Routing Profile form pre-filled with the selected profile's routing weights, thresholds, and candidate models (hidden without `platform_jev:write`) |
+| `platform-jev-profile-toggle-<id>` | enables or disables the Platform routing profile via `updatePlatformJevProfile` (hidden without `platform_jev:write`) |
+| `platform-jev-profile-delete-<id>` | deletes a non-system Platform routing profile via `deletePlatformJevProfile` (hidden for system `Auto` or without `platform_jev:write`) |
+| `platform-jev-profile-submit` | validates and saves the Platform routing profile via `createPlatformJevProfile` or `updatePlatformJevProfile` |
+| `platform-jev-profile-cancel` | closes the Platform routing profile form without saving |
+
+## S63 Team Routing Profiles (JEV) (`CR-037`)
+
+- Route: `/portal/model-routing` · Clients: W · Tickets: CR-037
+- Job: Available to Organization accounts (`accounts.kind = "org"`). Toggle which Platform JEV profiles (`Auto`, `Cost Savings`, `Balanced`, `Deep Reasoning`, `Fast Triage`) are available to Org members, toggle `allow_personal_routing_profiles` governing whether Org members may create personal custom JEV routing profiles, create/edit/delete Team-Specific Custom Routing Profiles targeting the Team's enabled Cloud Inference and Team BYOK models, and test live JEV decisioning + dip billing preview.
+- Binds to: `getTeamJevConfig`, `putTeamJevPolicy`, `createTeamJevProfile`, `updateTeamJevProfile`, `deleteTeamJevProfile`, `decideJevModel`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `team-jev-allow-personal-toggle` | toggles `allow_personal_routing_profiles` controlling whether Org members can create and maintain personal custom JEV routing profiles (disabled without `team_jev:admin`) |
+| `team-jev-platform-toggle-<id>` | toggles whether a Platform default profile (such as `Auto` or `Cost Savings`) is enabled for Org members (disabled without `team_jev:admin`) |
+| `team-jev-policy-save` | saves Team JEV policy and Platform profile availability via `putTeamJevPolicy` (hidden without `team_jev:admin`) |
+| `team-jev-profile-create` | opens the Create Team Routing Profile form for Org-specific custom profiles (hidden without `team_jev:admin`) |
+| `team-jev-profile-edit-<id>` | opens the Edit Team Routing Profile form pre-filled with the selected Team profile (hidden without `team_jev:admin`) |
+| `team-jev-profile-delete-<id>` | deletes the selected Team routing profile via `deleteTeamJevProfile` (hidden without `team_jev:admin`) |
+| `team-jev-profile-submit` | validates and saves the Team routing profile via `createTeamJevProfile` or `updateTeamJevProfile` |
+| `team-jev-profile-cancel` | closes the Team routing profile form without saving |
+
+## Additive Clickables on Existing Screens (`CR-035`)
+
+| Screen | Clickable (test id) | Result |
+| --- | --- | --- |
+| `S16` Org Fleet & Bot Servers | `device-open-<id>` | navigates to `S59` Bot Server & Fleet Node Details (`/devices/<id>`) showing creator/runner attribution, costs, tasks, graphs, and history |
+| `S23` Org Billing & Budgets | `per-user-budget-enabled` | enables or disables the Org-wide global Per-User Budget policy (hidden/disabled without `billing:admin`) |
+| `S23` Org Billing & Budgets | `per-user-budget-save` | saves the Org Per-User Soft (email alert) and Hard (stop usage) budget thresholds via `putPerUserBudget` (hidden without `billing:admin`) |
+| `S24` Team / Org Plan & Limits | `plan-limits-edit-toggle` | opens inline configuration for Per-Member Limits and Aggregate Team Limits toggles & caps (hidden without `billing:admin`) |
+| `S24` Team / Org Plan & Limits | `plan-limits-save` | saves Per-Member Limits and Aggregate Team Limits configuration via `updateOrgLimits` and refreshes usage charts |
+| `S24` Team / Org Plan & Limits | `plan-trends-range-<days>` | switches the multi-day usage & cost trend SVG chart window (`7`, `14`, `30` days) via `getEntitlementUsageTrends` |
+| `S26` Team / Org SSO | `sso-activate-<id>` | atomically activates the selected IdP and deactivates any previously active IdP for the Organization via `activateOidcProvider` (enforcing at most 1 active IdP per Org) |
+| `S56` Platform Plans | `platform-plan-per-member-enabled` | enables or disables configurable Per-Member Limits on the plan in the Create/Edit Plan modal |
+| `S56` Platform Plans | `platform-plan-team-limits-enabled` | enables or disables configurable Aggregate Team Limits on the plan in the Create/Edit Plan modal |
+
+## Additive Clickables on Existing Screens (`CR-018`, `CR-037`)
 
 | Screen | Clickable (test id) | Result |
 | --- | --- | --- |
@@ -987,6 +1145,12 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | `S05` Bot panel | `bot-owner-select` | changes the bot owner via `setBotOwner` (hidden without `bot:admin`) |
 | `S05` Bot panel | `bot-peer-mode` | shows the inbound peer mode as text and opens `S49` peer settings |
 | `S05` Bot panel | `bot-tasks-open` | lists named tasks via `listBotTasks` |
+| `S05` Bot panel | `bot-selection-direct-model-pick` | picks a concrete direct model (`cloud:*`, `team_byok:*`, or `personal_byok:*`) labeled `Direct · No JEV dip` so JEV decisioning is bypassed with zero dip charge |
+| `S55` Personal BYOK & Bot Models | `my-jev-profile-create` | opens the Create Personal JEV Routing Profile form when `can_manage_personal_profiles` is true (disabled with Team policy notice when disabled by Team/Org Admin) |
+| `S55` Personal BYOK & Bot Models | `my-jev-profile-edit-<id>` | opens the Edit Personal JEV Routing Profile form for a caller-owned personal profile |
+| `S55` Personal BYOK & Bot Models | `my-jev-profile-delete-<id>` | deletes a caller-owned personal JEV routing profile via `deleteMyJevProfile` |
+| `S55` Personal BYOK & Bot Models | `my-jev-profile-submit` | saves a personal JEV routing profile via `createMyJevProfile` or `updateMyJevProfile` |
+| `S55` Personal BYOK & Bot Models | `my-jev-profile-cancel` | closes the personal JEV routing profile form without saving |
 | `S10` Approvals inbox | `approval-peer-request` | peer request cards (`@a wants to message @b`) open the decision buttons of `S49` |
 | `S11` Routines | `routine-run-output` | opens `S51` routine output for a fire |
 | Run view | `run-task-name` | names the run's task via `setRunTaskName` |

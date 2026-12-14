@@ -96,6 +96,8 @@ type GatewayConfig struct {
 	Logger             *slog.Logger
 	Tracer             trace.Tracer
 	ToolCalls          telemetry.Int64Counter
+	ToolDuration       telemetry.Float64Histogram
+	RuntimeErrors      telemetry.Int64Counter
 	ServerHealth       telemetry.Int64Gauge
 	CallTimeout        time.Duration
 	Scrubber           *SecretScrubber
@@ -211,6 +213,8 @@ type Gateway struct {
 	logger             *slog.Logger
 	tracer             trace.Tracer
 	toolCalls          telemetry.Int64Counter
+	toolDuration       telemetry.Float64Histogram
+	runtimeErrors      telemetry.Int64Counter
 	serverHealth       telemetry.Int64Gauge
 	callTimeout        time.Duration
 	scrubber           *SecretScrubber
@@ -253,6 +257,8 @@ func NewGateway(cfg GatewayConfig) *Gateway {
 		logger:             cfg.Logger,
 		tracer:             tr,
 		toolCalls:          cfg.ToolCalls,
+		toolDuration:       cfg.ToolDuration,
+		runtimeErrors:      cfg.RuntimeErrors,
 		serverHealth:       cfg.ServerHealth,
 		callTimeout:        timeout,
 		scrubber:           scrubber,
@@ -606,15 +612,23 @@ func (g *Gateway) handleToolsCall(ctx context.Context, cc CallContext, id any, p
 	}
 
 	toolClass := "mcp"
+	toolKind := "mcp"
 	if matched.kind == targetKindBrowser {
 		toolClass = "browser"
+		toolKind = "computer_use"
 	}
 
+	callStart := g.clock.Now().UTC()
 	result, callErr := g.invokeTargetCall(ctx, cc, *matched, toolName, rawArgs, reqScrubber)
+	callDurMs := float64(g.clock.Now().UTC().Sub(callStart).Microseconds()) / 1000.0
+	if callDurMs < 0 {
+		callDurMs = 0
+	}
 	if callErr != nil {
 		span.RecordError(g.scrubError(callErr, reqScrubber))
 		if errors.Is(callErr, ErrSSRFBlocked) {
 			g.recordToolCall(ctx, toolClass, "ssrf_blocked")
+			g.recordToolDuration(ctx, toolKind, "denied", callDurMs)
 			g.logEvent(ctx, slog.LevelWarn, cc.AccountID, cc.BotID, cc.RunID, "ssrf_blocked",
 				slog.String("method", "tools/call"),
 				slog.String("server_name", matched.name),
@@ -625,6 +639,7 @@ func (g *Gateway) handleToolsCall(ctx context.Context, cc CallContext, id any, p
 		}
 		if isAuthFailure(callErr) {
 			g.recordToolCall(ctx, toolClass, "auth_required")
+			g.recordToolDuration(ctx, toolKind, "denied", callDurMs)
 			g.logEvent(ctx, slog.LevelWarn, cc.AccountID, cc.BotID, cc.RunID, "auth_required",
 				slog.String("method", "tools/call"),
 				slog.String("server_name", matched.name),
@@ -635,9 +650,21 @@ func (g *Gateway) handleToolsCall(ctx context.Context, cc CallContext, id any, p
 		}
 		if errors.Is(callErr, ports.ErrUnknownTool) {
 			g.recordToolCall(ctx, toolClass, "unknown_tool")
+			g.recordToolDuration(ctx, toolKind, "error", callDurMs)
 			return errRPC(id, rpcCodeInvalidParams, "unknown tool on gateway server", map[string]any{"code": "unknown_tool"})
 		}
+		durOutcome := "error"
+		errKind := "unavailable"
+		if errors.Is(callErr, context.DeadlineExceeded) {
+			durOutcome = "timeout"
+			errKind = "timeout"
+		}
 		g.recordToolCall(ctx, toolClass, "error")
+		g.recordToolDuration(ctx, toolKind, durOutcome, callDurMs)
+		g.runtimeErrors.Add(ctx, 1,
+			attribute.String("component", "upstream"),
+			attribute.String("error_kind", errKind),
+		)
 		g.logEvent(ctx, slog.LevelWarn, cc.AccountID, cc.BotID, cc.RunID, "upstream_error",
 			slog.String("method", "tools/call"),
 			slog.String("server_name", matched.name),
@@ -649,6 +676,7 @@ func (g *Gateway) handleToolsCall(ctx context.Context, cc CallContext, id any, p
 
 	scrubbed := g.scrubToolResult(result, reqScrubber)
 	g.recordToolCall(ctx, toolClass, "ok")
+	g.recordToolDuration(ctx, toolKind, "ok", callDurMs)
 	g.logEvent(ctx, slog.LevelInfo, cc.AccountID, cc.BotID, cc.RunID, "ok",
 		slog.String("method", "tools/call"),
 		slog.String("server_name", matched.name),
@@ -1923,6 +1951,19 @@ func (g *Gateway) recordToolCall(ctx context.Context, toolClass, outcome string)
 	)
 }
 
+func (g *Gateway) recordToolDuration(ctx context.Context, toolKind, outcome string, durMs float64) {
+	if g == nil {
+		return
+	}
+	if durMs < 0 {
+		durMs = 0
+	}
+	g.toolDuration.Record(ctx, durMs,
+		attribute.String("tool_kind", toolKind),
+		attribute.String("outcome", outcome),
+	)
+}
+
 func (g *Gateway) recordServerHealth(ctx context.Context, healthy, unhealthy int64) {
 	if g == nil {
 		return
@@ -2418,12 +2459,16 @@ func WireApp(a *app.App) {
 	}
 
 	var (
-		toolCalls    telemetry.Int64Counter
-		serverHealth telemetry.Int64Gauge
-		routineFires telemetry.Int64Counter
+		toolCalls     telemetry.Int64Counter
+		toolDuration  telemetry.Float64Histogram
+		runtimeErrors telemetry.Int64Counter
+		serverHealth  telemetry.Int64Gauge
+		routineFires  telemetry.Int64Counter
 	)
-	if a.Telemetry != nil {
+	if a.Telemetry != nil && a.Telemetry.Instruments != nil {
 		toolCalls = a.Telemetry.Instruments.ToolCalls
+		toolDuration = a.Telemetry.Instruments.ToolDuration
+		runtimeErrors = a.Telemetry.Instruments.RuntimeErrors
 		serverHealth = a.Telemetry.Instruments.MCPServerHealth
 		routineFires = a.Telemetry.Instruments.RoutineFires
 	}
@@ -2472,6 +2517,8 @@ func WireApp(a *app.App) {
 		Clock:              a.Clock,
 		Logger:             a.Logger,
 		ToolCalls:          toolCalls,
+		ToolDuration:       toolDuration,
+		RuntimeErrors:      runtimeErrors,
 		ServerHealth:       serverHealth,
 		Scrubber:           scrubber,
 	})

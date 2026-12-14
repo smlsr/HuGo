@@ -17,19 +17,23 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"go.opentelemetry.io/otel/attribute"
 	"gorm.io/gorm"
 
 	"github.com/hugo-ai/hugo/api/gen"
 	"github.com/hugo-ai/hugo/internal/agent/loop"
 	"github.com/hugo-ai/hugo/internal/agent/pipeline/assemble"
 	"github.com/hugo-ai/hugo/internal/agent/pipeline/hydrate"
+	"github.com/hugo-ai/hugo/internal/agent/prompts/interpolate"
 	"github.com/hugo-ai/hugo/internal/attachments"
+	"github.com/hugo-ai/hugo/internal/authz/enforcer"
 	"github.com/hugo-ai/hugo/internal/billing/meter"
 	"github.com/hugo-ai/hugo/internal/boards"
 	boardtools "github.com/hugo-ai/hugo/internal/boards/tools"
 	"github.com/hugo-ai/hugo/internal/bot/eventlog"
 	"github.com/hugo-ai/hugo/internal/buildinfo"
 	"github.com/hugo-ai/hugo/internal/calendar"
+	"github.com/hugo-ai/hugo/internal/cloud/jev"
 	googleengine "github.com/hugo-ai/hugo/internal/engine/google"
 	engregistry "github.com/hugo-ai/hugo/internal/engine/registry"
 	"github.com/hugo-ai/hugo/internal/engine/xai"
@@ -185,12 +189,34 @@ type CloudExecutor struct {
 
 	statusMu sync.Mutex
 
-	mu       sync.RWMutex
-	streams  map[string]*cloudLiveRun
-	closed   bool
-	baseCtx  context.Context
-	cancelFn context.CancelFunc
-	wg       sync.WaitGroup
+	mu         sync.RWMutex
+	streams    map[string]*cloudLiveRun
+	closed     bool
+	baseCtx    context.Context
+	cancelFn   context.CancelFunc
+	wg         sync.WaitGroup
+	jevDecider jev.Decider
+}
+
+// SetJevDecider attaches a JEV decisioning engine to CloudExecutor so Auto and
+// Custom Profile runs inspect the prompt and meter the mandatory JEV dip.
+func (e *CloudExecutor) SetJevDecider(d jev.Decider) {
+	if e == nil {
+		return
+	}
+	e.mu.Lock()
+	e.jevDecider = d
+	e.mu.Unlock()
+}
+
+func (e *CloudExecutor) getJevDecider() jev.Decider {
+	if e == nil {
+		return nil
+	}
+	e.mu.RLock()
+	d := e.jevDecider
+	e.mu.RUnlock()
+	return d
 }
 
 type cloudLiveRun struct {
@@ -431,7 +457,11 @@ func (e *CloudExecutor) EnqueueRun(
 	}
 	e.pruneExpiredLocked()
 
-	cancelCtx, cancelRun := context.WithCancel(ports.WithAccount(e.baseCtx, run.AccountID))
+	baseRunCtx := ports.WithAccount(e.baseCtx, run.AccountID)
+	if principal, ok := enforcer.PrincipalFromContext(ctx); ok {
+		baseRunCtx = enforcer.WithPrincipal(baseRunCtx, principal)
+	}
+	cancelCtx, cancelRun := context.WithCancel(baseRunCtx)
 	runCtx, cancelTimeout := context.WithTimeoutCause(cancelCtx, e.runTimeout, errCloudRunTimeout)
 	live := &cloudLiveRun{
 		accountID: run.AccountID,
@@ -919,8 +949,24 @@ func (e *CloudExecutor) executeRun(
 		runID: run.ID,
 	}
 
+	runStartedAt := e.clock.Now().UTC()
+	workerOutcome := "ok"
 	defer func() {
 		live.finish(e.clock.Now().UTC())
+		if e.telemetry != nil && e.telemetry.Instruments != nil {
+			durMs := float64(e.clock.Now().UTC().Sub(runStartedAt).Microseconds()) / 1000.0
+			if durMs < 0 {
+				durMs = 0
+			}
+			e.telemetry.Instruments.WorkerJobs.Add(context.WithoutCancel(ctx), 1,
+				attribute.String("worker_kind", "cloud_run"),
+				attribute.String("outcome", workerOutcome),
+			)
+			e.telemetry.Instruments.WorkerJobDuration.Record(context.WithoutCancel(ctx), durMs,
+				attribute.String("worker_kind", "cloud_run"),
+				attribute.String("outcome", workerOutcome),
+			)
+		}
 	}()
 
 	// Watch for cross-replica cancel signals via ports.Bus and DB polling.
@@ -929,12 +975,31 @@ func (e *CloudExecutor) executeRun(
 
 	history, err := e.loadConversationHistory(ctx, run.AccountID, conv.ID)
 	if err != nil {
+		workerOutcome = "error"
+		if e.telemetry != nil && e.telemetry.Instruments != nil {
+			e.telemetry.Instruments.RuntimeErrors.Add(context.WithoutCancel(ctx), 1,
+				attribute.String("component", "db"),
+				attribute.String("error_kind", "internal"),
+			)
+		}
 		e.finishEarlyError(ctx, live, sink, run, fmt.Errorf("load conversation history: %w", err))
 		return
 	}
 
+	if resolvedModel == "" {
+		var jErr error
+		resolvedModel, jErr = e.resolveWithJevIfConfigured(ctx, bot, conv, run, history)
+		if jErr != nil {
+			workerOutcome = "error"
+			e.finishEarlyError(ctx, live, sink, run, fmt.Errorf("jev routing: %w", jErr))
+			return
+		}
+	}
+
 	models := e.resolveCloudModels(bot, resolvedModel)
 	fenceCopy := run.Fence
+	selMeta := extractSelectionMetaFromUsage(run.Usage)
+	runIdentity := e.buildCloudRunIdentity(ctx, bot, run, resolvedModel, models)
 	runReq := &loop.Run{
 		ID:             run.ID,
 		AccountID:      run.AccountID,
@@ -943,11 +1008,21 @@ func (e *CloudExecutor) executeRun(
 		Origin:         run.Origin,
 		PolicyMode:     resolveCloudPolicyMode(bot.ApprovalMode),
 		Models:         models,
+		Identity:       runIdentity,
 		Soul:           bot.Instructions,
 		MemoryOn:       bot.MemoryOn,
 		History:        history,
 		MaxSteps:       e.maxSteps,
 		Fence:          &fenceCopy,
+	}
+	if selMeta.SelectionID != "" || selMeta.SelectionMode != "" || selMeta.ProfileID != "" || selMeta.ReasoningEffort != "" {
+		loop.ApplyPinnedSelection(runReq, loop.PinnedSelection{
+			SelectionID:     selMeta.SelectionID,
+			SelectionMode:   selMeta.SelectionMode,
+			ProfileID:       selMeta.ProfileID,
+			ResolvedModel:   firstNonEmpty(selMeta.ResolvedModel, resolvedModel),
+			ReasoningEffort: selMeta.ReasoningEffort,
+		})
 	}
 	if run.ParentRun != nil {
 		runReq.ParentRunID = strings.TrimSpace(*run.ParentRun)
@@ -966,7 +1041,7 @@ func (e *CloudExecutor) executeRun(
 
 	driverResolver := e.driverResolver
 	if e.usageMeter != nil {
-		driverResolver = e.wrapMeteredDriverResolver(driverResolver, bot, conv, run)
+		driverResolver = e.wrapMeteredDriverResolver(driverResolver, bot, conv, run, resolvedModel)
 	}
 
 	runner, err := loop.NewRunner(loop.RunnerConfig{
@@ -979,8 +1054,10 @@ func (e *CloudExecutor) executeRun(
 		MaxSteps:       e.maxSteps,
 		Clock:          e.clock,
 		Telemetry:      e.telemetry,
+		RuntimeTarget:  "cloud",
 	})
 	if err != nil {
+		workerOutcome = "error"
 		e.finishEarlyError(ctx, live, sink, run, fmt.Errorf("init cloud runner: %w", err))
 		return
 	}
@@ -988,6 +1065,9 @@ func (e *CloudExecutor) executeRun(
 	res, execErr := runner.Execute(ctx, runReq)
 
 	status, errCode := deriveCloudRunStatus(ctx, live, res, execErr)
+	if status == loop.StatusFailed || status == loop.StatusInterrupted {
+		workerOutcome = "error"
+	}
 
 	// Persist final assistant message ONLY for non-cancelled runs before marking
 	// the run terminal so clients refetching GET /messages on run.finished
@@ -1861,11 +1941,33 @@ func isSQLiteMissingTableErr(dialect corestore.Dialect, err error) bool {
 
 // --- Metering wrapper for cloud inference (Finding #13 / Opus M6) ---
 
+func (e *CloudExecutor) resolveRunUserID(ctx context.Context, bot bots.Bot, run bots.Run) string {
+	userID := ""
+	if p, ok := enforcer.PrincipalFromContext(ctx); ok {
+		userID = strings.TrimSpace(p.UserID)
+		if userID == "" && strings.HasPrefix(strings.TrimSpace(p.Subject), "user:") {
+			userID = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(p.Subject), "user:"))
+		}
+	}
+	if userID == "" && e.db != nil && e.db.Migrator().HasColumn("bots", "owner_user_id") {
+		var ownerID string
+		_ = e.withTenantTx(ctx, run.AccountID, func(tx *gorm.DB) error {
+			return tx.Table("bots").
+				Select("COALESCE(owner_user_id, '')").
+				Where("id = ? AND account_id = ?", bot.ID, run.AccountID).
+				Scan(&ownerID).Error
+		})
+		userID = strings.TrimSpace(ownerID)
+	}
+	return userID
+}
+
 func (e *CloudExecutor) wrapMeteredDriverResolver(
 	base loop.DriverResolver,
 	bot bots.Bot,
 	conv bots.Conversation,
 	run bots.Run,
+	resolvedModelRaw string,
 ) loop.DriverResolver {
 	var stepCounter atomic.Int64
 	rootRunID := run.ID
@@ -1877,15 +1979,22 @@ func (e *CloudExecutor) wrapMeteredDriverResolver(
 		if err != nil {
 			return nil, resolved, err
 		}
-		hostedBy, credSource := e.classifyCloudHostedBy(resolved.Ref.Engine)
+		hostedBy, credSource := e.classifyCloudHostedByForModel(resolvedModelRaw, resolved.Ref.Engine)
+		var inst *telemetry.Instruments
+		if e.telemetry != nil && e.telemetry.Instruments != nil {
+			inst = e.telemetry.Instruments
+		}
+		userID := e.resolveRunUserID(ctx, bot, run)
 		return &cloudMeteredDriver{
 			inner:       drv,
 			meter:       e.usageMeter,
 			ledger:      e.balanceLedger,
 			clock:       e.clock,
 			logger:      e.logger,
+			instruments: inst,
 			accountID:   run.AccountID,
 			botID:       bot.ID,
+			userID:      userID,
 			convID:      conv.ID,
 			runID:       run.ID,
 			rootRunID:   rootRunID,
@@ -1896,6 +2005,29 @@ func (e *CloudExecutor) wrapMeteredDriverResolver(
 			credSource:  credSource,
 			stepCounter: &stepCounter,
 		}, resolved, nil
+	}
+}
+
+func (e *CloudExecutor) classifyCloudHostedByForModel(resolvedModelRaw, engineName string) (ports.HostedBy, string) {
+	low := strings.ToLower(strings.TrimSpace(resolvedModelRaw))
+	switch {
+	case strings.HasPrefix(low, "team_byok:"),
+		strings.HasPrefix(low, "org_byok:"),
+		strings.HasPrefix(low, "team-byok:"),
+		strings.HasPrefix(low, "personal_byok:"),
+		strings.HasPrefix(low, "user_byok:"),
+		strings.HasPrefix(low, "personal-byok:"),
+		strings.HasPrefix(low, "byok:"):
+		return ports.HostedByBYOK, meter.ResolveCredentialSource(ports.HostedByBYOK)
+	case strings.HasPrefix(low, "local:"):
+		return ports.HostedByLocal, meter.ResolveCredentialSource(ports.HostedByLocal)
+	case strings.HasPrefix(low, "cloud:"):
+		if strings.EqualFold(strings.TrimSpace(engineName), "fake") {
+			return ports.HostedByLocal, meter.ResolveCredentialSource(ports.HostedByLocal)
+		}
+		return ports.HostedByHugoCloud, meter.ResolveCredentialSource(ports.HostedByHugoCloud)
+	default:
+		return e.classifyCloudHostedBy(engineName)
 	}
 }
 
@@ -1929,14 +2061,20 @@ func (e *CloudExecutor) classifyCloudHostedBy(engineName string) (ports.HostedBy
 	return hostedBy, meter.ResolveCredentialSource(hostedBy)
 }
 
+type perUserBudgetChecker interface {
+	CheckPerUserBudget(ctx context.Context, userID string, estimatedCloudMicros int64, hostedBy ports.HostedBy) (meter.PerUserBudgetCheckResult, error)
+}
+
 type cloudMeteredDriver struct {
 	inner       ports.Driver
 	meter       ports.UsageMeter
 	ledger      ports.BalanceLedger
 	clock       ports.Clock
 	logger      *slog.Logger
+	instruments *telemetry.Instruments
 	accountID   string
 	botID       string
+	userID      string
 	convID      string
 	runID       string
 	rootRunID   string
@@ -2015,10 +2153,30 @@ func (d *cloudMeteredDriver) Stream(ctx context.Context, req ports.TurnRequest, 
 			return nil, ports.ErrBudgetExceeded
 		}
 		if bErr != nil {
+			if d.instruments != nil {
+				d.instruments.RuntimeErrors.Add(acctCtx, 1,
+					attribute.String("component", "db"),
+					attribute.String("error_kind", "internal"),
+				)
+			}
 			if out != nil {
 				close(out)
 			}
 			return nil, fmt.Errorf("cloud executor: budget check failed: %w", bErr)
+		}
+		if d.userID != "" {
+			if pub, ok := d.meter.(perUserBudgetChecker); ok {
+				if _, pubErr := pub.CheckPerUserBudget(acctCtx, d.userID, reserveMicros, ports.HostedByHugoCloud); pubErr != nil {
+					if out != nil {
+						close(out)
+					}
+					if errors.Is(pubErr, meter.ErrPerUserBudgetExceeded) {
+						d.recordRejectedStep(acctCtx, stepIdx, idemKey, ports.UsageOutcomeBudgetExceeded)
+						return nil, meter.ErrPerUserBudgetExceeded
+					}
+					return nil, fmt.Errorf("cloud executor: per-user budget check failed: %w", pubErr)
+				}
+			}
 		}
 		if d.ledger == nil {
 			if out != nil {
@@ -2027,6 +2185,12 @@ func (d *cloudMeteredDriver) Stream(ctx context.Context, req ports.TurnRequest, 
 			return nil, fmt.Errorf("%w: credit balance ledger is not configured for cloud-billed inference", ports.ErrInsufficientBalance)
 		}
 		if rErr := d.ledger.Reserve(acctCtx, reserveMicros); rErr != nil {
+			if d.instruments != nil && errors.Is(rErr, ports.ErrInsufficientBalance) {
+				d.instruments.QuotaChecks.Add(acctCtx, 1,
+					attribute.String("limit_kind", "org_budget"),
+					attribute.String("action", "hard_stop"),
+				)
+			}
 			if out != nil {
 				close(out)
 			}
@@ -2035,18 +2199,140 @@ func (d *cloudMeteredDriver) Stream(ctx context.Context, req ports.TurnRequest, 
 	}
 
 	started := d.clock.Now().UTC()
-	msg, err := d.inner.Stream(ctx, req, out)
-	latencyMS := int(d.clock.Now().UTC().Sub(started).Milliseconds())
+	tier := "cloud_bifrost"
+	if d.hostedBy == ports.HostedByBYOK {
+		tier = "team_byok"
+	}
+	var (
+		firstTokenAt time.Time
+		msg          *ports.Message
+		err          error
+	)
+	if out != nil && d.instruments != nil {
+		relay := make(chan ports.Delta, 16)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			defer close(out)
+			for delta := range relay {
+				if firstTokenAt.IsZero() && (delta.Text != "" || delta.ToolCallID != "" || delta.ToolName != "") {
+					firstTokenAt = d.clock.Now().UTC()
+				}
+				select {
+				case out <- delta:
+				case <-ctx.Done():
+					for range relay {
+					}
+					return
+				}
+			}
+		}()
+		func() {
+			defer func() {
+				func() {
+					defer func() { _ = recover() }()
+					close(relay)
+				}()
+				<-done
+			}()
+			msg, err = d.inner.Stream(ctx, req, relay)
+		}()
+	} else {
+		msg, err = d.inner.Stream(ctx, req, out)
+	}
+	elapsed := d.clock.Now().UTC().Sub(started)
+	latencyMS := int(elapsed.Milliseconds())
 	if latencyMS < 0 {
 		latencyMS = 0
 	}
+	durMs := float64(elapsed.Microseconds()) / 1000.0
+	if durMs < 0 {
+		durMs = 0
+	}
 
 	outcome := ports.UsageOutcomeOK
+	metricOutcome := "ok"
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, loop.ErrRunCancelled) {
 			outcome = ports.UsageOutcomeCancelled
+			metricOutcome = "cancelled"
+		} else if errors.Is(err, context.DeadlineExceeded) {
+			outcome = ports.UsageOutcomeError
+			metricOutcome = "timeout"
 		} else {
 			outcome = ports.UsageOutcomeError
+			metricOutcome = "error"
+		}
+	}
+	if d.instruments != nil {
+		streaming := out != nil
+		provLabel := d.provider
+		if provLabel == "" {
+			provLabel = "unknown"
+		}
+		modelLabel := d.model
+		if modelLabel == "" {
+			modelLabel = "unknown"
+		}
+		d.instruments.LLMInferenceDuration.Record(acctCtx, durMs,
+			attribute.String("provider", provLabel),
+			attribute.String("model", modelLabel),
+			attribute.String("inference_tier", tier),
+			attribute.Bool("streaming", streaming),
+			attribute.String("outcome", metricOutcome),
+		)
+		if !firstTokenAt.IsZero() {
+			ttftMs := float64(firstTokenAt.Sub(started).Microseconds()) / 1000.0
+			if ttftMs < 0 {
+				ttftMs = 0
+			}
+			d.instruments.LLMTTFT.Record(acctCtx, ttftMs,
+				attribute.String("provider", provLabel),
+				attribute.String("model", modelLabel),
+				attribute.String("inference_tier", tier),
+				attribute.Bool("streaming", streaming),
+			)
+		}
+		if msg != nil {
+			norm := meter.NormalizeTokens(ports.TokenCounts{
+				InputTokens:      int64(msg.Usage.InputTokens),
+				CacheReadTokens:  int64(msg.Usage.CacheReadTokens),
+				CacheWriteTokens: int64(msg.Usage.CacheWriteTokens),
+				OutputTokens:     int64(msg.Usage.OutputTokens),
+				TotalTokens:      int64(msg.Usage.TotalTokens),
+			}, provLabel)
+			if norm.UncachedInputTokens > 0 {
+				d.instruments.LLMTokens.Add(acctCtx, norm.UncachedInputTokens,
+					attribute.String("token_kind", "input"),
+					attribute.String("provider", provLabel),
+					attribute.String("model", modelLabel),
+					attribute.String("inference_tier", tier),
+				)
+			}
+			if norm.OutputTokens > 0 {
+				d.instruments.LLMTokens.Add(acctCtx, norm.OutputTokens,
+					attribute.String("token_kind", "output"),
+					attribute.String("provider", provLabel),
+					attribute.String("model", modelLabel),
+					attribute.String("inference_tier", tier),
+				)
+			}
+			if cached := norm.CacheReadTokens + norm.CacheWriteTokens; cached > 0 {
+				d.instruments.LLMTokens.Add(acctCtx, cached,
+					attribute.String("token_kind", "cached"),
+					attribute.String("provider", provLabel),
+					attribute.String("model", modelLabel),
+					attribute.String("inference_tier", tier),
+				)
+			}
+			if norm.ReasoningTokens > 0 {
+				d.instruments.LLMTokens.Add(acctCtx, norm.ReasoningTokens,
+					attribute.String("token_kind", "reasoning"),
+					attribute.String("provider", provLabel),
+					attribute.String("model", modelLabel),
+					attribute.String("inference_tier", tier),
+				)
+			}
 		}
 	}
 	d.recordStep(acctCtx, stepIdx, idemKey, reserveMicros, msg, latencyMS, outcome)
@@ -2074,6 +2360,7 @@ func (d *cloudMeteredDriver) recordRejectedStep(
 		ModelRef:       d.modelRef,
 		UnitKind:       ports.UsageUnitToken,
 		BotID:          d.botID,
+		UserID:         d.userID,
 		ConversationID: d.convID,
 		RunID:          d.runID,
 		RootRunID:      d.rootRunID,
@@ -2145,6 +2432,7 @@ func (d *cloudMeteredDriver) recordStep(
 		ModelRef:       d.modelRef,
 		UnitKind:       ports.UsageUnitToken,
 		BotID:          d.botID,
+		UserID:         d.userID,
 		ConversationID: d.convID,
 		RunID:          d.runID,
 		RootRunID:      d.rootRunID,
@@ -2779,11 +3067,17 @@ func applyCloudRuntimeContext(run *loop.Run, snap hydrate.FrozenSnapshot, clk po
 	tz := ""
 	if snap.LocalClock != nil && strings.TrimSpace(snap.LocalClock.Timezone) != "" {
 		tz = strings.TrimSpace(snap.LocalClock.Timezone)
+	} else if run.Identity != nil && strings.TrimSpace(run.Identity.Timezone) != "" {
+		tz = strings.TrimSpace(run.Identity.Timezone)
 	}
 	resolved, _ := assemble.ResolveClock(assemble.ClockInput{
 		Now:         now,
 		BotTimezone: tz,
 	})
+	if run.Identity != nil {
+		updated := run.Identity.WithClock(now, resolved.TZ)
+		run.Identity = &updated
+	}
 
 	var b strings.Builder
 	b.WriteString("\n\n")
@@ -2847,6 +3141,172 @@ func applyCloudRuntimeContext(run *loop.Run, snap hydrate.FrozenSnapshot, clk po
 	}
 	b.WriteString("</runtime_context>")
 	run.Soul = strings.TrimSpace(run.Soul) + b.String()
+}
+
+// buildCloudRunIdentity populates structured bot, owner, tenancy, companion,
+// and routing metadata for cloud-executed runs so contextasm renders an
+// accurate "## Identity" block and interpolates SOUL.md placeholders (CR-039).
+func (e *CloudExecutor) buildCloudRunIdentity(
+	ctx context.Context,
+	bot bots.Bot,
+	run bots.Run,
+	resolvedModel string,
+	models engregistry.ModelRoles,
+) *interpolate.Identity {
+	id := interpolate.Identity{
+		BotID:        bot.ID,
+		Name:         strings.TrimSpace(bot.Name),
+		DisplayName:  interpolate.ResolveDisplayName("", bot.Name, ""),
+		AccountID:    run.AccountID,
+		PlatformName: interpolate.DefaultPlatformName,
+		Model:        strings.TrimSpace(resolvedModel),
+		Scenario:     "chat",
+	}
+	if id.Model == "" && strings.TrimSpace(models.Main.Model) != "" {
+		if strings.TrimSpace(models.Main.Engine) != "" {
+			id.Model = strings.TrimSpace(models.Main.Engine) + "/" + strings.TrimSpace(models.Main.Model)
+		} else {
+			id.Model = strings.TrimSpace(models.Main.Model)
+		}
+	}
+	if strings.TrimSpace(run.Origin) != "" && run.Origin != "user" {
+		id.Scenario = strings.TrimSpace(run.Origin)
+	}
+	switch strings.ToLower(strings.TrimSpace(bot.Placement)) {
+	case "cloud":
+		id.CompanionName = "HuGo Cloud"
+		id.CompanionKind = "cloud"
+	case "companion", "host_with_failover":
+		id.CompanionName = "Companion"
+		id.CompanionKind = "companion"
+	default:
+		id.CompanionName = "HuGo Cloud"
+		id.CompanionKind = "cloud"
+	}
+
+	scanOpt := func(tx *gorm.DB, query string, args []any, dest ...any) bool {
+		if err := tx.Exec("SAVEPOINT sp_cloud_id_opt").Error; err != nil {
+			return false
+		}
+		if err := tx.Raw(query, args...).Row().Scan(dest...); err != nil {
+			_ = tx.Exec("ROLLBACK TO SAVEPOINT sp_cloud_id_opt").Error
+			_ = tx.Exec("RELEASE SAVEPOINT sp_cloud_id_opt").Error
+			return false
+		}
+		_ = tx.Exec("RELEASE SAVEPOINT sp_cloud_id_opt").Error
+		return true
+	}
+
+	var defaultSelJSON string
+	var botTZ string
+	if e != nil && e.db != nil {
+		_ = e.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			if tx.Dialector != nil && tx.Dialector.Name() == "postgres" {
+				if err := tx.Exec("SELECT set_config('app.account_id', ?, true)", run.AccountID).Error; err != nil {
+					return err
+				}
+			}
+			var acctName, acctSlug, acctKind string
+			if scanOpt(tx, `SELECT COALESCE(name,''), COALESCE(slug,''), COALESCE(kind,'') FROM accounts WHERE id = ? LIMIT 1`,
+				[]any{run.AccountID}, &acctName, &acctSlug, &acctKind) {
+				id.AccountName = strings.TrimSpace(acctName)
+				id.AccountSlug = strings.TrimSpace(acctSlug)
+				id.TenancyMode = interpolate.TenancyModeFromAccountKind(acctKind)
+			}
+
+			var handle, peerCard, ownerUserID, tz, defaultSel string
+			scanOpt(tx, `SELECT COALESCE(handle,'') FROM bots WHERE account_id = ? AND id = ? LIMIT 1`, []any{run.AccountID, bot.ID}, &handle)
+			scanOpt(tx, `SELECT COALESCE(peer_card,'') FROM bots WHERE account_id = ? AND id = ? LIMIT 1`, []any{run.AccountID, bot.ID}, &peerCard)
+			scanOpt(tx, `SELECT COALESCE(owner_user_id,'') FROM bots WHERE account_id = ? AND id = ? LIMIT 1`, []any{run.AccountID, bot.ID}, &ownerUserID)
+			scanOpt(tx, `SELECT COALESCE(timezone,'') FROM bots WHERE account_id = ? AND id = ? LIMIT 1`, []any{run.AccountID, bot.ID}, &tz)
+			scanOpt(tx, `SELECT COALESCE(CAST(default_selection AS TEXT),'') FROM bots WHERE account_id = ? AND id = ? LIMIT 1`, []any{run.AccountID, bot.ID}, &defaultSel)
+
+			if h := interpolate.NormalizeHandle(handle); h != "" {
+				id.Handle = h
+				id.DisplayName = interpolate.ResolveDisplayName("", bot.Name, h)
+			}
+			if pc := strings.TrimSpace(peerCard); pc != "" {
+				id.Description = pc
+			}
+			botTZ = strings.TrimSpace(tz)
+			defaultSelJSON = strings.TrimSpace(defaultSel)
+
+			if uid := strings.TrimSpace(ownerUserID); uid != "" {
+				var ownerName, ownerEmail string
+				if scanOpt(tx, `SELECT COALESCE(display_name,''), COALESCE(email,'') FROM users WHERE id = ? LIMIT 1`,
+					[]any{uid}, &ownerName, &ownerEmail) {
+					id.OwnerName = strings.TrimSpace(ownerName)
+					id.OwnerEmail = strings.TrimSpace(ownerEmail)
+				}
+			}
+
+			if bot.ComputerID != nil && strings.TrimSpace(*bot.ComputerID) != "" {
+				var cName, cProvider string
+				if scanOpt(tx, `SELECT COALESCE(name,''), COALESCE(provider,'') FROM computers WHERE account_id = ? AND id = ? LIMIT 1`,
+					[]any{run.AccountID, strings.TrimSpace(*bot.ComputerID)}, &cName, &cProvider) && strings.TrimSpace(cName) != "" {
+					id.CompanionName = strings.TrimSpace(cName)
+					if strings.TrimSpace(cProvider) != "" {
+						id.CompanionKind = strings.TrimSpace(cProvider)
+					}
+				}
+			}
+			return nil
+		})
+	}
+
+	type selShape struct {
+		SelectionMode   string `json:"selection_mode"`
+		Mode            string `json:"mode"`
+		ReasoningEffort string `json:"reasoning_effort"`
+	}
+	var selMode, mode, effort string
+	applySel := func(s selShape) {
+		if selMode == "" {
+			selMode = s.SelectionMode
+		}
+		if mode == "" {
+			mode = s.Mode
+		}
+		if effort == "" {
+			effort = s.ReasoningEffort
+		}
+	}
+	// Per-run pinned selection metadata in run.Usage takes precedence over bot defaults.
+	if runSel := extractSelectionMetaFromUsage(run.Usage); runSel.SelectionMode != "" || runSel.ReasoningEffort != "" {
+		applySel(selShape{
+			SelectionMode:   string(runSel.SelectionMode),
+			Mode:            string(runSel.SelectionMode),
+			ReasoningEffort: string(runSel.ReasoningEffort),
+		})
+		if runSel.ResolvedModel != "" && id.Model == "" {
+			id.Model = runSel.ResolvedModel
+		}
+	}
+	if defaultSelJSON != "" {
+		var sel selShape
+		if json.Unmarshal([]byte(defaultSelJSON), &sel) == nil {
+			applySel(sel)
+		}
+	}
+	// CreateBot/UpdateBot also persist CR-010 default_selection under bots.models._default_selection.
+	if len(bot.Models) > 0 {
+		var mWrap struct {
+			DefaultSelection *selShape `json:"_default_selection"`
+		}
+		if json.Unmarshal(bot.Models, &mWrap) == nil && mWrap.DefaultSelection != nil {
+			applySel(*mWrap.DefaultSelection)
+		}
+	}
+	if effort == "" {
+		effort = models.Main.Effort
+	}
+	id.RoutingMode = interpolate.RoutingModeFromSelection(selMode, mode, effort, id.Model)
+	now := time.Now().UTC()
+	if e != nil && e.clock != nil {
+		now = e.clock.Now().UTC()
+	}
+	id = id.WithClock(now, botTZ).Normalized()
+	return &id
 }
 
 var cloudMetadataEscaper = strings.NewReplacer(
@@ -2935,6 +3395,21 @@ func parseModelRefString(raw string) (engregistry.ModelRef, bool) {
 	if trimmed == "" {
 		return engregistry.ModelRef{}, false
 	}
+	for _, prefix := range []string{
+		"cloud:",
+		"team_byok:",
+		"org_byok:",
+		"personal_byok:",
+		"user_byok:",
+		"team-byok:",
+		"personal-byok:",
+		"local:",
+	} {
+		if strings.HasPrefix(strings.ToLower(trimmed), prefix) {
+			trimmed = trimmed[len(prefix):]
+			break
+		}
+	}
 	if eng, model, ok := strings.Cut(trimmed, "/"); ok {
 		eng = strings.TrimSpace(eng)
 		model = strings.TrimSpace(model)
@@ -2943,6 +3418,89 @@ func parseModelRefString(raw string) (engregistry.ModelRef, bool) {
 		}
 	}
 	return engregistry.ModelRef{}, false
+}
+
+// resolveWithJevIfConfigured inspects bot.Models._default_selection at run dispatch.
+// Direct/manual selections bypass JEV with zero dip billing; Auto ("cloud") and
+// Profile ("profile") selections invoke JEV prompt inspection and bill the dip.
+// Errors from JEV decisioning or dip metering fail closed so runs never silently
+// fall back to an unbilled model.
+func (e *CloudExecutor) resolveWithJevIfConfigured(
+	ctx context.Context,
+	bot bots.Bot,
+	conv bots.Conversation,
+	run bots.Run,
+	history []ports.Message,
+) (string, error) {
+	decider := e.getJevDecider()
+	if decider == nil {
+		return "", nil
+	}
+	raw := strings.TrimSpace(string(bot.Models))
+	if raw == "" {
+		return "", nil
+	}
+	var wrapper struct {
+		DefaultSelection *struct {
+			Mode      string `json:"mode"`
+			ModelRef  string `json:"model_ref"`
+			ProfileID string `json:"profile_id"`
+		} `json:"_default_selection"`
+	}
+	if err := json.Unmarshal([]byte(raw), &wrapper); err != nil || wrapper.DefaultSelection == nil {
+		return "", nil
+	}
+	sel := wrapper.DefaultSelection
+	mode := strings.ToLower(strings.TrimSpace(sel.Mode))
+	switch mode {
+	case "manual", "direct":
+		// Direct model explicitly chosen -> bypass JEV, ZERO dip charge.
+		return strings.TrimSpace(sel.ModelRef), nil
+	case "cloud", "auto", "profile":
+		prompt := latestUserPrompt(history)
+		jevMode := jev.SelectionModeAuto
+		if mode == "profile" && strings.TrimSpace(sel.ProfileID) != "" {
+			jevMode = jev.SelectionModeProfile
+		}
+		userID := e.resolveRunUserID(ctx, bot, run)
+		res, err := decider.Decide(ctx, jev.DecideInput{
+			AccountID:      run.AccountID,
+			UserID:         userID,
+			SelectionMode:  jevMode,
+			ProfileID:      strings.TrimSpace(sel.ProfileID),
+			Prompt:         prompt,
+			BotID:          bot.ID,
+			RunID:          run.ID,
+			ConversationID: conv.ID,
+			IdempotencyKey: "run-jev-dip:" + run.ID,
+		})
+		if err != nil {
+			return "", err
+		}
+		if strings.TrimSpace(res.ResolvedModel) == "" {
+			return "", errors.New("jev decider returned empty resolved model")
+		}
+		return res.ResolvedModel, nil
+	}
+	return "", nil
+}
+
+func latestUserPrompt(history []ports.Message) string {
+	for i := len(history) - 1; i >= 0; i-- {
+		if !strings.EqualFold(string(history[i].Role), "user") {
+			continue
+		}
+		var parts []string
+		for _, b := range history[i].Blocks {
+			if strings.TrimSpace(b.Text) != "" {
+				parts = append(parts, strings.TrimSpace(b.Text))
+			}
+		}
+		if len(parts) > 0 {
+			return strings.Join(parts, "\n")
+		}
+	}
+	return ""
 }
 
 func resolveCloudPolicyMode(approvalMode string) ports.PolicyMode {

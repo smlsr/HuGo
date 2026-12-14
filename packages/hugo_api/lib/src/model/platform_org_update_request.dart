@@ -27,6 +27,10 @@ class PlatformOrgUpdateRequest {
      this.planId,
 
      this.kind,
+
+     this.cloudInferenceEnabled,
+
+     this.allowPersonalByok,
   });
 
   @JsonKey(
@@ -77,6 +81,32 @@ class PlatformOrgUpdateRequest {
 
 
 
+      /// Enable or disable HuGo Cloud Inference (Bifrost) at the Org level (`CR-034`).
+  @JsonKey(
+    
+    name: r'cloud_inference_enabled',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final bool? cloudInferenceEnabled;
+
+
+
+      /// Allow (`true`) or disable (`false`) Personal BYOK tokens for members of this Org (`CR-034`).
+  @JsonKey(
+    
+    name: r'allow_personal_byok',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final bool? allowPersonalByok;
+
+
+
 
 
     @override
@@ -84,14 +114,18 @@ class PlatformOrgUpdateRequest {
       other.name == name &&
       other.slug == slug &&
       other.planId == planId &&
-      other.kind == kind;
+      other.kind == kind &&
+      other.cloudInferenceEnabled == cloudInferenceEnabled &&
+      other.allowPersonalByok == allowPersonalByok;
 
     @override
     int get hashCode =>
         name.hashCode +
         slug.hashCode +
         planId.hashCode +
-        kind.hashCode;
+        kind.hashCode +
+        cloudInferenceEnabled.hashCode +
+        allowPersonalByok.hashCode;
 
   factory PlatformOrgUpdateRequest.fromJson(Map<String, dynamic> json) => _$PlatformOrgUpdateRequestFromJson(json);
 

@@ -11,23 +11,31 @@ import 'package:dio/dio.dart';
 
 import 'package:hugo_api/src/model/client_platform.dart';
 import 'package:hugo_api/src/model/client_version_policy.dart';
+import 'package:hugo_api/src/model/create_jev_routing_profile_request.dart';
 import 'package:hugo_api/src/model/create_platform_admin_request.dart';
 import 'package:hugo_api/src/model/create_platform_plan_request.dart';
 import 'package:hugo_api/src/model/create_platform_secret_request.dart';
 import 'package:hugo_api/src/model/fleet_report.dart';
+import 'package:hugo_api/src/model/jev_routing_profile.dart';
+import 'package:hugo_api/src/model/jev_routing_profile_list_response.dart';
 import 'package:hugo_api/src/model/known_directory_entry.dart';
 import 'package:hugo_api/src/model/list_plans200_response.dart';
+import 'package:hugo_api/src/model/pipeline_prompt_release.dart';
+import 'package:hugo_api/src/model/pipeline_prompt_release_list_response.dart';
 import 'package:hugo_api/src/model/plan.dart';
 import 'package:hugo_api/src/model/platform_admin_list_response.dart';
 import 'package:hugo_api/src/model/platform_admin_record.dart';
 import 'package:hugo_api/src/model/platform_audit_event_export.dart';
 import 'package:hugo_api/src/model/platform_audit_event_list.dart';
 import 'package:hugo_api/src/model/platform_bifrost_config.dart';
+import 'package:hugo_api/src/model/platform_bifrost_model_list.dart';
 import 'package:hugo_api/src/model/platform_bifrost_overview.dart';
 import 'package:hugo_api/src/model/platform_bifrost_provider.dart';
 import 'package:hugo_api/src/model/platform_bifrost_provider_list_response.dart';
 import 'package:hugo_api/src/model/platform_bifrost_status.dart';
 import 'package:hugo_api/src/model/platform_config_validation_result.dart';
+import 'package:hugo_api/src/model/platform_jev_overview.dart';
+import 'package:hugo_api/src/model/platform_jev_settings.dart';
 import 'package:hugo_api/src/model/platform_maintenance_state.dart';
 import 'package:hugo_api/src/model/platform_org.dart';
 import 'package:hugo_api/src/model/platform_org_create_request.dart';
@@ -43,23 +51,30 @@ import 'package:hugo_api/src/model/platform_token_policy.dart';
 import 'package:hugo_api/src/model/platform_token_policy_list.dart';
 import 'package:hugo_api/src/model/platform_token_policy_put_request.dart';
 import 'package:hugo_api/src/model/platform_user.dart';
+import 'package:hugo_api/src/model/platform_user_create_request.dart';
 import 'package:hugo_api/src/model/platform_user_list.dart';
 import 'package:hugo_api/src/model/platform_user_membership_assign_request.dart';
+import 'package:hugo_api/src/model/platform_user_update_request.dart';
 import 'package:hugo_api/src/model/price_list_entry.dart';
 import 'package:hugo_api/src/model/problem.dart';
 import 'package:hugo_api/src/model/prompt_override.dart';
 import 'package:hugo_api/src/model/prompt_override_list.dart';
 import 'package:hugo_api/src/model/prompt_override_status.dart';
 import 'package:hugo_api/src/model/prompt_override_update_request.dart';
+import 'package:hugo_api/src/model/publish_pipeline_prompt_request.dart';
 import 'package:hugo_api/src/model/put_client_version_policy_request.dart';
 import 'package:hugo_api/src/model/put_known_directory_entry_request.dart';
 import 'package:hugo_api/src/model/put_plan_request.dart';
+import 'package:hugo_api/src/model/put_platform_bifrost_models_request.dart';
 import 'package:hugo_api/src/model/put_platform_bifrost_provider_secret_request.dart';
+import 'package:hugo_api/src/model/put_platform_jev_settings_request.dart';
 import 'package:hugo_api/src/model/put_platform_maintenance_request.dart';
 import 'package:hugo_api/src/model/put_price_list_entry_request.dart';
+import 'package:hugo_api/src/model/restore_pipeline_prompt_request.dart';
 import 'package:hugo_api/src/model/revoke_platform_secret_request.dart';
 import 'package:hugo_api/src/model/rotate_platform_secret_request.dart';
 import 'package:hugo_api/src/model/token_class.dart';
+import 'package:hugo_api/src/model/update_jev_routing_profile_request.dart';
 import 'package:hugo_api/src/model/update_platform_admin_request.dart';
 import 'package:hugo_api/src/model/update_platform_plan_request.dart';
 
@@ -268,6 +283,110 @@ _responseData = rawData == null ? null : deserialize<PlatformAdminRecord, Platfo
     }
 
     return Response<PlatformAdminRecord>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
+  /// Create a Platform Default JEV routing profile
+  /// Creates a Platform-scoped JEV routing profile available to Teams and Users.  - Enforced by Casbin (&#x60;x-authz: {obj: platform_jev, act: write}&#x60;). 
+  ///
+  /// Parameters:
+  /// * [createJevRoutingProfileRequest] 
+  /// * [idempotencyKey] 
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [JevRoutingProfile] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<JevRoutingProfile>> createPlatformJevProfile({ 
+    required CreateJevRoutingProfileRequest createJevRoutingProfileRequest,
+    String? idempotencyKey,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/platform/jev/profiles';
+    final _options = Options(
+      method: r'POST',
+      headers: <String, dynamic>{
+        if (idempotencyKey != null) r'Idempotency-Key': idempotencyKey,
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      contentType: 'application/json',
+      validateStatus: validateStatus,
+    );
+
+    dynamic _bodyData;
+
+    try {
+      _bodyData = jsonEncode(createJevRoutingProfileRequest);
+
+    } catch(error, stackTrace) {
+      throw DioException(
+         requestOptions: _options.compose(
+          _dio.options,
+          _path,
+        ),
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    final _response = await _dio.request<Object>(
+      _path,
+      data: _bodyData,
+      options: _options,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    JevRoutingProfile? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<JevRoutingProfile, JevRoutingProfile>(rawData, 'JevRoutingProfile', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<JevRoutingProfile>(
       data: _responseData,
       headers: _response.headers,
       isRedirect: _response.isRedirect,
@@ -589,6 +708,167 @@ _responseData = rawData == null ? null : deserialize<PlatformSecretMetadata, Pla
       statusMessage: _response.statusMessage,
       extra: _response.extra,
     );
+  }
+
+  /// Create a new Platform User as Individual or Org Member (Platform Admin)
+  /// Creates a new user account from Platform Admin (&#x60;S57&#x60; Manage Users), provisioning either a standalone &#x60;individual&#x60; personal workspace or enrolling them directly into a specified Team/Org (&#x60;member&#x60;) with a canonical role (&#x60;CR-034&#x60;). Syncs Casbin &#x60;g&#x60; policy and writes an immutable audit entry. Enforced strictly by Casbin &#x60;platform_org:write&#x60;. 
+  ///
+  /// Parameters:
+  /// * [platformUserCreateRequest] 
+  /// * [idempotencyKey] 
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [PlatformUser] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<PlatformUser>> createPlatformUser({ 
+    required PlatformUserCreateRequest platformUserCreateRequest,
+    String? idempotencyKey,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/platform/users';
+    final _options = Options(
+      method: r'POST',
+      headers: <String, dynamic>{
+        if (idempotencyKey != null) r'Idempotency-Key': idempotencyKey,
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      contentType: 'application/json',
+      validateStatus: validateStatus,
+    );
+
+    dynamic _bodyData;
+
+    try {
+      _bodyData = jsonEncode(platformUserCreateRequest);
+
+    } catch(error, stackTrace) {
+      throw DioException(
+         requestOptions: _options.compose(
+          _dio.options,
+          _path,
+        ),
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    final _response = await _dio.request<Object>(
+      _path,
+      data: _bodyData,
+      options: _options,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    PlatformUser? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<PlatformUser, PlatformUser>(rawData, 'PlatformUser', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<PlatformUser>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
+  /// Delete a non-system Platform JEV routing profile
+  /// Deletes a custom Platform JEV routing profile. Deleting the built-in system &#x60;auto&#x60; profile is rejected with &#x60;409 Conflict&#x60;.  - Enforced by Casbin (&#x60;x-authz: {obj: platform_jev, act: write}&#x60;). 
+  ///
+  /// Parameters:
+  /// * [profileId] - ULID of the Platform JEV routing profile.
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future]
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<void>> deletePlatformJevProfile({ 
+    required String profileId,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/platform/jev/profiles/{profileId}'.replaceAll('{' r'profileId' '}', Uri.encodeComponent(profileId.toString()),);
+    final _options = Options(
+      method: r'DELETE',
+      headers: <String, dynamic>{
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      validateStatus: validateStatus,
+    );
+
+    final _response = await _dio.request<Object>(
+      _path,
+      options: _options,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    return _response;
   }
 
   /// Export Platform / System and Cross-Org Audit Events (Platform Admin)
@@ -1108,6 +1388,86 @@ _responseData = rawData == null ? null : deserialize<PlatformBifrostStatus, Plat
     );
   }
 
+  /// Get Platform JEV decisioning engine settings, dip metrics, and Platform Default profiles
+  /// Returns the Platform Admin JEV Prompt Decisioning configuration, live JEV dip billing metrics (total dips, BYOK dips billed, Cloud dips billed, total dip revenue), eligible classifier models, and all Platform Default routing profiles (&#x60;Auto&#x60;, &#x60;Cost Savings&#x60;, &#x60;Balanced&#x60;, &#x60;Deep Reasoning&#x60;, &#x60;Fast Triage&#x60;, and custom Platform profiles).  - Enforced by Casbin (&#x60;x-authz: {obj: platform_jev, act: read}&#x60;). 
+  ///
+  /// Parameters:
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [PlatformJevOverview] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<PlatformJevOverview>> getPlatformJevConfig({ 
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/platform/jev';
+    final _options = Options(
+      method: r'GET',
+      headers: <String, dynamic>{
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      validateStatus: validateStatus,
+    );
+
+    final _response = await _dio.request<Object>(
+      _path,
+      options: _options,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    PlatformJevOverview? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<PlatformJevOverview, PlatformJevOverview>(rawData, 'PlatformJevOverview', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<PlatformJevOverview>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
   /// Get Platform maintenance state
   /// Returns the current platform maintenance, drain, and cache control-plane state (&#x60;platform_maintenance&#x60;) along with live fleet build version.  - Enforced strictly by Casbin (&#x60;x-authz: {obj: platform_maintenance, act: read}&#x60;). - Cross-tenant target selectors return &#x60;404&#x60;; tenant callers receive &#x60;403&#x60;. 
   ///
@@ -1337,6 +1697,88 @@ _responseData = rawData == null ? null : deserialize<PlatformOtelStatus, Platfor
     }
 
     return Response<PlatformOtelStatus>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
+  /// Inspect a specific immutable platform pipeline &amp; prompts version
+  /// Returns one historical or current immutable pipeline &amp; prompts release by numeric version identifier (CR-035).  - Enforced by Casbin (&#x60;x-authz: {obj: platform_pipeline, act: read}&#x60;) in platform domain &#x60;*&#x60;. 
+  ///
+  /// Parameters:
+  /// * [version] - Positive integer release version.
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [PipelinePromptRelease] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<PipelinePromptRelease>> getPlatformPipelinePromptVersion({ 
+    required int version,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/platform/pipeline-prompts/versions/{version}'.replaceAll('{' r'version' '}', Uri.encodeComponent(version.toString()),);
+    final _options = Options(
+      method: r'GET',
+      headers: <String, dynamic>{
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      validateStatus: validateStatus,
+    );
+
+    final _response = await _dio.request<Object>(
+      _path,
+      options: _options,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    PipelinePromptRelease? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<PipelinePromptRelease, PipelinePromptRelease>(rawData, 'PipelinePromptRelease', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<PipelinePromptRelease>(
       data: _responseData,
       headers: _response.headers,
       isRedirect: _response.isRedirect,
@@ -1808,6 +2250,86 @@ _responseData = rawData == null ? null : deserialize<PlatformAuditEventList, Pla
     );
   }
 
+  /// List upstream models and their Cloud Bifrost Router enablement state (Platform Admin)
+  /// Returns the upstream LLM catalog models along with whether each model is currently enabled on the Cloud Bifrost Router for HuGo Cloud Inference (&#x60;CR-034&#x60;). Subscription plans choose their Cloud Inference models from the models enabled here. Enforced strictly by Casbin &#x60;platform_bifrost:read&#x60;. 
+  ///
+  /// Parameters:
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [PlatformBifrostModelList] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<PlatformBifrostModelList>> listPlatformBifrostModels({ 
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/platform/bifrost/models';
+    final _options = Options(
+      method: r'GET',
+      headers: <String, dynamic>{
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      validateStatus: validateStatus,
+    );
+
+    final _response = await _dio.request<Object>(
+      _path,
+      options: _options,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    PlatformBifrostModelList? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<PlatformBifrostModelList, PlatformBifrostModelList>(rawData, 'PlatformBifrostModelList', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<PlatformBifrostModelList>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
   /// List Platform Bifrost provider pools
   /// Lists metadata for every platform-managed Bifrost upstream provider pool (&#x60;credential_source&#x3D;platform_managed&#x60;). Returns secret refs, SHA-256 fingerprints, versions, and rotation timestamps only — NEVER plaintext secret values or tenant BYOK credentials.  - Enforced strictly by Casbin (&#x60;x-authz: {obj: platform_bifrost, act: read}&#x60;). 
   ///
@@ -1877,6 +2399,86 @@ _responseData = rawData == null ? null : deserialize<PlatformBifrostProviderList
     }
 
     return Response<PlatformBifrostProviderListResponse>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
+  /// List Platform Default JEV routing profiles
+  /// Returns all Platform-scoped JEV routing profiles.  - Enforced by Casbin (&#x60;x-authz: {obj: platform_jev, act: read}&#x60;). 
+  ///
+  /// Parameters:
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [JevRoutingProfileListResponse] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<JevRoutingProfileListResponse>> listPlatformJevProfiles({ 
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/platform/jev/profiles';
+    final _options = Options(
+      method: r'GET',
+      headers: <String, dynamic>{
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      validateStatus: validateStatus,
+    );
+
+    final _response = await _dio.request<Object>(
+      _path,
+      options: _options,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    JevRoutingProfileListResponse? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<JevRoutingProfileListResponse, JevRoutingProfileListResponse>(rawData, 'JevRoutingProfileListResponse', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<JevRoutingProfileListResponse>(
       data: _responseData,
       headers: _response.headers,
       isRedirect: _response.isRedirect,
@@ -1967,6 +2569,86 @@ _responseData = rawData == null ? null : deserialize<PlatformOrgList, PlatformOr
     }
 
     return Response<PlatformOrgList>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
+  /// List platform pipeline &amp; prompt releases
+  /// Returns the latest active versioned platform agent execution pipeline and multi-stage prompt templates together with immutable version history ordered newest first (CR-035).  - Enforced by Casbin (&#x60;x-authz: {obj: platform_pipeline, act: read}&#x60;) in platform domain &#x60;*&#x60;. 
+  ///
+  /// Parameters:
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [PipelinePromptReleaseListResponse] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<PipelinePromptReleaseListResponse>> listPlatformPipelinePrompts({ 
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/platform/pipeline-prompts';
+    final _options = Options(
+      method: r'GET',
+      headers: <String, dynamic>{
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      validateStatus: validateStatus,
+    );
+
+    final _response = await _dio.request<Object>(
+      _path,
+      options: _options,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    PipelinePromptReleaseListResponse? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<PipelinePromptReleaseListResponse, PipelinePromptReleaseListResponse>(rawData, 'PipelinePromptReleaseListResponse', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<PipelinePromptReleaseListResponse>(
       data: _responseData,
       headers: _response.headers,
       isRedirect: _response.isRedirect,
@@ -2354,6 +3036,8 @@ _responseData = rawData == null ? null : deserialize<PlatformTokenPolicyList, Pl
   ///
   /// Parameters:
   /// * [membershipType] - Filter users by tenancy classification (`individual`, `member`, or `all`).
+  /// * [tenancyType] - Alias for `membership_type` (`individual`, `member`, or `all`, `CR-034`).
+  /// * [orgId] - Optional Team/Org account ULID or slug to filter users belonging to that specific Organization (`CR-034`).
   /// * [q] - Case-insensitive substring filter on email or display name.
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
   /// * [headers] - Can be used to add additional headers to the request
@@ -2366,6 +3050,8 @@ _responseData = rawData == null ? null : deserialize<PlatformTokenPolicyList, Pl
   /// Throws [DioException] if API call or serialization fails
   Future<Response<PlatformUserList>> listPlatformUsers({ 
     String? membershipType,
+    String? tenancyType,
+    String? orgId,
     String? q,
     CancelToken? cancelToken,
     Map<String, dynamic>? headers,
@@ -2399,6 +3085,8 @@ _responseData = rawData == null ? null : deserialize<PlatformTokenPolicyList, Pl
 
     final _queryParameters = <String, dynamic>{
       if (membershipType != null) r'membership_type': membershipType,
+      if (tenancyType != null) r'tenancy_type': tenancyType,
+      if (orgId != null) r'org_id': orgId,
       if (q != null) r'q': q,
     };
 
@@ -2428,6 +3116,110 @@ _responseData = rawData == null ? null : deserialize<PlatformUserList, PlatformU
     }
 
     return Response<PlatformUserList>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
+  /// Publish new immutable platform pipeline &amp; prompts release
+  /// Publishes a new immutable, monotonically versioned platform agent pipeline configuration and multi-stage prompt template set (&#x60;version &#x3D; N+1&#x60;), computes its canonical SHA-256 content digest, writes a hash-chained &#x60;platform_admin_audit&#x60; record, and makes it immediately available to members, companions, and &#x60;hugod&#x60; nodes via &#x60;/api/v1/runtime/pipeline-prompts/latest&#x60; (CR-035).  - Enforced by Casbin (&#x60;x-authz: {obj: platform_pipeline, act: write}&#x60;) in platform domain &#x60;*&#x60;. 
+  ///
+  /// Parameters:
+  /// * [publishPipelinePromptRequest] 
+  /// * [idempotencyKey] 
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [PipelinePromptRelease] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<PipelinePromptRelease>> publishPlatformPipelinePrompts({ 
+    required PublishPipelinePromptRequest publishPipelinePromptRequest,
+    String? idempotencyKey,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/platform/pipeline-prompts/publish';
+    final _options = Options(
+      method: r'POST',
+      headers: <String, dynamic>{
+        if (idempotencyKey != null) r'Idempotency-Key': idempotencyKey,
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      contentType: 'application/json',
+      validateStatus: validateStatus,
+    );
+
+    dynamic _bodyData;
+
+    try {
+      _bodyData = jsonEncode(publishPipelinePromptRequest);
+
+    } catch(error, stackTrace) {
+      throw DioException(
+         requestOptions: _options.compose(
+          _dio.options,
+          _path,
+        ),
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    final _response = await _dio.request<Object>(
+      _path,
+      data: _bodyData,
+      options: _options,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    PipelinePromptRelease? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<PipelinePromptRelease, PipelinePromptRelease>(rawData, 'PipelinePromptRelease', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<PipelinePromptRelease>(
       data: _responseData,
       headers: _response.headers,
       isRedirect: _response.isRedirect,
@@ -2861,6 +3653,110 @@ _responseData = rawData == null ? null : deserialize<PlatformBifrostConfig, Plat
     );
   }
 
+  /// Update enabled models on the Cloud Bifrost Router (Platform Admin)
+  /// Replaces the explicit allowlist of upstream catalog models enabled on the Cloud Bifrost Router for HuGo Cloud Inference (&#x60;CR-034&#x60;). Writes an immutable hash-chained &#x60;platform_admin_audit&#x60; row BEFORE persisting a new &#x60;platform_config_revisions&#x60; revision (&#x60;component&#x3D;bifrost&#x60;). Rejects any tenant/personal BYOK model reference (&#x60;422&#x60;). Enforced strictly by Casbin &#x60;platform_bifrost:write&#x60;. 
+  ///
+  /// Parameters:
+  /// * [putPlatformBifrostModelsRequest] 
+  /// * [idempotencyKey] 
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [PlatformBifrostModelList] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<PlatformBifrostModelList>> putPlatformBifrostModels({ 
+    required PutPlatformBifrostModelsRequest putPlatformBifrostModelsRequest,
+    String? idempotencyKey,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/platform/bifrost/models';
+    final _options = Options(
+      method: r'PUT',
+      headers: <String, dynamic>{
+        if (idempotencyKey != null) r'Idempotency-Key': idempotencyKey,
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      contentType: 'application/json',
+      validateStatus: validateStatus,
+    );
+
+    dynamic _bodyData;
+
+    try {
+      _bodyData = jsonEncode(putPlatformBifrostModelsRequest);
+
+    } catch(error, stackTrace) {
+      throw DioException(
+         requestOptions: _options.compose(
+          _dio.options,
+          _path,
+        ),
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    final _response = await _dio.request<Object>(
+      _path,
+      data: _bodyData,
+      options: _options,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    PlatformBifrostModelList? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<PlatformBifrostModelList, PlatformBifrostModelList>(rawData, 'PlatformBifrostModelList', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<PlatformBifrostModelList>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
   /// Put Platform Bifrost provider secret ref
   /// Creates or rotates a &#x60;platform_managed&#x60; Bifrost upstream provider secret (KMS-backed &#x60;secret_value&#x60; or external &#x60;secret_ref&#x60;) after recording an immutable platform admin audit row BEFORE the side effect. Rejects any &#x60;tenant_byok&#x60; or cross-plane fields with &#x60;422&#x60;. Returns metadata, fingerprint, version, and timestamps only — NEVER plaintext secret material.  - Enforced strictly by Casbin (&#x60;x-authz: {obj: platform_bifrost, act: write}&#x60;). 
   ///
@@ -2956,6 +3852,110 @@ _responseData = rawData == null ? null : deserialize<PlatformBifrostProvider, Pl
     }
 
     return Response<PlatformBifrostProvider>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
+  /// Update Platform JEV decisioning settings and mandatory dip fee pricing
+  /// Updates Platform JEV enabled state, decisioning classifier model, and mandatory &#x60;dip_fee_micros&#x60; (atomically synchronized to &#x60;price_list&#x60; SKU &#x60;jev-decision-dip&#x60;) with optimistic concurrency and immutable &#x60;platform_admin_audit&#x60; logging.  - Enforced by Casbin (&#x60;x-authz: {obj: platform_jev, act: write}&#x60;). 
+  ///
+  /// Parameters:
+  /// * [putPlatformJevSettingsRequest] 
+  /// * [idempotencyKey] 
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [PlatformJevSettings] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<PlatformJevSettings>> putPlatformJevSettings({ 
+    required PutPlatformJevSettingsRequest putPlatformJevSettingsRequest,
+    String? idempotencyKey,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/platform/jev/settings';
+    final _options = Options(
+      method: r'PUT',
+      headers: <String, dynamic>{
+        if (idempotencyKey != null) r'Idempotency-Key': idempotencyKey,
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      contentType: 'application/json',
+      validateStatus: validateStatus,
+    );
+
+    dynamic _bodyData;
+
+    try {
+      _bodyData = jsonEncode(putPlatformJevSettingsRequest);
+
+    } catch(error, stackTrace) {
+      throw DioException(
+         requestOptions: _options.compose(
+          _dio.options,
+          _path,
+        ),
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    final _response = await _dio.request<Object>(
+      _path,
+      data: _bodyData,
+      options: _options,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    PlatformJevSettings? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<PlatformJevSettings, PlatformJevSettings>(rawData, 'PlatformJevSettings', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<PlatformJevSettings>(
       data: _responseData,
       headers: _response.headers,
       isRedirect: _response.isRedirect,
@@ -3908,6 +4908,112 @@ _responseData = rawData == null ? null : deserialize<PlatformOtelStatus, Platfor
     );
   }
 
+  /// Restore an earlier pipeline &amp; prompts release as a new immutable version
+  /// Publishes a new immutable release (&#x60;version &#x3D; latest + 1&#x60;) whose &#x60;pipeline_config&#x60; and &#x60;stages&#x60; copy the specified earlier version, recording &#x60;restored_from_version&#x60; and a &#x60;platform_admin_audit&#x60; entry (CR-035).  - Enforced by Casbin (&#x60;x-authz: {obj: platform_pipeline, act: write}&#x60;) in platform domain &#x60;*&#x60;. 
+  ///
+  /// Parameters:
+  /// * [version] - Historical release version to restore.
+  /// * [idempotencyKey] 
+  /// * [restorePipelinePromptRequest] 
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [PipelinePromptRelease] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<PipelinePromptRelease>> restorePlatformPipelinePromptVersion({ 
+    required int version,
+    String? idempotencyKey,
+    RestorePipelinePromptRequest? restorePipelinePromptRequest,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/platform/pipeline-prompts/versions/{version}/restore'.replaceAll('{' r'version' '}', Uri.encodeComponent(version.toString()),);
+    final _options = Options(
+      method: r'POST',
+      headers: <String, dynamic>{
+        if (idempotencyKey != null) r'Idempotency-Key': idempotencyKey,
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      contentType: 'application/json',
+      validateStatus: validateStatus,
+    );
+
+    dynamic _bodyData;
+
+    try {
+      _bodyData = jsonEncode(restorePipelinePromptRequest);
+
+    } catch(error, stackTrace) {
+      throw DioException(
+         requestOptions: _options.compose(
+          _dio.options,
+          _path,
+        ),
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    final _response = await _dio.request<Object>(
+      _path,
+      data: _bodyData,
+      options: _options,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    PipelinePromptRelease? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<PipelinePromptRelease, PipelinePromptRelease>(rawData, 'PipelinePromptRelease', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<PipelinePromptRelease>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
   /// Revoke Platform Bifrost provider secret ref
   /// Revokes the active &#x60;platform_managed&#x60; secret backing a Bifrost upstream provider pool, scrubbing ciphertext and wrapped DEK blobs after writing an immutable platform admin audit row BEFORE the side effect.  - Enforced strictly by Casbin (&#x60;x-authz: {obj: platform_bifrost, act: admin}&#x60;). 
   ///
@@ -4404,6 +5510,112 @@ _responseData = rawData == null ? null : deserialize<PlatformAdminRecord, Platfo
     );
   }
 
+  /// Update a Platform Default JEV routing profile
+  /// Updates routing weights, complexity thresholds, enabled status, candidate models, or metadata on a Platform-scoped JEV routing profile.  - Enforced by Casbin (&#x60;x-authz: {obj: platform_jev, act: write}&#x60;). 
+  ///
+  /// Parameters:
+  /// * [profileId] - ULID of the JEV routing profile.
+  /// * [updateJevRoutingProfileRequest] 
+  /// * [idempotencyKey] 
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [JevRoutingProfile] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<JevRoutingProfile>> updatePlatformJevProfile({ 
+    required String profileId,
+    required UpdateJevRoutingProfileRequest updateJevRoutingProfileRequest,
+    String? idempotencyKey,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/platform/jev/profiles/{profileId}'.replaceAll('{' r'profileId' '}', Uri.encodeComponent(profileId.toString()),);
+    final _options = Options(
+      method: r'PATCH',
+      headers: <String, dynamic>{
+        if (idempotencyKey != null) r'Idempotency-Key': idempotencyKey,
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      contentType: 'application/json',
+      validateStatus: validateStatus,
+    );
+
+    dynamic _bodyData;
+
+    try {
+      _bodyData = jsonEncode(updateJevRoutingProfileRequest);
+
+    } catch(error, stackTrace) {
+      throw DioException(
+         requestOptions: _options.compose(
+          _dio.options,
+          _path,
+        ),
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    final _response = await _dio.request<Object>(
+      _path,
+      data: _bodyData,
+      options: _options,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    JevRoutingProfile? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<JevRoutingProfile, JevRoutingProfile>(rawData, 'JevRoutingProfile', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<JevRoutingProfile>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
   /// Update a Team/Org (Platform Admin)
   /// Updates a Team/Org&#39;s &#x60;name&#x60;, &#x60;slug&#x60;, &#x60;plan_id&#x60;, or &#x60;kind&#x60; (&#x60;org&#x60; | &#x60;personal&#x60;) and records an immutable &#x60;platform_admin_audit&#x60; entry (&#x60;CR-030&#x60;). 
   ///
@@ -4605,6 +5817,112 @@ _responseData = rawData == null ? null : deserialize<PlatformPlan, PlatformPlan>
     }
 
     return Response<PlatformPlan>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
+  /// Update a Platform User display name or status (Platform Admin)
+  /// Updates a user&#39;s display name or lifecycle status (&#x60;active&#x60;, &#x60;suspended&#x60;, &#x60;disabled&#x60;) from Platform Admin (&#x60;S57&#x60; Manage Users, &#x60;CR-034&#x60;), writing an immutable audit entry. Enforced strictly by Casbin &#x60;platform_org:write&#x60;. 
+  ///
+  /// Parameters:
+  /// * [userId] - Target user ULID.
+  /// * [platformUserUpdateRequest] 
+  /// * [idempotencyKey] 
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [PlatformUser] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<PlatformUser>> updatePlatformUser({ 
+    required String userId,
+    required PlatformUserUpdateRequest platformUserUpdateRequest,
+    String? idempotencyKey,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/platform/users/{userId}'.replaceAll('{' r'userId' '}', Uri.encodeComponent(userId.toString()),);
+    final _options = Options(
+      method: r'PATCH',
+      headers: <String, dynamic>{
+        if (idempotencyKey != null) r'Idempotency-Key': idempotencyKey,
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      contentType: 'application/json',
+      validateStatus: validateStatus,
+    );
+
+    dynamic _bodyData;
+
+    try {
+      _bodyData = jsonEncode(platformUserUpdateRequest);
+
+    } catch(error, stackTrace) {
+      throw DioException(
+         requestOptions: _options.compose(
+          _dio.options,
+          _path,
+        ),
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    final _response = await _dio.request<Object>(
+      _path,
+      data: _bodyData,
+      options: _options,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    PlatformUser? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<PlatformUser, PlatformUser>(rawData, 'PlatformUser', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<PlatformUser>(
       data: _responseData,
       headers: _response.headers,
       isRedirect: _response.isRedirect,

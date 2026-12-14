@@ -46,6 +46,7 @@ const (
 type Config struct {
 	Assembler         *assemble.Assembler
 	Renders           *promptrenders.Store
+	DB                *gorm.DB
 	Enforcer          *authzenforcer.Enforcer
 	EnforcerInterface app.Enforcer
 	ResolveEnforcer   func() app.Enforcer
@@ -60,6 +61,7 @@ type Config struct {
 type Handler struct {
 	assembler      *assemble.Assembler
 	renders        *promptrenders.Store
+	db             *gorm.DB
 	enforcer       *authzenforcer.Enforcer
 	enforcerIface  app.Enforcer
 	resolveEnfFn   func() app.Enforcer
@@ -94,6 +96,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 	return &Handler{
 		assembler:      asm,
 		renders:        cfg.Renders,
+		db:             cfg.DB,
 		enforcer:       cfg.Enforcer,
 		enforcerIface:  cfg.EnforcerInterface,
 		resolveEnfFn:   cfg.ResolveEnforcer,
@@ -107,7 +110,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 // PreviewPromptAssembly implements POST /api/v1/prompt-preview.
 // Dry-run only: NEVER calls any model; scrubs secrets as [secret:<name>].
 func (h *Handler) PreviewPromptAssembly(w http.ResponseWriter, r *http.Request) {
-	ctx, _, ok := h.authorizeOperation(w, r, "previewPromptAssembly")
+	ctx, principal, ok := h.authorizeOperation(w, r, "previewPromptAssembly")
 	if !ok {
 		return
 	}
@@ -125,9 +128,22 @@ func (h *Handler) PreviewPromptAssembly(w http.ResponseWriter, r *http.Request) 
 		at = req.At.UTC()
 	}
 
+	hydrated := h.hydratePreviewContext(ctx, principal, req)
 	var sampleVars map[string]any
 	if req.SampleVars != nil {
 		sampleVars = *req.SampleVars
+	}
+	mergedVars := deepMergeVars(hydrated.vars, sampleVars)
+	// When caller overrides Bot.Name in sample_vars without overriding Bot.DisplayName,
+	// ensure hydrated Bot.DisplayName does not silently shadow the explicit preview override.
+	if sampleBot, ok := sampleVars["Bot"].(map[string]any); ok {
+		if rawName, hasName := sampleBot["Name"].(string); hasName && strings.TrimSpace(rawName) != "" {
+			if rawDisp, hasDisp := sampleBot["DisplayName"].(string); !hasDisp || strings.TrimSpace(rawDisp) == "" {
+				if mergedBot, ok := mergedVars["Bot"].(map[string]any); ok {
+					mergedBot["DisplayName"] = strings.TrimSpace(rawName)
+				}
+			}
+		}
 	}
 	var drafts []string
 	if req.DraftOverrideIds != nil {
@@ -146,8 +162,10 @@ func (h *Handler) PreviewPromptAssembly(w http.ResponseWriter, r *http.Request) 
 		Clock: assemble.ClockInput{
 			Now:              at,
 			ExplicitTimezone: derefStr(req.Timezone),
+			BotTimezone:      hydrated.botTimezone,
+			AccountTimezone:  hydrated.accountTimezone,
 		},
-		Vars:             sampleVars,
+		Vars:             mergedVars,
 		DraftOverrideIDs: drafts,
 	})
 	if err != nil {
@@ -481,6 +499,7 @@ func WireApp(a *app.App) {
 
 	var (
 		rendersStore   *promptrenders.Store
+		coreDB         *gorm.DB
 		resolver       collab.PromptResolver
 		refusalAuditor authzenforcer.AuditRecorder
 	)
@@ -495,6 +514,7 @@ func WireApp(a *app.App) {
 
 	if rawCore, ok := a.Repos.Lookup("core.store"); ok && rawCore != nil {
 		if cStore, ok := rawCore.(*corestore.Store); ok && cStore != nil && cStore.DB() != nil {
+			coreDB = cStore.DB()
 			dialect := promptrenders.DialectPostgres
 			if cStore.Dialect() == corestore.DialectSQLite {
 				dialect = promptrenders.DialectSQLite
@@ -529,6 +549,7 @@ func WireApp(a *app.App) {
 	handler, err := NewHandler(Config{
 		Assembler:       asm,
 		Renders:         rendersStore,
+		DB:              coreDB,
 		ResolveEnforcer: resolveEnf,
 		RefusalAuditor:  refusalAuditor,
 		MaxBodyBytes:    a.Config.MaxBodyBytes,

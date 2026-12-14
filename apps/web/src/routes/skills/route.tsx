@@ -14,6 +14,11 @@ import {
 } from '../../components/ui';
 import { PermissionGate, useOnlineStatus, usePermissions } from '../../app/auth';
 import {
+  TeamPolicyBanner,
+  TeamSharedSkillsSection,
+  useCurrentWorkspaceCapabilities,
+} from '../team-permissions/MemberGovernanceWidgets';
+import {
   isSkillOfflineError,
   useApproveSkillScriptMutation,
   useAttachBotSkillMutation,
@@ -95,6 +100,8 @@ export function SkillsRoute() {
   const { hasPermission } = usePermissions();
   const canWrite = hasPermission('skill', 'write');
   const canAdmin = hasPermission('skill', 'admin');
+  const capabilities = useCurrentWorkspaceCapabilities();
+  const personalSkillsAllowed = capabilities ? capabilities.allow_personal_skills : true;
 
   const [sourceFilter, setSourceFilter] = useState<SkillSourceFilter>('all');
   const [selectedSkillId, setSelectedSkillId] = useState<string>('');
@@ -664,7 +671,7 @@ export function SkillsRoute() {
             <Button
               variant="outline"
               data-testid="skill-import"
-              disabled={!online}
+              disabled={!online || !personalSkillsAllowed}
               onClick={() => {
                 setActionError(null);
                 setImportOpen((prev) => !prev);
@@ -675,7 +682,7 @@ export function SkillsRoute() {
             <Button
               variant="primary"
               data-testid="skill-new"
-              disabled={!online}
+              disabled={!online || !personalSkillsAllowed}
               onClick={handleOpenNew}
             >
               New skill
@@ -683,6 +690,21 @@ export function SkillsRoute() {
           </PermissionGate>
         </div>
       </header>
+
+      {!personalSkillsAllowed && (
+        <TeamPolicyBanner
+          testId="skills-personal-disabled-banner"
+          title="Personal Skills are disabled by your Team"
+          description="Your organization administrator has restricted skill creation and import to curated Team Skills."
+        />
+      )}
+
+      {capabilities && (capabilities.team_skills?.length ?? 0) > 0 && (
+        <TeamSharedSkillsSection
+          items={capabilities.team_skills}
+          accountName={capabilities.account_name || capabilities.account_slug}
+        />
+      )}
 
       {actionError !== null && (
         <div
@@ -720,7 +742,7 @@ export function SkillsRoute() {
       )}
 
       {/* Import skill flow: preview then add */}
-      {importOpen && canWrite && (
+      {importOpen && canWrite && personalSkillsAllowed && (
         <Card data-testid="skill-import-panel">
           <CardHeader>
             <div>
@@ -828,7 +850,7 @@ export function SkillsRoute() {
       )}
 
       {/* SKILL.md Create / Edit editor */}
-      {editorMode !== 'none' && canWrite && (
+      {editorMode !== 'none' && canWrite && (editorMode !== 'create' || personalSkillsAllowed) && (
         <Card data-testid="skill-editor">
           <CardHeader>
             <div>

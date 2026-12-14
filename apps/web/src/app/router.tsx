@@ -82,8 +82,10 @@ import { CreateBotRoute } from '../routes/create-bot';
 import { CredentialsPage } from '../routes/credentials';
 import { DeviceLinkRoute } from '../routes/device-link/route';
 import { DevicesRoute } from '../routes/devices/route';
+import { DeviceDetailsRoute } from '../routes/devices/details';
 import { HealthRoute } from '../routes/health';
 import { IntegrationsScreen } from '../routes/integrations/route';
+import { PlatformJevRoutingRoute, TeamJevRoutingRoute } from '../routes/jev-routing';
 import { KnowledgePage } from '../routes/knowledge';
 import { LiveComputerRoute } from '../routes/live-computer/route';
 import {
@@ -102,10 +104,13 @@ import {
   PlatformAdminsPage,
   PlatformBifrostPage,
   PlatformMaintenancePage,
+  PlatformModelsKeysPage,
   PlatformOrgsPage,
   PlatformOtelPage,
+  PlatformPipelinePromptsPage,
   PlatformPlansPage,
   PlatformSecretsPage,
+  PlatformUsersPage,
 } from '../routes/platform-admin';
 import { PluginsRoute } from '../routes/plugins/route';
 import { PoliciesRoute } from '../routes/policies/route';
@@ -119,6 +124,7 @@ import { SkillsRoute } from '../routes/skills/route';
 import { SsoProvidersRoute } from '../routes/sso-providers/route';
 import { StorageScreen } from '../routes/storage/route';
 import { TeamInferenceRoute } from '../routes/team-inference';
+import { TeamPermissionsRoute } from '../routes/team-permissions';
 import { TeachRoute } from '../routes/teach/route';
 import { TerminalFilesRoute } from '../routes/terminal-files/route';
 import { PromptPackInspector, PromptStudioScreen } from '../routes/prompts';
@@ -140,11 +146,15 @@ import {
   computeEligibleModes,
   getModeLandingPath,
   getModeNavItems,
+  getUserPrimaryNavItems,
+  getUserSettingsNavItems,
   getWorkspaceModeMetadata,
   inferModeForPath,
+  isUserSettingsPath,
   readStoredWorkspaceMode,
   useAccountContextQuery,
   useRuntimeConnectivity,
+  useWorkspaceCapabilitiesQuery,
   writeStoredWorkspaceMode,
   type ModeNavItem,
   type WorkspaceMode,
@@ -183,6 +193,10 @@ const DEDICATED_CAPABILITY_SCREEN_IDS = new Set<ScreenId>([
   'S52',
   'S53',
   'S56',
+  'S57',
+  'S58',
+  'S60',
+  'S62',
 ]);
 
 const THEME_ORDER: readonly ShellTheme[] = ['dark', 'light', 'high-contrast'] as const;
@@ -512,6 +526,8 @@ function DefaultProtectedScreen({
       return <CompanionsRoute />;
     case 'S16':
       return <DevicesRoute />;
+    case 'S59':
+      return <DeviceDetailsRoute deviceId={params.deviceId!} />;
     case 'S18':
       return <MemoryRoute />;
     case 'S19':
@@ -573,6 +589,10 @@ function DefaultProtectedScreen({
       return <TeamInferenceRoute />;
     case 'S55':
       return <ByokModelsRoute />;
+    case 'S61':
+      return <TeamPermissionsRoute />;
+    case 'S63':
+      return <TeamJevRoutingRoute />;
     default:
       return <ShellScreenView definition={definition} />;
   }
@@ -680,6 +700,17 @@ function ProtectedShellLayout({
   const [navOpen, setNavOpen] = useState(true);
   const [theme, setTheme] = useState<ShellTheme>(initialTheme);
   const [userSettingsOpen, setUserSettingsOpen] = useState(false);
+  const isPrimaryUserRoute = (pathname: string): boolean => {
+    if (!pathname || isUserSettingsPath(pathname)) return false;
+    return inferModeForPath(pathname, ['user', 'org-admin', 'platform-admin'], 'user') === 'user';
+  };
+  const [userSettingsMode, setUserSettingsMode] = useState<boolean>(() =>
+    isUserSettingsPath(locationInfo.pathname),
+  );
+  const lastPrimaryUserPathRef = useRef<string>(
+    isPrimaryUserRoute(locationInfo.pathname) ? locationInfo.pathname : '/',
+  );
+  const prevUserPathRef = useRef<string>(locationInfo.pathname);
 
   const canReadAccount =
     auth.status === 'authenticated' &&
@@ -696,6 +727,17 @@ function ProtectedShellLayout({
     canReadPlatformAdmins,
     online,
   });
+
+  const workspaceCapabilitiesQuery = useWorkspaceCapabilitiesQuery({
+    userId: auth.user?.id,
+    accountId: auth.user?.accountId,
+    enabled:
+      auth.status === 'authenticated' &&
+      auth.permissionsLoaded &&
+      auth.hasPermission('self', 'read') &&
+      online,
+  });
+  const workspaceCapabilities = workspaceCapabilitiesQuery.data ?? null;
 
   const runtimeSummary = useRuntimeConnectivity();
 
@@ -783,12 +825,28 @@ function ProtectedShellLayout({
     activeMode,
   ]);
 
-  // Close User Mode Settings drawer automatically if the user leaves User Mode.
+  // Close User Mode Settings drawer & Settings Mode automatically if the user leaves User Mode.
   useEffect(() => {
-    if (activeMode !== 'user' && userSettingsOpen) {
-      setUserSettingsOpen(false);
+    if (activeMode !== 'user') {
+      if (userSettingsOpen) setUserSettingsOpen(false);
+      if (userSettingsMode) setUserSettingsMode(false);
     }
-  }, [activeMode, userSettingsOpen]);
+  }, [activeMode, userSettingsOpen, userSettingsMode]);
+
+  // Synchronize User Settings Mode with direct route navigation (e.g., deep links or browser Back).
+  useEffect(() => {
+    const prevPath = prevUserPathRef.current;
+    prevUserPathRef.current = locationInfo.pathname;
+    if (activeMode !== 'user') return;
+    if (isUserSettingsPath(locationInfo.pathname)) {
+      setUserSettingsMode(true);
+    } else if (isPrimaryUserRoute(locationInfo.pathname)) {
+      lastPrimaryUserPathRef.current = locationInfo.pathname || '/';
+      if (prevPath !== locationInfo.pathname) {
+        setUserSettingsMode(false);
+      }
+    }
+  }, [activeMode, locationInfo.pathname]);
 
   const handleSelectMode = (mode: WorkspaceMode) => {
     if (!eligibleModes.includes(mode)) return;
@@ -796,6 +854,7 @@ function ProtectedShellLayout({
     writeStoredWorkspaceMode(auth.user?.id, mode);
     if (mode !== 'user') {
       setUserSettingsOpen(false);
+      setUserSettingsMode(false);
     }
     const target = getModeLandingPath(mode, auth.hasAnyPermission);
     void navigate({ to: target });
@@ -867,19 +926,79 @@ function ProtectedShellLayout({
     [auth.permissionsLoaded, auth.permissions, activeMode, auth.hasAnyPermission],
   );
 
+  const userPrimaryNavItems = useMemo(
+    () =>
+      auth.permissionsLoaded ? getUserPrimaryNavItems(auth.hasAnyPermission) : [],
+    [auth.permissionsLoaded, auth.permissions, auth.hasAnyPermission],
+  );
+
+  const userSettingsNavItems = useMemo(
+    () =>
+      auth.permissionsLoaded
+        ? getUserSettingsNavItems(auth.hasAnyPermission, accountContext, workspaceCapabilities)
+        : [],
+    [
+      auth.permissionsLoaded,
+      auth.permissions,
+      auth.hasAnyPermission,
+      accountContext,
+      workspaceCapabilities,
+    ],
+  );
+
+  const handleEnterUserSettingsMode = () => {
+    setUserSettingsMode(true);
+  };
+
+  const handleExitUserSettingsMode = () => {
+    setUserSettingsMode(false);
+    setUserSettingsOpen(false);
+    if (isUserSettingsPath(locationInfo.pathname)) {
+      const candidate = lastPrimaryUserPathRef.current;
+      const returnTarget = isPrimaryUserRoute(candidate) ? candidate : '/';
+      void navigate({ to: returnTarget });
+    }
+  };
+
+  const handleToggleUserSettingsGear = () => {
+    if (userSettingsMode) {
+      handleExitUserSettingsMode();
+    } else {
+      handleEnterUserSettingsMode();
+    }
+  };
+
   const commandPaletteItems = useMemo(() => {
     if (!auth.permissionsLoaded) return [];
     const seen = new Set<string>();
     const combined: ModeNavItem[] = [];
     for (const mode of eligibleModes) {
-      for (const item of getModeNavItems(mode, auth.hasAnyPermission)) {
+      const items =
+        mode === 'user'
+          ? [
+              ...getUserPrimaryNavItems(auth.hasAnyPermission),
+              ...getUserSettingsNavItems(
+                auth.hasAnyPermission,
+                accountContext,
+                workspaceCapabilities,
+              ).filter((item) => item.enabled),
+            ]
+          : getModeNavItems(mode, auth.hasAnyPermission);
+      for (const item of items) {
         if (seen.has(item.id)) continue;
         seen.add(item.id);
         combined.push(item);
       }
     }
     return combined;
-  }, [auth.permissionsLoaded, auth.permissions, eligibleModes, auth.hasAnyPermission]);
+  }, [
+    auth.permissionsLoaded,
+    auth.permissions,
+    eligibleModes,
+    auth.hasAnyPermission,
+    accountContext,
+    workspaceCapabilities,
+  ]);
 
   const activeModeMeta = getWorkspaceModeMetadata(activeMode);
   const modeContextSubtitle =
@@ -1003,6 +1122,7 @@ function ProtectedShellLayout({
             aria-label="Primary navigation"
             data-testid="shell-nav"
             data-mode={activeMode}
+            data-settings-mode={activeMode === 'user' && userSettingsMode ? 'true' : 'false'}
             className="flex w-64 shrink-0 flex-col border-r"
             style={{
               borderColor: 'var(--hugo-fill-border)',
@@ -1022,50 +1142,242 @@ function ProtectedShellLayout({
                 className="text-xs font-semibold uppercase tracking-wide"
                 style={{ color: activeModeMeta.accentVar }}
               >
-                {activeModeMeta.badgeText}
+                {activeMode === 'user' && userSettingsMode
+                  ? 'USER SETTINGS'
+                  : activeModeMeta.badgeText}
               </div>
               <div
                 className="mt-0.5 text-xs leading-snug"
                 style={{ color: 'var(--hugo-ink-secondary)' }}
               >
-                {modeContextSubtitle}
+                {activeMode === 'user' && userSettingsMode
+                  ? 'Workspace Skills, Tools, Models & Preferences'
+                  : modeContextSubtitle}
               </div>
             </div>
 
             <nav
-              aria-label={`${activeModeMeta.label} navigation`}
-              data-testid={`shell-nav-${activeMode}`}
+              aria-label={
+                activeMode === 'user' && userSettingsMode
+                  ? 'User Settings navigation'
+                  : `${activeModeMeta.label} navigation`
+              }
+              data-testid={
+                activeMode === 'user' && userSettingsMode
+                  ? 'shell-nav-user-settings'
+                  : `shell-nav-${activeMode}`
+              }
               className="flex-1 overflow-y-auto p-3"
             >
-              <ul className="m-0 list-none space-y-1 p-0">
-                {activeModeNavItems.map((item) => {
-                  const active = locationInfo.pathname === item.to;
-                  return (
-                    <li key={item.id}>
-                      <Link
-                        to={item.to}
-                        data-testid={item.testId}
-                        aria-current={active ? 'page' : undefined}
-                        className="hugo-focus-ring hugo-transition block px-2.5 py-1.5 text-sm font-medium"
-                        style={{
-                          borderRadius: 'var(--hugo-radius-sm)',
-                          borderLeft: active
-                            ? `2px solid ${activeModeMeta.accentVar}`
-                            : '2px solid transparent',
-                          backgroundColor: active
-                            ? activeModeMeta.surfaceTintVar
-                            : 'transparent',
-                          color: active
-                            ? 'var(--hugo-ink-primary)'
-                            : 'var(--hugo-ink-secondary)',
-                        }}
-                      >
-                        {item.label}
-                      </Link>
-                    </li>
-                  );
-                })}
-              </ul>
+              {activeMode === 'user' && userSettingsMode ? (
+                <div className="space-y-2">
+                  <button
+                    type="button"
+                    data-testid="user-settings-back"
+                    onClick={handleExitUserSettingsMode}
+                    className="hugo-focus-ring hugo-transition flex w-full cursor-pointer items-center gap-2 border text-left text-sm font-semibold"
+                    style={{
+                      borderRadius: 'var(--hugo-radius-sm)',
+                      borderColor: 'var(--hugo-fill-border-strong)',
+                      backgroundColor: 'var(--hugo-fill-control)',
+                      color: 'var(--hugo-ink-primary)',
+                      paddingInline: '14px',
+                      paddingBlock: '8px',
+                    }}
+                  >
+                    <span aria-hidden="true">←</span>
+                    <span>Back</span>
+                  </button>
+
+                  <ul className="m-0 list-none space-y-1 p-0">
+                    {userSettingsNavItems.map((item) => {
+                      const active = locationInfo.pathname === item.to;
+                      if (!item.enabled) {
+                        return (
+                          <li key={item.id}>
+                            <div
+                              data-testid={item.testId}
+                              data-team-disabled="true"
+                              aria-disabled="true"
+                              title={item.policyReason ?? 'Disabled by Team / Org Permissions'}
+                              className="flex cursor-not-allowed items-center justify-between gap-2 px-2.5 py-1.5 text-sm font-medium opacity-55"
+                              style={{
+                                borderRadius: 'var(--hugo-radius-sm)',
+                                color: 'var(--hugo-ink-muted)',
+                              }}
+                            >
+                              <span className="truncate">{item.label}</span>
+                              <span
+                                className="shrink-0 rounded-full border text-[11px] font-medium"
+                                style={{
+                                  borderColor: 'var(--hugo-fill-border)',
+                                  paddingInline: '10px',
+                                  paddingBlock: '2px',
+                                }}
+                              >
+                                Disabled
+                              </span>
+                            </div>
+                          </li>
+                        );
+                      }
+                      return (
+                        <li key={item.id}>
+                          <Link
+                            to={item.to}
+                            data-testid={item.testId}
+                            data-team-policy={item.policyBadge === 'Team only' ? 'team-only' : undefined}
+                            aria-current={active ? 'page' : undefined}
+                            className="hugo-focus-ring hugo-transition flex items-center justify-between gap-2 px-2.5 py-1.5 text-sm font-medium"
+                            style={{
+                              borderRadius: 'var(--hugo-radius-sm)',
+                              borderLeft: active
+                                ? `2px solid ${activeModeMeta.accentVar}`
+                                : '2px solid transparent',
+                              backgroundColor: active
+                                ? activeModeMeta.surfaceTintVar
+                                : 'transparent',
+                              color: active
+                                ? 'var(--hugo-ink-primary)'
+                                : 'var(--hugo-ink-secondary)',
+                            }}
+                          >
+                            <span className="truncate">{item.label}</span>
+                            {item.policyBadge === 'Team only' && (
+                              <span
+                                className="shrink-0 rounded-full border text-[11px] font-medium"
+                                style={{
+                                  borderColor: 'var(--hugo-fill-border-strong)',
+                                  color: 'var(--hugo-ink-secondary)',
+                                  paddingInline: '10px',
+                                  paddingBlock: '2px',
+                                }}
+                              >
+                                Team only
+                              </span>
+                            )}
+                          </Link>
+                        </li>
+                      );
+                    })}
+                  </ul>
+
+                  {workspaceCapabilities && !workspaceCapabilities.can_access_user_storage && (
+                    <p
+                      data-testid="user-settings-storage-org-note"
+                      className="border-t pt-2 text-[11px] leading-snug"
+                      style={{
+                        borderColor: 'var(--hugo-fill-border)',
+                        color: 'var(--hugo-ink-muted)',
+                      }}
+                    >
+                      Organization storage is managed on the Team / Org Portal.
+                    </p>
+                  )}
+
+                  <div
+                    className="border-t pt-2"
+                    style={{ borderColor: 'var(--hugo-fill-border)' }}
+                  >
+                    <button
+                      type="button"
+                      data-testid="user-settings-quick-open"
+                      onClick={() => setUserSettingsOpen(true)}
+                      className="hugo-focus-ring hugo-transition flex w-full cursor-pointer items-center justify-between border text-xs font-medium"
+                      style={{
+                        borderRadius: 'var(--hugo-radius-sm)',
+                        borderColor: 'var(--hugo-fill-border)',
+                        backgroundColor: 'var(--hugo-surface-card)',
+                        color: 'var(--hugo-ink-secondary)',
+                        paddingInline: '12px',
+                        paddingBlock: '7px',
+                      }}
+                    >
+                      <span>Quick Preferences &amp; Profile</span>
+                    </button>
+                  </div>
+                </div>
+              ) : activeMode === 'user' ? (
+                <ul className="m-0 list-none space-y-1 p-0">
+                  {userPrimaryNavItems.map((item) => {
+                    const active = locationInfo.pathname === item.to;
+                    return (
+                      <li key={item.id}>
+                        <Link
+                          to={item.to}
+                          data-testid={item.testId}
+                          aria-current={active ? 'page' : undefined}
+                          className="hugo-focus-ring hugo-transition block px-2.5 py-1.5 text-sm font-medium"
+                          style={{
+                            borderRadius: 'var(--hugo-radius-sm)',
+                            borderLeft: active
+                              ? `2px solid ${activeModeMeta.accentVar}`
+                              : '2px solid transparent',
+                            backgroundColor: active
+                              ? activeModeMeta.surfaceTintVar
+                              : 'transparent',
+                            color: active
+                              ? 'var(--hugo-ink-primary)'
+                              : 'var(--hugo-ink-secondary)',
+                          }}
+                        >
+                          {item.label}
+                        </Link>
+                      </li>
+                    );
+                  })}
+                  <li
+                    className="mt-2 border-t pt-2"
+                    style={{ borderColor: 'var(--hugo-fill-border)' }}
+                  >
+                    <button
+                      type="button"
+                      data-testid="nav-settings"
+                      onClick={handleEnterUserSettingsMode}
+                      className="hugo-focus-ring hugo-transition flex w-full cursor-pointer items-center justify-between border-0 bg-transparent text-left text-sm font-medium"
+                      style={{
+                        borderRadius: 'var(--hugo-radius-sm)',
+                        color: 'var(--hugo-ink-secondary)',
+                        paddingInline: '10px',
+                        paddingBlock: '6px',
+                      }}
+                    >
+                      <span>Settings</span>
+                      <span aria-hidden="true">→</span>
+                    </button>
+                  </li>
+                </ul>
+              ) : (
+                <ul className="m-0 list-none space-y-1 p-0">
+                  {activeModeNavItems.map((item) => {
+                    const active = locationInfo.pathname === item.to;
+                    return (
+                      <li key={item.id}>
+                        <Link
+                          to={item.to}
+                          data-testid={item.testId}
+                          aria-current={active ? 'page' : undefined}
+                          className="hugo-focus-ring hugo-transition block px-2.5 py-1.5 text-sm font-medium"
+                          style={{
+                            borderRadius: 'var(--hugo-radius-sm)',
+                            borderLeft: active
+                              ? `2px solid ${activeModeMeta.accentVar}`
+                              : '2px solid transparent',
+                            backgroundColor: active
+                              ? activeModeMeta.surfaceTintVar
+                              : 'transparent',
+                            color: active
+                              ? 'var(--hugo-ink-primary)'
+                              : 'var(--hugo-ink-secondary)',
+                          }}
+                        >
+                          {item.label}
+                        </Link>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
             </nav>
 
             <WorkspaceModeSwitcher
@@ -1074,7 +1386,8 @@ function ProtectedShellLayout({
               activeMode={activeMode}
               eligibleModes={eligibleModes}
               onSelectMode={handleSelectMode}
-              onOpenUserSettings={() => setUserSettingsOpen(true)}
+              onOpenUserSettings={handleToggleUserSettingsGear}
+              inUserSettingsMode={activeMode === 'user' && userSettingsMode}
             />
           </aside>
         )}
@@ -1673,6 +1986,97 @@ export function createAppRouter({
     },
   });
 
+  const platformOrgsAliasRoute = createRoute({
+    getParentRoute: () => protectedLayoutRoute,
+    path: '/platform/orgs',
+    component: () => {
+      const Custom = screens?.S52;
+      return (
+        <ScreenGate def={screenDef('S52')}>
+          {Custom ? <Custom /> : <PlatformOrgsPage />}
+        </ScreenGate>
+      );
+    },
+  });
+
+  const platformUsersRoute = createRoute({
+    getParentRoute: () => protectedLayoutRoute,
+    path: '/admin/platform/users',
+    component: () => {
+      const Custom = screens?.S57;
+      return (
+        <ScreenGate def={screenDef('S57')}>
+          {Custom ? <Custom /> : <PlatformUsersPage />}
+        </ScreenGate>
+      );
+    },
+  });
+
+  const platformUsersAliasRoute = createRoute({
+    getParentRoute: () => protectedLayoutRoute,
+    path: '/platform/users',
+    component: () => {
+      const Custom = screens?.S57;
+      return (
+        <ScreenGate def={screenDef('S57')}>
+          {Custom ? <Custom /> : <PlatformUsersPage />}
+        </ScreenGate>
+      );
+    },
+  });
+
+  const platformModelsRoute = createRoute({
+    getParentRoute: () => protectedLayoutRoute,
+    path: '/admin/platform/models',
+    component: () => {
+      const Custom = screens?.S58;
+      return Custom ? <Custom /> : <PlatformModelsKeysPage />;
+    },
+  });
+
+  const platformModelsAliasRoute = createRoute({
+    getParentRoute: () => protectedLayoutRoute,
+    path: '/platform/models',
+    component: () => {
+      const Custom = screens?.S58;
+      return Custom ? <Custom /> : <PlatformModelsKeysPage />;
+    },
+  });
+
+  const adminHealthShortAliasRoute = createRoute({
+    getParentRoute: () => protectedLayoutRoute,
+    path: '/admin/health',
+    component: () => {
+      const Custom = screens?.S21;
+      return (
+        <ScreenGate
+          def={{
+            testId: 'system-health-page',
+            requiredPermissions: [
+              { obj: 'audit', act: 'read' },
+              { obj: 'platform', act: 'read' },
+            ],
+          }}
+        >
+          {Custom ? <Custom /> : <HealthRoute buildInfo={buildInfo} />}
+        </ScreenGate>
+      );
+    },
+  });
+
+  const adminOperatorAliasRoute = createRoute({
+    getParentRoute: () => protectedLayoutRoute,
+    path: '/admin/operator',
+    component: () => {
+      const Custom = screens?.S29;
+      return (
+        <ScreenGate def={screenDef('S29')}>
+          {Custom ? <Custom /> : <OperatorRoute />}
+        </ScreenGate>
+      );
+    },
+  });
+
   const platformAuditRoute = createRoute({
     getParentRoute: () => protectedLayoutRoute,
     path: '/admin/platform/audit',
@@ -1704,6 +2108,76 @@ export function createAppRouter({
     },
   });
 
+  const platformPipelinePromptsRoute = createRoute({
+    getParentRoute: () => protectedLayoutRoute,
+    path: '/admin/platform/pipeline-prompts',
+    component: () => {
+      const Custom = screens?.S60;
+      return Custom ? <Custom /> : <PlatformPipelinePromptsPage />;
+    },
+  });
+
+  const platformPipelinePromptsAliasRoute = createRoute({
+    getParentRoute: () => protectedLayoutRoute,
+    path: '/platform/pipeline-prompts',
+    component: () => {
+      const Custom = screens?.S60;
+      return Custom ? <Custom /> : <PlatformPipelinePromptsPage />;
+    },
+  });
+
+  const portalStorageRoute = createRoute({
+    getParentRoute: () => protectedLayoutRoute,
+    path: '/portal/storage',
+    component: () => {
+      const Custom = screens?.S36;
+      return (
+        <ScreenGate def={screenDef('S36')}>
+          {Custom ? <Custom /> : <StorageScreen />}
+        </ScreenGate>
+      );
+    },
+  });
+
+  const platformJevRoutingRoute = createRoute({
+    getParentRoute: () => protectedLayoutRoute,
+    path: '/admin/platform/model-routing',
+    component: () => {
+      const Custom = screens?.S62;
+      return (
+        <ScreenGate def={screenDef('S62')}>
+          {Custom ? <Custom /> : <PlatformJevRoutingRoute />}
+        </ScreenGate>
+      );
+    },
+  });
+
+  const platformJevRoutingAdminAliasRoute = createRoute({
+    getParentRoute: () => protectedLayoutRoute,
+    path: '/admin/jev-routing',
+    component: () => {
+      const Custom = screens?.S62;
+      return (
+        <ScreenGate def={screenDef('S62')}>
+          {Custom ? <Custom /> : <PlatformJevRoutingRoute />}
+        </ScreenGate>
+      );
+    },
+  });
+
+  const platformJevRoutingAliasRoute = createRoute({
+    getParentRoute: () => protectedLayoutRoute,
+    path: '/platform/model-routing',
+    component: () => {
+      const Custom = screens?.S62;
+      return (
+        <ScreenGate def={screenDef('S62')}>
+          {Custom ? <Custom /> : <PlatformJevRoutingRoute />}
+        </ScreenGate>
+      );
+    },
+  });
+
   const routeTree = rootRoute.addChildren([
     loginRoute,
     healthRoute,
@@ -1716,6 +2190,7 @@ export function createAppRouter({
       credentialsRoute,
       knowledgeRoute,
       portalKnowledgeRoute,
+      portalStorageRoute,
       browserBackendsRoute,
       portalBrowserBackendsRoute,
       modelGovernanceRoute,
@@ -1728,9 +2203,21 @@ export function createAppRouter({
       platformBifrostRoute,
       platformBifrostAliasRoute,
       platformOrgsRoute,
+      platformOrgsAliasRoute,
+      platformUsersRoute,
+      platformUsersAliasRoute,
+      platformModelsRoute,
+      platformModelsAliasRoute,
+      adminHealthShortAliasRoute,
+      adminOperatorAliasRoute,
       platformAuditRoute,
       platformPlansRoute,
       platformPlansAliasRoute,
+      platformPipelinePromptsRoute,
+      platformPipelinePromptsAliasRoute,
+      platformJevRoutingRoute,
+      platformJevRoutingAdminAliasRoute,
+      platformJevRoutingAliasRoute,
     ]),
   ]);
 

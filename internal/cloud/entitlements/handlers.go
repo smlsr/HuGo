@@ -17,6 +17,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/store/approvals"
 	"github.com/hugo-ai/hugo/internal/store/computers"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
+	"github.com/hugo-ai/hugo/internal/telemetry"
 	"github.com/hugo-ai/hugo/pkg/ports"
 )
 
@@ -515,19 +516,25 @@ func WireApp(a *app.App) {
 		authzAuditor = enforcer.NewAuditChainAdapter(appStore.AuditChain())
 	}
 
+	var inst *telemetry.Instruments
+	if a.Telemetry != nil && a.Telemetry.Instruments != nil {
+		inst = a.Telemetry.Instruments
+	}
 	svc, err := NewService(Config{
-		Accounts:  coreStore.Accounts(),
-		Plans:     compStore.Plans(),
-		Overrides: compStore.EntitlementOverrides(),
-		Computers: compStore.Computers(),
-		Bots:      usageQueries,
-		Routines:  usageQueries,
-		Usage:     usageQueries,
-		Tx:        compStore,
-		Locker:    usageQueries,
-		Auditor:   overrideAuditor,
-		Clock:     a.Clock,
-		Logger:    a.Logger,
+		Accounts:    coreStore.Accounts(),
+		Plans:       compStore.Plans(),
+		Overrides:   compStore.EntitlementOverrides(),
+		Computers:   compStore.Computers(),
+		Bots:        usageQueries,
+		Routines:    usageQueries,
+		Usage:       usageQueries,
+		Tx:          compStore,
+		Locker:      usageQueries,
+		Auditor:     overrideAuditor,
+		DB:          coreStore.DB(),
+		Clock:       a.Clock,
+		Logger:      a.Logger,
+		Instruments: inst,
 	})
 	if err != nil {
 		if a.Logger != nil {

@@ -134,9 +134,10 @@ const artifactsDir = path.resolve(
   process.env.PLAYWRIGHT_ARTIFACTS_DIR?.trim() || path.join(__dirname, 'test-results'),
 );
 const chromiumLaunchOptions = resolveChromiumLaunchOptions();
+const testDir = process.env.PLAYWRIGHT_TEST_DIR?.trim() || '.';
 
 export default defineConfig({
-  testDir: '.',
+  testDir,
   testMatch: /.*\.spec\.ts$/,
   fullyParallel: true,
   forbidOnly: Boolean(process.env.CI),

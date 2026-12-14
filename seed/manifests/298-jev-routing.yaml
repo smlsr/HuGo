@@ -1,0 +1,527 @@
+# CR-037: JEV Prompt Decisioning Engine (`Auto` & Custom Routing Profiles)
+# across Platform Cloud, Team/Org, and Individual scopes + mandatory JEV Dip
+# billing (`jev-decision-dip` price_list SKU and sample Cloud / Team BYOK /
+# Personal BYOK metered dip usage_ledger rows).
+#
+# Loaded after 020-accounts, 030-users, 110-bots, 120-conversations, 250-billing,
+# 291-message-boards, and 295-inference-tiers; idempotent natural-key upserts.
+version: 1
+name: 298-jev-routing
+depends_on:
+  - 020-accounts
+  - 030-users
+  - 110-bots
+  - 120-conversations
+  - 250-billing
+  - 291-message-boards
+  - 295-inference-tiers
+sections:
+  - entity: price_list
+    natural_key:
+      - model
+    records:
+      - aliases:
+          - jev/dip
+          - jev-decision-dip
+        audio_in_per_min_micros: 0
+        audio_out_per_min_micros: 0
+        cache_read_per_mtok_micros: 0
+        cache_write_per_mtok_micros: 0
+        cost_tier: fast
+        effective_from: "2026-01-01T00:00:00Z"
+        effective_to: null
+        embedding_per_mtok_micros: 0
+        enabled: true
+        image_per_unit_micros: 0
+        input_per_mtok_micros: 150000
+        markup_bps: 0
+        model: jev-decision-dip
+        output_per_mtok_micros: 600000
+        provider: hugo
+        rate_card_version: v1
+        reasoning_per_mtok_micros: 0
+        router_eligible: false
+        sku_kind: router
+        supports_reasoning_effort: false
+        unit_kind: execution
+        unit_price_micros: 500
+        upstream_model: google/gemini-2.5-flash
+
+  - entity: platform_jev_settings
+    natural_key:
+      - id
+    records:
+      - id: default
+        enabled: true
+        classifier_model: gemini-2.5-flash
+        dip_fee_micros: 500
+        dip_sku: jev-decision-dip
+        include_classifier_tokens: true
+        version: 1
+        updated_by: operator@hugo.test
+        created_at: "2026-12-14T06:00:00Z"
+        updated_at: "2026-12-14T06:00:00Z"
+
+  - entity: jev_routing_profiles
+    natural_key:
+      - id
+    records:
+      # Level 1: Platform Default Profiles
+      - id: 01J0000000000000000JEV0001
+        scope: platform
+        account_id: null
+        owner_user_id: null
+        slug: auto
+        display_name: Auto (JEV)
+        description: Default JEV prompt inspection balancing quality, latency, and cost across all eligible models.
+        is_system: true
+        enabled: true
+        cost_weight: 34
+        quality_weight: 33
+        latency_weight: 33
+        simple_max_chars: 400
+        complex_min_chars: 1800
+        max_cost_tier: flagship
+        candidate_models:
+          - cloud:google/gemini-2.5-flash
+          - cloud:anthropic/claude-4.6-sonnet
+          - cloud:google/gemini-3.1-pro
+        routing_rules:
+          prefer_byok: false
+          prefer_tools_model: true
+          prefer_reasoning_model: true
+          system_hint: Route simple prompts to fast economy models and deep multi-step tasks to flagship reasoning models.
+        version: 1
+        created_by: operator@hugo.test
+        updated_by: operator@hugo.test
+        created_at: "2026-12-14T06:00:00Z"
+        updated_at: "2026-12-14T06:00:00Z"
+      - id: 01J0000000000000000JEV0002
+        scope: platform
+        account_id: null
+        owner_user_id: null
+        slug: cost-savings
+        display_name: Cost Savings
+        description: Aggressively minimizes token spend by prioritizing economy and customer BYOK models while keeping JEV prompt decisioning active.
+        is_system: false
+        enabled: true
+        cost_weight: 80
+        quality_weight: 10
+        latency_weight: 10
+        simple_max_chars: 800
+        complex_min_chars: 3200
+        max_cost_tier: economy
+        candidate_models: []
+        routing_rules:
+          prefer_byok: true
+          prefer_tools_model: false
+          prefer_reasoning_model: false
+          system_hint: Prefer lowest-cost eligible economy and BYOK models whenever possible.
+        version: 1
+        created_by: operator@hugo.test
+        updated_by: operator@hugo.test
+        created_at: "2026-12-14T06:00:00Z"
+        updated_at: "2026-12-14T06:00:00Z"
+      - id: 01J0000000000000000JEV0003
+        scope: platform
+        account_id: null
+        owner_user_id: null
+        slug: balanced
+        display_name: Balanced
+        description: Steady quality-to-cost balance for everyday productivity and cross-tool workflows.
+        is_system: false
+        enabled: true
+        cost_weight: 40
+        quality_weight: 40
+        latency_weight: 20
+        simple_max_chars: 450
+        complex_min_chars: 1800
+        max_cost_tier: standard
+        candidate_models:
+          - cloud:anthropic/claude-4.6-sonnet
+          - cloud:openai/gpt-4o
+          - cloud:google/gemini-2.5-flash
+        routing_rules:
+          prefer_byok: false
+          prefer_tools_model: true
+          prefer_reasoning_model: false
+          system_hint: Prefer strong standard-tier models with tool-calling reliability.
+        version: 1
+        created_by: operator@hugo.test
+        updated_by: operator@hugo.test
+        created_at: "2026-12-14T06:00:00Z"
+        updated_at: "2026-12-14T06:00:00Z"
+      - id: 01J0000000000000000JEV0004
+        scope: platform
+        account_id: null
+        owner_user_id: null
+        slug: deep-reasoning
+        display_name: Deep Reasoning
+        description: Prioritizes flagship reasoning models for architecture, code audits, security reviews, and multi-step planning.
+        is_system: false
+        enabled: true
+        cost_weight: 10
+        quality_weight: 80
+        latency_weight: 10
+        simple_max_chars: 200
+        complex_min_chars: 900
+        max_cost_tier: flagship
+        candidate_models:
+          - cloud:google/gemini-3.1-pro
+          - cloud:anthropic/claude-4.6-opus
+          - cloud:openai/o3
+        routing_rules:
+          prefer_byok: false
+          prefer_tools_model: true
+          prefer_reasoning_model: true
+          system_hint: Escalate complex reasoning and engineering prompts to flagship reasoning models.
+        version: 1
+        created_by: operator@hugo.test
+        updated_by: operator@hugo.test
+        created_at: "2026-12-14T06:00:00Z"
+        updated_at: "2026-12-14T06:00:00Z"
+      - id: 01J0000000000000000JEV0005
+        scope: platform
+        account_id: null
+        owner_user_id: null
+        slug: fast-triage
+        display_name: Fast Triage
+        description: Optimizes for sub-second responses on short support, classification, and inbox triage tasks.
+        is_system: false
+        enabled: true
+        cost_weight: 20
+        quality_weight: 10
+        latency_weight: 70
+        simple_max_chars: 600
+        complex_min_chars: 2400
+        max_cost_tier: economy
+        candidate_models:
+          - cloud:google/gemini-3-flash
+          - cloud:google/gemini-2.5-flash
+          - cloud:openai/gpt-4o-mini
+        routing_rules:
+          prefer_byok: false
+          prefer_tools_model: false
+          prefer_reasoning_model: false
+          system_hint: Favor lowest-latency flash and mini models.
+        version: 1
+        created_by: operator@hugo.test
+        updated_by: operator@hugo.test
+        created_at: "2026-12-14T06:00:00Z"
+        updated_at: "2026-12-14T06:00:00Z"
+
+      # Level 2: Acme Team-Specific Custom Profiles
+      - id: 01J0000000000000000JEV0101
+        scope: team
+        account_id: 01J0000000000000000000ACME
+        owner_user_id: null
+        slug: acme-cost-savings
+        display_name: Acme Cost Savings
+        description: Routes Acme workloads to Acme Team BYOK OpenAI and economy Cloud models first while billing the JEV dip.
+        is_system: false
+        enabled: true
+        cost_weight: 75
+        quality_weight: 15
+        latency_weight: 10
+        simple_max_chars: 600
+        complex_min_chars: 2400
+        max_cost_tier: standard
+        candidate_models:
+          - team_byok:openai/gpt-4.1-mini
+          - cloud:google/gemini-2.5-flash
+        routing_rules:
+          prefer_byok: true
+          prefer_tools_model: true
+          prefer_reasoning_model: false
+          system_hint: Prefer Acme Team BYOK OpenAI credentials for routine team prompts.
+        version: 1
+        created_by: 01J00000000000000000ACME01
+        updated_by: 01J00000000000000000ACME01
+        created_at: "2026-12-14T06:00:00Z"
+        updated_at: "2026-12-14T06:00:00Z"
+      - id: 01J0000000000000000JEV0102
+        scope: team
+        account_id: 01J0000000000000000000ACME
+        owner_user_id: null
+        slug: acme-engineering-max
+        display_name: Acme Engineering Max
+        description: High-reasoning engineering profile targeting Acme's enabled flagship Cloud and Team BYOK models.
+        is_system: false
+        enabled: true
+        cost_weight: 15
+        quality_weight: 75
+        latency_weight: 10
+        simple_max_chars: 300
+        complex_min_chars: 1200
+        max_cost_tier: flagship
+        candidate_models:
+          - cloud:anthropic/claude-sonnet-4-6
+          - cloud:google/gemini-2.5-pro
+          - team_byok:openai/gpt-4.1-mini
+        routing_rules:
+          prefer_byok: false
+          prefer_tools_model: true
+          prefer_reasoning_model: true
+          system_hint: Prioritize accuracy and multi-step engineering depth for Acme developers.
+        version: 1
+        created_by: 01J00000000000000000ACME01
+        updated_by: 01J00000000000000000ACME01
+        created_at: "2026-12-14T06:00:00Z"
+        updated_at: "2026-12-14T06:00:00Z"
+
+      # Level 3: Individual / Personal Custom Profiles
+      - id: 01J0000000000000000JEV0201
+        scope: individual
+        account_id: 01J0000000000000000000ACME
+        owner_user_id: 01J00000000000000000ACME01
+        slug: owner-personal-balanced
+        display_name: Owner Personal Balanced
+        description: Personal routing profile preferring the owner's personal Anthropic BYOK key for long reasoning prompts.
+        is_system: false
+        enabled: true
+        cost_weight: 30
+        quality_weight: 50
+        latency_weight: 20
+        simple_max_chars: 350
+        complex_min_chars: 1500
+        max_cost_tier: flagship
+        candidate_models:
+          - personal_byok:anthropic/claude-sonnet-4-6
+          - cloud:google/gemini-2.5-flash
+        routing_rules:
+          prefer_byok: true
+          prefer_tools_model: true
+          prefer_reasoning_model: true
+          system_hint: Use owner personal BYOK Claude Sonnet for complex tasks.
+        version: 1
+        created_by: 01J00000000000000000ACME01
+        updated_by: 01J00000000000000000ACME01
+        created_at: "2026-12-14T06:00:00Z"
+        updated_at: "2026-12-14T06:00:00Z"
+      - id: 01J0000000000000000JEV0202
+        scope: individual
+        account_id: 01J0000000000000000000GLOB
+        owner_user_id: 01J00000000000000000GLOB01
+        slug: globex-cost-saver
+        display_name: Globex Personal Cost Saver
+        description: Standalone personal workspace profile prioritizing personal OpenAI BYOK with JEV dip routing.
+        is_system: false
+        enabled: true
+        cost_weight: 80
+        quality_weight: 10
+        latency_weight: 10
+        simple_max_chars: 600
+        complex_min_chars: 2500
+        max_cost_tier: economy
+        candidate_models:
+          - personal_byok:openai/gpt-4.1-mini
+        routing_rules:
+          prefer_byok: true
+          prefer_tools_model: false
+          prefer_reasoning_model: false
+          system_hint: Route personal prompts to personal OpenAI BYOK mini model.
+        version: 1
+        created_by: 01J00000000000000000GLOB01
+        updated_by: 01J00000000000000000GLOB01
+        created_at: "2026-12-14T06:00:00Z"
+        updated_at: "2026-12-14T06:00:00Z"
+
+  - entity: team_jev_policies
+    natural_key:
+      - account_id
+    tenant_scoped: true
+    records:
+      - account_id: 01J0000000000000000000ACME
+        allow_personal_routing_profiles: true
+        platform_profiles_configured: true
+        enabled_platform_profile_ids:
+          - 01J0000000000000000JEV0001
+          - 01J0000000000000000JEV0002
+          - 01J0000000000000000JEV0003
+          - 01J0000000000000000JEV0004
+          - 01J0000000000000000JEV0005
+        default_profile_id: 01J0000000000000000JEV0001
+        version: 1
+        updated_by: 01J00000000000000000ACME01
+        created_at: "2026-12-14T06:00:00Z"
+        updated_at: "2026-12-14T06:00:00Z"
+
+  - entity: usage_ledger
+    natural_key:
+      - id
+    tenant_scoped: true
+    records:
+      # Sample 1: JEV Auto dip selecting a HuGo Cloud Bifrost model (500 fee + 30 in + 15 out = 545 micros)
+      - account_id: 01J0000000000000000000ACME
+        at: "2026-01-07T18:00:00Z"
+        audio_input_seconds: 0
+        audio_output_seconds: 0
+        billed_cost_micros: 545
+        bot_id: 01J0SEED0000000000000B0T01
+        browser_session_id: null
+        bytes: 0
+        cache_read_tokens: 0
+        cache_write_tokens: 0
+        call_kind: router
+        computer_id: null
+        conversation_id: 01J0SEED000000000000C0NV01
+        cost_micros: 545
+        embedding_tokens: 0
+        estimated_provider_cost_micros: 0
+        hosted_by: hugo_cloud
+        id: 01J0000000000000000D1P0001
+        idempotency_key: seed-jev:dip:cloud:01
+        image_count: 0
+        input_tokens: 200
+        kind: router
+        latency_ms: 42
+        markup_micros: 0
+        model: gemini-2.5-flash
+        model_ref: cloud:hugo/jev-decision-dip
+        outcome: ok
+        output_tokens: 25
+        provider: hugo
+        provider_cost_micros: 545
+        quantity: 1
+        rate_card_version: v1
+        reasoning_tokens: 0
+        root_run_id: 01J0SEED000000000000RVN001
+        routine_run_id: null
+        run_id: 01J0SEED000000000000RVN001
+        seconds: null
+        selection_id: null
+        sku: jev-decision-dip
+        step_index: null
+        tags:
+          completion_billing_source: hugo_cloud
+          credential_source: platform_managed
+          profile_id: 01J0000000000000000JEV0001
+          profile_name: Auto (JEV)
+          profile_scope: platform
+          profile_slug: auto
+          resolved_key_tier: cloud_bifrost
+          resolved_model: cloud:google/gemini-2.5-flash
+          selection_mode: auto
+          usage_kind: jev_dip
+        tool_call_id: null
+        total_tokens: 225
+        uncached_input_tokens: 200
+        unit_kind: execution
+        upstream_id: null
+        user_id: 01J00000000000000000ACME01
+      # Sample 2: JEV Cost Savings dip selecting a customer Team BYOK model — STILL BILLED TO HUGO CLOUD! (500 + 60 + 18 = 578 micros)
+      - account_id: 01J0000000000000000000ACME
+        at: "2026-01-07T18:15:00Z"
+        audio_input_seconds: 0
+        audio_output_seconds: 0
+        billed_cost_micros: 578
+        bot_id: 01J0SEED0000000000000B0T01
+        browser_session_id: null
+        bytes: 0
+        cache_read_tokens: 0
+        cache_write_tokens: 0
+        call_kind: router
+        computer_id: null
+        conversation_id: 01J0SEED000000000000C0NV01
+        cost_micros: 578
+        embedding_tokens: 0
+        estimated_provider_cost_micros: 0
+        hosted_by: hugo_cloud
+        id: 01J0000000000000000D1P0002
+        idempotency_key: seed-jev:dip:team-byok:01
+        image_count: 0
+        input_tokens: 400
+        kind: router
+        latency_ms: 51
+        markup_micros: 0
+        model: gemini-2.5-flash
+        model_ref: cloud:hugo/jev-decision-dip
+        outcome: ok
+        output_tokens: 30
+        provider: hugo
+        provider_cost_micros: 578
+        quantity: 1
+        rate_card_version: v1
+        reasoning_tokens: 0
+        root_run_id: 01J0SEED000000000000RVN001
+        routine_run_id: null
+        run_id: 01J0SEED000000000000RVN001
+        seconds: null
+        selection_id: null
+        sku: jev-decision-dip
+        step_index: null
+        tags:
+          completion_billing_source: tenant_byok
+          credential_source: platform_managed
+          profile_id: 01J0000000000000000JEV0101
+          profile_name: Acme Cost Savings
+          profile_scope: team
+          profile_slug: acme-cost-savings
+          resolved_key_tier: team_byok
+          resolved_model: team_byok:openai/gpt-4.1-mini
+          selection_mode: profile
+          usage_kind: jev_dip
+        tool_call_id: null
+        total_tokens: 430
+        uncached_input_tokens: 400
+        unit_kind: execution
+        upstream_id: null
+        user_id: 01J00000000000000000ACME01
+      # Sample 3: JEV Personal profile dip selecting Personal BYOK model — STILL BILLED TO HUGO CLOUD! (500 + 15 + 12 = 527 micros)
+      - account_id: 01J0000000000000000000ACME
+        at: "2026-01-07T18:30:00Z"
+        audio_input_seconds: 0
+        audio_output_seconds: 0
+        billed_cost_micros: 527
+        bot_id: 01J0SEED0000000000000B0T01
+        browser_session_id: null
+        bytes: 0
+        cache_read_tokens: 0
+        cache_write_tokens: 0
+        call_kind: router
+        computer_id: null
+        conversation_id: 01J0SEED000000000000C0NV01
+        cost_micros: 527
+        embedding_tokens: 0
+        estimated_provider_cost_micros: 0
+        hosted_by: hugo_cloud
+        id: 01J0000000000000000D1P0003
+        idempotency_key: seed-jev:dip:personal-byok:01
+        image_count: 0
+        input_tokens: 100
+        kind: router
+        latency_ms: 38
+        markup_micros: 0
+        model: gemini-2.5-flash
+        model_ref: cloud:hugo/jev-decision-dip
+        outcome: ok
+        output_tokens: 20
+        provider: hugo
+        provider_cost_micros: 527
+        quantity: 1
+        rate_card_version: v1
+        reasoning_tokens: 0
+        root_run_id: 01J0SEED000000000000RVN001
+        routine_run_id: null
+        run_id: 01J0SEED000000000000RVN001
+        seconds: null
+        selection_id: null
+        sku: jev-decision-dip
+        step_index: null
+        tags:
+          completion_billing_source: personal_byok
+          credential_source: platform_managed
+          profile_id: 01J0000000000000000JEV0201
+          profile_name: Owner Personal Balanced
+          profile_scope: individual
+          profile_slug: owner-personal-balanced
+          resolved_key_tier: personal_byok
+          resolved_model: personal_byok:anthropic/claude-sonnet-4-6
+          selection_mode: profile
+          usage_kind: jev_dip
+        tool_call_id: null
+        total_tokens: 120
+        uncached_input_tokens: 100
+        unit_kind: execution
+        upstream_id: null
+        user_id: 01J00000000000000000ACME01

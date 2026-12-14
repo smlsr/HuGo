@@ -21,6 +21,7 @@ import (
 	"github.com/hugo-ai/hugo/api/gen"
 	"github.com/hugo-ai/hugo/internal/agent/contextasm"
 	"github.com/hugo-ai/hugo/internal/agent/loop"
+	"github.com/hugo-ai/hugo/internal/agent/prompts/interpolate"
 	"github.com/hugo-ai/hugo/internal/bot/eventlog"
 	"github.com/hugo-ai/hugo/internal/engine/registry"
 	"github.com/hugo-ai/hugo/internal/policy/kinds"
@@ -397,6 +398,24 @@ func (m *Manager) Execute(ctx context.Context, run *loop.Run) (*Result, error) {
 		compactCfg.ContextWindow = pinned.contextWindow
 	}
 
+	var runIdentity *interpolate.Identity
+	if run.Identity != nil {
+		idCopy := *run.Identity
+		if idCopy.Model == "" && state.modelName != "" {
+			idCopy.Model = state.modelName
+		}
+		if idCopy.RoutingMode == "" {
+			idCopy.RoutingMode = interpolate.RoutingModeFromSelection("", "", pinned.mainRole.Ref.Effort, idCopy.Model)
+		}
+		if idCopy.AccountID == "" {
+			idCopy.AccountID = accountID
+		}
+		if idCopy.BotID == "" {
+			idCopy.BotID = botID
+		}
+		runIdentity = &idCopy
+	}
+
 	tc, err := contextasm.Assemble(ctx, contextasm.Input{
 		AccountID:        accountID,
 		BotID:            botID,
@@ -406,6 +425,7 @@ func (m *Manager) Execute(ctx context.Context, run *loop.Run) (*Result, error) {
 		Model:            state.modelName,
 		Effort:           pinned.mainRole.Ref.Effort,
 		Soul:             run.Soul,
+		Identity:         runIdentity,
 		MemoryOn:         run.MemoryOn,
 		Memory:           run.Memory,
 		SharedMemory:     run.SharedMemory,

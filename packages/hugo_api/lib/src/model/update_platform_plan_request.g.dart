@@ -17,6 +17,8 @@ abstract class _$UpdatePlatformPlanRequestCWProxy {
 
   UpdatePlatformPlanRequest priceCents(int? priceCents);
 
+  UpdatePlatformPlanRequest priceMonthlyCents(int? priceMonthlyCents);
+
   UpdatePlatformPlanRequest currency(String? currency);
 
   UpdatePlatformPlanRequest billingInterval(
@@ -30,6 +32,12 @@ abstract class _$UpdatePlatformPlanRequestCWProxy {
   UpdatePlatformPlanRequest isPublic(bool? isPublic);
 
   UpdatePlatformPlanRequest quotas(PlatformPlanQuotas? quotas);
+
+  UpdatePlatformPlanRequest perMemberLimits(PerMemberLimits? perMemberLimits);
+
+  UpdatePlatformPlanRequest aggregateTeamLimits(
+    AggregateTeamLimits? aggregateTeamLimits,
+  );
 
   UpdatePlatformPlanRequest reason(String? reason);
 
@@ -45,12 +53,15 @@ abstract class _$UpdatePlatformPlanRequestCWProxy {
     PlatformPlanKind? kind,
     String? tier,
     int? priceCents,
+    int? priceMonthlyCents,
     String? currency,
     PlatformPlanBillingInterval? billingInterval,
     PlatformPlanStatus? status,
     bool? isDefault,
     bool? isPublic,
     PlatformPlanQuotas? quotas,
+    PerMemberLimits? perMemberLimits,
+    AggregateTeamLimits? aggregateTeamLimits,
     String? reason,
   });
 }
@@ -81,6 +92,10 @@ class _$UpdatePlatformPlanRequestCWProxyImpl
       this(priceCents: priceCents);
 
   @override
+  UpdatePlatformPlanRequest priceMonthlyCents(int? priceMonthlyCents) =>
+      this(priceMonthlyCents: priceMonthlyCents);
+
+  @override
   UpdatePlatformPlanRequest currency(String? currency) =>
       this(currency: currency);
 
@@ -106,6 +121,15 @@ class _$UpdatePlatformPlanRequestCWProxyImpl
       this(quotas: quotas);
 
   @override
+  UpdatePlatformPlanRequest perMemberLimits(PerMemberLimits? perMemberLimits) =>
+      this(perMemberLimits: perMemberLimits);
+
+  @override
+  UpdatePlatformPlanRequest aggregateTeamLimits(
+    AggregateTeamLimits? aggregateTeamLimits,
+  ) => this(aggregateTeamLimits: aggregateTeamLimits);
+
+  @override
   UpdatePlatformPlanRequest reason(String? reason) => this(reason: reason);
 
   @override
@@ -121,12 +145,15 @@ class _$UpdatePlatformPlanRequestCWProxyImpl
     Object? kind = const $CopyWithPlaceholder(),
     Object? tier = const $CopyWithPlaceholder(),
     Object? priceCents = const $CopyWithPlaceholder(),
+    Object? priceMonthlyCents = const $CopyWithPlaceholder(),
     Object? currency = const $CopyWithPlaceholder(),
     Object? billingInterval = const $CopyWithPlaceholder(),
     Object? status = const $CopyWithPlaceholder(),
     Object? isDefault = const $CopyWithPlaceholder(),
     Object? isPublic = const $CopyWithPlaceholder(),
     Object? quotas = const $CopyWithPlaceholder(),
+    Object? perMemberLimits = const $CopyWithPlaceholder(),
+    Object? aggregateTeamLimits = const $CopyWithPlaceholder(),
     Object? reason = const $CopyWithPlaceholder(),
   }) {
     return UpdatePlatformPlanRequest(
@@ -150,6 +177,10 @@ class _$UpdatePlatformPlanRequestCWProxyImpl
           ? _value.priceCents
           // ignore: cast_nullable_to_non_nullable
           : priceCents as int?,
+      priceMonthlyCents: priceMonthlyCents == const $CopyWithPlaceholder()
+          ? _value.priceMonthlyCents
+          // ignore: cast_nullable_to_non_nullable
+          : priceMonthlyCents as int?,
       currency: currency == const $CopyWithPlaceholder()
           ? _value.currency
           // ignore: cast_nullable_to_non_nullable
@@ -174,6 +205,14 @@ class _$UpdatePlatformPlanRequestCWProxyImpl
           ? _value.quotas
           // ignore: cast_nullable_to_non_nullable
           : quotas as PlatformPlanQuotas?,
+      perMemberLimits: perMemberLimits == const $CopyWithPlaceholder()
+          ? _value.perMemberLimits
+          // ignore: cast_nullable_to_non_nullable
+          : perMemberLimits as PerMemberLimits?,
+      aggregateTeamLimits: aggregateTeamLimits == const $CopyWithPlaceholder()
+          ? _value.aggregateTeamLimits
+          // ignore: cast_nullable_to_non_nullable
+          : aggregateTeamLimits as AggregateTeamLimits?,
       reason: reason == const $CopyWithPlaceholder()
           ? _value.reason
           // ignore: cast_nullable_to_non_nullable
@@ -208,6 +247,10 @@ UpdatePlatformPlanRequest _$UpdatePlatformPlanRequestFromJson(
       ),
       tier: $checkedConvert('tier', (v) => v as String?),
       priceCents: $checkedConvert('price_cents', (v) => (v as num?)?.toInt()),
+      priceMonthlyCents: $checkedConvert(
+        'price_monthly_cents',
+        (v) => (v as num?)?.toInt(),
+      ),
       currency: $checkedConvert('currency', (v) => v as String?),
       billingInterval: $checkedConvert(
         'billing_interval',
@@ -225,6 +268,18 @@ UpdatePlatformPlanRequest _$UpdatePlatformPlanRequestFromJson(
             ? null
             : PlatformPlanQuotas.fromJson(v as Map<String, dynamic>),
       ),
+      perMemberLimits: $checkedConvert(
+        'per_member_limits',
+        (v) => v == null
+            ? null
+            : PerMemberLimits.fromJson(v as Map<String, dynamic>),
+      ),
+      aggregateTeamLimits: $checkedConvert(
+        'aggregate_team_limits',
+        (v) => v == null
+            ? null
+            : AggregateTeamLimits.fromJson(v as Map<String, dynamic>),
+      ),
       reason: $checkedConvert('reason', (v) => v as String?),
     );
     return val;
@@ -232,9 +287,12 @@ UpdatePlatformPlanRequest _$UpdatePlatformPlanRequestFromJson(
   fieldKeyMap: const {
     'displayName': 'display_name',
     'priceCents': 'price_cents',
+    'priceMonthlyCents': 'price_monthly_cents',
     'billingInterval': 'billing_interval',
     'isDefault': 'is_default',
     'isPublic': 'is_public',
+    'perMemberLimits': 'per_member_limits',
+    'aggregateTeamLimits': 'aggregate_team_limits',
   },
 );
 
@@ -246,6 +304,7 @@ Map<String, dynamic> _$UpdatePlatformPlanRequestToJson(
   'kind': ?_$PlatformPlanKindEnumMap[instance.kind],
   'tier': ?instance.tier,
   'price_cents': ?instance.priceCents,
+  'price_monthly_cents': ?instance.priceMonthlyCents,
   'currency': ?instance.currency,
   'billing_interval':
       ?_$PlatformPlanBillingIntervalEnumMap[instance.billingInterval],
@@ -253,6 +312,8 @@ Map<String, dynamic> _$UpdatePlatformPlanRequestToJson(
   'is_default': ?instance.isDefault,
   'is_public': ?instance.isPublic,
   'quotas': ?instance.quotas?.toJson(),
+  'per_member_limits': ?instance.perMemberLimits?.toJson(),
+  'aggregate_team_limits': ?instance.aggregateTeamLimits?.toJson(),
   'reason': ?instance.reason,
 };
 

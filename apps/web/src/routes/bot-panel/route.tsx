@@ -17,6 +17,8 @@ import {
   type ScreenLifecycleState,
 } from '../../components/ui';
 import { useAuth, useOnlineStatus, usePermissions } from '../../app/auth';
+import { useMyAvailableModelsQuery } from '../byok/queries';
+import { formatDipPer1kUsd, useMyJevRoutingConfigQuery } from '../jev-routing';
 import {
   formatCanonicalModelRef,
   isBotPanelModelProfileSelectable,
@@ -251,6 +253,8 @@ export function BotPanelRoute({
   const canReadComputers = hasPermission('computer', 'read');
   const canReadProfiles =
     hasPermission('model_profile', 'read') || hasPermission('model_profile', 'write');
+  const canReadJev = hasPermission('user_jev', 'read');
+  const canReadAvailableModels = hasPermission('user_byok', 'read');
 
   const botQuery = useBotDetailQuery(botId, online);
   const bot: Bot | undefined = botQuery.data;
@@ -262,6 +266,8 @@ export function BotPanelRoute({
     canonicalBotId,
     online && canReadProfiles && Boolean(canonicalBotId),
   );
+  const jevRoutingQuery = useMyJevRoutingConfigQuery(online && canReadJev);
+  const availableModelsQuery = useMyAvailableModelsQuery(online && canReadAvailableModels);
   const computersQuery = useBotPanelComputersQuery(online && canReadComputers);
 
   const putInstructions = usePutInstructionsMutation(botId);
@@ -389,16 +395,72 @@ export function BotPanelRoute({
     [bot, canWriteBot, online, updateBot],
   );
 
-  const availableProfiles = useMemo(
-    () =>
-      (modelProfilesQuery.data ?? []).filter((profile) =>
+  const availableProfiles = useMemo(() => {
+    const legacy = (modelProfilesQuery.data ?? [])
+      .filter((profile) =>
         isBotPanelModelProfileSelectable(profile, {
           currentUserId: user?.id,
           botId: resolvedBotId,
         }),
-      ),
-    [modelProfilesQuery.data, user?.id, resolvedBotId],
-  );
+      )
+      .map((profile) => ({ id: profile.id, name: profile.name }));
+    const seen = new Set(legacy.map((p) => p.id));
+    const jevData = jevRoutingQuery.data;
+    if (!jevData) {
+      return legacy;
+    }
+    const merged = [...legacy];
+    const appendJev = (
+      list: readonly { id: string; slug: string; display_name: string; enabled: boolean }[],
+      scopeTag: string,
+    ) => {
+      for (const p of list) {
+        if (!p.enabled || p.slug === 'auto' || seen.has(p.id)) continue;
+        seen.add(p.id);
+        merged.push({
+          id: p.id,
+          name: `${p.display_name} (${scopeTag} · JEV Dip)`,
+        });
+      }
+    };
+    appendJev(jevData.platform_profiles ?? [], 'Platform');
+    appendJev(jevData.team_profiles ?? [], 'Team');
+    if (jevData.can_manage_personal_profiles) {
+      appendJev(jevData.personal_profiles ?? [], 'Personal');
+    }
+    return merged;
+  }, [modelProfilesQuery.data, jevRoutingQuery.data, user?.id, resolvedBotId]);
+
+  const directModelOptions = useMemo(() => {
+    const out: { value: string; label: string }[] = [];
+    const seen = new Set<string>();
+    const add = (value: string, label: string) => {
+      if (!value || seen.has(value)) return;
+      seen.add(value);
+      out.push({ value, label });
+    };
+    const tiers = availableModelsQuery.data;
+    if (tiers) {
+      for (const m of tiers.hugo_inference ?? []) {
+        add(m.model_ref, `${m.display_name} (HuGo Cloud · Direct · No JEV dip)`);
+      }
+      for (const m of tiers.team_org ?? []) {
+        add(m.model_ref, `${m.display_name} (Team BYOK · Direct · No JEV dip)`);
+      }
+      for (const m of tiers.personal_byok ?? []) {
+        add(m.model_ref, `${m.display_name} (Personal BYOK · Direct · No JEV dip)`);
+      }
+    } else {
+      for (const m of modelsQuery.data ?? []) {
+        const ref = formatCanonicalModelRef(m);
+        add(ref, `${m.display_name} (${providerBadgeLabel(m.provider)} · Direct · No JEV dip)`);
+      }
+    }
+    if (defaultSelection.model_ref && !seen.has(defaultSelection.model_ref)) {
+      add(defaultSelection.model_ref, `${defaultSelection.model_ref} (Direct · No JEV dip)`);
+    }
+    return out;
+  }, [availableModelsQuery.data, modelsQuery.data, defaultSelection.model_ref]);
   const savedProfileMissing = Boolean(
     defaultSelection.profile_id &&
       !availableProfiles.some((profile) => profile.id === defaultSelection.profile_id),
@@ -412,13 +474,19 @@ export function BotPanelRoute({
       setFeedback(null);
       let nextSelection: ModelSelection;
       if (nextMode === 'manual') {
+        const resolvedModelRef =
+          defaultSelection.model_ref ?? directModelOptions[0]?.value;
+        if (!resolvedModelRef) {
+          setFeedback({
+            tone: 'error',
+            message:
+              'No eligible direct models are available under your current inference policy.',
+          });
+          return;
+        }
         nextSelection = {
           mode: 'manual',
-          model_ref:
-            defaultSelection.model_ref ??
-            (modelsQuery.data?.[0]
-              ? formatCanonicalModelRef(modelsQuery.data[0])
-              : 'local:fake/fake-smart'),
+          model_ref: resolvedModelRef,
         };
       } else if (nextMode === 'profile') {
         const currentSavedVisible =
@@ -469,7 +537,7 @@ export function BotPanelRoute({
       updateBot,
       defaultSelection.model_ref,
       defaultSelection.profile_id,
-      modelsQuery.data,
+      directModelOptions,
       availableProfiles,
     ],
   );
@@ -495,6 +563,33 @@ export function BotPanelRoute({
             err instanceof Error
               ? err.message
               : 'Unable to save default model profile.',
+        });
+      }
+    },
+    [bot, canWriteBot, online, selectionLocked, updateBot],
+  );
+
+  const handleDirectModelPick = useCallback(
+    async (modelRef: string) => {
+      if (!bot || !canWriteBot || !online || selectionLocked || updateBot.isPending) return;
+      if (!modelRef) return;
+      setFeedback(null);
+      try {
+        await updateBot.mutateAsync({
+          default_selection: { mode: 'manual', model_ref: modelRef },
+          base_version: bot.version,
+        });
+        setFeedback({
+          tone: 'ok',
+          message: 'Direct model saved (No JEV dip).',
+        });
+      } catch (err: unknown) {
+        setFeedback({
+          tone: 'error',
+          message:
+            err instanceof Error
+              ? err.message
+              : 'Unable to save direct model selection.',
         });
       }
     },
@@ -817,41 +912,57 @@ export function BotPanelRoute({
                     )}
                   </div>
                 </CardHeader>
-                <CardContent className="space-y-2">
-                  <label className="inline-flex items-center gap-3 text-sm">
-                    <span style={{ color: 'var(--hugo-ink-secondary)' }}>
-                      Default routing
-                    </span>
-                    <select
-                      data-testid="bot-selection-default"
-                      aria-label="Default model selection"
-                      value={selectionLocked ? 'cloud' : defaultSelection.mode}
-                      disabled={
-                        !canWriteBot ||
-                        !online ||
-                        selectionLocked ||
-                        updateBot.isPending
+                <CardContent className="space-y-3">
+                  <div className="flex flex-wrap items-center gap-3">
+                    <label className="inline-flex items-center gap-3 text-sm">
+                      <span style={{ color: 'var(--hugo-ink-secondary)' }}>
+                        Default routing
+                      </span>
+                      <select
+                        data-testid="bot-selection-default"
+                        aria-label="Default model selection"
+                        value={selectionLocked ? 'cloud' : defaultSelection.mode}
+                        disabled={
+                          !canWriteBot ||
+                          !online ||
+                          selectionLocked ||
+                          updateBot.isPending
+                        }
+                        onChange={(e) =>
+                          void handleDefaultSelectionChange(
+                            e.target.value as ModelSelection['mode'],
+                          )
+                        }
+                        className="hugo-focus-ring border px-3.5 py-1.5 text-sm disabled:opacity-50"
+                        style={{
+                          backgroundColor: 'var(--hugo-fill-control)',
+                          borderColor: 'var(--hugo-fill-border-strong)',
+                          color: 'var(--hugo-ink-primary)',
+                          borderRadius: 'var(--hugo-radius-md)',
+                        }}
+                      >
+                        <option value="cloud">Auto (JEV · Dip billed)</option>
+                        <option value="profile" disabled={!hasSelectableProfile}>
+                          {hasSelectableProfile
+                            ? 'Custom Routing Profile (JEV · Dip billed)'
+                            : 'PROFILE (no saved profiles)'}
+                        </option>
+                        <option value="manual">Direct Model (No JEV dip)</option>
+                      </select>
+                    </label>
+                    <StatusPill
+                      data-testid="bot-selection-dip-badge"
+                      tone={!selectionLocked && defaultSelection.mode === 'manual' ? 'ok' : 'warn'}
+                      className="px-3.5 py-0.5"
+                      label={
+                        !selectionLocked && defaultSelection.mode === 'manual'
+                          ? 'Direct · No JEV dip'
+                          : jevRoutingQuery.data
+                            ? `JEV Dip · ${formatDipPer1kUsd(jevRoutingQuery.data.dip_fee_micros)}`
+                            : 'JEV Dip billed'
                       }
-                      onChange={(e) =>
-                        void handleDefaultSelectionChange(
-                          e.target.value as ModelSelection['mode'],
-                        )
-                      }
-                      className="hugo-focus-ring border px-3 py-1.5 text-sm disabled:opacity-50"
-                      style={{
-                        backgroundColor: 'var(--hugo-fill-control)',
-                        borderColor: 'var(--hugo-fill-border-strong)',
-                        color: 'var(--hugo-ink-primary)',
-                        borderRadius: 'var(--hugo-radius-md)',
-                      }}
-                    >
-                      <option value="cloud">CLOUD Auto</option>
-                      <option value="profile" disabled={!hasSelectableProfile}>
-                        {hasSelectableProfile ? 'PROFILE' : 'PROFILE (no saved profiles)'}
-                      </option>
-                      <option value="manual">MANUAL (cloud:* / local:*)</option>
-                    </select>
-                  </label>
+                    />
+                  </div>
                   {defaultSelection.mode === 'profile' &&
                     (availableProfiles.length > 0 || Boolean(defaultSelection.profile_id)) && (
                       <label className="inline-flex items-center gap-3 text-sm">
@@ -869,7 +980,7 @@ export function BotPanelRoute({
                             updateBot.isPending
                           }
                           onChange={(e) => void handleDefaultProfilePick(e.target.value)}
-                          className="hugo-focus-ring border px-3 py-1.5 text-sm disabled:opacity-50"
+                          className="hugo-focus-ring border px-3.5 py-1.5 text-sm disabled:opacity-50"
                           style={{
                             backgroundColor: 'var(--hugo-fill-control)',
                             borderColor: 'var(--hugo-fill-border-strong)',
@@ -892,6 +1003,38 @@ export function BotPanelRoute({
                         </select>
                       </label>
                     )}
+                  {defaultSelection.mode === 'manual' && directModelOptions.length > 0 && (
+                    <label className="inline-flex items-center gap-3 text-sm">
+                      <span style={{ color: 'var(--hugo-ink-secondary)' }}>
+                        Direct model
+                      </span>
+                      <select
+                        data-testid="bot-selection-direct-model-pick"
+                        aria-label="Direct model"
+                        value={defaultSelection.model_ref ?? directModelOptions[0]?.value ?? ''}
+                        disabled={
+                          !canWriteBot ||
+                          !online ||
+                          selectionLocked ||
+                          updateBot.isPending
+                        }
+                        onChange={(e) => void handleDirectModelPick(e.target.value)}
+                        className="hugo-focus-ring border px-3.5 py-1.5 text-sm disabled:opacity-50"
+                        style={{
+                          backgroundColor: 'var(--hugo-fill-control)',
+                          borderColor: 'var(--hugo-fill-border-strong)',
+                          color: 'var(--hugo-ink-primary)',
+                          borderRadius: 'var(--hugo-radius-md)',
+                        }}
+                      >
+                        {directModelOptions.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
                 </CardContent>
               </Card>
 

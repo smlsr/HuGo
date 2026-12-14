@@ -83,6 +83,7 @@ var sqliteCoreSchemaStatements = []string{
   enabled INTEGER NOT NULL
 );`,
 	`CREATE INDEX IF NOT EXISTS idx_oidc_providers_account ON oidc_providers (account_id);`,
+	`CREATE UNIQUE INDEX IF NOT EXISTS uq_oidc_providers_one_active_per_account ON oidc_providers (account_id) WHERE enabled = 1;`,
 	`CREATE TABLE IF NOT EXISTS sso_group_mappings (
   id TEXT NOT NULL PRIMARY KEY,
   account_id TEXT NOT NULL REFERENCES accounts(id),

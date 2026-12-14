@@ -1,0 +1,525 @@
+{
+  "title": "HUGO — AI Model Selections, Token Usage & Inference Performance",
+  "description": "Model routing selection modes (direct/auto/profile), inference tier split (cloud_bifrost/team_byok/personal_byok), provider & model popularity, input/output/cached/reasoning token rates, TTFT & inference duration, fallbacks/retries, and budget/quota enforcement (CR-038, docs/spec/OBSERVABILITY.md).",
+  "layout_type": "ordered",
+  "is_read_only": false,
+  "notify_list": [],
+  "reflow_type": "fixed",
+  "tags": [
+    "team:hugo-platform"
+  ],
+  "template_variables": [
+    {
+      "name": "env",
+      "prefix": "env",
+      "available_values": [],
+      "default": "*"
+    },
+    {
+      "name": "service",
+      "prefix": "service",
+      "available_values": [],
+      "default": "*"
+    },
+    {
+      "name": "api_category",
+      "prefix": "api_category",
+      "available_values": [],
+      "default": "inference"
+    },
+    {
+      "name": "provider",
+      "prefix": "provider",
+      "available_values": [],
+      "default": "*"
+    },
+    {
+      "name": "model",
+      "prefix": "model",
+      "available_values": [],
+      "default": "*"
+    },
+    {
+      "name": "inference_tier",
+      "prefix": "inference_tier",
+      "available_values": [
+        "cloud_bifrost",
+        "team_byok",
+        "personal_byok"
+      ],
+      "default": "*"
+    }
+  ],
+  "widgets": [
+    {
+      "id": 2001,
+      "layout": { "x": 0, "y": 0, "width": 12, "height": 1 },
+      "definition": {
+        "type": "note",
+        "content": "## AI Model Selections, Token Usage & Inference Performance\nTracks `hugo.model.selections`, `hugo.model.routing.duration`, `hugo.model.fallbacks`, `hugo.llm.tokens`, `hugo.llm.inference.duration`, `hugo.llm.ttft`, `hugo.quota.checks`, and `hugo.billing.budget.events` across cloud Bifrost, team BYOK, and personal BYOK tiers.",
+        "background_color": "purple",
+        "font_size": "14",
+        "text_align": "left",
+        "show_tick": false,
+        "has_padding": true
+      }
+    },
+    {
+      "id": 2002,
+      "layout": { "x": 0, "y": 1, "width": 3, "height": 2 },
+      "definition": {
+        "title": "Total Tokens Consumed (tokens/s)",
+        "type": "query_value",
+        "autoscale": true,
+        "precision": 1,
+        "custom_unit": "tok/s",
+        "requests": [
+          {
+            "response_format": "scalar",
+            "formulas": [{ "formula": "toks" }],
+            "queries": [
+              {
+                "name": "toks",
+                "data_source": "metrics",
+                "query": "sum:hugo.llm.tokens{$env,$service,$provider,$model,$inference_tier}.as_rate()",
+                "aggregator": "avg"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 2003,
+      "layout": { "x": 3, "y": 1, "width": 3, "height": 2 },
+      "definition": {
+        "title": "Prompt Cache Hit Ratio (%)",
+        "type": "query_value",
+        "autoscale": false,
+        "precision": 1,
+        "custom_unit": "%",
+        "requests": [
+          {
+            "response_format": "scalar",
+            "formulas": [
+              {
+                "formula": "100 * (default_zero(cached) / clamp_min(default_zero(input) + default_zero(cached), 1))",
+                "conditional_formats": [
+                  { "comparator": ">=", "value": 30, "palette": "white_on_green" },
+                  { "comparator": ">=", "value": 10, "palette": "white_on_yellow" },
+                  { "comparator": "<", "value": 10, "palette": "white_on_gray" }
+                ]
+              }
+            ],
+            "queries": [
+              {
+                "name": "cached",
+                "data_source": "metrics",
+                "query": "sum:hugo.llm.tokens{$env,$service,$provider,$model,$inference_tier,token_kind:cached}.as_count()",
+                "aggregator": "sum"
+              },
+              {
+                "name": "input",
+                "data_source": "metrics",
+                "query": "sum:hugo.llm.tokens{$env,$service,$provider,$model,$inference_tier,token_kind:input}.as_count()",
+                "aggregator": "sum"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 2004,
+      "layout": { "x": 6, "y": 1, "width": 2, "height": 2 },
+      "definition": {
+        "title": "LLM TTFT p95 (ms)",
+        "type": "query_value",
+        "autoscale": false,
+        "precision": 0,
+        "custom_unit": "ms",
+        "requests": [
+          {
+            "response_format": "scalar",
+            "formulas": [
+              {
+                "formula": "ttft",
+                "conditional_formats": [
+                  { "comparator": "<=", "value": 1000, "palette": "white_on_green" },
+                  { "comparator": "<=", "value": 2500, "palette": "white_on_yellow" },
+                  { "comparator": ">", "value": 2500, "palette": "white_on_red" }
+                ]
+              }
+            ],
+            "queries": [
+              {
+                "name": "ttft",
+                "data_source": "metrics",
+                "query": "p95:hugo.llm.ttft{$env,$service,$provider,$model,$inference_tier}",
+                "aggregator": "percentile"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 2005,
+      "layout": { "x": 8, "y": 1, "width": 2, "height": 2 },
+      "definition": {
+        "title": "Fallback / Retry Events",
+        "type": "query_value",
+        "autoscale": false,
+        "precision": 0,
+        "requests": [
+          {
+            "response_format": "scalar",
+            "formulas": [{ "formula": "fb" }],
+            "queries": [
+              {
+                "name": "fb",
+                "data_source": "metrics",
+                "query": "sum:hugo.model.fallbacks{$env,$service,$provider,$model,$inference_tier}.as_count()",
+                "aggregator": "sum"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 2006,
+      "layout": { "x": 10, "y": 1, "width": 2, "height": 2 },
+      "definition": {
+        "title": "Quota Hard Stops",
+        "type": "query_value",
+        "autoscale": false,
+        "precision": 0,
+        "requests": [
+          {
+            "response_format": "scalar",
+            "formulas": [
+              {
+                "formula": "stops",
+                "conditional_formats": [
+                  { "comparator": "=", "value": 0, "palette": "white_on_green" },
+                  { "comparator": ">", "value": 0, "palette": "white_on_red" }
+                ]
+              }
+            ],
+            "queries": [
+              {
+                "name": "stops",
+                "data_source": "metrics",
+                "query": "sum:hugo.quota.checks{$env,$service,action:hard_stop}.as_count()",
+                "aggregator": "sum"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 2007,
+      "layout": { "x": 0, "y": 3, "width": 6, "height": 3 },
+      "definition": {
+        "title": "Model Selections by Mode (direct / auto / profile)",
+        "type": "timeseries",
+        "show_legend": true,
+        "requests": [
+          {
+            "response_format": "timeseries",
+            "display_type": "area",
+            "formulas": [{ "formula": "sel" }],
+            "queries": [
+              {
+                "name": "sel",
+                "data_source": "metrics",
+                "query": "sum:hugo.model.selections{$env,$service,$provider,$model,$inference_tier} by {selection_mode,outcome}.as_rate()"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 2008,
+      "layout": { "x": 6, "y": 3, "width": 6, "height": 3 },
+      "definition": {
+        "title": "Inference Tier Split (cloud_bifrost / team_byok / personal_byok)",
+        "type": "timeseries",
+        "show_legend": true,
+        "requests": [
+          {
+            "response_format": "timeseries",
+            "display_type": "bars",
+            "formulas": [{ "formula": "tier" }],
+            "queries": [
+              {
+                "name": "tier",
+                "data_source": "metrics",
+                "query": "sum:hugo.model.selections{$env,$service,$provider,$model,$inference_tier} by {inference_tier}.as_count()"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 2009,
+      "layout": { "x": 0, "y": 6, "width": 6, "height": 3 },
+      "definition": {
+        "title": "Token Usage Rate by Token Kind (input / output / cached / reasoning)",
+        "type": "timeseries",
+        "show_legend": true,
+        "requests": [
+          {
+            "response_format": "timeseries",
+            "display_type": "area",
+            "formulas": [{ "formula": "tokens" }],
+            "queries": [
+              {
+                "name": "tokens",
+                "data_source": "metrics",
+                "query": "sum:hugo.llm.tokens{$env,$service,$provider,$model,$inference_tier} by {token_kind}.as_rate()"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 2010,
+      "layout": { "x": 6, "y": 6, "width": 3, "height": 3 },
+      "definition": {
+        "title": "Top Models by Selections",
+        "type": "toplist",
+        "requests": [
+          {
+            "response_format": "scalar",
+            "formulas": [
+              {
+                "formula": "models",
+                "limit": { "count": 12, "order": "desc" }
+              }
+            ],
+            "queries": [
+              {
+                "name": "models",
+                "data_source": "metrics",
+                "query": "sum:hugo.model.selections{$env,$service,$provider,$model,$inference_tier} by {provider,model}.as_count()",
+                "aggregator": "sum"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 2011,
+      "layout": { "x": 9, "y": 6, "width": 3, "height": 3 },
+      "definition": {
+        "title": "Top Models by Token Consumption",
+        "type": "toplist",
+        "requests": [
+          {
+            "response_format": "scalar",
+            "formulas": [
+              {
+                "formula": "tok_models",
+                "limit": { "count": 12, "order": "desc" }
+              }
+            ],
+            "queries": [
+              {
+                "name": "tok_models",
+                "data_source": "metrics",
+                "query": "sum:hugo.llm.tokens{$env,$service,$provider,$model,$inference_tier} by {provider,model}.as_count()",
+                "aggregator": "sum"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 2012,
+      "layout": { "x": 0, "y": 9, "width": 6, "height": 3 },
+      "definition": {
+        "title": "LLM Time-To-First-Token (TTFT p50 / p95 / p99 ms)",
+        "type": "timeseries",
+        "show_legend": true,
+        "yaxis": { "label": "ms", "include_zero": true },
+        "requests": [
+          {
+            "response_format": "timeseries",
+            "display_type": "line",
+            "formulas": [{ "formula": "p50", "alias": "p50" }],
+            "queries": [
+              {
+                "name": "p50",
+                "data_source": "metrics",
+                "query": "p50:hugo.llm.ttft{$env,$service,$provider,$model,$inference_tier} by {provider}"
+              }
+            ]
+          },
+          {
+            "response_format": "timeseries",
+            "display_type": "line",
+            "formulas": [{ "formula": "p95", "alias": "p95" }],
+            "queries": [
+              {
+                "name": "p95",
+                "data_source": "metrics",
+                "query": "p95:hugo.llm.ttft{$env,$service,$provider,$model,$inference_tier} by {provider}"
+              }
+            ]
+          },
+          {
+            "response_format": "timeseries",
+            "display_type": "line",
+            "formulas": [{ "formula": "p99", "alias": "p99" }],
+            "queries": [
+              {
+                "name": "p99",
+                "data_source": "metrics",
+                "query": "p99:hugo.llm.ttft{$env,$service,$provider,$model,$inference_tier} by {provider}"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 2013,
+      "layout": { "x": 6, "y": 9, "width": 6, "height": 3 },
+      "definition": {
+        "title": "Full LLM Inference Duration (p50 / p95 / p99 ms)",
+        "type": "timeseries",
+        "show_legend": true,
+        "yaxis": { "label": "ms", "include_zero": true },
+        "requests": [
+          {
+            "response_format": "timeseries",
+            "display_type": "line",
+            "formulas": [{ "formula": "p50", "alias": "p50" }],
+            "queries": [
+              {
+                "name": "p50",
+                "data_source": "metrics",
+                "query": "p50:hugo.llm.inference.duration{$env,$service,$provider,$model,$inference_tier} by {provider,streaming}"
+              }
+            ]
+          },
+          {
+            "response_format": "timeseries",
+            "display_type": "line",
+            "formulas": [{ "formula": "p95", "alias": "p95" }],
+            "queries": [
+              {
+                "name": "p95",
+                "data_source": "metrics",
+                "query": "p95:hugo.llm.inference.duration{$env,$service,$provider,$model,$inference_tier} by {provider,streaming}"
+              }
+            ]
+          },
+          {
+            "response_format": "timeseries",
+            "display_type": "line",
+            "formulas": [{ "formula": "p99", "alias": "p99" }],
+            "queries": [
+              {
+                "name": "p99",
+                "data_source": "metrics",
+                "query": "p99:hugo.llm.inference.duration{$env,$service,$provider,$model,$inference_tier} by {provider,streaming}"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 2014,
+      "layout": { "x": 0, "y": 12, "width": 4, "height": 3 },
+      "definition": {
+        "title": "Model Routing Decision Latency (p95 ms)",
+        "type": "timeseries",
+        "show_legend": true,
+        "yaxis": { "label": "ms", "include_zero": true },
+        "requests": [
+          {
+            "response_format": "timeseries",
+            "display_type": "line",
+            "formulas": [{ "formula": "route_p95" }],
+            "queries": [
+              {
+                "name": "route_p95",
+                "data_source": "metrics",
+                "query": "p95:hugo.model.routing.duration{$env,$service,$inference_tier} by {selection_mode}"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 2015,
+      "layout": { "x": 4, "y": 12, "width": 4, "height": 3 },
+      "definition": {
+        "title": "Upstream Fallbacks & Retries by Reason",
+        "type": "timeseries",
+        "show_legend": true,
+        "requests": [
+          {
+            "response_format": "timeseries",
+            "display_type": "bars",
+            "style": { "palette": "warm" },
+            "formulas": [{ "formula": "fb" }],
+            "queries": [
+              {
+                "name": "fb",
+                "data_source": "metrics",
+                "query": "sum:hugo.model.fallbacks{$env,$service,$provider,$model,$inference_tier} by {provider,reason}.as_count()"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 2016,
+      "layout": { "x": 8, "y": 12, "width": 4, "height": 3 },
+      "definition": {
+        "title": "Quota & Budget Checks (allow / soft_alert / hard_stop)",
+        "type": "timeseries",
+        "show_legend": true,
+        "requests": [
+          {
+            "response_format": "timeseries",
+            "display_type": "bars",
+            "formulas": [{ "formula": "qc" }],
+            "queries": [
+              {
+                "name": "qc",
+                "data_source": "metrics",
+                "query": "sum:hugo.quota.checks{$env,$service} by {limit_kind,action}.as_count()"
+              }
+            ]
+          },
+          {
+            "response_format": "timeseries",
+            "display_type": "line",
+            "formulas": [{ "formula": "be", "alias": "budget_events" }],
+            "queries": [
+              {
+                "name": "be",
+                "data_source": "metrics",
+                "query": "sum:hugo.billing.budget.events{$env,$service} by {event}.as_count()"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -148,8 +148,13 @@ type Config struct {
 	// Enforcer initializes one from MeterProvider (or otel.GetMeterProvider()).
 	DecisionsCounter telemetry.Int64Counter
 
+	// AuthDecisionsCounter records `hugo.auth.decisions` measurements for
+	// `flow="casbin_authz"`. When unset, Enforcer initializes one from
+	// MeterProvider (or otel.GetMeterProvider()).
+	AuthDecisionsCounter telemetry.Int64Counter
+
 	// MeterProvider optionally provides the OTel MeterProvider used to create
-	// `hugo.authz.decisions` when DecisionsCounter is unset.
+	// `hugo.authz.decisions` and `hugo.auth.decisions` when counters are unset.
 	MeterProvider metric.MeterProvider
 
 	// Clock supplies timestamps for reload throttling and diagnostics.
@@ -165,12 +170,13 @@ type Config struct {
 // GORM adapter, LISTEN/NOTIFY watcher, OTel decision counter, and structured
 // logger. It implements `app.Enforcer`.
 type Enforcer struct {
-	synced    *casbin.SyncedEnforcer
-	adapter   *GORMAdapter
-	watcher   Watcher
-	logger    *slog.Logger
-	decisions telemetry.Int64Counter
-	clock     ports.Clock
+	synced        *casbin.SyncedEnforcer
+	adapter       *GORMAdapter
+	watcher       Watcher
+	logger        *slog.Logger
+	decisions     telemetry.Int64Counter
+	authDecisions telemetry.Int64Counter
+	clock         ports.Clock
 
 	reloadMu       sync.Mutex
 	lastColdReload time.Time
@@ -211,17 +217,21 @@ func New(cfg Config) (*Enforcer, error) {
 	}
 
 	decisions := cfg.DecisionsCounter
-	if decisions.Name() == "" {
-		mp := cfg.MeterProvider
-		if mp == nil {
-			mp = otel.GetMeterProvider()
+	authDecisions := cfg.AuthDecisionsCounter
+	mp := cfg.MeterProvider
+	if mp == nil {
+		mp = otel.GetMeterProvider()
+	}
+	if decisions.Name() == "" && mp != nil {
+		counter, cErr := telemetry.NewAuthzDecisions(mp.Meter(telemetry.InstrumentationName))
+		if cErr != nil {
+			return nil, fmt.Errorf("authz/enforcer: init hugo.authz.decisions counter: %w", cErr)
 		}
-		if mp != nil {
-			counter, cErr := telemetry.NewAuthzDecisions(mp.Meter(telemetry.InstrumentationName))
-			if cErr != nil {
-				return nil, fmt.Errorf("authz/enforcer: init hugo.authz.decisions counter: %w", cErr)
-			}
-			decisions = counter
+		decisions = counter
+	}
+	if authDecisions.Name() == "" && mp != nil {
+		if ac, acErr := telemetry.NewAuthDecisions(mp.Meter(telemetry.InstrumentationName)); acErr == nil {
+			authDecisions = ac
 		}
 	}
 
@@ -264,12 +274,13 @@ func New(cfg Config) (*Enforcer, error) {
 	}
 
 	e := &Enforcer{
-		synced:    synced,
-		adapter:   adapter,
-		watcher:   watcher,
-		logger:    logger,
-		decisions: decisions,
-		clock:     clk,
+		synced:        synced,
+		adapter:       adapter,
+		watcher:       watcher,
+		logger:        logger,
+		decisions:     decisions,
+		authDecisions: authDecisions,
+		clock:         clk,
 	}
 
 	if watcher != nil {
@@ -641,6 +652,12 @@ func (e *Enforcer) recordDecision(ctx context.Context, dom, obj, act, outcome st
 			attribute.String("outcome", outcome),
 			attribute.String("obj", obj),
 			attribute.String("act", act),
+		)
+	}
+	if e.authDecisions.Name() != "" {
+		e.authDecisions.Add(ctx, 1,
+			attribute.String("flow", "casbin_authz"),
+			attribute.String("outcome", outcome),
 		)
 	}
 	lvl := slog.LevelInfo

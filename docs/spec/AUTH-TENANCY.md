@@ -118,13 +118,13 @@ Device-link invariants (`AUTH-DEVICE-CRED`, `internal/auth/devices`):
 | `platform_admin` | `write` | deny | deny | deny | deny | deny | allow | createPlatformAdmin, updatePlatformAdmin |
 | `platform_audit` | `read` | deny | deny | deny | deny | deny | allow | listPlatformAuditEvents, exportPlatformAuditEvents (CR-030) |
 | `platform_bifrost` | `admin` | deny | deny | deny | deny | deny | allow | reloadPlatformBifrostConfig, restartPlatformBifrost, revokePlatformBifrostProviderSecret |
-| `platform_bifrost` | `read` | deny | deny | deny | deny | deny | allow | getPlatformBifrostStatus, getPlatformBifrostConfig, listPlatformBifrostProviders, testPlatformBifrostProvider |
-| `platform_bifrost` | `write` | deny | deny | deny | deny | deny | allow | putPlatformBifrostConfig, validatePlatformBifrostConfig, putPlatformBifrostProviderSecret |
+| `platform_bifrost` | `read` | deny | deny | deny | deny | deny | allow | getPlatformBifrostOverview, getPlatformBifrostStatus, getPlatformBifrostConfig, listPlatformBifrostProviders, testPlatformBifrostProvider, listPlatformBifrostModels (CR-034) |
+| `platform_bifrost` | `write` | deny | deny | deny | deny | deny | allow | putPlatformBifrostConfig, validatePlatformBifrostConfig, putPlatformBifrostProviderSecret, putPlatformBifrostModels (CR-034) |
 | `platform_maintenance` | `read` | deny | deny | deny | deny | deny | allow | getPlatformMaintenance |
 | `platform_maintenance` | `write` | deny | deny | deny | deny | deny | allow | putPlatformMaintenance |
 | `platform_org` | `admin` | deny | deny | deny | deny | deny | allow | assignPlatformUserMembership (CR-030) |
-| `platform_org` | `read` | deny | deny | deny | deny | deny | allow | listPlatformOrgs, listPlatformUsers (CR-030) |
-| `platform_org` | `write` | deny | deny | deny | deny | deny | allow | createPlatformOrg, updatePlatformOrg (CR-030) |
+| `platform_org` | `read` | deny | deny | deny | deny | deny | allow | listPlatformOrgs, listPlatformUsers (CR-030, CR-034 `tenancy_type`/`org_id` filters) |
+| `platform_org` | `write` | deny | deny | deny | deny | deny | allow | createPlatformOrg, updatePlatformOrg (CR-030, CR-034 org inference policies), createPlatformUser, updatePlatformUser (CR-034) |
 | `platform_otel` | `admin` | deny | deny | deny | deny | deny | allow | reloadPlatformOtelConfig, restartPlatformOtel |
 | `platform_otel` | `read` | deny | deny | deny | deny | deny | allow | getPlatformOtelStatus, getPlatformOtelConfig |
 | `platform_otel` | `write` | deny | deny | deny | deny | deny | allow | putPlatformOtelConfig, validatePlatformOtelConfig |
@@ -438,13 +438,14 @@ Added to `config/casbin/policy.csv` and verified by `internal/authz/matrix` (`go
 
 ### 14.2 Tenancy, account kind & user ownership rules
 
-- **Tier 1 (Platform Admin — HuGo Inference Service):** `platform_bifrost:read|write|admin` (canonical `role:operator` in `*` only). Exposes `GET /api/v1/platform/bifrost/overview` summarizing the Cloud Bifrost Router, platform upstream provider pools, offered HuGo Inference models, health, and metering.
+- **Tier 1 (Platform Admin — HuGo Inference Service):** `platform_bifrost:read|write|admin` (canonical `role:operator` in `*` only). Exposes `GET /api/v1/platform/bifrost/overview` summarizing the Cloud Bifrost Router, platform upstream provider pools, offered HuGo Inference models, health, and metering, plus `GET`/`PUT /api/v1/platform/bifrost/models` (`CR-034`) controlling Layer 1 (`enabled_models`) of the 4-layer Cloud Inference governance funnel (`Bifrost Router enabled_models` → `Plan quotas.cloud_inference_models` & `hugo_inference_enabled` → `Org cloud_inference_enabled` & `team_inference_policies.enabled_models` → `User / Bot selection`).
 - **Tier 2 (Team / Org Admin — Team BYOK, Team/Org Token & Enabled Models):**
   - Scoped strictly to `accounts.kind == 'org'` (`D-089`). Calling `/api/v1/team/inference/**` under a standalone `personal` (`individual`) account fails closed with `403 team_inference_org_required` (and cross-tenant resource IDs return `404`).
-  - Only `owner` and `admin` (`team_inference:admin`) may update Team/Org Token availability, monthly budget allowance, the explicit `enabled_models` allowlist, or add/rotate/revoke Team BYOK provider keys. `member` and `viewer` (`team_inference:read`) may inspect enabled models and non-secret metadata.
-  - When a caller in an `org` account invokes `/api/v1/inference/*`, lists `/api/v1/inference/models` or `/api/v1/me/available-models`, or assigns a bot's `default_selection`, the backend enforces Team/Org Token availability (`team_token_enabled`) and the Org Admin's explicit `enabled_models` allowlist: requesting a model disabled by the Team/Org Admin under Org credentials fails closed with `403 model_not_enabled_by_org_admin`.
+  - Only `owner` and `admin` (`team_inference:admin`) may update Org Cloud Inference availability (`cloud_inference_enabled`), Org Personal BYOK policy (`allow_personal_byok`, `CR-034`), Team/Org Token availability, monthly budget allowance, the explicit `enabled_models` allowlist (capped by the intersection of Bifrost enabled models and the Org's subscription plan `cloud_inference_models`), or add/rotate/revoke Team BYOK provider keys. `member` and `viewer` (`team_inference:read`) may inspect enabled models and non-secret metadata.
+  - When a caller in an `org` account invokes `/api/v1/inference/*`, lists `/api/v1/inference/models` or `/api/v1/me/available-models`, or assigns a bot's `default_selection`, the backend enforces the full 4-layer Cloud Inference funnel (`Bifrost` → `Plan` → `Org` → `Bot/User`) and Team/Org Token availability (`team_token_enabled`): requesting a disallowed model fails closed with `403` (`plan_cloud_inference_disabled`, `org_cloud_inference_disabled`, `model_not_enabled_in_bifrost`, `model_not_enabled_in_plan`, or `model_not_enabled_by_org_admin`).
 - **Tier 3 (User Mode — Personal BYOK Keys & Personal Models):**
   - Any authenticated tenant user (`owner`, `admin`, `member`, `viewer`, `approver`) holds `user_byok:read` and `user_byok:write` for their own `(account_id, user_id)` rows in `user_byok_keys` and `user_byok_models`. Cross-user or cross-tenant access returns `404`. `role:operator` is denied `user_byok:*` to maintain strict plane separation.
+  - **Org Personal BYOK policy enforcement (`CR-034`):** on Organization accounts (`accounts.kind == 'org'`), when `team_inference_policies.allow_personal_byok` is `false`, `POST`/`PUT`/`PATCH` mutations under `/api/v1/me/byok/keys` and `/api/v1/me/byok/models`, `POST`/`PUT` `/api/v1/model-profiles` with personal BYOK refs, and bot personal-BYOK model assignments fail closed with `403 personal_byok_disabled_by_org`, and `GET /api/v1/me/available-models` omits `personal_byok` models while setting `personal_tokens_allowed: false` and `personal_tokens_policy_note`. Existing personal keys remain revocable/deletable so users can always clean up secrets. Standalone `personal` accounts are always allowed Personal BYOK.
   - All BYOK API keys are write-only, sealed at rest with AES-256-GCM envelope encryption (`ciphertext` / `dek_wrapped`), scrubbed on revoke, and never echoed in API responses, transcripts, or logs (only metadata and SHA-256 fingerprints are returned).
 
 ### 14.3 CR-031 Casbin matrix extensions
@@ -457,4 +458,87 @@ Added to `config/casbin/policy.csv` and verified by `internal/authz/matrix` (`go
 | `team_inference` | `admin` | allow | allow | deny | deny | deny | deny | putTeamInferenceConfig, createTeamByokKey, rotateTeamByokKey, revokeTeamByokKey |
 | `user_byok` | `read` | allow | allow | allow | allow | allow | deny | listMyByokKeys, listMyByokModels, listMyAvailableModels |
 | `user_byok` | `write` | allow | allow | allow | allow | allow | deny | createMyByokKey, rotateMyByokKey, revokeMyByokKey, createMyByokModel, updateMyByokModel, deleteMyByokModel |
+
+## 15. Fleet Details, Per-User Budgets, Member/Team Limits, Single-Active SSO IdP & Versioned Pipeline Prompts (`CR-035`)
+
+### 15.1 Single-active IdP per Organization invariant
+
+- **At most one active OIDC IdP per Organization (`account_id`):** enforced at both the database layer (`uq_oidc_providers_one_active_per_account` partial unique index `ON oidc_providers (account_id) WHERE enabled = true`, with matching SQLite partial unique index) and inside `internal/auth/providers` transactions (`pg_advisory_xact_lock` on `hugo:oidc_providers:active_account:<account_id>`).
+- Enabling a second provider for an organization without `switch_active: true` returns HTTP `409 Conflict` (`code: "single_active_idp_conflict"`). Passing `switch_active: true` on `createOidcProvider` / `updateOidcProvider` or invoking `POST /api/v1/oidc-providers/{providerId}/activate` (`activateOidcProvider`, Casbin `oidc_provider:admin`) atomically deactivates any previously active IdP in that organization and activates the requested provider in a single transaction, writing a hash-chained audit row.
+
+### 15.2 Org Per-User Budgets & Per-Member / Aggregate Team Limits
+
+- **Org Per-User Budget (`GET`/`PUT /api/v1/billing/per-user-budget`, Casbin `billing:read` / `billing:admin`):** configured globally per Organization (`per_user_budget_enabled`, `per_user_soft_budget_cents`, `per_user_hard_budget_cents`). Crossing the soft threshold sends at most one budget alert email per `(account_id, user_id, period)` via `ports.Mail` (deduped atomically in `per_user_budget_alerts`) and records an audit event. Reaching or exceeding the hard threshold stops metered HuGo Cloud inference / bot execution for that user with HTTP `402 Payment Required` (`code: "per_user_budget_exceeded"`, detail `"per-user hard budget exceeded"`) without blocking other members below the per-user hard cap or blocking BYOK/local calls.
+- **Per-Member Limits & Aggregate Team Limits (`PUT /api/v1/entitlements/limits` via `billing:admin`; `GET /api/v1/entitlements/usage-trends` via `entitlement:read`):** plans (`plans.entitlements`) and org overrides (`account_entitlement_overrides`) support independently toggleable `per_member_limits` and `aggregate_team_limits`. Only enabled tiers are enforced; disabled tiers are bypassed cleanly.
+- **Org Fleet & Bot Server details (`GET /api/v1/devices/{deviceId}/details`, Casbin `device:read`):** resolves creator/runner display names and emails within the caller's tenant and returns `404 not_found` with a cross-tenant refusal audit row for any device belonging to another tenant.
+
+### 15.3 Platform Admin Versioned Pipeline & Prompts & Runtime Sync
+
+- **Platform Admin management (`platform_pipeline:read` / `platform_pipeline:write`, `role:operator` in `*` only):** lists, publishes, inspects, and restores immutable monotonically versioned multi-stage agent pipeline & prompt releases (`platform_pipeline_prompt_releases`, `version = 1, 2, ...`, SHA-256 content digest, hash-chained `platform_admin_audit` rows). Tenant roles (`owner`, `admin`, `member`, `viewer`, `approver`) are denied with `403`.
+- **Authenticated runtime sync (`GET /api/v1/runtime/pipeline-prompts/latest`, Casbin `self:read`):** readable by authenticated members, API keys, and paired `hugod` / companion device credentials. Supports `?since_version=<int>` and `If-None-Match` (`ETag` `"<sha256>"`) returning `304 Not Modified` when already current so nodes and companions stay synchronized without polling overhead.
+
+### 15.4 CR-035 Casbin matrix extensions
+
+Added to `config/casbin/policy.csv` and verified by `internal/authz/matrix` (`go generate ./internal/authz/matrix/...`) and `internal/authz/load`:
+
+| obj | act | owner | admin | member | viewer | approver | operator | operations |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `platform_pipeline` | `read` | deny | deny | deny | deny | deny | allow | listPlatformPipelinePrompts, getPlatformPipelinePromptVersion |
+| `platform_pipeline` | `write` | deny | deny | deny | deny | deny | allow | publishPlatformPipelinePrompts, restorePlatformPipelinePromptVersion |
+
+Reused existing Casbin pairs in `CR-035`: `device:read` (`getDeviceDetails`), `billing:read` (`getPerUserBudget`), `billing:admin` (`putPerUserBudget`, `updateOrgLimits`), `entitlement:read` (`getEntitlementUsageTrends`), `oidc_provider:admin` (`activateOidcProvider`), `self:read` (`getLatestRuntimePipelinePrompts`).
+
+## 16. Team Manager Permissions Governance & Per-Member Auth (`CR-036`)
+
+### 16.1 Org governance scope & fail-closed enforcement
+
+- **Org-only configuration (`accounts.kind == 'org'`):** `GET/PUT /api/v1/accounts/{accountId}/permissions` and its Team MCP / Team Integrations / Team Skills / Team Plugins sub-resources apply strictly to organization accounts (`accounts.kind == 'org'`). Standalone `personal` (`individual`) accounts receive `403 team_permissions_org_required`, and cross-tenant `{accountId}` lookups return `404`.
+- **Fail-closed member write enforcement (`403`):** When an Org account has an active `team_permissions_policies` record:
+  - Personal MCP creation (`POST /api/v1/mcp/servers`) returns `403 personal_mcp_disabled` when `allow_personal_mcp = false`, and returns `403 mcp_not_allowlisted` when `mcp_allowlist` is non-empty and the target server URL/domain/identifier does not strictly match any allowlisted entry (host-bound URL parsing prevents open-prefix or userinfo spoofing).
+  - Personal Integrations (`POST /api/v1/integrations/discovered/{id}/decide` approve, `PUT /api/v1/integrations/policies` non-deny) return `403 personal_integrations_disabled` when `allow_personal_integrations = false`.
+  - Personal Skills (`POST /api/v1/skills`, `POST /api/v1/skills/import`) return `403 personal_skills_disabled` when `allow_personal_skills = false`.
+  - Personal Plugins (`POST /api/v1/plugins/install`) return `403 personal_plugins_disabled` when `allow_personal_plugins = false`.
+  - Personal BYOK (`POST /api/v1/me/byok/keys`, `POST /api/v1/me/byok/models`) returns `403 personal_byok_disabled` when `allow_personal_byok = false`.
+  - Cloud Inference & Allowed Models (`cloud_inference_enabled`, `allowed_models`) stay synchronized bidirectionally with `team_inference_policies` (`team_token_enabled`, `cloud_inference_enabled`, `allow_personal_byok`, `enabled_models`) and are enforced fail-closed (`403`) on `/api/v1/inference/*` and `/api/v1/me/available-models`.
+- **Strict per-member auth invariant for Team-Enabled MCP Servers (`per_member_auth: true`):** Team/Org Admins define shared MCP server definitions (`team_mcp_servers`, DB `CHECK (per_member_auth = true)`), while every Org member authenticates with their own per-user OAuth/bearer/header credentials via `PUT /api/v1/me/team-mcp-servers/{serverId}/auth`. Member credentials are envelope-encrypted under per-member AAD (`team_mcp_member:<account_id>:<user_id>:<server_id>`), scrubbed on disconnect, never returned in plaintext, and never shared across members or exposed to Org admins.
+- **Prompts & Storage tenancy visibility (`GET /api/v1/me/workspace-capabilities`):**
+  - **Prompts:** Maintained primarily at the Platform layer; visible in User Settings ONLY when `membership_status == 'individual'` or the caller holds Platform/Org admin permissions (`can_access_prompts = true`), and hidden for regular Org `member`s (`can_access_prompts = false`).
+  - **Storage:** For Org `member`s, Storage is managed centrally on the Team / Org Portal (`/portal/storage`) and hidden in User Settings (`can_access_user_storage = false`); for `individual` users, Storage is shown in User Settings (`can_access_user_storage = true`).
+
+### 16.2 CR-036 Casbin matrix extensions
+
+Added to `config/casbin/policy.csv` and verified by `internal/authz/matrix` (`go generate ./internal/authz/matrix/...`) and `internal/authz/load`:
+
+| obj | act | owner | admin | member | viewer | approver | operator | operations |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `team_permissions` | `read` | allow | allow | allow | allow | deny | deny | getTeamPermissions, listTeamMcpServers |
+| `team_permissions` | `admin` | allow | allow | deny | deny | deny | deny | putTeamPermissions, createTeamMcpServer, updateTeamMcpServer, deleteTeamMcpServer, upsertTeamSharedIntegration, deleteTeamSharedIntegration, upsertTeamSharedSkill, deleteTeamSharedSkill, upsertTeamSharedPlugin, deleteTeamSharedPlugin |
+
+## 17. JEV Auto & Custom Model Routing Profiles and Mandatory Dip Billing (`CR-037`)
+
+### 17.1 Direct model bypass vs. JEV prompt decisioning ("the dip")
+
+- **Direct model selection (`selection_mode = "direct"`):** when a bot, user, or caller explicitly specifies a concrete target model (`direct_model_ref`), JEV prompt decisioning is **not** invoked (`jev_invoked: false`) and **zero** JEV dip charge is recorded (`dip_billed: false`, `dip_cost_micros: 0`).
+- **Auto (`selection_mode = "auto"`) and Custom Routing Profiles (`selection_mode = "profile"`):** JEV inspects the prompt and task signals (prompt length, code/architecture/tool/multi-step reasoning cues, profile weights, complexity thresholds, max cost tier, and configured Platform classifier model) to choose the optimal model across the caller's eligible models (`cloud_bifrost`, `team_byok`, and `personal_byok` governed by CR-031 permissions).
+- **Mandatory JEV Dip Billing (`jev-decision-dip`):** every live `auto` or `profile` decision ALWAYS records a HuGo Cloud `usage_ledger` debit (`hosted_by = "hugo_cloud"`, `kind = "router"`, `call_kind = "router"`, `sku = "jev-decision-dip"`, `unit_kind = "execution"`, `tags.usage_kind = "jev_dip"`, `tags.selection_mode`, `tags.resolved_model`, `tags.resolved_key_tier`, `tags.completion_billing_source`) billed at the Platform-configured `dip_fee_micros` (plus classifier token cost when enabled) **even when JEV selects a customer's Team BYOK (`tenant_byok`) or Personal BYOK (`personal_byok`) model for the completion**.
+
+### 17.2 Three-level profile maintenance & governance
+
+- **Level 1 — Platform Cloud (`platform_jev:read|write`, `role:operator` in `*` only):** manages Platform JEV classifier settings, `dip_fee_micros` (atomically synced to `price_list` row `jev-decision-dip`), summary dip metrics (total dips, BYOK dips billed, Cloud dips billed, total dip revenue), and Platform Default Profiles (`Auto`, `Cost Savings`, `Balanced`, `Deep Reasoning`, `Fast Triage`, plus custom Platform profiles). All writes append to the immutable hash-chained `platform_admin_audit` log.
+- **Level 2 — Team / Org (`team_jev:read|admin`, `accounts.kind == 'org'` only):** standalone `personal` accounts receive `403 team_jev_org_required`. Team/Org Admins (`owner`, `admin`) choose which Platform profiles are enabled for the Team, create/edit/delete Team-Specific Custom Routing Profiles, and toggle `allow_personal_routing_profiles` (`boolean`).
+- **Level 3 — Individual / User (`user_jev:read|write`):** standalone `individual` (`accounts.kind == 'personal'`) users may always create, edit, and delete their own Personal Custom Routing Profiles. Org members (`accounts.kind == 'org'`) may create/edit/delete Personal Custom Routing Profiles **only when `team_jev_policies.allow_personal_routing_profiles` is `true`**; when disabled by their Team/Org Admin, mutations fail closed with `403 personal_jev_profiles_disabled_by_team` and the UI surfaces a clear Team policy notice. Cross-user and cross-tenant profile IDs return `404`.
+- **Runtime Decisioning (`decideJevModel`):** reuses existing Casbin `inference:use` (`owner`, `admin`, `member` allowed; `viewer`, `approver`, `operator` denied).
+
+### 17.3 CR-037 Casbin matrix extensions
+
+Added to `config/casbin/policy.csv` and verified by `internal/authz/matrix` (`go generate ./internal/authz/matrix/...`) and `internal/authz/load`:
+
+| obj | act | owner | admin | member | viewer | approver | operator | operations |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `platform_jev` | `read` | deny | deny | deny | deny | deny | allow | getPlatformJevConfig, listPlatformJevProfiles |
+| `platform_jev` | `write` | deny | deny | deny | deny | deny | allow | putPlatformJevSettings, createPlatformJevProfile, updatePlatformJevProfile, deletePlatformJevProfile |
+| `team_jev` | `read` | allow | allow | allow | allow | deny | deny | getTeamJevConfig |
+| `team_jev` | `admin` | allow | allow | deny | deny | deny | deny | putTeamJevPolicy, createTeamJevProfile, updateTeamJevProfile, deleteTeamJevProfile |
+| `user_jev` | `read` | allow | allow | allow | allow | allow | deny | getMyJevRoutingConfig |
+| `user_jev` | `write` | allow | allow | allow | allow | allow | deny | createMyJevProfile, updateMyJevProfile, deleteMyJevProfile |
 

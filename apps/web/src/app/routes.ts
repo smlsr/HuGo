@@ -56,7 +56,14 @@ export type ScreenId =
   | 'S53'
   | 'S54'
   | 'S55'
-  | 'S56';
+  | 'S56'
+  | 'S57'
+  | 'S58'
+  | 'S59'
+  | 'S60'
+  | 'S61'
+  | 'S62'
+  | 'S63';
 
 export type ShellTheme = 'dark' | 'light' | 'high-contrast';
 
@@ -263,6 +270,24 @@ export const SHELL_NAV_ITEMS: readonly ShellNavItem[] = [
     requiredPermissions: [{ obj: 'policy', act: 'read' }],
   },
   {
+    id: 'portal-permissions',
+    screenId: 'S61',
+    label: 'Permissions',
+    to: '/portal/permissions',
+    testId: 'nav-portal-permissions',
+    section: 'portal',
+    requiredPermissions: [{ obj: 'team_permissions', act: 'read' }],
+  },
+  {
+    id: 'portal-storage',
+    screenId: 'S36',
+    label: 'Org Storage',
+    to: '/portal/storage',
+    testId: 'nav-portal-storage',
+    section: 'portal',
+    requiredPermissions: [{ obj: 'storage', act: 'read' }],
+  },
+  {
     id: 'portal-team-inference',
     screenId: 'S54',
     label: 'Team Inference',
@@ -270,6 +295,15 @@ export const SHELL_NAV_ITEMS: readonly ShellNavItem[] = [
     testId: 'nav-portal-team-inference',
     section: 'portal',
     requiredPermissions: [{ obj: 'team_inference', act: 'read' }],
+  },
+  {
+    id: 'portal-jev-routing',
+    screenId: 'S63',
+    label: 'Team Routing (JEV)',
+    to: '/portal/model-routing',
+    testId: 'nav-portal-jev-routing',
+    section: 'portal',
+    requiredPermissions: [{ obj: 'team_jev', act: 'read' }],
   },
   {
     id: 'portal-token-policies',
@@ -655,8 +689,8 @@ export const WEB_SCREEN_ROUTES: readonly ScreenRouteDefinition[] = [
   {
     id: 'S43',
     path: '/admin/platform/bifrost',
-    title: 'Platform Bifrost',
-    description: 'Inspect Bifrost router health, manage platform provider secrets, switch Gemini mode, and reload or restart.',
+    title: 'Bifrost Manager',
+    description: 'Inspect Cloud Bifrost Router health, toggle available router models, validate routing config, and reload or restart.',
     testId: 'screen-platform-bifrost',
     requiredPermissions: [{ obj: 'platform_bifrost', act: 'read' }],
   },
@@ -728,8 +762,8 @@ export const WEB_SCREEN_ROUTES: readonly ScreenRouteDefinition[] = [
   {
     id: 'S52',
     path: '/admin/platform/orgs',
-    title: 'Teams, Organizations & Users',
-    description: 'Manage Teams/Orgs, distinguish Individual vs Org Member accounts, and assign organization memberships.',
+    title: 'Manage Organizations',
+    description: 'Create and manage shared Organizations, assigned plans, and org-level inference policies.',
     testId: 'screen-platform-orgs',
     requiredPermissions: [{ obj: 'platform_org', act: 'read' }],
   },
@@ -761,8 +795,64 @@ export const WEB_SCREEN_ROUTES: readonly ScreenRouteDefinition[] = [
     id: 'S56',
     path: '/admin/platform/plans',
     title: 'Platform Plans',
-    description: 'List, create, edit, and archive global subscription plans, pricing, quotas, and HuGo Inference eligibility.',
+    description: 'List, create, edit, and archive global subscription plans, pricing, quotas, and Cloud Inference model allowlists.',
     testId: 'screen-platform-plans',
     requiredPermissions: [{ obj: 'platform_plan', act: 'read' }],
+  },
+  {
+    id: 'S57',
+    path: '/admin/platform/users',
+    title: 'Manage Users',
+    description: 'Create, edit, filter (Individual vs Org Users by Organization), and assign platform user memberships.',
+    testId: 'screen-platform-users',
+    requiredPermissions: [{ obj: 'platform_org', act: 'read' }],
+  },
+  {
+    id: 'S58',
+    path: '/admin/platform/models',
+    title: 'Models & Keys',
+    description: 'Manage platform upstream LLM provider keys, Google Gemini backend mode, and the upstream model catalog.',
+    testId: 'screen-platform-models',
+    requiredPermissions: [{ obj: 'platform_bifrost', act: 'read' }],
+  },
+  {
+    id: 'S59',
+    path: '/devices/$deviceId',
+    title: 'Bot Server & Fleet Node Details',
+    description: 'Inspect attribution, current period cost, active tasks, daily usage graphs, and history for a bot server or fleet node.',
+    testId: 'screen-device-details',
+    requiredPermissions: [{ obj: 'device', act: 'read' }],
+  },
+  {
+    id: 'S60',
+    path: '/admin/platform/pipeline-prompts',
+    title: 'Platform Pipeline & Prompts',
+    description: 'Manage versioned platform-wide multi-stage agent pipeline configuration and prompt templates.',
+    testId: 'screen-platform-pipeline-prompts',
+    requiredPermissions: [{ obj: 'platform_pipeline', act: 'read' }],
+  },
+  {
+    id: 'S61',
+    path: '/portal/permissions',
+    title: 'Team / Org Permissions',
+    description: 'Manage Personal MCP & Allow List, Team-Enabled MCP Servers (per-member auth), Team Integrations, Skills, Plugins, Models/BYOK/Cloud Inference, and Prompts & Storage policies.',
+    testId: 'screen-team-permissions',
+    requiredPermissions: [{ obj: 'team_permissions', act: 'read' }],
+  },
+  {
+    id: 'S62',
+    path: '/admin/platform/model-routing',
+    title: 'Auto & Routing Profiles (JEV)',
+    description: 'Configure the Platform JEV decisioning engine, per-dip pricing, dip billing metrics, and Platform default profiles.',
+    testId: 'screen-platform-jev-routing',
+    requiredPermissions: [{ obj: 'platform_jev', act: 'read' }],
+  },
+  {
+    id: 'S63',
+    path: '/portal/model-routing',
+    title: 'Team Routing Profiles (JEV)',
+    description: 'Configure Team-specific JEV routing profiles, Platform profile availability, and individual member routing policy.',
+    testId: 'screen-team-jev-routing',
+    requiredPermissions: [{ obj: 'team_jev', act: 'read' }],
   },
 ] as const;

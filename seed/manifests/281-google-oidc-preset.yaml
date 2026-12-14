@@ -30,7 +30,10 @@ sections:
         redirect_uris:
           - https://hugo.localtest.me/api/v1/auth/sso/callback
           - https://hugo.localtest.me/
-        enabled: true
+        # Local seed keeps `fake` (050-oidc.yaml) as the single active IdP on `acme`
+        # per CR-035's single-active-IdP invariant; cloud skips 050-oidc.yaml and
+        # activates `google` via TransformRecordForEnv when HUGO_GOOGLE_OIDC_CLIENT_ID is set.
+        enabled: false
         provider_preset: google
         jit_provision: true
         jit_default_plan_id: free

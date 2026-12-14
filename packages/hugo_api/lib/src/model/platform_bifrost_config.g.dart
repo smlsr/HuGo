@@ -29,6 +29,8 @@ abstract class _$PlatformBifrostConfigCWProxy {
 
   PlatformBifrostConfig secretRevisions(Map<String, String>? secretRevisions);
 
+  PlatformBifrostConfig enabledModels(List<String>? enabledModels);
+
   PlatformBifrostConfig reason(String? reason);
 
   PlatformBifrostConfig updatedBy(String? updatedBy);
@@ -55,6 +57,7 @@ abstract class _$PlatformBifrostConfigCWProxy {
     List<String>? vertexRegions,
     PlatformBifrostRoutingPolicy? routing,
     Map<String, String>? secretRevisions,
+    List<String>? enabledModels,
     String? reason,
     String? updatedBy,
     DateTime? updatedAt,
@@ -113,6 +116,10 @@ class _$PlatformBifrostConfigCWProxyImpl
       this(secretRevisions: secretRevisions);
 
   @override
+  PlatformBifrostConfig enabledModels(List<String>? enabledModels) =>
+      this(enabledModels: enabledModels);
+
+  @override
   PlatformBifrostConfig reason(String? reason) => this(reason: reason);
 
   @override
@@ -145,6 +152,7 @@ class _$PlatformBifrostConfigCWProxyImpl
     Object? vertexRegions = const $CopyWithPlaceholder(),
     Object? routing = const $CopyWithPlaceholder(),
     Object? secretRevisions = const $CopyWithPlaceholder(),
+    Object? enabledModels = const $CopyWithPlaceholder(),
     Object? reason = const $CopyWithPlaceholder(),
     Object? updatedBy = const $CopyWithPlaceholder(),
     Object? updatedAt = const $CopyWithPlaceholder(),
@@ -196,6 +204,10 @@ class _$PlatformBifrostConfigCWProxyImpl
           ? _value.secretRevisions
           // ignore: cast_nullable_to_non_nullable
           : secretRevisions as Map<String, String>?,
+      enabledModels: enabledModels == const $CopyWithPlaceholder()
+          ? _value.enabledModels
+          // ignore: cast_nullable_to_non_nullable
+          : enabledModels as List<String>?,
       reason: reason == const $CopyWithPlaceholder()
           ? _value.reason
           // ignore: cast_nullable_to_non_nullable
@@ -270,6 +282,10 @@ PlatformBifrostConfig _$PlatformBifrostConfigFromJson(
           (k, e) => MapEntry(k, e as String),
         ),
       ),
+      enabledModels: $checkedConvert(
+        'enabled_models',
+        (v) => (v as List<dynamic>?)?.map((e) => e as String).toList(),
+      ),
       reason: $checkedConvert('reason', (v) => v as String?),
       updatedBy: $checkedConvert('updated_by', (v) => v as String?),
       updatedAt: $checkedConvert(
@@ -289,6 +305,7 @@ PlatformBifrostConfig _$PlatformBifrostConfigFromJson(
     'reloadMode': 'reload_mode',
     'vertexRegions': 'vertex_regions',
     'secretRevisions': 'secret_revisions',
+    'enabledModels': 'enabled_models',
     'updatedBy': 'updated_by',
     'updatedAt': 'updated_at',
     'auditId': 'audit_id',
@@ -309,6 +326,7 @@ Map<String, dynamic> _$PlatformBifrostConfigToJson(
   'vertex_regions': ?instance.vertexRegions,
   'routing': ?instance.routing?.toJson(),
   'secret_revisions': ?instance.secretRevisions,
+  'enabled_models': ?instance.enabledModels,
   'reason': ?instance.reason,
   'updated_by': ?instance.updatedBy,
   'updated_at': ?instance.updatedAt?.toIso8601String(),

@@ -1,4 +1,5 @@
 import type { ApiClient, components } from '@hugo/api-client-ts';
+import { createIdempotencyKey } from '../../app/api';
 import { createCreditCheckout, type CheckoutSession } from '../billing/queries';
 
 export type Entitlements = components['schemas']['Entitlements'];
@@ -6,10 +7,20 @@ export type EntitlementLimits = components['schemas']['EntitlementLimits'];
 export type EntitlementUsage = components['schemas']['EntitlementUsage'];
 export type EntitlementOverrideEntry = components['schemas']['EntitlementOverrideEntry'];
 export type MemberAllocation = components['schemas']['MemberAllocation'];
+export type PerMemberLimits = components['schemas']['PerMemberLimits'];
+export type AggregateTeamLimits = components['schemas']['AggregateTeamLimits'];
+export type UpdateOrgLimitsRequest = components['schemas']['UpdateOrgLimitsRequest'];
+export type EntitlementUsageTrendsResponse = components['schemas']['EntitlementUsageTrendsResponse'];
+export type EntitlementUsageTrendPoint = components['schemas']['EntitlementUsageTrendPoint'];
+export type EntitlementMemberUsageSummary = components['schemas']['EntitlementMemberUsageSummary'];
 export type Account = components['schemas']['Account'];
 export type { CheckoutSession };
 
 export const PLAN_ENTITLEMENTS_KEY = ['plan', 'entitlements'] as const;
+
+export function planUsageTrendsKey(days: number) {
+  return ['plan', 'usage-trends', days] as const;
+}
 
 export function planAccountKey(accountId: string) {
   return ['plan', 'account', accountId] as const;
@@ -58,6 +69,51 @@ export async function fetchEntitlements(
     );
   }
   return data ?? null;
+}
+
+export async function fetchEntitlementUsageTrends(
+  api: ApiClient,
+  days = 14,
+  signal?: AbortSignal,
+): Promise<EntitlementUsageTrendsResponse | null> {
+  const { data, error, response } = await api.GET('/api/v1/entitlements/usage-trends', {
+    params: { query: { days } },
+    signal,
+  });
+  if (response.status === 404) {
+    return null;
+  }
+  if (error || !response.ok) {
+    throw new PlanLimitsApiError(
+      extractPlanError(error, `Failed to load usage trends (HTTP ${response.status}).`),
+      response.status,
+    );
+  }
+  return data ?? null;
+}
+
+export async function updateOrgLimits(
+  api: ApiClient,
+  body: UpdateOrgLimitsRequest,
+): Promise<Entitlements> {
+  const { data, error, response } = await api.PUT('/api/v1/entitlements/limits', {
+    params: {
+      header: { 'Idempotency-Key': createIdempotencyKey('org-limits') },
+    },
+    body,
+  });
+  if (error || !response.ok || !data) {
+    throw new PlanLimitsApiError(
+      extractPlanError(
+        error,
+        response.status === 403
+          ? 'Permission denied updating organization limits (HTTP 403).'
+          : `Failed to update organization limits (HTTP ${response.status}).`,
+      ),
+      response.status,
+    );
+  }
+  return data;
 }
 
 export async function fetchPlanAccount(

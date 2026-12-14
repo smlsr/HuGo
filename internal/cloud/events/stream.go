@@ -449,6 +449,9 @@ type Config struct {
 	Logger                  *slog.Logger
 	TracerProvider          trace.TracerProvider
 	ConnectionsGauge        telemetry.Int64Gauge
+	SessionsActive          telemetry.Int64UpDownCounter
+	SessionsDuration        telemetry.Float64Histogram
+	RuntimeErrors           telemetry.Int64Counter
 	ReplicaID               string
 	SendQueueSize           int
 	MaxFrameBytes           int64
@@ -487,6 +490,9 @@ type Handler struct {
 	logger             *slog.Logger
 	tracer             trace.Tracer
 	connectionsGauge   telemetry.Int64Gauge
+	sessionsActive     telemetry.Int64UpDownCounter
+	sessionsDuration   telemetry.Float64Histogram
+	runtimeErrors      telemetry.Int64Counter
 	replica            string
 
 	sendQueueSize           int
@@ -595,6 +601,9 @@ func New(cfg Config) *Handler {
 		logger:                  logger,
 		tracer:                  tracer,
 		connectionsGauge:        cfg.ConnectionsGauge,
+		sessionsActive:          cfg.SessionsActive,
+		sessionsDuration:        cfg.SessionsDuration,
+		runtimeErrors:           cfg.RuntimeErrors,
 		replica:                 replica,
 		sendQueueSize:           sendQueue,
 		maxFrameBytes:           maxFrame,
@@ -743,16 +752,18 @@ func (h *Handler) OpenEventStream(w http.ResponseWriter, r *http.Request, params
 
 	connCtx, cancelConn := context.WithCancel(context.Background())
 	conn := &clientConn{
-		id:        h.nextConnID.Add(1),
-		h:         h,
-		ws:        ws,
-		principal: principal,
-		accountID: acctID,
-		ctx:       connCtx,
-		cancel:    cancelConn,
-		sendCh:    make(chan outboundFrame, h.sendQueueSize),
-		evictCh:   make(chan struct{}),
-		subs:      make(map[string]*streamSub),
+		id:           h.nextConnID.Add(1),
+		h:            h,
+		ws:           ws,
+		principal:    principal,
+		accountID:    acctID,
+		endpointKind: classifyEventEndpointKind(r),
+		connectedAt:  h.clock.Now().UTC(),
+		ctx:          connCtx,
+		cancel:       cancelConn,
+		sendCh:       make(chan outboundFrame, h.sendQueueSize),
+		evictCh:      make(chan struct{}),
+		subs:         make(map[string]*streamSub),
 	}
 
 	if err := h.registerConn(conn); err != nil {
@@ -1082,6 +1093,11 @@ func (h *Handler) registerConn(conn *clientConn) error {
 
 	h.activeConns.Add(1)
 	h.recordConnectionsGauge(context.Background())
+	epKind := conn.endpointKind
+	if epKind == "" {
+		epKind = "web"
+	}
+	h.sessionsActive.Add(context.Background(), 1, attribute.String("endpoint_kind", epKind))
 	return nil
 }
 
@@ -1128,6 +1144,44 @@ func (h *Handler) unregisterConn(conn *clientConn) {
 
 	h.activeConns.Add(-1)
 	h.recordConnectionsGauge(context.Background())
+	epKind := conn.endpointKind
+	if epKind == "" {
+		epKind = "web"
+	}
+	h.sessionsActive.Add(context.Background(), -1, attribute.String("endpoint_kind", epKind))
+	outcome := "normal"
+	if conn.evicted.Load() {
+		outcome = "evicted"
+	}
+	durSec := 0.0
+	if !conn.connectedAt.IsZero() {
+		durSec = h.clock.Now().UTC().Sub(conn.connectedAt).Seconds()
+		if durSec < 0 {
+			durSec = 0
+		}
+	}
+	h.sessionsDuration.Record(context.Background(), durSec,
+		attribute.String("endpoint_kind", epKind),
+		attribute.String("outcome", outcome),
+	)
+}
+
+func classifyEventEndpointKind(r *http.Request) string {
+	if r == nil {
+		return "web"
+	}
+	plat := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Hugo-Platform")))
+	switch plat {
+	case "ios", "android", "mobile":
+		return "mobile"
+	case "macos", "windows", "linux", "desktop":
+		return "desktop"
+	case "companion":
+		return "companion"
+	case "hugod":
+		return "hugod"
+	}
+	return "web"
 }
 
 func (h *Handler) recordConnectionsGauge(ctx context.Context) {
@@ -1624,11 +1678,13 @@ func (s *streamSub) acceptLiveLocked(ev liveEvent, ephState *ephemeralWriteState
 }
 
 type clientConn struct {
-	id        uint64
-	h         *Handler
-	ws        *websocket.Conn
-	principal enforcer.Principal
-	accountID string
+	id           uint64
+	h            *Handler
+	ws           *websocket.Conn
+	principal    enforcer.Principal
+	accountID    string
+	endpointKind string
+	connectedAt  time.Time
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -2871,11 +2927,17 @@ func WireApp(a *app.App) {
 
 	var (
 		connectionsGauge telemetry.Int64Gauge
+		sessionsActive   telemetry.Int64UpDownCounter
+		sessionsDuration telemetry.Float64Histogram
+		runtimeErrors    telemetry.Int64Counter
 		tracerProvider   trace.TracerProvider
 	)
 	if a.Telemetry != nil {
 		if a.Telemetry.Instruments != nil {
 			connectionsGauge = a.Telemetry.Instruments.EventsConnections
+			sessionsActive = a.Telemetry.Instruments.SessionsActive
+			sessionsDuration = a.Telemetry.Instruments.SessionsDuration
+			runtimeErrors = a.Telemetry.Instruments.RuntimeErrors
 		}
 		tracerProvider = a.Telemetry.TracerProvider
 	}
@@ -2908,6 +2970,9 @@ func WireApp(a *app.App) {
 		Logger:           a.Logger,
 		TracerProvider:   tracerProvider,
 		ConnectionsGauge: connectionsGauge,
+		SessionsActive:   sessionsActive,
+		SessionsDuration: sessionsDuration,
+		RuntimeErrors:    runtimeErrors,
 		ReplicaID:        replica,
 	}
 

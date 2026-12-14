@@ -55,6 +55,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/store/computers"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	"github.com/hugo-ai/hugo/internal/store/migrate"
+	"github.com/hugo-ai/hugo/internal/store/pipelineprompts"
 	"github.com/hugo-ai/hugo/internal/store/platformadmin"
 	prodcapstore "github.com/hugo-ai/hugo/internal/store/prodcap"
 	"github.com/hugo-ai/hugo/internal/vault"
@@ -177,6 +178,7 @@ type Config struct {
 	PlatformAdmin       *platformsvc.Service
 	PlatformBifrost     *platformbifrost.Service
 	PlatformOtel        *platformotel.Service
+	PipelinePrompts     *pipelineprompts.Store
 	DB                  *gorm.DB
 	Auditor             AuditAppender
 	Tx                  ports.Tx
@@ -206,6 +208,7 @@ type Handler struct {
 	platformAdmin       *platformsvc.Service
 	platformBifrost     *platformbifrost.Service
 	platformOtel        *platformotel.Service
+	pipelinePrompts     *pipelineprompts.Store
 	db                  *gorm.DB
 	auditor             AuditAppender
 	commands            ports.Commands
@@ -260,6 +263,7 @@ func NewHandler(cfg Config) *Handler {
 		platformAdmin:       cfg.PlatformAdmin,
 		platformBifrost:     cfg.PlatformBifrost,
 		platformOtel:        cfg.PlatformOtel,
+		pipelinePrompts:     cfg.PipelinePrompts,
 		db:                  cfg.DB,
 		auditor:             cfg.Auditor,
 		commands:            cfg.Commands,
@@ -3122,6 +3126,14 @@ func (s *platformServer) ListPlatformUsers(w http.ResponseWriter, r *http.Reques
 	s.handler.ListPlatformUsers(w, r, params)
 }
 
+func (s *platformServer) CreatePlatformUser(w http.ResponseWriter, r *http.Request, params gen.CreatePlatformUserParams) {
+	s.handler.CreatePlatformUser(w, r, params)
+}
+
+func (s *platformServer) UpdatePlatformUser(w http.ResponseWriter, r *http.Request, userId string, params gen.UpdatePlatformUserParams) {
+	s.handler.UpdatePlatformUser(w, r, userId, params)
+}
+
 func (s *platformServer) AssignPlatformUserMembership(w http.ResponseWriter, r *http.Request, userId string, params gen.AssignPlatformUserMembershipParams) {
 	s.handler.AssignPlatformUserMembership(w, r, userId, params)
 }
@@ -3178,6 +3190,14 @@ func (s *platformServer) TestPlatformBifrostProvider(w http.ResponseWriter, r *h
 	s.handler.TestPlatformBifrostProvider(w, r, providerId)
 }
 
+func (s *platformServer) ListPlatformBifrostModels(w http.ResponseWriter, r *http.Request) {
+	s.handler.ListPlatformBifrostModels(w, r)
+}
+
+func (s *platformServer) PutPlatformBifrostModels(w http.ResponseWriter, r *http.Request, params gen.PutPlatformBifrostModelsParams) {
+	s.handler.PutPlatformBifrostModels(w, r, params)
+}
+
 func (s *platformServer) GetPlatformOtelStatus(w http.ResponseWriter, r *http.Request) {
 	s.handler.GetPlatformOtelStatus(w, r)
 }
@@ -3200,6 +3220,26 @@ func (s *platformServer) ReloadPlatformOtelConfig(w http.ResponseWriter, r *http
 
 func (s *platformServer) RestartPlatformOtel(w http.ResponseWriter, r *http.Request, params gen.RestartPlatformOtelParams) {
 	s.handler.RestartPlatformOtel(w, r, params)
+}
+
+func (s *platformServer) ListPlatformPipelinePrompts(w http.ResponseWriter, r *http.Request) {
+	s.handler.ListPlatformPipelinePrompts(w, r)
+}
+
+func (s *platformServer) PublishPlatformPipelinePrompts(w http.ResponseWriter, r *http.Request, params gen.PublishPlatformPipelinePromptsParams) {
+	s.handler.PublishPlatformPipelinePrompts(w, r, params)
+}
+
+func (s *platformServer) GetPlatformPipelinePromptVersion(w http.ResponseWriter, r *http.Request, version int64) {
+	s.handler.GetPlatformPipelinePromptVersion(w, r, version)
+}
+
+func (s *platformServer) RestorePlatformPipelinePromptVersion(w http.ResponseWriter, r *http.Request, version int64, params gen.RestorePlatformPipelinePromptVersionParams) {
+	s.handler.RestorePlatformPipelinePromptVersion(w, r, version, params)
+}
+
+func (s *platformServer) GetLatestRuntimePipelinePrompts(w http.ResponseWriter, r *http.Request, params gen.GetLatestRuntimePipelinePromptsParams) {
+	s.handler.GetLatestRuntimePipelinePrompts(w, r, params)
 }
 
 // WireApp registers the seven platform API handlers onto a hugo-cloud API App
@@ -3582,6 +3622,21 @@ func WireApp(a *app.App) {
 		}
 	}
 
+	if cfg.PipelinePrompts == nil && a.Repos != nil {
+		if raw, ok := a.Repos.Lookup(pipelineprompts.RepoKey); ok {
+			if ps, ok := raw.(*pipelineprompts.Store); ok && ps != nil {
+				cfg.PipelinePrompts = ps
+			}
+		}
+	}
+	if cfg.PipelinePrompts == nil {
+		cfg.PipelinePrompts = pipelineprompts.New(cfg.DB, a.Clock)
+		_ = cfg.PipelinePrompts.EnsureDefaultReleases(context.Background())
+		if a.Repos != nil {
+			a.Repos.Register(pipelineprompts.RepoKey, cfg.PipelinePrompts)
+		}
+	}
+
 	h := NewHandler(cfg)
 	srv := newPlatformServer(a.Server, h, a)
 	if a.Server != nil {
@@ -3602,9 +3657,14 @@ func buildFleetProber(a *app.App) FleetProber {
 	if err != nil {
 		return fleet.NewUnavailableProber(err)
 	}
+	corpus := fleet.NewManifestCorpusProvider(fleet.CorpusConfig{
+		ServiceName: a.Config.ServiceName,
+	})
 	opts := []fleet.ProberOption{
 		fleet.WithClock(a.Clock),
 		fleet.WithLogger(a.Logger),
+		fleet.WithCorpusProvider(corpus),
+		fleet.WithSkillsBundleVersionProvider(corpus.SkillsBundleVersion),
 	}
 	if a.Telemetry != nil {
 		opts = append(opts, fleet.WithVersionMatchGauge(a.Telemetry.Instruments.FleetVersionMatch))
