@@ -255,11 +255,14 @@ fi
 
 rerun_reason=""
 if rerun_reason="$(needs_ci_local_rerun)"; then
-  printf '[hugo pre-push] local ci stamp is stale (%s); running make ci-local against live origin/main...\n' "$rerun_reason" >&2
-  (
+  printf '[hugo pre-push] local ci stamp is stale (%s); running resumable make ci-local against live origin/main...\n' "$rerun_reason" >&2
+  if ! (
     cd "$REPO_ROOT"
     CI_BASE=origin/main make ci-local
-  )
+  ); then
+    printf '[hugo pre-push] local ci failed; push blocked before cloud CI. Fix only the failing step(s) and run '\''make ci-resume'\'' or retry '\''git push'\'' (already-passed segments will skip via cache).\n' >&2
+    exit 1
+  fi
   HEAD_SHA="$(git -C "$REPO_ROOT" rev-parse HEAD)"
   HEAD_TREE_OID="$(git -C "$REPO_ROOT" rev-parse 'HEAD^{tree}')"
   BASE_SHA="$(git -C "$REPO_ROOT" rev-parse origin/main)"

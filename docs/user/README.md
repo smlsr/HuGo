@@ -331,11 +331,11 @@ echo "Current build version: $(make version)"
 - **Screenshot (current build):** `verification/screenshots/s51-run-transfer-<hash>.png` (indexed in `verification/report.html`)
 - **What you can do:** Move a running task or all open bot tasks between host and companion in checkpoint or live mode (`run-transfer-open`, `run-transfer-confirm`, `run-transfer-cancel`, `bot-transfer-all`), upload and download run and standing routine attachments (`run-attachment-add-file`, `run-attachment-add`, `run-attachment-open`), and inspect scheduled routine run outputs and reply sentinels.
 
-### S52 Platform Teams, Orgs & Users Manager (`CR-030`)
+### S52 Manage Organizations (`CR-030`, split `CR-034`)
 
-- **Route:** `/admin/platform/orgs` · **Clients:** Web (`W`, Platform Admins)
+- **Route:** `/admin/platform/orgs` (alias `/platform/orgs`) · **Clients:** Web (`W`, Platform Admins)
 - **Screenshot (current build):** `verification/screenshots/s52-platform-orgs-<hash>.png` (indexed in `verification/report.html`)
-- **What you can do:** Create and edit Organizations / Teams (`platform-org-create`, `platform-org-edit-save`) with shared `org` vs. `personal` workspace kinds, filter platform users across `All`, `Individual`, and `Org Members` (`platform-user-filter-all`, `platform-user-filter-individual`, `platform-user-filter-member`, `platform-user-search`), and assign or move users into an organization with a Casbin role or convert them to individual (`platform-user-assign-save`, guarded against removing the last active owner of an organization).
+- **What you can do:** Create and edit Organizations (`platform-org-create-open`, `platform-org-create-submit`, `platform-org-edit-<id>`) with dynamic subscription plan selection, workspace kind (`org` vs. `personal`), search and kind filters (`platform-orgs-search`, `platform-orgs-kind-filter`), and per-Organization inference governance switches (**HuGo Cloud Inference** and **Allow Personal BYOK**). User management now lives on its own dedicated screen (`S57` **Manage Users** at `/admin/platform/users`).
 
 ### S53 Platform Audit Logs (`CR-030`)
 
@@ -343,23 +343,65 @@ echo "Current build version: $(make version)"
 - **Screenshot (current build):** `verification/screenshots/s53-platform-audit-<hash>.png` (indexed in `verification/report.html`)
 - **What you can do:** Inspect cross-tenant platform and organization audit trails (`audit-scope-platform`, `audit-scope-org`, `audit-platform-subscope`), search and filter by actor, action, resource type, outcome, and time window (`audit-filter-search`, `audit-filter-resource-type`, `audit-filter`), open the event detail drawer for metadata JSON, request ID, IP, and hash-chain verification (`audit-detail-drawer`), and export logs as CSV, JSON, or NDJSON (`audit-export-csv`, `audit-export-json`, `audit-export-ndjson`).
 
-### S54 Team / Org Inference & BYOK Governance (`CR-031`)
+### S54 Team / Org Inference & BYOK Governance (`CR-031`, updated `CR-034`)
 
 - **Route:** `/portal/team-inference` · **Clients:** Web Portal (`W`)
 - **Screenshot (current build):** `verification/screenshots/s54-team-inference-<hash>.png` (indexed in `verification/report.html`)
-- **What you can do:** Available to Organization accounts (`accounts.kind = "org"`, gated by Casbin `team_inference:read` / `team_inference:admin`). Toggle Team/Org Token availability (`team-token-toggle`) and Team BYOK usage (`team-byok-toggle`), set a monthly Org Token budget (`team-budget-input`), choose which HuGo Inference and Team BYOK models Org members may run (`team-model-toggle-*`, `team-inference-save`), and vault, rotate, or revoke write-only Team BYOK provider keys (`team-byok-key-provider`, `team-byok-key-label`, `team-byok-key-secret`, `team-byok-key-submit`, `team-byok-key-revoke-*`). Team BYOK traffic routes directly to the upstream provider and never enters Cloud Bifrost.
+- **What you can do:** Available to Organization accounts (`accounts.kind = "org"`, gated by Casbin `team_inference:read` / `team_inference:admin`). Toggle Org Cloud Inference (`team-cloud-inference-toggle`, constrained by your plan's entitlement ceiling), toggle whether Org members may add Personal BYOK tokens (`team-personal-tokens-toggle`), toggle Team/Org Token availability (`team-token-toggle`) and Team BYOK usage (`team-byok-toggle`), set a monthly Org Token budget (`team-budget-input`), choose which HuGo Inference and Team BYOK models Org members may run (`team-model-toggle-*`, `team-inference-save`), and vault, rotate, or revoke write-only Team BYOK provider keys (`team-byok-key-provider`, `team-byok-key-label`, `team-byok-key-secret`, `team-byok-key-submit`, `team-byok-key-revoke-*`). Team BYOK traffic routes directly to the upstream provider and never enters Cloud Bifrost.
 
-### S55 Personal BYOK & Bot Models (`CR-031`)
+### S55 Personal BYOK, Bot Models & Personal JEV Routing Profiles (`CR-031`, `CR-034`, `CR-037`)
 
 - **Route:** `/settings/models` · **Clients:** Web (`W`)
 - **Screenshot (current build):** `verification/screenshots/s55-personal-byok-models-<hash>.png` (indexed in `verification/report.html`)
-- **What you can do:** Browse all three tiers of models available to your bots (`available-tier-hugo`, `available-tier-team`, `available-tier-personal`), vault write-only personal BYOK provider keys isolated to your `(account_id, user_id)` (`my-byok-key-provider`, `my-byok-key-label`, `my-byok-key-secret`, `my-byok-key-submit`, `my-byok-key-revoke-*`), and register, enable/disable, or delete custom personal models (`my-byok-model-key`, `my-byok-model-name`, `my-byok-model-display`, `my-byok-model-submit`, `my-byok-model-toggle-*`, `my-byok-model-delete-*`). Personal BYOK traffic routes directly to the upstream provider and never enters Cloud Bifrost.
+- **What you can do:** Browse all three tiers of models available to your bots (`available-tier-hugo`, `available-tier-team`, `available-tier-personal`), vault write-only personal BYOK provider keys isolated to your `(account_id, user_id)` (`my-byok-key-provider`, `my-byok-key-label`, `my-byok-key-secret`, `my-byok-key-submit`, `my-byok-key-revoke-*`), register/enable/delete custom personal models (`my-byok-model-key`, `my-byok-model-name`, `my-byok-model-display`, `my-byok-model-submit`, `my-byok-model-toggle-*`, `my-byok-model-delete-*`), and create/maintain Personal Custom JEV Routing Profiles (`my-jev-profile-create`, `my-jev-profile-edit-<id>`, `my-jev-profile-delete-<id>`) when allowed by your account (`individual` users always have access; Org members have access when `allow_personal_routing_profiles` is enabled by their Team/Org Admin). When your Organization disables Personal BYOK (`allow_personal_byok = false`), an explicit policy banner explains the restriction and disables new Personal BYOK mutations while preserving revoke/delete cleanup. Personal BYOK traffic routes directly to the upstream provider and never enters Cloud Bifrost; using `Auto (JEV)` or a custom JEV routing profile incurs the HuGo JEV dip fee even when JEV selects a Personal BYOK or Team BYOK model, while choosing a Direct model bypasses JEV with zero dip charge.
 
-### S56 Platform Plans (`CR-033`)
+### S56 Platform Plans (`CR-033`, `CR-034`, `CR-035`)
 
 - **Route:** `/admin/platform/plans` (alias `/platform/plans`) · **Clients:** Web (`W`, Platform Admins)
 - **Screenshot (current build):** `verification/screenshots/s56-platform-plans-<hash>.png` (indexed in `verification/report.html`)
-- **What you can do:** Inspect all active and archived subscription plans with human-readable display names, assigned account counts, pricing, quotas (bots, seats, companions, always-on, computer hours, routines/bot, monthly token and spend limits, storage, HuGo Inference eligibility), and status pills (`Active`, `Default`, `Archived`); create new plans (`platform-plans-create`, `platform-plan-form-submit`), edit existing plan pricing/quotas/default flags (`platform-plan-edit-<id>`), and archive or reactivate plans without deleting referenced plans (`platform-plan-toggle-status-<id>`).
+- **What you can do:** Inspect all active and archived subscription plans in a spacious 4-column responsive quota grid with human-readable display names, assigned account counts, explicit Monthly Price (`$$/mo`, `price_monthly_cents`), quotas (bots, seats, companions, always-on, computer hours, routines/bot, monthly token and spend limits, storage, HuGo Inference eligibility), included Cloud Inference Models pills, toggleable Per-Member Limits (`platform-plan-per-member-enabled`) and Aggregate Team Limits (`platform-plan-team-limits-enabled`), and status pills (`Active`, `Default`, `Archived`); create new plans (`platform-plans-create`, `platform-plan-form-submit`), edit existing plan pricing/quotas/limits/default flags and per-plan Cloud Inference model allowlists (`platform-plan-edit-<id>`, `platform-plan-model-toggle-<modelId>`, `platform-plan-models-select-all`, `platform-plan-models-clear-all`), and archive or reactivate plans without deleting referenced plans (`platform-plan-toggle-status-<id>`).
+
+### S57 Manage Users (`CR-034`)
+
+- **Route:** `/admin/platform/users` (alias `/platform/users`) · **Clients:** Web (`W`, Platform Admins)
+- **Screenshot (current build):** `verification/screenshots/s57-platform-users-<hash>.png` (indexed in `verification/report.html`)
+- **What you can do:** Search and filter every user across the platform by Individual vs. Org Member tenancy (`platform-users-filter-all`, `platform-users-filter-individual`, `platform-users-filter-member`), Organization (`platform-users-org-filter`), or name/email (`platform-users-search`); create new Individual or Org Member users (`platform-user-create-open`, `platform-user-create-submit`); update display names and active/suspended status (`platform-user-edit-<id>`); and assign users to Organizations with a Casbin role or revert them to standalone Individual accounts (`platform-user-assign-save-<id>`, `platform-user-set-individual-<id>`).
+
+### S58 Platform Models & Keys (`CR-034`)
+
+- **Route:** `/admin/platform/models` (alias `/platform/models`) · **Clients:** Web (`W`, Platform Admins)
+- **Screenshot (current build):** `verification/screenshots/s58-platform-models-<hash>.png` (indexed in `verification/report.html`)
+- **What you can do:** Manage platform-owned upstream provider API keys (`openai`, `anthropic`, `xai`, `google_ai_studio`, `google_vertex` ADC), switch the Gemini backend mode (`models-google-mode-pick`), rotate write-only upstream provider secrets (`models-provider-secret-rotate`), run live provider connectivity probes (`models-provider-test`), and browse the complete HuGo Cloud Inference model catalog (`models-catalog-search`) alongside live Cloud Bifrost Router enablement status (configured on `S43` **Bifrost Manager** at `/admin/platform/bifrost`).
+
+### S59 Bot Server & Fleet Node Details (`CR-035`)
+
+- **Route:** `/devices/:deviceId` · **Clients:** Web (`W`)
+- **Screenshot (current build):** `verification/screenshots/s59-device-details-<hash>.png` (indexed in `verification/report.html`)
+- **What you can do:** Click any Bot Server / Fleet node row (`device-open-<id>`) on `S16` Org Fleet & Bot Servers (`/devices`) to inspect who created and runs the server (display name and account email), when it was created, current billing period cost (`$X.XX`), active and recent named tasks with status pills, inline SVG daily cost and token/task activity graphs, and recent runs, heartbeats, and lifecycle history (`device-details-back`, `device-details-refresh`, `device-details-revoke`).
+
+### S60 Platform Pipeline & Prompts (`CR-035`)
+
+- **Route:** `/admin/platform/pipeline-prompts` (alias `/platform/pipeline-prompts`) · **Clients:** Web (`W`, Platform Admins)
+- **Screenshot (current build):** `verification/screenshots/s60-platform-pipeline-prompts-<hash>.png` (indexed in `verification/report.html`)
+- **What you can do:** View, edit, version, and publish the Platform-wide 6-stage agent pipeline configuration and prompt templates (Pre-AI Safety & Routing, Context Assembly, Core Execution System Prompt, Tool-Use & Action Policy, Compaction, and Reflection) (`pipeline-prompts-stage-tab-<stageKey>`, `pipeline-prompts-stage-enabled`, `pipeline-prompts-publish`), inspect historical immutable versions (`pipeline-prompts-inspect-<version>`), and restore any prior version into a new monotonically increasing release (`pipeline-prompts-restore-<version>`) that automatically syncs to members, companions, and `hugod` nodes.
+
+### S61 Team Permissions (`CR-036`)
+
+- **Route:** `/portal/permissions` · **Clients:** Web Portal (`W`, Team / Org Admins)
+- **Screenshot (current build):** `verification/screenshots/s61-team-permissions-<hash>.png` (indexed in `verification/report.html`)
+- **What you can do:** Govern what Org members can use and add across Personal & Team MCP Servers (including a host-bound MCP Allow List and Team-Enabled MCP Servers where every member authenticates strictly with their own per-user OAuth/bearer/header credentials), Team-Enabled Integrations + Personal Integrations checkbox, Team Skills + Personal Skills toggle, Team Plugins + Personal Plugins toggle, Allowed Models + Personal Models & BYOK + Cloud Inference toggles (synced with Team Inference & BYOK), and centralized Team / Org Portal Storage (`/portal/storage`). In User Workspace mode, click the lower-left Gear button (`user-settings-gear`) or `Settings` (`nav-settings`) to switch into Settings Mode (`← Back` at top + `Skills` downward dynamically reflecting Team Permissions, with `Prompts` restricted to individuals/admins and `Storage` shown for individuals).
+
+### S62 Auto & Routing Profiles (JEV) (`CR-037`)
+
+- **Route:** `/admin/platform/model-routing` (aliases `/admin/jev-routing`, `/platform/model-routing`) · **Clients:** Web (`W`, Platform Admins)
+- **Screenshot (current build):** `verification/screenshots/s62-platform-jev-routing-<hash>.png` (indexed in `verification/report.html`)
+- **What you can do:** Configure the Platform JEV Prompt Decisioning Engine (`platform-jev-enabled-toggle`, `platform-jev-classifier-select`, `platform-jev-dip-fee-input`, `platform-jev-settings-save`) whose per-dip fee syncs to `price_list` SKU `jev-decision-dip`, monitor live dip metrics (total dips, BYOK dips billed, Cloud dips billed, total dip revenue), and maintain Platform Default Routing Profiles (`Auto`, `Cost Savings`, `Balanced`, `Deep Reasoning`, `Fast Triage`, plus custom Platform profiles) via `platform-jev-profile-create`, `platform-jev-profile-edit-<id>`, `platform-jev-profile-toggle-<id>`, and `platform-jev-profile-delete-<id>`.
+
+### S63 Team Routing Profiles (JEV) (`CR-037`)
+
+- **Route:** `/portal/model-routing` · **Clients:** Web Portal (`W`, Team / Org Admins)
+- **Screenshot (current build):** `verification/screenshots/s63-team-jev-routing-<hash>.png` (indexed in `verification/report.html`)
+- **What you can do:** Available to Organization accounts (`accounts.kind = "org"`). Choose which Platform default JEV profiles are enabled for Org members (`team-jev-platform-toggle-<id>`), toggle `allow_personal_routing_profiles` (`team-jev-allow-personal-toggle`, `team-jev-policy-save`) controlling whether Org members may create personal custom JEV routing profiles, and create, edit, or delete Team-Specific Custom Routing Profiles (`team-jev-profile-create`, `team-jev-profile-edit-<id>`, `team-jev-profile-delete-<id>`) targeting the Team's enabled Cloud Inference and Team BYOK models.
 
 ### Global Version Footer & About Surface
 

@@ -108,6 +108,13 @@ table_exclusions:
     rationale: >-
       KMS-encrypted Bifrost virtual key ciphertexts provisioned dynamically per
       account at runtime (INFER-BIFROST); never committed to YAML.
+  team_mcp_member_auth:
+    category: secret_material
+    rationale: >-
+      Per-member envelope-encrypted OAuth/Bearer/header credentials for
+      Team-Enabled MCP servers (`per_member_auth: true`) are sealed per user at
+      runtime via connectMemberTeamMcpServer; never statically seeded so
+      re-seeding cannot conflict with or overwrite live member credentials.
 
   # --- Action-driven / intentionally empty baseline tables ---
   policy_rules:
@@ -133,6 +140,11 @@ table_exclusions:
     rationale: >-
       Billing-period invoices are generated asynchronously on checkout or
       billing webhook completion rather than statically seeded.
+  per_user_budget_alerts:
+    category: action_driven
+    rationale: >-
+      Per-user soft-budget email deduplication rows are inserted atomically at
+      runtime when a member crosses the org per-user soft budget threshold.
 
   # --- Planned CR-003 capability seed manifests (docs/spec/SEED.md, D-041..D-044) ---
   assignments:
@@ -343,6 +355,13 @@ screen_tables:
   S54: [team_inference_policies, team_byok_keys, price_list]
   S55: [user_byok_keys, user_byok_models, price_list]
   S56: [plans, accounts]
+  S57: [users, memberships, grants, accounts]
+  S58: [platform_secrets, price_list, platform_config_revisions]
+  S59: [devices, usage_ledger, runs]
+  S60: [platform_pipeline_prompt_releases]
+  S61: [team_permissions_policies, team_mcp_servers, team_shared_integrations, team_shared_skills, team_shared_plugins]
+  S62: [platform_jev_settings, jev_routing_profiles, price_list, usage_ledger]
+  S63: [team_jev_policies, jev_routing_profiles, platform_jev_settings]
 
 # Explicit screen exclusions for stateless/live-probe/action-driven core screens
 # and planned CR screens whose backing manifests are listed in docs/spec/SEED.md.

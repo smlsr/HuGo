@@ -140,6 +140,7 @@ type Session struct {
 	eventMu          sync.Mutex
 	announcedOnline  bool
 	announcedOffline bool
+	metricActive     atomic.Bool
 	predecessor      atomic.Pointer[Session]
 }
 

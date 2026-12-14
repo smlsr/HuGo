@@ -97,6 +97,8 @@ func newTestHarness(t *testing.T) *testHarness {
 		version TEXT,
 		last_seen_at DATETIME,
 		revoked_at DATETIME,
+		created_by_user_id TEXT,
+		run_by_user_id TEXT,
 		created_at DATETIME NOT NULL
 	);`); err != nil {
 		t.Fatalf("create devices table: %v", err)
@@ -995,6 +997,8 @@ func TestAC4_StandaloneSeed283AllowsUserTargetedSendToAccount(t *testing.T) {
 		version TEXT,
 		last_seen_at DATETIME,
 		revoked_at DATETIME,
+		created_by_user_id TEXT,
+		run_by_user_id TEXT,
 		created_at DATETIME NOT NULL
 	);`); err != nil {
 		t.Fatalf("create devices table: %v", err)

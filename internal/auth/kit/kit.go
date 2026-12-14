@@ -155,6 +155,8 @@ type Config struct {
 	MeterProvider metric.MeterProvider
 	// AuthLogins optionally reuses an existing hugo.auth.logins counter.
 	AuthLogins *telemetry.Int64Counter
+	// AuthDecisions optionally reuses an existing hugo.auth.decisions counter.
+	AuthDecisions *telemetry.Int64Counter
 	// Logger optionally records structured auth.auth_ssokit_dep audit/telemetry logs.
 	Logger *slog.Logger
 }
@@ -162,12 +164,13 @@ type Config struct {
 // Kit bundles ssokit's Validator, Browser, and Linker with OpenTelemetry spans
 // (hugo.auth.*) and the hugo.auth.logins counter.
 type Kit struct {
-	validator  *ssooidc.Validator
-	browser    *ssooidc.Browser
-	linker     *link.Linker
-	tracer     trace.Tracer
-	authLogins telemetry.Int64Counter
-	logger     *slog.Logger
+	validator     *ssooidc.Validator
+	browser       *ssooidc.Browser
+	linker        *link.Linker
+	tracer        trace.Tracer
+	authLogins    telemetry.Int64Counter
+	authDecisions telemetry.Int64Counter
+	logger        *slog.Logger
 }
 
 // New constructs a Kit from cfg.
@@ -248,13 +251,29 @@ func New(cfg Config) (*Kit, error) {
 		}
 	}
 
+	var authDecisions telemetry.Int64Counter
+	if cfg.AuthDecisions != nil {
+		authDecisions = *cfg.AuthDecisions
+	} else {
+		mp := cfg.MeterProvider
+		if mp == nil {
+			mp = otel.GetMeterProvider()
+		}
+		if mp != nil {
+			if ac, acErr := telemetry.NewAuthDecisions(mp.Meter(telemetry.InstrumentationName)); acErr == nil {
+				authDecisions = ac
+			}
+		}
+	}
+
 	return &Kit{
-		validator:  validator,
-		browser:    browser,
-		linker:     linker,
-		tracer:     tracer,
-		authLogins: authLogins,
-		logger:     cfg.Logger,
+		validator:     validator,
+		browser:       browser,
+		linker:        linker,
+		tracer:        tracer,
+		authLogins:    authLogins,
+		authDecisions: authDecisions,
+		logger:        cfg.Logger,
 	}, nil
 }
 
@@ -431,6 +450,19 @@ func (k *Kit) recordLoginMetric(ctx context.Context, outcome, idp string) {
 		1,
 		attribute.String("outcome", outcome),
 		attribute.String("idp", idp),
+	)
+	decOutcome := "deny"
+	switch outcome {
+	case OutcomeSuccess:
+		decOutcome = "allow"
+	case OutcomeProviderUnavailable, OutcomeError:
+		decOutcome = "error"
+	}
+	k.authDecisions.Add(
+		ctx,
+		1,
+		attribute.String("flow", "oidc_sso"),
+		attribute.String("outcome", decOutcome),
 	)
 }
 

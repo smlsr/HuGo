@@ -34,6 +34,7 @@ type Meter struct {
 	dialect          storebilling.Dialect
 	db               *gorm.DB
 	budgets          *BudgetRepo
+	perUserBudgets   *PerUserBudgetStore
 	clock            ports.Clock
 	logger           *slog.Logger
 	serviceName      string
@@ -52,6 +53,7 @@ type meterConfig struct {
 	defaultMarkupBPS int
 	budgetSink       ports.BudgetEventSink
 	budgetBus        ports.Bus
+	mail             ports.Mail
 }
 
 // WithClock overrides the clock used for timestamps and monthly budget windows.
@@ -106,6 +108,14 @@ func WithBudgetEvents(sink ports.BudgetEventSink, bus ports.Bus) Option {
 	}
 }
 
+// WithMail attaches a ports.Mail sender for org-wide per-user soft budget
+// threshold alert emails (CR-035).
+func WithMail(mail ports.Mail) Option {
+	return func(c *meterConfig) {
+		c.mail = mail
+	}
+}
+
 // New constructs a shared in-process Meter over an existing billing Store.
 func New(store *storebilling.Store, opts ...Option) (*Meter, error) {
 	if store == nil {
@@ -152,12 +162,40 @@ func New(store *storebilling.Store, opts ...Option) (*Meter, error) {
 		dialect:          store.Dialect(),
 		db:               store.DB(),
 		budgets:          budgets,
+		perUserBudgets:   NewPerUserBudgetStore(store, cfg.clock, cfg.mail, cfg.logger),
 		clock:            cfg.clock,
 		logger:           cfg.logger,
 		serviceName:      cfg.serviceName,
 		instruments:      cfg.instruments,
 		defaultMarkupBPS: cfg.defaultMarkupBPS,
 	}, nil
+}
+
+// PerUserBudgets returns the org-wide per-user budget store (CR-035).
+func (m *Meter) PerUserBudgets() *PerUserBudgetStore {
+	if m == nil {
+		return nil
+	}
+	return m.perUserBudgets
+}
+
+// CheckPerUserBudget evaluates the org-wide per-user soft/hard monthly budget
+// for userID under hostedBy (CR-035). Returns ErrPerUserBudgetExceeded when
+// enabled and userID has crossed hard_budget_cents on hugo_cloud.
+func (m *Meter) CheckPerUserBudget(
+	ctx context.Context,
+	userID string,
+	estimatedCloudMicros int64,
+	hostedBy ports.HostedBy,
+) (PerUserBudgetCheckResult, error) {
+	if m == nil || m.perUserBudgets == nil {
+		return PerUserBudgetCheckResult{Allowed: true}, nil
+	}
+	acct, err := ports.RequireAccount(ctx)
+	if err != nil {
+		return PerUserBudgetCheckResult{}, err
+	}
+	return m.perUserBudgets.CheckAndAlert(ctx, acct, userID, estimatedCloudMicros, hostedBy, m.clock.Now().UTC())
 }
 
 // Budgets returns the UsageBudgetRepo bound to the same store and clock.
@@ -418,6 +456,9 @@ func (m *Meter) persist(ctx context.Context, settleCredits bool, reservationMicr
 
 	for _, evt := range budgetEvents {
 		m.budgets.emitBudgetEvent(ctx, evt)
+	}
+	if rec.HostedBy.IsCloudBilled() && cost.BilledCostMicros > 0 && strings.TrimSpace(rec.UserID) != "" && m.perUserBudgets != nil {
+		_, _ = m.perUserBudgets.EvaluateSoftAlert(ctx, acct, rec.UserID, at)
 	}
 	m.emitUsageTelemetry(ctx, saved, rec.StorageOp)
 	return saved, nil

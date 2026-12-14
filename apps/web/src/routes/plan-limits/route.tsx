@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useEffect, useState, type FormEvent } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useApiClient } from '../../app/api';
 import { PermissionGate, useAuth, useOnlineStatus, usePermissions } from '../../app/auth';
 import {
@@ -10,21 +10,27 @@ import {
   CardHeader,
   CardTitle,
   EntityLabel,
+  Input,
   ScreenState,
   StatusPill,
+  Switch,
   type ScreenLifecycleState,
   type StatusTone,
 } from '../../components/ui';
 import {
   PLAN_ENTITLEMENTS_KEY,
+  fetchEntitlementUsageTrends,
   fetchEntitlements,
   fetchPlanAccount,
   planAccountKey,
+  planUsageTrendsKey,
   resolveNextUpgradePlan,
   startPlanUpgradeCheckout,
+  updateOrgLimits,
   usagePercent,
   type CheckoutSession,
 } from './queries';
+import { UsageTrendsCharts, type TrendWindowDays } from './UsageTrendsCharts';
 
 export interface PlanLimitsRouteProps {
   /** Optional lifecycle override for deterministic unit tests. */
@@ -111,15 +117,55 @@ function QuotaMeterCard({
  * Gates view by `entitlement:read` and upgrades (`plan-upgrade`) by `billing:admin`,
  * supports all 5 states, and displays visible text status labels on every quota meter.
  */
+function formatMonthlyPriceBadge(cents: number | undefined, currency = 'usd'): string {
+  if (!cents || cents <= 0) return 'Free ($0/mo)';
+  const amount = (cents / 100).toLocaleString('en-US', {
+    minimumFractionDigits: cents % 100 === 0 ? 0 : 2,
+    maximumFractionDigits: 2,
+  });
+  const prefix = currency.toLowerCase() === 'usd' ? '$' : `${currency.toUpperCase()} `;
+  return `${prefix}${amount}/mo`;
+}
+
+function formatCompactTokens(tokens: number | undefined): string {
+  const n = tokens ?? 0;
+  if (n <= 0) return 'Unlimited';
+  if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(1).replace(/\.0$/, '')}B`;
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1).replace(/\.0$/, '')}K`;
+  return String(n);
+}
+
 export function PlanLimitsRoute({ forcedState, onCheckoutOpen }: PlanLimitsRouteProps = {}) {
   const api = useApiClient();
   const auth = useAuth();
   const online = useOnlineStatus();
+  const queryClient = useQueryClient();
   const { permissionsLoaded, hasPermission } = usePermissions();
 
   const canReadEntitlements = hasPermission('entitlement', 'read');
   const canReadAccount = hasPermission('account', 'read');
   const canAdminBilling = hasPermission('billing', 'admin');
+
+  const [trendDays, setTrendDays] = useState<TrendWindowDays>(14);
+  const [editingLimits, setEditingLimits] = useState(false);
+
+  // Per-Member Limits inline draft state
+  const [pmEnabled, setPmEnabled] = useState(false);
+  const [pmTokens, setPmTokens] = useState('0');
+  const [pmBots, setPmBots] = useState('0');
+  const [pmCompanions, setPmCompanions] = useState('0');
+  const [pmRuns, setPmRuns] = useState('0');
+  const [pmSpendUsd, setPmSpendUsd] = useState('0.00');
+
+  // Aggregate Team Limits inline draft state
+  const [tlEnabled, setTlEnabled] = useState(false);
+  const [tlTokens, setTlTokens] = useState('0');
+  const [tlSeats, setTlSeats] = useState('0');
+  const [tlBots, setTlBots] = useState('0');
+  const [tlCompanions, setTlCompanions] = useState('0');
+  const [tlConcurrentRuns, setTlConcurrentRuns] = useState('0');
+  const [tlSpendUsd, setTlSpendUsd] = useState('0.00');
 
   const [checkoutSession, setCheckoutSession] = useState<CheckoutSession | null>(null);
   const [notice, setNotice] = useState<{
@@ -136,6 +182,91 @@ export function PlanLimitsRoute({ forcedState, onCheckoutOpen }: PlanLimitsRoute
     enabled: queriesEnabled,
     queryFn: ({ signal }) => fetchEntitlements(api, signal),
   });
+
+  const trendsQuery = useQuery({
+    queryKey: planUsageTrendsKey(trendDays),
+    enabled: queriesEnabled,
+    queryFn: ({ signal }) => fetchEntitlementUsageTrends(api, trendDays, signal),
+  });
+
+  useEffect(() => {
+    const ent = entitlementsQuery.data;
+    if (!ent || editingLimits) return;
+    const pm = ent.per_member_limits;
+    setPmEnabled(Boolean(pm?.enabled));
+    setPmTokens(String(pm?.monthly_tokens_limit ?? 0));
+    setPmBots(String(pm?.max_bots_per_member ?? 0));
+    setPmCompanions(String(pm?.max_companions_per_member ?? 0));
+    setPmRuns(String(pm?.monthly_runs_limit ?? 0));
+    setPmSpendUsd(((pm?.monthly_spend_cents_limit ?? 0) / 100).toFixed(2));
+
+    const tl = ent.aggregate_team_limits;
+    setTlEnabled(Boolean(tl?.enabled));
+    setTlTokens(String(tl?.monthly_tokens_limit ?? 0));
+    setTlSeats(String(tl?.max_seats ?? ent.limits.max_bots));
+    setTlBots(String(tl?.max_bots ?? ent.limits.max_bots));
+    setTlCompanions(String(tl?.max_companions ?? ent.limits.max_companions));
+    setTlConcurrentRuns(String(tl?.max_concurrent_runs ?? 0));
+    setTlSpendUsd(((tl?.monthly_spend_cents_limit ?? 0) / 100).toFixed(2));
+  }, [entitlementsQuery.data, editingLimits]);
+
+  const saveLimitsMutation = useMutation({
+    mutationFn: async () => {
+      const parseIntNonNeg = (v: string, label: string): number => {
+        const n = Number.parseInt(v.trim(), 10);
+        if (!Number.isFinite(n) || n < 0) throw new Error(`${label} must be >= 0.`);
+        return n;
+      };
+      const parseUsdCents = (v: string, label: string): number => {
+        const n = Number(v.trim());
+        if (!Number.isFinite(n) || n < 0) throw new Error(`${label} must be >= 0.`);
+        return Math.round(n * 100);
+      };
+      return updateOrgLimits(api, {
+        reason: 'Updated organization per-member and aggregate team limits from Plan & Limits',
+        per_member_limits: {
+          enabled: pmEnabled,
+          monthly_tokens_limit: parseIntNonNeg(pmTokens, 'Per-member monthly tokens'),
+          max_bots_per_member: parseIntNonNeg(pmBots, 'Per-member max bots'),
+          max_companions_per_member: parseIntNonNeg(pmCompanions, 'Per-member max companions'),
+          monthly_runs_limit: parseIntNonNeg(pmRuns, 'Per-member monthly runs'),
+          monthly_spend_cents_limit: parseUsdCents(pmSpendUsd, 'Per-member spend cap'),
+        },
+        aggregate_team_limits: {
+          enabled: tlEnabled,
+          monthly_tokens_limit: parseIntNonNeg(tlTokens, 'Team monthly tokens'),
+          max_seats: parseIntNonNeg(tlSeats, 'Team max seats'),
+          max_bots: parseIntNonNeg(tlBots, 'Team max bots'),
+          max_companions: parseIntNonNeg(tlCompanions, 'Team max companions'),
+          max_concurrent_runs: parseIntNonNeg(tlConcurrentRuns, 'Team concurrent runs'),
+          monthly_spend_cents_limit: parseUsdCents(tlSpendUsd, 'Team monthly spend cap'),
+        },
+      });
+    },
+    onSuccess: (updated) => {
+      setEditingLimits(false);
+      queryClient.setQueryData(PLAN_ENTITLEMENTS_KEY, updated);
+      void queryClient.invalidateQueries({ queryKey: PLAN_ENTITLEMENTS_KEY });
+      void queryClient.invalidateQueries({ queryKey: ['plan', 'usage-trends'] });
+      setNotice({
+        tone: 'ok',
+        label: 'Limits saved',
+        message: 'Updated Per-Member Limits and Aggregate Team Limits for this organization.',
+      });
+    },
+    onError: (err) => {
+      setNotice({
+        tone: 'error',
+        label: 'Limits update failed',
+        message: err instanceof Error ? err.message : 'Unable to save organization limits.',
+      });
+    },
+  });
+
+  const handleSaveLimits = (event: FormEvent) => {
+    event.preventDefault();
+    saveLimitsMutation.mutate();
+  };
 
   const resolvedAccountId = entitlementsQuery.data?.account_id ?? auth.user?.accountId ?? '';
   const accountQueryEnabled = queriesEnabled && canReadAccount && resolvedAccountId !== '';
@@ -346,7 +477,17 @@ export function PlanLimitsRoute({ forcedState, onCheckoutOpen }: PlanLimitsRoute
                         />
                       </CardDescription>
                     </div>
-                    <StatusPill tone="ok" label={`Plan: ${entitlements.plan_name}`} />
+                    <div className="flex flex-wrap items-center gap-2">
+                      <StatusPill
+                        tone="info"
+                        data-testid="plan-monthly-price-pill"
+                        label={formatMonthlyPriceBadge(
+                          entitlements.price_monthly_cents,
+                          entitlements.currency,
+                        )}
+                      />
+                      <StatusPill tone="ok" label={`Plan: ${entitlements.plan_name}`} />
+                    </div>
                   </div>
                 </CardHeader>
                 <CardContent>
@@ -366,6 +507,317 @@ export function PlanLimitsRoute({ forcedState, onCheckoutOpen }: PlanLimitsRoute
                   </div>
                 </CardContent>
               </Card>
+
+              {/* CR-035 Configurable Per-Member & Aggregate Team Limits */}
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="m-0 text-base font-semibold">
+                      Per-Member &amp; Aggregate Team Limits
+                    </h2>
+                    <p className="m-0 text-xs" style={{ color: 'var(--hugo-ink-secondary)' }}>
+                      Both limit scopes can be enabled or disabled independently.
+                    </p>
+                  </div>
+                  <PermissionGate require={{ obj: 'billing', act: 'admin' }}>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={editingLimits ? 'outline' : 'default'}
+                      data-testid="plan-limits-edit-toggle"
+                      style={{ paddingInline: '14px' }}
+                      disabled={!online || saveLimitsMutation.isPending}
+                      onClick={() => setEditingLimits((v) => !v)}
+                    >
+                      {editingLimits ? 'Cancel edit' : 'Configure limits'}
+                    </Button>
+                  </PermissionGate>
+                </div>
+
+                {editingLimits ? (
+                  <Card data-testid="plan-limits-editor-card">
+                    <CardContent className="pt-4">
+                      <form onSubmit={handleSaveLimits} className="space-y-4">
+                        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                          <div
+                            className="space-y-3 rounded-lg border p-4"
+                            style={{ borderColor: 'var(--hugo-fill-border)' }}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <strong className="text-sm">Per-Member Limits</strong>
+                              <Switch
+                                data-testid="plan-per-member-enabled-toggle"
+                                label={pmEnabled ? 'Enabled' : 'Disabled'}
+                                checked={pmEnabled}
+                                onCheckedChange={setPmEnabled}
+                              />
+                            </div>
+                            <div className="grid grid-cols-2 gap-2.5 text-xs">
+                              <label className="flex flex-col gap-1">
+                                <span>Monthly Tokens</span>
+                                <Input
+                                  data-testid="plan-per-member-tokens-input"
+                                  disabled={!pmEnabled}
+                                  value={pmTokens}
+                                  onChange={(e) => setPmTokens(e.target.value)}
+                                />
+                              </label>
+                              <label className="flex flex-col gap-1">
+                                <span>Max Bots / Member</span>
+                                <Input
+                                  data-testid="plan-per-member-bots-input"
+                                  disabled={!pmEnabled}
+                                  value={pmBots}
+                                  onChange={(e) => setPmBots(e.target.value)}
+                                />
+                              </label>
+                              <label className="flex flex-col gap-1">
+                                <span>Max Companions</span>
+                                <Input
+                                  data-testid="plan-per-member-companions-input"
+                                  disabled={!pmEnabled}
+                                  value={pmCompanions}
+                                  onChange={(e) => setPmCompanions(e.target.value)}
+                                />
+                              </label>
+                              <label className="flex flex-col gap-1">
+                                <span>Monthly Runs</span>
+                                <Input
+                                  data-testid="plan-per-member-runs-input"
+                                  disabled={!pmEnabled}
+                                  value={pmRuns}
+                                  onChange={(e) => setPmRuns(e.target.value)}
+                                />
+                              </label>
+                              <label className="col-span-2 flex flex-col gap-1">
+                                <span>Monthly Spend Cap (USD)</span>
+                                <Input
+                                  data-testid="plan-per-member-spend-input"
+                                  disabled={!pmEnabled}
+                                  value={pmSpendUsd}
+                                  onChange={(e) => setPmSpendUsd(e.target.value)}
+                                />
+                              </label>
+                            </div>
+                          </div>
+
+                          <div
+                            className="space-y-3 rounded-lg border p-4"
+                            style={{ borderColor: 'var(--hugo-fill-border)' }}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <strong className="text-sm">Aggregate Team Limits</strong>
+                              <Switch
+                                data-testid="plan-team-limits-enabled-toggle"
+                                label={tlEnabled ? 'Enabled' : 'Disabled'}
+                                checked={tlEnabled}
+                                onCheckedChange={setTlEnabled}
+                              />
+                            </div>
+                            <div className="grid grid-cols-2 gap-2.5 text-xs">
+                              <label className="flex flex-col gap-1">
+                                <span>Team Monthly Tokens</span>
+                                <Input
+                                  data-testid="plan-team-tokens-input"
+                                  disabled={!tlEnabled}
+                                  value={tlTokens}
+                                  onChange={(e) => setTlTokens(e.target.value)}
+                                />
+                              </label>
+                              <label className="flex flex-col gap-1">
+                                <span>Max Seats</span>
+                                <Input
+                                  data-testid="plan-team-seats-input"
+                                  disabled={!tlEnabled}
+                                  value={tlSeats}
+                                  onChange={(e) => setTlSeats(e.target.value)}
+                                />
+                              </label>
+                              <label className="flex flex-col gap-1">
+                                <span>Max Bots</span>
+                                <Input
+                                  data-testid="plan-team-bots-input"
+                                  disabled={!tlEnabled}
+                                  value={tlBots}
+                                  onChange={(e) => setTlBots(e.target.value)}
+                                />
+                              </label>
+                              <label className="flex flex-col gap-1">
+                                <span>Max Companions</span>
+                                <Input
+                                  data-testid="plan-team-companions-input"
+                                  disabled={!tlEnabled}
+                                  value={tlCompanions}
+                                  onChange={(e) => setTlCompanions(e.target.value)}
+                                />
+                              </label>
+                              <label className="flex flex-col gap-1">
+                                <span>Max Concurrent Runs</span>
+                                <Input
+                                  data-testid="plan-team-concurrent-runs-input"
+                                  disabled={!tlEnabled}
+                                  value={tlConcurrentRuns}
+                                  onChange={(e) => setTlConcurrentRuns(e.target.value)}
+                                />
+                              </label>
+                              <label className="flex flex-col gap-1">
+                                <span>Team Spend Cap (USD)</span>
+                                <Input
+                                  data-testid="plan-team-spend-input"
+                                  disabled={!tlEnabled}
+                                  value={tlSpendUsd}
+                                  onChange={(e) => setTlSpendUsd(e.target.value)}
+                                />
+                              </label>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex justify-end gap-2">
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            style={{ paddingInline: '14px' }}
+                            disabled={saveLimitsMutation.isPending}
+                            onClick={() => setEditingLimits(false)}
+                          >
+                            Cancel
+                          </Button>
+                          <Button
+                            type="submit"
+                            variant="primary"
+                            size="sm"
+                            data-testid="plan-limits-save"
+                            style={{ paddingInline: '16px' }}
+                            disabled={!online || !canAdminBilling || saveLimitsMutation.isPending}
+                          >
+                            {saveLimitsMutation.isPending ? 'Saving…' : 'Save limits'}
+                          </Button>
+                        </div>
+                      </form>
+                    </CardContent>
+                  </Card>
+                ) : (
+                  <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                    <Card data-testid="plan-per-member-limits-card">
+                      <CardHeader>
+                        <div className="flex items-center justify-between gap-2">
+                          <CardTitle>Per-Member Limits</CardTitle>
+                          <StatusPill
+                            tone={entitlements.per_member_limits?.enabled ? 'ok' : 'idle'}
+                            label={entitlements.per_member_limits?.enabled ? 'Enabled' : 'Disabled'}
+                          />
+                        </div>
+                        <CardDescription>
+                          Caps enforced individually per organization member each month.
+                        </CardDescription>
+                      </CardHeader>
+                      <CardContent className="grid grid-cols-2 gap-2 text-xs">
+                        <div>
+                          <span style={{ color: 'var(--hugo-ink-muted)' }}>Monthly tokens: </span>
+                          <strong className="font-mono">
+                            {formatCompactTokens(entitlements.per_member_limits?.monthly_tokens_limit)}
+                          </strong>
+                        </div>
+                        <div>
+                          <span style={{ color: 'var(--hugo-ink-muted)' }}>Max bots: </span>
+                          <strong className="font-mono">
+                            {entitlements.per_member_limits?.max_bots_per_member || 'Unlimited'}
+                          </strong>
+                        </div>
+                        <div>
+                          <span style={{ color: 'var(--hugo-ink-muted)' }}>Max companions: </span>
+                          <strong className="font-mono">
+                            {entitlements.per_member_limits?.max_companions_per_member || 'Unlimited'}
+                          </strong>
+                        </div>
+                        <div>
+                          <span style={{ color: 'var(--hugo-ink-muted)' }}>Monthly runs: </span>
+                          <strong className="font-mono">
+                            {entitlements.per_member_limits?.monthly_runs_limit || 'Unlimited'}
+                          </strong>
+                        </div>
+                        <div className="col-span-2">
+                          <span style={{ color: 'var(--hugo-ink-muted)' }}>Spend cap / member: </span>
+                          <strong className="font-mono">
+                            {entitlements.per_member_limits?.monthly_spend_cents_limit
+                              ? `$${(entitlements.per_member_limits.monthly_spend_cents_limit / 100).toFixed(2)}/mo`
+                              : 'Unlimited'}
+                          </strong>
+                        </div>
+                      </CardContent>
+                    </Card>
+
+                    <Card data-testid="plan-aggregate-team-limits-card">
+                      <CardHeader>
+                        <div className="flex items-center justify-between gap-2">
+                          <CardTitle>Aggregate Team Limits</CardTitle>
+                          <StatusPill
+                            tone={entitlements.aggregate_team_limits?.enabled ? 'ok' : 'idle'}
+                            label={
+                              entitlements.aggregate_team_limits?.enabled ? 'Enabled' : 'Disabled'
+                            }
+                          />
+                        </div>
+                        <CardDescription>
+                          Organization-wide pooled ceilings across all members and bots.
+                        </CardDescription>
+                      </CardHeader>
+                      <CardContent className="grid grid-cols-2 gap-2 text-xs">
+                        <div>
+                          <span style={{ color: 'var(--hugo-ink-muted)' }}>Team tokens: </span>
+                          <strong className="font-mono">
+                            {formatCompactTokens(
+                              entitlements.aggregate_team_limits?.monthly_tokens_limit,
+                            )}
+                          </strong>
+                        </div>
+                        <div>
+                          <span style={{ color: 'var(--hugo-ink-muted)' }}>Max seats: </span>
+                          <strong className="font-mono">
+                            {entitlements.aggregate_team_limits?.max_seats || 'Unlimited'}
+                          </strong>
+                        </div>
+                        <div>
+                          <span style={{ color: 'var(--hugo-ink-muted)' }}>Max bots: </span>
+                          <strong className="font-mono">
+                            {entitlements.aggregate_team_limits?.max_bots || 'Unlimited'}
+                          </strong>
+                        </div>
+                        <div>
+                          <span style={{ color: 'var(--hugo-ink-muted)' }}>Max companions: </span>
+                          <strong className="font-mono">
+                            {entitlements.aggregate_team_limits?.max_companions || 'Unlimited'}
+                          </strong>
+                        </div>
+                        <div>
+                          <span style={{ color: 'var(--hugo-ink-muted)' }}>Concurrent runs: </span>
+                          <strong className="font-mono">
+                            {entitlements.aggregate_team_limits?.max_concurrent_runs || 'Unlimited'}
+                          </strong>
+                        </div>
+                        <div>
+                          <span style={{ color: 'var(--hugo-ink-muted)' }}>Team spend cap: </span>
+                          <strong className="font-mono">
+                            {entitlements.aggregate_team_limits?.monthly_spend_cents_limit
+                              ? `$${(entitlements.aggregate_team_limits.monthly_spend_cents_limit / 100).toFixed(2)}/mo`
+                              : 'Unlimited'}
+                          </strong>
+                        </div>
+                      </CardContent>
+                    </Card>
+                  </div>
+                )}
+              </div>
+
+              {/* CR-035 Visual Usage & Cost Trend Charts */}
+              <UsageTrendsCharts
+                trends={trendsQuery.data}
+                days={trendDays}
+                onChangeDays={setTrendDays}
+                loading={trendsQuery.isPending}
+              />
 
               <div
                 data-testid="plan-limits-grid"

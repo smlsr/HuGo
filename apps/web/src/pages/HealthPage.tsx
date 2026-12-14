@@ -162,6 +162,7 @@ export function HealthPage({
     corpusRow !== undefined &&
     isUpStatus(corpusRow.status) &&
     corpusRow.versionMatch &&
+    (pluginsRow === undefined || (isUpStatus(pluginsRow.status) && pluginsRow.versionMatch)) &&
     Boolean(report?.schemaVersion);
   const corpusBadge = formatStatusBadge(corpusHealthy ? 'up' : 'degraded');
 

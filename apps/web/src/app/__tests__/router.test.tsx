@@ -17,6 +17,7 @@ import {
   type AuthUser,
   type PermissionCheck,
 } from '../index';
+import { USER_SETTINGS_NAV_IDS } from '../../shell';
 
 const STUB_BUILD_INFO = {
   version: '0.1.0.184.9d6463c87',
@@ -79,8 +80,17 @@ const FULL_PERMISSIONS: readonly PermissionCheck[] = [
   { obj: 'inference', act: 'use' },
   { obj: 'team_inference', act: 'read' },
   { obj: 'team_inference', act: 'admin' },
+  { obj: 'team_permissions', act: 'read' },
+  { obj: 'team_permissions', act: 'admin' },
+  { obj: 'storage', act: 'read' },
   { obj: 'user_byok', act: 'read' },
   { obj: 'user_byok', act: 'write' },
+  { obj: 'platform_jev', act: 'read' },
+  { obj: 'platform_jev', act: 'write' },
+  { obj: 'team_jev', act: 'read' },
+  { obj: 'team_jev', act: 'admin' },
+  { obj: 'user_jev', act: 'read' },
+  { obj: 'user_jev', act: 'write' },
   { obj: 'api_key', act: 'admin' },
   { obj: 'memory', act: 'read' },
   { obj: 'channel', act: 'read' },
@@ -198,6 +208,73 @@ function createStubFetch(handlers?: {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
       });
+    }
+    if (url.pathname === '/api/v1/platform/jev') {
+      return new Response(
+        JSON.stringify({
+          settings: {
+            enabled: true,
+            classifier_model: 'gemini-2.5-flash',
+            dip_fee_micros: 500,
+            dip_price_per_1k_usd: '$0.5000',
+            dip_sku: 'jev-decision-dip',
+            include_classifier_tokens: true,
+            version: 1,
+            updated_by: 'platform-admin@hugo.local',
+            updated_at: '2026-12-14T00:00:00Z',
+          },
+          classifier_candidates: ['gemini-2.5-flash', 'gemini-3-flash'],
+          metrics: {
+            total_dips: 0,
+            cloud_dips_billed: 0,
+            byok_dips_billed: 0,
+            team_byok_dips_billed: 0,
+            personal_byok_dips_billed: 0,
+            total_dip_revenue_micros: 0,
+          },
+          profiles: [],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    if (url.pathname === '/api/v1/team/jev') {
+      return new Response(
+        JSON.stringify({
+          account_id: 'acct_acme',
+          account_name: 'Acme Robotics',
+          account_kind: 'org',
+          allow_personal_routing_profiles: true,
+          platform_profiles_configured: true,
+          enabled_platform_profile_ids: [],
+          dip_fee_micros: 500,
+          jev_enabled: true,
+          platform_profiles: [],
+          team_profiles: [],
+          version: 1,
+          updated_by: 'owner@acme.test',
+          updated_at: '2026-12-14T00:00:00Z',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    if (url.pathname === '/api/v1/me/jev') {
+      return new Response(
+        JSON.stringify({
+          account_id: 'acct_acme',
+          account_name: 'Acme Robotics',
+          account_kind: 'org',
+          user_id: OWNER_USER.id,
+          user_display_name: OWNER_USER.name,
+          can_manage_personal_profiles: true,
+          personal_profiles_policy_notice: 'Allowed.',
+          jev_enabled: true,
+          dip_fee_micros: 500,
+          platform_profiles: [],
+          team_profiles: [],
+          personal_profiles: [],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
     }
     if (url.pathname === '/api/v1/token-policies') {
       return new Response(
@@ -345,6 +422,7 @@ describe('UIF-WEB-SHELL router, auth guard, navigation, permissions, and 5 scree
           : 'platform-admin';
 
     let currentMode = 'user';
+    let inUserSettings = false;
     for (const item of SHELL_NAV_ITEMS) {
       const targetMode =
         item.id === 'audit' ? 'org-admin' : modeForSection(item.section);
@@ -352,6 +430,17 @@ describe('UIF-WEB-SHELL router, auth guard, navigation, permissions, and 5 scree
         await user.click(screen.getByTestId('mode-switcher-trigger'));
         await user.click(screen.getByTestId(`mode-option-${targetMode}`));
         currentMode = targetMode;
+        inUserSettings = false;
+      }
+      if (targetMode === 'user') {
+        const needsSettings = USER_SETTINGS_NAV_IDS.has(item.id);
+        if (needsSettings && !inUserSettings) {
+          await user.click(screen.getByTestId('user-settings-gear'));
+          inUserSettings = true;
+        } else if (!needsSettings && inUserSettings) {
+          await user.click(screen.getByTestId('user-settings-back'));
+          inUserSettings = false;
+        }
       }
       await user.click(screen.getByTestId(item.testId));
       const routeDef = WEB_SCREEN_ROUTES.find((r) => r.id === item.screenId);

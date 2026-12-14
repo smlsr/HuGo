@@ -243,7 +243,7 @@ func (p *Providers) Middleware(opts ...HTTPMiddlewareOption) func(http.Handler) 
 		)),
 	}
 	if p.Instruments != nil {
-		base = append(base, WithHTTPDurationHistogram(p.Instruments.HTTPServerDuration))
+		base = append(base, WithHTTPInstruments(p.Instruments))
 	}
 	base = append(base, opts...)
 	return Middleware(p.Service, base...)

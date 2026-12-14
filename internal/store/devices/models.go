@@ -376,15 +376,17 @@ func ParseSeqID(id string) (string, int64, bool) {
 
 // Device models the devices table (tenant + bot scope).
 type Device struct {
-	ID         string     `gorm:"column:id;primaryKey;size:26;not null" json:"id"`
-	AccountID  string     `gorm:"column:account_id;size:26;not null;index:idx_devices_account" json:"account_id"`
-	Name       string     `gorm:"column:name;type:text;not null" json:"name"`
-	Kind       string     `gorm:"column:kind;type:text;not null" json:"kind"`
-	PublicKey  []byte     `gorm:"column:public_key;not null" json:"public_key"`
-	Version    *string    `gorm:"column:version;type:text" json:"version,omitempty"`
-	LastSeenAt *time.Time `gorm:"column:last_seen_at" json:"last_seen_at,omitempty"`
-	RevokedAt  *time.Time `gorm:"column:revoked_at" json:"revoked_at,omitempty"`
-	CreatedAt  time.Time  `gorm:"column:created_at;not null" json:"created_at"`
+	ID              string     `gorm:"column:id;primaryKey;size:26;not null" json:"id"`
+	AccountID       string     `gorm:"column:account_id;size:26;not null;index:idx_devices_account" json:"account_id"`
+	Name            string     `gorm:"column:name;type:text;not null" json:"name"`
+	Kind            string     `gorm:"column:kind;type:text;not null" json:"kind"`
+	PublicKey       []byte     `gorm:"column:public_key;not null" json:"public_key"`
+	Version         *string    `gorm:"column:version;type:text" json:"version,omitempty"`
+	LastSeenAt      *time.Time `gorm:"column:last_seen_at" json:"last_seen_at,omitempty"`
+	RevokedAt       *time.Time `gorm:"column:revoked_at" json:"revoked_at,omitempty"`
+	CreatedAt       time.Time  `gorm:"column:created_at;not null" json:"created_at"`
+	CreatedByUserID *string    `gorm:"column:created_by_user_id;size:26" json:"created_by_user_id,omitempty"`
+	RunByUserID     *string    `gorm:"column:run_by_user_id;size:26" json:"run_by_user_id,omitempty"`
 }
 
 // TableName returns the canonical SQL table name for Device.
@@ -398,6 +400,8 @@ func (d *Device) normalize() {
 	d.LastSeenAt = normalizeTimePtr(d.LastSeenAt)
 	d.RevokedAt = normalizeTimePtr(d.RevokedAt)
 	d.CreatedAt = normalizeTime(d.CreatedAt)
+	d.CreatedByUserID = trimChar26Ptr(cloneStringPtr(d.CreatedByUserID))
+	d.RunByUserID = trimChar26Ptr(cloneStringPtr(d.RunByUserID))
 }
 
 // AfterFind trims PostgreSQL char(26) padding and normalizes timestamps to UTC.

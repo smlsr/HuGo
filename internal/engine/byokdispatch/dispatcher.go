@@ -19,9 +19,15 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+
+	"github.com/hugo-ai/hugo/internal/billing/meter"
 	"github.com/hugo-ai/hugo/internal/store/inferencetiers"
+	"github.com/hugo-ai/hugo/internal/telemetry"
 	"github.com/hugo-ai/hugo/pkg/ports"
+	portsengine "github.com/hugo-ai/hugo/pkg/ports/engine"
 )
 
 // Tier classifies which of the three inference tiers owns a call.
@@ -193,6 +199,7 @@ type Dispatcher struct {
 	direct       DirectProviderFactory
 	keys         DirectKeyResolver
 	orgPolicy    OrgPolicyChecker
+	instruments  *telemetry.Instruments
 }
 
 // NewDispatcher creates a three-tier boundary-enforcing inference dispatcher.
@@ -205,34 +212,54 @@ func NewDispatcher(cloudBifrost ports.Driver, direct DirectProviderFactory, keys
 	}
 }
 
+// WithInstruments attaches catalog OTel instruments for model selection,
+// routing latency, fallbacks, token usage, and inference latency/TTFT.
+func (d *Dispatcher) WithInstruments(inst *telemetry.Instruments) *Dispatcher {
+	if d != nil {
+		d.instruments = inst
+	}
+	return d
+}
+
 // Dispatch routes req strictly through Cloud Bifrost (for HuGo Inference) OR
 // directly to the upstream provider (for Team BYOK & Personal BYOK).
 func (d *Dispatcher) Dispatch(ctx context.Context, req Request) (DispatchResult, error) {
+	routeStart := time.Now()
 	route, err := ResolveRoute(req.ModelRef)
 	if err != nil {
+		d.recordRouting(ctx, "cloud_bifrost", "unknown", "unknown", "error", routeStart)
 		return DispatchResult{}, err
 	}
+	tierLabel := tierMetricLabel(route.Tier)
 
 	if plane := strings.ToLower(strings.TrimSpace(req.ExplicitRoutingPlane)); plane != "" && plane != route.RoutingPlane {
+		d.recordRouting(ctx, tierLabel, route.Provider, route.ModelID, "policy_denied", routeStart)
+		d.recordFallback(ctx, tierLabel, route.Provider, route.ModelID, "policy_block")
 		return DispatchResult{}, ErrBifrostBoundaryViolation
 	}
 
 	switch route.Tier {
 	case TierHugoInference:
 		if req.ExplicitByokKeyPresent {
+			d.recordRouting(ctx, tierLabel, route.Provider, route.ModelID, "policy_denied", routeStart)
+			d.recordFallback(ctx, tierLabel, route.Provider, route.ModelID, "policy_block")
 			return DispatchResult{}, ErrBifrostBoundaryViolation
 		}
 		if d.orgPolicy != nil && strings.TrimSpace(req.AccountID) != "" {
 			if err := d.orgPolicy.EvaluateOrgInferenceAccess(ctx, req.AccountID, route.ModelID, req.Aliases); err != nil {
+				d.recordDispatchPreError(ctx, tierLabel, route.Provider, route.ModelID, err, routeStart)
 				return DispatchResult{}, err
 			}
 		}
 		if d.cloudBifrost == nil {
+			d.recordRouting(ctx, tierLabel, route.Provider, route.ModelID, "error", routeStart)
+			d.recordFallback(ctx, tierLabel, route.Provider, route.ModelID, "unavailable")
 			return DispatchResult{}, fmt.Errorf("%w: cloud bifrost driver is nil", ErrDriverUnavailable)
 		}
+		d.recordRouting(ctx, tierLabel, route.Provider, route.ModelID, "ok", routeStart)
 		turnReq := req.Turn
 		turnReq.Model = route.ModelID
-		msg, err := d.cloudBifrost.Stream(ctx, turnReq, req.DeltaOut)
+		msg, err := d.streamInstrumented(ctx, d.cloudBifrost, tierLabel, route, turnReq, req.DeltaOut)
 		if err != nil {
 			return DispatchResult{}, err
 		}
@@ -243,22 +270,30 @@ func (d *Dispatcher) Dispatch(ctx context.Context, req Request) (DispatchResult,
 
 	case TierTeamBYOK:
 		if d.keys == nil || d.direct == nil {
+			d.recordRouting(ctx, tierLabel, route.Provider, route.ModelID, "error", routeStart)
+			d.recordFallback(ctx, tierLabel, route.Provider, route.ModelID, "unavailable")
 			return DispatchResult{}, fmt.Errorf("%w: direct team BYOK provider factory or key resolver is nil", ErrDriverUnavailable)
 		}
 		cred, err := d.keys.ResolveTeamByokCredential(ctx, req.AccountID, route.Provider, route.OriginalRef)
 		if err != nil {
+			d.recordDispatchPreError(ctx, tierLabel, route.Provider, route.ModelID, err, routeStart)
 			return DispatchResult{}, err
 		}
 		drv, err := d.direct(ctx, cred)
 		if err != nil {
+			d.recordRouting(ctx, tierLabel, route.Provider, route.ModelID, "error", routeStart)
+			d.recordFallback(ctx, tierLabel, route.Provider, route.ModelID, "unavailable")
 			return DispatchResult{}, err
 		}
 		if drv == nil {
+			d.recordRouting(ctx, tierLabel, route.Provider, route.ModelID, "error", routeStart)
+			d.recordFallback(ctx, tierLabel, route.Provider, route.ModelID, "unavailable")
 			return DispatchResult{}, fmt.Errorf("%w: direct team BYOK provider returned nil driver", ErrDriverUnavailable)
 		}
+		d.recordRouting(ctx, tierLabel, route.Provider, route.ModelID, "ok", routeStart)
 		turnReq := req.Turn
 		turnReq.Model = route.ModelID
-		msg, err := drv.Stream(ctx, turnReq, req.DeltaOut)
+		msg, err := d.streamInstrumented(ctx, drv, tierLabel, route, turnReq, req.DeltaOut)
 		if err != nil {
 			return DispatchResult{}, err
 		}
@@ -270,22 +305,30 @@ func (d *Dispatcher) Dispatch(ctx context.Context, req Request) (DispatchResult,
 
 	case TierPersonalBYOK:
 		if d.keys == nil || d.direct == nil {
+			d.recordRouting(ctx, tierLabel, route.Provider, route.ModelID, "error", routeStart)
+			d.recordFallback(ctx, tierLabel, route.Provider, route.ModelID, "unavailable")
 			return DispatchResult{}, fmt.Errorf("%w: direct personal BYOK provider factory or key resolver is nil", ErrDriverUnavailable)
 		}
 		cred, err := d.keys.ResolvePersonalByokCredential(ctx, req.AccountID, req.UserID, route.Provider, route.OriginalRef)
 		if err != nil {
+			d.recordDispatchPreError(ctx, tierLabel, route.Provider, route.ModelID, err, routeStart)
 			return DispatchResult{}, err
 		}
 		drv, err := d.direct(ctx, cred)
 		if err != nil {
+			d.recordRouting(ctx, tierLabel, route.Provider, route.ModelID, "error", routeStart)
+			d.recordFallback(ctx, tierLabel, route.Provider, route.ModelID, "unavailable")
 			return DispatchResult{}, err
 		}
 		if drv == nil {
+			d.recordRouting(ctx, tierLabel, route.Provider, route.ModelID, "error", routeStart)
+			d.recordFallback(ctx, tierLabel, route.Provider, route.ModelID, "unavailable")
 			return DispatchResult{}, fmt.Errorf("%w: direct personal BYOK provider returned nil driver", ErrDriverUnavailable)
 		}
+		d.recordRouting(ctx, tierLabel, route.Provider, route.ModelID, "ok", routeStart)
 		turnReq := req.Turn
 		turnReq.Model = route.ModelID
-		msg, err := drv.Stream(ctx, turnReq, req.DeltaOut)
+		msg, err := d.streamInstrumented(ctx, drv, tierLabel, route, turnReq, req.DeltaOut)
 		if err != nil {
 			return DispatchResult{}, err
 		}
@@ -296,8 +339,229 @@ func (d *Dispatcher) Dispatch(ctx context.Context, req Request) (DispatchResult,
 		}, nil
 
 	default:
+		d.recordRouting(ctx, tierLabel, route.Provider, route.ModelID, "policy_denied", routeStart)
+		d.recordFallback(ctx, tierLabel, route.Provider, route.ModelID, "policy_block")
 		return DispatchResult{}, ErrBifrostBoundaryViolation
 	}
+}
+
+func tierMetricLabel(t Tier) string {
+	switch t {
+	case TierTeamBYOK:
+		return "team_byok"
+	case TierPersonalBYOK:
+		return "personal_byok"
+	default:
+		return "cloud_bifrost"
+	}
+}
+
+func isPolicyError(err error) bool {
+	return errors.Is(err, inferencetiers.ErrOrgRequired) ||
+		errors.Is(err, inferencetiers.ErrTeamTokenDisabled) ||
+		errors.Is(err, inferencetiers.ErrTeamByokDisabled) ||
+		errors.Is(err, inferencetiers.ErrModelNotEnabledByOrgAdmin) ||
+		errors.Is(err, inferencetiers.ErrKeyRevoked) ||
+		errors.Is(err, ErrBifrostBoundaryViolation)
+}
+
+func (d *Dispatcher) recordDispatchPreError(ctx context.Context, tierLabel, provider, model string, err error, start time.Time) {
+	if isPolicyError(err) {
+		d.recordRouting(ctx, tierLabel, provider, model, "policy_denied", start)
+		d.recordFallback(ctx, tierLabel, provider, model, "policy_block")
+		return
+	}
+	d.recordRouting(ctx, tierLabel, provider, model, "error", start)
+	d.recordFallback(ctx, tierLabel, provider, model, "unavailable")
+}
+
+func (d *Dispatcher) recordRouting(ctx context.Context, tierLabel, provider, model, outcome string, start time.Time) {
+	if d == nil || d.instruments == nil {
+		return
+	}
+	if strings.TrimSpace(provider) == "" {
+		provider = "unknown"
+	}
+	if strings.TrimSpace(model) == "" {
+		model = "unknown"
+	}
+	ms := float64(time.Since(start).Microseconds()) / 1000.0
+	if ms < 0 {
+		ms = 0
+	}
+	d.instruments.ModelSelections.Add(ctx, 1,
+		attribute.String("selection_mode", "direct"),
+		attribute.String("inference_tier", tierLabel),
+		attribute.String("provider", provider),
+		attribute.String("model", model),
+		attribute.String("outcome", outcome),
+	)
+	d.instruments.ModelRoutingDuration.Record(ctx, ms,
+		attribute.String("selection_mode", "direct"),
+		attribute.String("inference_tier", tierLabel),
+		attribute.String("outcome", outcome),
+	)
+}
+
+func (d *Dispatcher) recordFallback(ctx context.Context, tierLabel, provider, model, reason string) {
+	if d == nil || d.instruments == nil {
+		return
+	}
+	if strings.TrimSpace(provider) == "" {
+		provider = "unknown"
+	}
+	if strings.TrimSpace(model) == "" {
+		model = "unknown"
+	}
+	d.instruments.ModelFallbacks.Add(ctx, 1,
+		attribute.String("provider", provider),
+		attribute.String("model", model),
+		attribute.String("inference_tier", tierLabel),
+		attribute.String("reason", reason),
+	)
+}
+
+func (d *Dispatcher) streamInstrumented(
+	ctx context.Context,
+	drv ports.Driver,
+	tierLabel string,
+	route RouteDecision,
+	turnReq ports.TurnRequest,
+	deltaOut chan<- ports.Delta,
+) (*ports.Message, error) {
+	if d == nil || d.instruments == nil {
+		return drv.Stream(ctx, turnReq, deltaOut)
+	}
+	start := time.Now()
+	streaming := deltaOut != nil
+	var ttftMS float64 = -1
+
+	var (
+		relayCh   chan ports.Delta
+		relayDone chan struct{}
+		msg       *ports.Message
+		err       error
+	)
+	targetOut := deltaOut
+	if deltaOut != nil {
+		relayCh = make(chan ports.Delta, 16)
+		relayDone = make(chan struct{})
+		targetOut = relayCh
+		go func() {
+			defer close(relayDone)
+			defer close(deltaOut)
+			for delta := range relayCh {
+				if ttftMS < 0 && (delta.Text != "" || delta.Kind == ports.DeltaToolCallStart || delta.Kind == ports.DeltaThinking) {
+					ttftMS = float64(time.Since(start).Microseconds()) / 1000.0
+					if ttftMS < 0 {
+						ttftMS = 0
+					}
+				}
+				select {
+				case deltaOut <- delta:
+				case <-ctx.Done():
+					for range relayCh {
+					}
+					return
+				}
+			}
+		}()
+	}
+
+	func() {
+		if relayCh != nil {
+			defer func() {
+				// Defensive close in case drv.Stream panics or omits closing out; recover if already closed per Driver contract.
+				func() {
+					defer func() { _ = recover() }()
+					close(relayCh)
+				}()
+				<-relayDone
+			}()
+		}
+		msg, err = drv.Stream(ctx, turnReq, targetOut)
+	}()
+
+	durMS := float64(time.Since(start).Microseconds()) / 1000.0
+	if durMS < 0 {
+		durMS = 0
+	}
+	outcome := "ok"
+	if err != nil {
+		switch {
+		case errors.Is(err, context.Canceled):
+			outcome = "cancelled"
+		case errors.Is(err, context.DeadlineExceeded):
+			outcome = "timeout"
+			d.recordFallback(ctx, tierLabel, route.Provider, route.ModelID, "timeout")
+		case errors.Is(err, portsengine.ErrRateLimited):
+			outcome = "rate_limited"
+			d.recordFallback(ctx, tierLabel, route.Provider, route.ModelID, "rate_limit")
+		default:
+			outcome = "error"
+			d.recordFallback(ctx, tierLabel, route.Provider, route.ModelID, "upstream_5xx")
+		}
+	}
+	d.instruments.LLMInferenceDuration.Record(ctx, durMS,
+		attribute.String("provider", route.Provider),
+		attribute.String("model", route.ModelID),
+		attribute.String("inference_tier", tierLabel),
+		attribute.Bool("streaming", streaming),
+		attribute.String("outcome", outcome),
+	)
+	if err == nil {
+		if ttftMS < 0 {
+			ttftMS = durMS
+		}
+		d.instruments.LLMTTFT.Record(ctx, ttftMS,
+			attribute.String("provider", route.Provider),
+			attribute.String("model", route.ModelID),
+			attribute.String("inference_tier", tierLabel),
+			attribute.Bool("streaming", streaming),
+		)
+		if msg != nil {
+			norm := meter.NormalizeTokens(ports.TokenCounts{
+				InputTokens:      int64(msg.Usage.InputTokens),
+				CacheReadTokens:  int64(msg.Usage.CacheReadTokens),
+				CacheWriteTokens: int64(msg.Usage.CacheWriteTokens),
+				OutputTokens:     int64(msg.Usage.OutputTokens),
+				TotalTokens:      int64(msg.Usage.TotalTokens),
+			}, route.Provider)
+			if norm.UncachedInputTokens > 0 {
+				d.instruments.LLMTokens.Add(ctx, norm.UncachedInputTokens,
+					attribute.String("token_kind", "input"),
+					attribute.String("provider", route.Provider),
+					attribute.String("model", route.ModelID),
+					attribute.String("inference_tier", tierLabel),
+				)
+			}
+			if norm.OutputTokens > 0 {
+				d.instruments.LLMTokens.Add(ctx, norm.OutputTokens,
+					attribute.String("token_kind", "output"),
+					attribute.String("provider", route.Provider),
+					attribute.String("model", route.ModelID),
+					attribute.String("inference_tier", tierLabel),
+				)
+			}
+			if cached := norm.CacheReadTokens + norm.CacheWriteTokens; cached > 0 {
+				d.instruments.LLMTokens.Add(ctx, cached,
+					attribute.String("token_kind", "cached"),
+					attribute.String("provider", route.Provider),
+					attribute.String("model", route.ModelID),
+					attribute.String("inference_tier", tierLabel),
+				)
+			}
+			if norm.ReasoningTokens > 0 {
+				d.instruments.LLMTokens.Add(ctx, norm.ReasoningTokens,
+					attribute.String("token_kind", "reasoning"),
+					attribute.String("provider", route.Provider),
+					attribute.String("model", route.ModelID),
+					attribute.String("inference_tier", tierLabel),
+				)
+			}
+		}
+	}
+	return msg, err
 }
 
 // StoreKeyResolver adapts *inferencetiers.Store to DirectKeyResolver so bot runtimes

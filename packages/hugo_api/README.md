@@ -49,13 +49,15 @@ import 'package:hugo_api/hugo_api.dart';
 
 
 final api = HugoApi().getAccountsApi();
-final String accountId = 01J00000000000000000000001; // String | Target tenant account ULID (or slug resolved to the caller's account).
+final String accountId = 01J0000000000000000000ACME; // String | ULID of the organization account.
+final CreateTeamMcpServerRequest createTeamMcpServerRequest = {"name":"team-jira","display_name":"Jira Engineering MCP","description":"Team Jira server; every member signs in with their own Atlassian account.","server_url":"https://mcp.atlassian.com/jira","transport":"streamable_http","auth_type":"oauth","required_scopes":["read:jira-work","write:jira-work"],"enabled":true}; // CreateTeamMcpServerRequest | 
+final String idempotencyKey = idempotencyKey_example; // String | 
 
 try {
-    final response = await api.getAccount(accountId);
+    final response = await api.createTeamMcpServer(accountId, createTeamMcpServerRequest, idempotencyKey);
     print(response);
 } on DioException catch (e) {
-    print("Exception when calling AccountsApi->getAccount: $e\n");
+    print("Exception when calling AccountsApi->createTeamMcpServer: $e\n");
 }
 
 ```
@@ -66,13 +68,25 @@ All URIs are relative to *https://hugo.localtest.me*
 
 Class | Method | HTTP request | Description
 ------------ | ------------- | ------------- | -------------
+[*AccountsApi*](doc/AccountsApi.md) | [**createTeamMcpServer**](doc/AccountsApi.md#createteammcpserver) | **POST** /api/v1/accounts/{accountId}/permissions/mcp-servers | Add a Team-Enabled MCP Server shared with all Org members (per-member auth enforced)
+[*AccountsApi*](doc/AccountsApi.md) | [**deleteTeamMcpServer**](doc/AccountsApi.md#deleteteammcpserver) | **DELETE** /api/v1/accounts/{accountId}/permissions/mcp-servers/{serverId} | Remove a Team-Enabled MCP Server and cascade-revoke member auth rows
+[*AccountsApi*](doc/AccountsApi.md) | [**deleteTeamSharedIntegration**](doc/AccountsApi.md#deleteteamsharedintegration) | **DELETE** /api/v1/accounts/{accountId}/permissions/integrations/{integrationId} | Remove a Team-Enabled Integration
+[*AccountsApi*](doc/AccountsApi.md) | [**deleteTeamSharedPlugin**](doc/AccountsApi.md#deleteteamsharedplugin) | **DELETE** /api/v1/accounts/{accountId}/permissions/plugins/{pluginId} | Remove a Team Plugin shared with Org members
+[*AccountsApi*](doc/AccountsApi.md) | [**deleteTeamSharedSkill**](doc/AccountsApi.md#deleteteamsharedskill) | **DELETE** /api/v1/accounts/{accountId}/permissions/skills/{skillId} | Remove a Team Skill shared with Org members
 [*AccountsApi*](doc/AccountsApi.md) | [**getAccount**](doc/AccountsApi.md#getaccount) | **GET** /api/v1/accounts/{accountId} | Get account
 [*AccountsApi*](doc/AccountsApi.md) | [**getAccountSummary**](doc/AccountsApi.md#getaccountsummary) | **GET** /api/v1/accounts/{accountId}/summary | Get Team/Org summary, shared resources, and active policy rules
+[*AccountsApi*](doc/AccountsApi.md) | [**getTeamPermissions**](doc/AccountsApi.md#getteampermissions) | **GET** /api/v1/accounts/{accountId}/permissions | Get Team / Org Permissions governance configuration
 [*AccountsApi*](doc/AccountsApi.md) | [**inviteMember**](doc/AccountsApi.md#invitemember) | **POST** /api/v1/accounts/{accountId}/members | Invite member
 [*AccountsApi*](doc/AccountsApi.md) | [**listMembers**](doc/AccountsApi.md#listmembers) | **GET** /api/v1/accounts/{accountId}/members | List members
+[*AccountsApi*](doc/AccountsApi.md) | [**listTeamMcpServers**](doc/AccountsApi.md#listteammcpservers) | **GET** /api/v1/accounts/{accountId}/permissions/mcp-servers | List Team-Enabled MCP Servers shared with Org members
+[*AccountsApi*](doc/AccountsApi.md) | [**putTeamPermissions**](doc/AccountsApi.md#putteampermissions) | **PUT** /api/v1/accounts/{accountId}/permissions | Update Team / Org Permissions governance toggles, MCP Allow List, and Allowed Models
 [*AccountsApi*](doc/AccountsApi.md) | [**removeMember**](doc/AccountsApi.md#removemember) | **DELETE** /api/v1/accounts/{accountId}/members/{userId} | Remove member
 [*AccountsApi*](doc/AccountsApi.md) | [**updateAccount**](doc/AccountsApi.md#updateaccount) | **PATCH** /api/v1/accounts/{accountId} | Update account
 [*AccountsApi*](doc/AccountsApi.md) | [**updateMemberRole**](doc/AccountsApi.md#updatememberrole) | **PATCH** /api/v1/accounts/{accountId}/members/{userId} | Update member role
+[*AccountsApi*](doc/AccountsApi.md) | [**updateTeamMcpServer**](doc/AccountsApi.md#updateteammcpserver) | **PATCH** /api/v1/accounts/{accountId}/permissions/mcp-servers/{serverId} | Update or enable/disable a Team-Enabled MCP Server
+[*AccountsApi*](doc/AccountsApi.md) | [**upsertTeamSharedIntegration**](doc/AccountsApi.md#upsertteamsharedintegration) | **POST** /api/v1/accounts/{accountId}/permissions/integrations | Add or update a Team-Enabled Integration shared with Org members
+[*AccountsApi*](doc/AccountsApi.md) | [**upsertTeamSharedPlugin**](doc/AccountsApi.md#upsertteamsharedplugin) | **POST** /api/v1/accounts/{accountId}/permissions/plugins | Add or update a Team Plugin shared with Org members
+[*AccountsApi*](doc/AccountsApi.md) | [**upsertTeamSharedSkill**](doc/AccountsApi.md#upsertteamsharedskill) | **POST** /api/v1/accounts/{accountId}/permissions/skills | Add or update a Team Skill shared with Org members
 [*AddressesApi*](doc/AddressesApi.md) | [**listAddressDirectory**](doc/AddressesApi.md#listaddressdirectory) | **GET** /api/v1/addresses | List the agent address directory
 [*AddressesApi*](doc/AddressesApi.md) | [**listBotTasks**](doc/AddressesApi.md#listbottasks) | **GET** /api/v1/bots/{botId}/tasks | List a bot&#39;s named tasks
 [*AddressesApi*](doc/AddressesApi.md) | [**putBotIdentity**](doc/AddressesApi.md#putbotidentity) | **PUT** /api/v1/bots/{botId}/identity | Set a bot&#39;s handle, peer card and timezone
@@ -121,11 +135,13 @@ Class | Method | HTTP request | Description
 [*BillingApi*](doc/BillingApi.md) | [**exportUsage**](doc/BillingApi.md#exportusage) | **GET** /api/v1/billing/usage/export | Export usage ledger (CSV or JSON)
 [*BillingApi*](doc/BillingApi.md) | [**getBalance**](doc/BillingApi.md#getbalance) | **GET** /api/v1/billing/balance | Get balance
 [*BillingApi*](doc/BillingApi.md) | [**getBillingBudget**](doc/BillingApi.md#getbillingbudget) | **GET** /api/v1/billing/budget | Get monthly HUGO Cloud spend budget
+[*BillingApi*](doc/BillingApi.md) | [**getPerUserBudget**](doc/BillingApi.md#getperuserbudget) | **GET** /api/v1/billing/per-user-budget | Get organization per-user budget and member spend status
 [*BillingApi*](doc/BillingApi.md) | [**getUsageSummary**](doc/BillingApi.md#getusagesummary) | **GET** /api/v1/billing/usage/summary | Grouped usage and cost summary
 [*BillingApi*](doc/BillingApi.md) | [**listInvoices**](doc/BillingApi.md#listinvoices) | **GET** /api/v1/billing/invoices | List invoices
 [*BillingApi*](doc/BillingApi.md) | [**listPriceList**](doc/BillingApi.md#listpricelist) | **GET** /api/v1/billing/price-list | List effective HUGO Cloud rate card
 [*BillingApi*](doc/BillingApi.md) | [**listUsage**](doc/BillingApi.md#listusage) | **GET** /api/v1/billing/usage | List usage
 [*BillingApi*](doc/BillingApi.md) | [**putBillingBudget**](doc/BillingApi.md#putbillingbudget) | **PUT** /api/v1/billing/budget | Create or update monthly HUGO Cloud spend budget
+[*BillingApi*](doc/BillingApi.md) | [**putPerUserBudget**](doc/BillingApi.md#putperuserbudget) | **PUT** /api/v1/billing/per-user-budget | Update organization per-user soft and hard monthly budget
 [*BillingApi*](doc/BillingApi.md) | [**receiveBillingWebhook**](doc/BillingApi.md#receivebillingwebhook) | **POST** /api/v1/billing/webhook | Receive billing webhook
 [*BlobsApi*](doc/BlobsApi.md) | [**createBlobUpload**](doc/BlobsApi.md#createblobupload) | **POST** /api/v1/blobs/uploads | Create blob upload
 [*BlobsApi*](doc/BlobsApi.md) | [**getBlob**](doc/BlobsApi.md#getblob) | **GET** /api/v1/blobs/{sha} | Get blob
@@ -209,6 +225,7 @@ Class | Method | HTTP request | Description
 [*CredentialsApi*](doc/CredentialsApi.md) | [**updateCredential**](doc/CredentialsApi.md#updatecredential) | **PATCH** /api/v1/credentials/{credentialId} | Update credential metadata
 [*DevicesApi*](doc/DevicesApi.md) | [**approveDeviceLink**](doc/DevicesApi.md#approvedevicelink) | **POST** /api/v1/devices/link/approve | Approve device link
 [*DevicesApi*](doc/DevicesApi.md) | [**getDevice**](doc/DevicesApi.md#getdevice) | **GET** /api/v1/devices/{deviceId} | Get device
+[*DevicesApi*](doc/DevicesApi.md) | [**getDeviceDetails**](doc/DevicesApi.md#getdevicedetails) | **GET** /api/v1/devices/{deviceId}/details | Get bot server / fleet node details
 [*DevicesApi*](doc/DevicesApi.md) | [**listDevices**](doc/DevicesApi.md#listdevices) | **GET** /api/v1/devices | List devices
 [*DevicesApi*](doc/DevicesApi.md) | [**pollDeviceLink**](doc/DevicesApi.md#polldevicelink) | **POST** /api/v1/devices/link/poll | Poll device link
 [*DevicesApi*](doc/DevicesApi.md) | [**revokeDevice**](doc/DevicesApi.md#revokedevice) | **POST** /api/v1/devices/{deviceId}/revoke | Revoke device
@@ -224,8 +241,10 @@ Class | Method | HTTP request | Description
 [*DmsApi*](doc/DmsApi.md) | [**putBotPeerPolicy**](doc/DmsApi.md#putbotpeerpolicy) | **PUT** /api/v1/bots/{botId}/peer-policy | Set a bot&#39;s inbound peer communication policy
 [*DmsApi*](doc/DmsApi.md) | [**revokePeerGrant**](doc/DmsApi.md#revokepeergrant) | **DELETE** /api/v1/bots/{botId}/peer-grants/{grantId} | Revoke a standing peer grant
 [*DmsApi*](doc/DmsApi.md) | [**sendDirectMessage**](doc/DmsApi.md#senddirectmessage) | **POST** /api/v1/dms/{dmId}/messages | Send a message in a DM
+[*EntitlementsApi*](doc/EntitlementsApi.md) | [**getEntitlementUsageTrends**](doc/EntitlementsApi.md#getentitlementusagetrends) | **GET** /api/v1/entitlements/usage-trends | Get organization usage charts, member breakdown, and period trends
 [*EntitlementsApi*](doc/EntitlementsApi.md) | [**getEntitlements**](doc/EntitlementsApi.md#getentitlements) | **GET** /api/v1/entitlements | Get entitlements
 [*EntitlementsApi*](doc/EntitlementsApi.md) | [**putEntitlementOverrides**](doc/EntitlementsApi.md#putentitlementoverrides) | **PUT** /api/v1/admin/accounts/{accountId}/entitlement-overrides | Put entitlement overrides
+[*EntitlementsApi*](doc/EntitlementsApi.md) | [**updateOrgLimits**](doc/EntitlementsApi.md#updateorglimits) | **PUT** /api/v1/entitlements/limits | Configure org per-member and aggregate team limits
 [*EventsApi*](doc/EventsApi.md) | [**openEventStream**](doc/EventsApi.md#openeventstream) | **GET** /api/v1/events | Open event stream
 [*HealthApi*](doc/HealthApi.md) | [**getFleetHealth**](doc/HealthApi.md#getfleethealth) | **GET** /api/v1/healthz | Get fleet health
 [*HooksApi*](doc/HooksApi.md) | [**getRoutineWebhook**](doc/HooksApi.md#getroutinewebhook) | **GET** /api/v1/routines/{routineId}/webhook | Get routine webhook
@@ -234,16 +253,26 @@ Class | Method | HTTP request | Description
 [*HooksApi*](doc/HooksApi.md) | [**rotateRoutineWebhook**](doc/HooksApi.md#rotateroutinewebhook) | **POST** /api/v1/routines/{routineId}/webhook:rotate | Rotate routine webhook
 [*InferenceApi*](doc/InferenceApi.md) | [**createChatCompletion**](doc/InferenceApi.md#createchatcompletion) | **POST** /api/v1/inference/chat/completions | Create chat completion
 [*InferenceApi*](doc/InferenceApi.md) | [**createEmbedding**](doc/InferenceApi.md#createembedding) | **POST** /api/v1/inference/embeddings | Create embedding
+[*InferenceApi*](doc/InferenceApi.md) | [**createMyJevProfile**](doc/InferenceApi.md#createmyjevprofile) | **POST** /api/v1/me/jev/profiles | Create an Individual / Personal custom JEV routing profile
 [*InferenceApi*](doc/InferenceApi.md) | [**createResponse**](doc/InferenceApi.md#createresponse) | **POST** /api/v1/inference/responses | Create response
 [*InferenceApi*](doc/InferenceApi.md) | [**createTeamByokKey**](doc/InferenceApi.md#createteambyokkey) | **POST** /api/v1/team/inference/byok-keys | Add a Team/Org BYOK provider key
+[*InferenceApi*](doc/InferenceApi.md) | [**createTeamJevProfile**](doc/InferenceApi.md#createteamjevprofile) | **POST** /api/v1/team/jev/profiles | Create a Team-specific custom JEV routing profile
+[*InferenceApi*](doc/InferenceApi.md) | [**decideJevModel**](doc/InferenceApi.md#decidejevmodel) | **POST** /api/v1/inference/jev/decide | Resolve a model via Direct selection (no dip) or JEV Auto / Custom Profile (mandatory dip billing)
+[*InferenceApi*](doc/InferenceApi.md) | [**deleteMyJevProfile**](doc/InferenceApi.md#deletemyjevprofile) | **DELETE** /api/v1/me/jev/profiles/{profileId} | Delete caller&#39;s Individual / Personal JEV routing profile
+[*InferenceApi*](doc/InferenceApi.md) | [**deleteTeamJevProfile**](doc/InferenceApi.md#deleteteamjevprofile) | **DELETE** /api/v1/team/jev/profiles/{profileId} | Delete a Team-specific JEV routing profile
 [*InferenceApi*](doc/InferenceApi.md) | [**evictStagedSelection**](doc/InferenceApi.md#evictstagedselection) | **DELETE** /api/v1/inference/selections/{selectionId} | Immediately evict a staged prompt for a selection receipt
+[*InferenceApi*](doc/InferenceApi.md) | [**getMyJevRoutingConfig**](doc/InferenceApi.md#getmyjevroutingconfig) | **GET** /api/v1/me/jev | Get caller&#39;s eligible JEV routing profiles (Platform, Team, Personal) and policy status
 [*InferenceApi*](doc/InferenceApi.md) | [**getTeamInferenceConfig**](doc/InferenceApi.md#getteaminferenceconfig) | **GET** /api/v1/team/inference | Get Team/Org inference policy, token status, enabled models, and Team BYOK keys
+[*InferenceApi*](doc/InferenceApi.md) | [**getTeamJevConfig**](doc/InferenceApi.md#getteamjevconfig) | **GET** /api/v1/team/jev | Get Team/Org JEV routing policy, Platform profile availability, and Team profiles
 [*InferenceApi*](doc/InferenceApi.md) | [**listInferenceModels**](doc/InferenceApi.md#listinferencemodels) | **GET** /api/v1/inference/models | List inference models
 [*InferenceApi*](doc/InferenceApi.md) | [**listTeamByokKeys**](doc/InferenceApi.md#listteambyokkeys) | **GET** /api/v1/team/inference/byok-keys | List Team/Org BYOK provider keys (metadata only)
 [*InferenceApi*](doc/InferenceApi.md) | [**putTeamInferenceConfig**](doc/InferenceApi.md#putteaminferenceconfig) | **PUT** /api/v1/team/inference | Update Team/Org inference token, BYOK toggle, budget, and enabled models allowlist
+[*InferenceApi*](doc/InferenceApi.md) | [**putTeamJevPolicy**](doc/InferenceApi.md#putteamjevpolicy) | **PUT** /api/v1/team/jev/policy | Update Team/Org JEV policy (Platform profile toggles &amp; allow_personal_routing_profiles)
 [*InferenceApi*](doc/InferenceApi.md) | [**revokeTeamByokKey**](doc/InferenceApi.md#revoketeambyokkey) | **DELETE** /api/v1/team/inference/byok-keys/{keyId} | Revoke a Team/Org BYOK provider key
 [*InferenceApi*](doc/InferenceApi.md) | [**rotateTeamByokKey**](doc/InferenceApi.md#rotateteambyokkey) | **POST** /api/v1/team/inference/byok-keys/{keyId}/rotate | Rotate a Team/Org BYOK provider key
 [*InferenceApi*](doc/InferenceApi.md) | [**selectInferenceModel**](doc/InferenceApi.md#selectinferencemodel) | **POST** /api/v1/inference/select | Pre-flight model selection and staging for inference clients (F22 Step 1)
+[*InferenceApi*](doc/InferenceApi.md) | [**updateMyJevProfile**](doc/InferenceApi.md#updatemyjevprofile) | **PATCH** /api/v1/me/jev/profiles/{profileId} | Update caller&#39;s Individual / Personal JEV routing profile
+[*InferenceApi*](doc/InferenceApi.md) | [**updateTeamJevProfile**](doc/InferenceApi.md#updateteamjevprofile) | **PATCH** /api/v1/team/jev/profiles/{profileId} | Update a Team-specific JEV routing profile
 [*KnowledgeApi*](doc/KnowledgeApi.md) | [**approveKnowledgeProposal**](doc/KnowledgeApi.md#approveknowledgeproposal) | **POST** /api/v1/knowledge/{entryId}/approve | Approve a proposed knowledge entry
 [*KnowledgeApi*](doc/KnowledgeApi.md) | [**deleteKnowledgeEntry**](doc/KnowledgeApi.md#deleteknowledgeentry) | **DELETE** /api/v1/knowledge/{entryId} | Delete a knowledge entry
 [*KnowledgeApi*](doc/KnowledgeApi.md) | [**getKnowledgeEntry**](doc/KnowledgeApi.md#getknowledgeentry) | **GET** /api/v1/knowledge/{entryId} | Get a knowledge entry
@@ -261,15 +290,18 @@ Class | Method | HTTP request | Description
 [*KvApi*](doc/KvApi.md) | [**listBotKV**](doc/KvApi.md#listbotkv) | **GET** /api/v1/bots/{botId}/kv | List bot-scoped KV entries
 [*KvApi*](doc/KvApi.md) | [**putAccountKV**](doc/KvApi.md#putaccountkv) | **PUT** /api/v1/kv/{key} | Set a account-scoped KV entry
 [*KvApi*](doc/KvApi.md) | [**putBotKV**](doc/KvApi.md#putbotkv) | **PUT** /api/v1/bots/{botId}/kv/{key} | Set a bot-scoped KV entry
+[*McpApi*](doc/McpApi.md) | [**connectMyTeamMcpAuth**](doc/McpApi.md#connectmyteammcpauth) | **PUT** /api/v1/me/team-mcp-servers/{serverId}/auth | Connect or update the caller&#39;s own per-member auth for a Team-Enabled MCP Server
 [*McpApi*](doc/McpApi.md) | [**createMcpServer**](doc/McpApi.md#createmcpserver) | **POST** /api/v1/mcp/servers | Create mcp server
 [*McpApi*](doc/McpApi.md) | [**decideDiscoveredIntegration**](doc/McpApi.md#decidediscoveredintegration) | **POST** /api/v1/integrations/discover/{id}:decide | Record explicit decision for a discovered integration
 [*McpApi*](doc/McpApi.md) | [**deleteMcpServer**](doc/McpApi.md#deletemcpserver) | **DELETE** /api/v1/mcp/servers/{serverId} | Delete mcp server
+[*McpApi*](doc/McpApi.md) | [**disconnectMyTeamMcpAuth**](doc/McpApi.md#disconnectmyteammcpauth) | **DELETE** /api/v1/me/team-mcp-servers/{serverId}/auth | Disconnect and scrub the caller&#39;s own per-member auth for a Team-Enabled MCP Server
 [*McpApi*](doc/McpApi.md) | [**discoverDomainIntegrations**](doc/McpApi.md#discoverdomainintegrations) | **POST** /api/v1/integrations/discover | Discover integration candidates for a domain
 [*McpApi*](doc/McpApi.md) | [**getMcpServer**](doc/McpApi.md#getmcpserver) | **GET** /api/v1/mcp/servers/{serverId} | Get mcp server
 [*McpApi*](doc/McpApi.md) | [**listDomainPolicies**](doc/McpApi.md#listdomainpolicies) | **GET** /api/v1/integrations/domain-policies | List domain integration routing policies
 [*McpApi*](doc/McpApi.md) | [**listKnownDirectory**](doc/McpApi.md#listknowndirectory) | **GET** /api/v1/integrations/directory | List known connector directory entries
 [*McpApi*](doc/McpApi.md) | [**listMcpServers**](doc/McpApi.md#listmcpservers) | **GET** /api/v1/mcp/servers | List mcp servers
 [*McpApi*](doc/McpApi.md) | [**listMcpTools**](doc/McpApi.md#listmcptools) | **GET** /api/v1/mcp/servers/{serverId}/tools | List mcp tools
+[*McpApi*](doc/McpApi.md) | [**listMyTeamMcpServers**](doc/McpApi.md#listmyteammcpservers) | **GET** /api/v1/me/team-mcp-servers | List Team-Enabled MCP Servers with the caller&#39;s own per-member auth status
 [*McpApi*](doc/McpApi.md) | [**listTop20Integrations**](doc/McpApi.md#listtop20integrations) | **GET** /api/v1/integrations/top20 | List top-20 integration templates
 [*McpApi*](doc/McpApi.md) | [**mcpOAuthCallback**](doc/McpApi.md#mcpoauthcallback) | **GET** /api/v1/mcp/oauth/callback | Mcp oauth callback
 [*McpApi*](doc/McpApi.md) | [**parseMcpPaste**](doc/McpApi.md#parsemcppaste) | **POST** /api/v1/mcp/parse | Parse mcp paste
@@ -283,6 +315,7 @@ Class | Method | HTTP request | Description
 [*MeApi*](doc/MeApi.md) | [**getMe**](doc/MeApi.md#getme) | **GET** /api/v1/me | Get me
 [*MeApi*](doc/MeApi.md) | [**getMyPermissions**](doc/MeApi.md#getmypermissions) | **GET** /api/v1/me/permissions | Get my permissions
 [*MeApi*](doc/MeApi.md) | [**getMyProfile**](doc/MeApi.md#getmyprofile) | **GET** /api/v1/me/profile | Get my profile
+[*MeApi*](doc/MeApi.md) | [**getMyWorkspaceCapabilities**](doc/MeApi.md#getmyworkspacecapabilities) | **GET** /api/v1/me/workspace-capabilities | Get caller&#39;s effective User Workspace Settings capabilities governed by tenancy and Team Permissions
 [*MeApi*](doc/MeApi.md) | [**listMyAuthMethods**](doc/MeApi.md#listmyauthmethods) | **GET** /api/v1/me/auth-methods | List my linked auth methods
 [*MeApi*](doc/MeApi.md) | [**listMyTokens**](doc/MeApi.md#listmytokens) | **GET** /api/v1/me/tokens | List my active sessions and tokens
 [*MeApi*](doc/MeApi.md) | [**revokeMyToken**](doc/MeApi.md#revokemytoken) | **DELETE** /api/v1/me/tokens/{tokenId} | Revoke one of my sessions or tokens
@@ -321,41 +354,53 @@ Class | Method | HTTP request | Description
 [*NotificationsApi*](doc/NotificationsApi.md) | [**listNotifications**](doc/NotificationsApi.md#listnotifications) | **GET** /api/v1/notifications | List notifications for caller in active account
 [*NotificationsApi*](doc/NotificationsApi.md) | [**markNotificationRead**](doc/NotificationsApi.md#marknotificationread) | **POST** /api/v1/notifications/{notificationId}/read | Mark notification read
 [*NotificationsApi*](doc/NotificationsApi.md) | [**sendNotification**](doc/NotificationsApi.md#sendnotification) | **POST** /api/v1/notifications/send | Send universal notification (account-wide or device-specific)
+[*OidcApi*](doc/OidcApi.md) | [**activateOidcProvider**](doc/OidcApi.md#activateoidcprovider) | **POST** /api/v1/oidc-providers/{providerId}/activate | Set one OIDC identity provider as the sole active IdP for the org
 [*OidcApi*](doc/OidcApi.md) | [**createOidcProvider**](doc/OidcApi.md#createoidcprovider) | **POST** /api/v1/oidc-providers | Create oidc provider
 [*OidcApi*](doc/OidcApi.md) | [**listOidcProviders**](doc/OidcApi.md#listoidcproviders) | **GET** /api/v1/oidc-providers | List oidc providers
 [*OidcApi*](doc/OidcApi.md) | [**testOidcProvider**](doc/OidcApi.md#testoidcprovider) | **POST** /api/v1/oidc-providers/{providerId}:test | Test oidc provider
 [*OidcApi*](doc/OidcApi.md) | [**updateOidcProvider**](doc/OidcApi.md#updateoidcprovider) | **PATCH** /api/v1/oidc-providers/{providerId} | Update oidc provider
 [*PlatformApi*](doc/PlatformApi.md) | [**assignPlatformUserMembership**](doc/PlatformApi.md#assignplatformusermembership) | **PUT** /api/v1/platform/users/{userId}/membership | Assign user to a Team/Org or revert to standalone Individual (Platform Admin)
 [*PlatformApi*](doc/PlatformApi.md) | [**createPlatformAdmin**](doc/PlatformApi.md#createplatformadmin) | **POST** /api/v1/platform/admins | Create or promote a Platform Admin
+[*PlatformApi*](doc/PlatformApi.md) | [**createPlatformJevProfile**](doc/PlatformApi.md#createplatformjevprofile) | **POST** /api/v1/platform/jev/profiles | Create a Platform Default JEV routing profile
 [*PlatformApi*](doc/PlatformApi.md) | [**createPlatformOrg**](doc/PlatformApi.md#createplatformorg) | **POST** /api/v1/platform/orgs | Create a Team/Org (Platform Admin)
 [*PlatformApi*](doc/PlatformApi.md) | [**createPlatformPlan**](doc/PlatformApi.md#createplatformplan) | **POST** /api/v1/platform/plans | Create a Platform subscription plan
 [*PlatformApi*](doc/PlatformApi.md) | [**createPlatformSecret**](doc/PlatformApi.md#createplatformsecret) | **POST** /api/v1/platform/secrets | Create or replace a Platform secret ref
+[*PlatformApi*](doc/PlatformApi.md) | [**createPlatformUser**](doc/PlatformApi.md#createplatformuser) | **POST** /api/v1/platform/users | Create a new Platform User as Individual or Org Member (Platform Admin)
+[*PlatformApi*](doc/PlatformApi.md) | [**deletePlatformJevProfile**](doc/PlatformApi.md#deleteplatformjevprofile) | **DELETE** /api/v1/platform/jev/profiles/{profileId} | Delete a non-system Platform JEV routing profile
 [*PlatformApi*](doc/PlatformApi.md) | [**exportPlatformAuditEvents**](doc/PlatformApi.md#exportplatformauditevents) | **GET** /api/v1/platform/audit/export | Export Platform / System and Cross-Org Audit Events (Platform Admin)
 [*PlatformApi*](doc/PlatformApi.md) | [**getClientVersionPolicy**](doc/PlatformApi.md#getclientversionpolicy) | **GET** /api/v1/client/version-policy | Get client version policy
 [*PlatformApi*](doc/PlatformApi.md) | [**getFleetDetail**](doc/PlatformApi.md#getfleetdetail) | **GET** /api/v1/admin/fleet | Get fleet detail
 [*PlatformApi*](doc/PlatformApi.md) | [**getPlatformBifrostConfig**](doc/PlatformApi.md#getplatformbifrostconfig) | **GET** /api/v1/platform/bifrost/config | Get Platform Bifrost config
 [*PlatformApi*](doc/PlatformApi.md) | [**getPlatformBifrostOverview**](doc/PlatformApi.md#getplatformbifrostoverview) | **GET** /api/v1/platform/bifrost/overview | Get HuGo Inference Service (Platform Bifrost) overview
 [*PlatformApi*](doc/PlatformApi.md) | [**getPlatformBifrostStatus**](doc/PlatformApi.md#getplatformbifroststatus) | **GET** /api/v1/platform/bifrost/status | Get Platform Bifrost router status
+[*PlatformApi*](doc/PlatformApi.md) | [**getPlatformJevConfig**](doc/PlatformApi.md#getplatformjevconfig) | **GET** /api/v1/platform/jev | Get Platform JEV decisioning engine settings, dip metrics, and Platform Default profiles
 [*PlatformApi*](doc/PlatformApi.md) | [**getPlatformMaintenance**](doc/PlatformApi.md#getplatformmaintenance) | **GET** /api/v1/platform/maintenance | Get Platform maintenance state
 [*PlatformApi*](doc/PlatformApi.md) | [**getPlatformOtelConfig**](doc/PlatformApi.md#getplatformotelconfig) | **GET** /api/v1/platform/otel/config | Get Platform OTel Collector config
 [*PlatformApi*](doc/PlatformApi.md) | [**getPlatformOtelStatus**](doc/PlatformApi.md#getplatformotelstatus) | **GET** /api/v1/platform/otel/status | Get Platform OTel Collector status
+[*PlatformApi*](doc/PlatformApi.md) | [**getPlatformPipelinePromptVersion**](doc/PlatformApi.md#getplatformpipelinepromptversion) | **GET** /api/v1/platform/pipeline-prompts/versions/{version} | Inspect a specific immutable platform pipeline &amp; prompts version
 [*PlatformApi*](doc/PlatformApi.md) | [**getPrivateOpenAPIJSON**](doc/PlatformApi.md#getprivateopenapijson) | **GET** /api/v1/openapi.json | Get full private and external OpenAPI 3.1 specification (JSON)
 [*PlatformApi*](doc/PlatformApi.md) | [**getPrivateOpenAPIYAML**](doc/PlatformApi.md#getprivateopenapiyaml) | **GET** /api/v1/openapi.yaml | Get full private and external OpenAPI 3.1 specification (YAML)
 [*PlatformApi*](doc/PlatformApi.md) | [**listPlans**](doc/PlatformApi.md#listplans) | **GET** /api/v1/admin/plans | List plans
 [*PlatformApi*](doc/PlatformApi.md) | [**listPlatformAdmins**](doc/PlatformApi.md#listplatformadmins) | **GET** /api/v1/platform/admins | List Platform Admins
 [*PlatformApi*](doc/PlatformApi.md) | [**listPlatformAuditEvents**](doc/PlatformApi.md#listplatformauditevents) | **GET** /api/v1/platform/audit/events | List Platform / System and Cross-Org Audit Events (Platform Admin)
+[*PlatformApi*](doc/PlatformApi.md) | [**listPlatformBifrostModels**](doc/PlatformApi.md#listplatformbifrostmodels) | **GET** /api/v1/platform/bifrost/models | List upstream models and their Cloud Bifrost Router enablement state (Platform Admin)
 [*PlatformApi*](doc/PlatformApi.md) | [**listPlatformBifrostProviders**](doc/PlatformApi.md#listplatformbifrostproviders) | **GET** /api/v1/platform/bifrost/providers | List Platform Bifrost provider pools
+[*PlatformApi*](doc/PlatformApi.md) | [**listPlatformJevProfiles**](doc/PlatformApi.md#listplatformjevprofiles) | **GET** /api/v1/platform/jev/profiles | List Platform Default JEV routing profiles
 [*PlatformApi*](doc/PlatformApi.md) | [**listPlatformOrgs**](doc/PlatformApi.md#listplatformorgs) | **GET** /api/v1/platform/orgs | List Teams/Orgs and Personal Workspaces (Platform Admin)
+[*PlatformApi*](doc/PlatformApi.md) | [**listPlatformPipelinePrompts**](doc/PlatformApi.md#listplatformpipelineprompts) | **GET** /api/v1/platform/pipeline-prompts | List platform pipeline &amp; prompt releases
 [*PlatformApi*](doc/PlatformApi.md) | [**listPlatformPlans**](doc/PlatformApi.md#listplatformplans) | **GET** /api/v1/platform/plans | List Platform subscription plans
 [*PlatformApi*](doc/PlatformApi.md) | [**listPlatformPromptOverrides**](doc/PlatformApi.md#listplatformpromptoverrides) | **GET** /api/v1/platform/prompt-overrides | List platform prompt overrides
 [*PlatformApi*](doc/PlatformApi.md) | [**listPlatformSecrets**](doc/PlatformApi.md#listplatformsecrets) | **GET** /api/v1/platform/secrets | List Platform secret metadata
 [*PlatformApi*](doc/PlatformApi.md) | [**listPlatformTokenPolicies**](doc/PlatformApi.md#listplatformtokenpolicies) | **GET** /api/v1/platform/token-policies | List platform token TTL defaults and hard bounds
 [*PlatformApi*](doc/PlatformApi.md) | [**listPlatformUsers**](doc/PlatformApi.md#listplatformusers) | **GET** /api/v1/platform/users | List all users with individual vs Org member classification (Platform Admin)
+[*PlatformApi*](doc/PlatformApi.md) | [**publishPlatformPipelinePrompts**](doc/PlatformApi.md#publishplatformpipelineprompts) | **POST** /api/v1/platform/pipeline-prompts/publish | Publish new immutable platform pipeline &amp; prompts release
 [*PlatformApi*](doc/PlatformApi.md) | [**putClientVersionPolicy**](doc/PlatformApi.md#putclientversionpolicy) | **PUT** /api/v1/admin/client-version-policies/{platform} | Put client version policy
 [*PlatformApi*](doc/PlatformApi.md) | [**putKnownDirectoryEntry**](doc/PlatformApi.md#putknowndirectoryentry) | **PUT** /api/v1/admin/integrations/directory/{entryId} | Put known connector directory entry
 [*PlatformApi*](doc/PlatformApi.md) | [**putPlan**](doc/PlatformApi.md#putplan) | **PUT** /api/v1/admin/plans/{planId} | Put plan
 [*PlatformApi*](doc/PlatformApi.md) | [**putPlatformBifrostConfig**](doc/PlatformApi.md#putplatformbifrostconfig) | **PUT** /api/v1/platform/bifrost/config | Put Platform Bifrost config
+[*PlatformApi*](doc/PlatformApi.md) | [**putPlatformBifrostModels**](doc/PlatformApi.md#putplatformbifrostmodels) | **PUT** /api/v1/platform/bifrost/models | Update enabled models on the Cloud Bifrost Router (Platform Admin)
 [*PlatformApi*](doc/PlatformApi.md) | [**putPlatformBifrostProviderSecret**](doc/PlatformApi.md#putplatformbifrostprovidersecret) | **PUT** /api/v1/platform/bifrost/providers/{providerId}/secret | Put Platform Bifrost provider secret ref
+[*PlatformApi*](doc/PlatformApi.md) | [**putPlatformJevSettings**](doc/PlatformApi.md#putplatformjevsettings) | **PUT** /api/v1/platform/jev/settings | Update Platform JEV decisioning settings and mandatory dip fee pricing
 [*PlatformApi*](doc/PlatformApi.md) | [**putPlatformMaintenance**](doc/PlatformApi.md#putplatformmaintenance) | **PUT** /api/v1/platform/maintenance | Update Platform maintenance state
 [*PlatformApi*](doc/PlatformApi.md) | [**putPlatformOtelConfig**](doc/PlatformApi.md#putplatformotelconfig) | **PUT** /api/v1/platform/otel/config | Put Platform OTel Collector config
 [*PlatformApi*](doc/PlatformApi.md) | [**putPlatformPromptOverride**](doc/PlatformApi.md#putplatformpromptoverride) | **PUT** /api/v1/platform/prompt-overrides/{slotId} | Replace the platform default of a slot
@@ -366,13 +411,16 @@ Class | Method | HTTP request | Description
 [*PlatformApi*](doc/PlatformApi.md) | [**removePlatformAdmin**](doc/PlatformApi.md#removeplatformadmin) | **DELETE** /api/v1/platform/admins/{adminId} | Remove a Platform Admin
 [*PlatformApi*](doc/PlatformApi.md) | [**restartPlatformBifrost**](doc/PlatformApi.md#restartplatformbifrost) | **POST** /api/v1/platform/bifrost/restart | Restart Platform Bifrost
 [*PlatformApi*](doc/PlatformApi.md) | [**restartPlatformOtel**](doc/PlatformApi.md#restartplatformotel) | **POST** /api/v1/platform/otel/restart | Restart Platform OTel Collector
+[*PlatformApi*](doc/PlatformApi.md) | [**restorePlatformPipelinePromptVersion**](doc/PlatformApi.md#restoreplatformpipelinepromptversion) | **POST** /api/v1/platform/pipeline-prompts/versions/{version}/restore | Restore an earlier pipeline &amp; prompts release as a new immutable version
 [*PlatformApi*](doc/PlatformApi.md) | [**revokePlatformBifrostProviderSecret**](doc/PlatformApi.md#revokeplatformbifrostprovidersecret) | **POST** /api/v1/platform/bifrost/providers/{providerId}/revoke | Revoke Platform Bifrost provider secret ref
 [*PlatformApi*](doc/PlatformApi.md) | [**revokePlatformSecret**](doc/PlatformApi.md#revokeplatformsecret) | **POST** /api/v1/platform/secrets/{secretId}/revoke | Revoke a Platform secret
 [*PlatformApi*](doc/PlatformApi.md) | [**rotatePlatformSecret**](doc/PlatformApi.md#rotateplatformsecret) | **POST** /api/v1/platform/secrets/{secretId}/rotate | Rotate a Platform secret
 [*PlatformApi*](doc/PlatformApi.md) | [**testPlatformBifrostProvider**](doc/PlatformApi.md#testplatformbifrostprovider) | **POST** /api/v1/platform/bifrost/providers/{providerId}/test | Test Platform Bifrost provider connectivity
 [*PlatformApi*](doc/PlatformApi.md) | [**updatePlatformAdmin**](doc/PlatformApi.md#updateplatformadmin) | **PATCH** /api/v1/platform/admins/{adminId} | Update Platform Admin metadata
+[*PlatformApi*](doc/PlatformApi.md) | [**updatePlatformJevProfile**](doc/PlatformApi.md#updateplatformjevprofile) | **PATCH** /api/v1/platform/jev/profiles/{profileId} | Update a Platform Default JEV routing profile
 [*PlatformApi*](doc/PlatformApi.md) | [**updatePlatformOrg**](doc/PlatformApi.md#updateplatformorg) | **PATCH** /api/v1/platform/orgs/{accountId} | Update a Team/Org (Platform Admin)
 [*PlatformApi*](doc/PlatformApi.md) | [**updatePlatformPlan**](doc/PlatformApi.md#updateplatformplan) | **PATCH** /api/v1/platform/plans/{planId} | Update a Platform subscription plan
+[*PlatformApi*](doc/PlatformApi.md) | [**updatePlatformUser**](doc/PlatformApi.md#updateplatformuser) | **PATCH** /api/v1/platform/users/{userId} | Update a Platform User display name or status (Platform Admin)
 [*PlatformApi*](doc/PlatformApi.md) | [**validatePlatformBifrostConfig**](doc/PlatformApi.md#validateplatformbifrostconfig) | **POST** /api/v1/platform/bifrost/validate | Validate Platform Bifrost config
 [*PlatformApi*](doc/PlatformApi.md) | [**validatePlatformOtelConfig**](doc/PlatformApi.md#validateplatformotelconfig) | **POST** /api/v1/platform/otel/validate | Validate Platform OTel Collector config
 [*PluginsApi*](doc/PluginsApi.md) | [**getInstalledPlugin**](doc/PluginsApi.md#getinstalledplugin) | **GET** /api/v1/plugins/{name} | Get installed plugin
@@ -387,6 +435,7 @@ Class | Method | HTTP request | Description
 [*PromptsApi*](doc/PromptsApi.md) | [**archivePromptOverride**](doc/PromptsApi.md#archivepromptoverride) | **DELETE** /api/v1/prompt-overrides/{overrideId} | Archive a prompt override
 [*PromptsApi*](doc/PromptsApi.md) | [**createPromptOverride**](doc/PromptsApi.md#createpromptoverride) | **POST** /api/v1/prompt-overrides | Create a draft prompt override
 [*PromptsApi*](doc/PromptsApi.md) | [**getEffectivePromptSlot**](doc/PromptsApi.md#geteffectivepromptslot) | **GET** /api/v1/prompt-slots/{slotId}/effective | Get the resolved override chain of a slot
+[*PromptsApi*](doc/PromptsApi.md) | [**getLatestRuntimePipelinePrompts**](doc/PromptsApi.md#getlatestruntimepipelineprompts) | **GET** /api/v1/runtime/pipeline-prompts/latest | Fetch latest versioned platform pipeline &amp; prompts for member/node/companion sync
 [*PromptsApi*](doc/PromptsApi.md) | [**getPromptOverride**](doc/PromptsApi.md#getpromptoverride) | **GET** /api/v1/prompt-overrides/{overrideId} | Get a prompt override
 [*PromptsApi*](doc/PromptsApi.md) | [**getRunPromptPack**](doc/PromptsApi.md#getrunpromptpack) | **GET** /api/v1/runs/{runId}/prompt-pack | Get the prompt pack a run used
 [*PromptsApi*](doc/PromptsApi.md) | [**listPromptOverrideRevisions**](doc/PromptsApi.md#listpromptoverriderevisions) | **GET** /api/v1/prompt-overrides/{overrideId}/revisions | List prompt override revisions
@@ -497,6 +546,7 @@ Class | Method | HTTP request | Description
  - [AddressKind](doc/AddressKind.md)
  - [AddressResolution](doc/AddressResolution.md)
  - [AgentEndpoint](doc/AgentEndpoint.md)
+ - [AggregateTeamLimits](doc/AggregateTeamLimits.md)
  - [ApiKey](doc/ApiKey.md)
  - [ApiKeyCreated](doc/ApiKeyCreated.md)
  - [ApiKeyList](doc/ApiKeyList.md)
@@ -618,6 +668,7 @@ Class | Method | HTTP request | Description
  - [ComputerFileWriteResponse](doc/ComputerFileWriteResponse.md)
  - [ComputerProcess](doc/ComputerProcess.md)
  - [ComputerProcessKillResponse](doc/ComputerProcessKillResponse.md)
+ - [ConnectTeamMcpAuthRequest](doc/ConnectTeamMcpAuthRequest.md)
  - [Conversation](doc/Conversation.md)
  - [CreateApiKeyRequest](doc/CreateApiKeyRequest.md)
  - [CreateAssignmentRequest](doc/CreateAssignmentRequest.md)
@@ -625,12 +676,14 @@ Class | Method | HTTP request | Description
  - [CreateByokKeyRequest](doc/CreateByokKeyRequest.md)
  - [CreateConversationRunRequest](doc/CreateConversationRunRequest.md)
  - [CreateCredentialRequest](doc/CreateCredentialRequest.md)
+ - [CreateJevRoutingProfileRequest](doc/CreateJevRoutingProfileRequest.md)
  - [CreateModelProfileRequest](doc/CreateModelProfileRequest.md)
  - [CreatePlatformAdminRequest](doc/CreatePlatformAdminRequest.md)
  - [CreatePlatformPlanRequest](doc/CreatePlatformPlanRequest.md)
  - [CreatePlatformSecretRequest](doc/CreatePlatformSecretRequest.md)
  - [CreateResearchBundleRequest](doc/CreateResearchBundleRequest.md)
  - [CreateRunTransferRequest](doc/CreateRunTransferRequest.md)
+ - [CreateTeamMcpServerRequest](doc/CreateTeamMcpServerRequest.md)
  - [CreateUserByokModelRequest](doc/CreateUserByokModelRequest.md)
  - [Credential](doc/Credential.md)
  - [CredentialKind](doc/CredentialKind.md)
@@ -638,10 +691,14 @@ Class | Method | HTTP request | Description
  - [CredentialScope](doc/CredentialScope.md)
  - [DeliveryTarget](doc/DeliveryTarget.md)
  - [Device](doc/Device.md)
+ - [DeviceDailyMetricPoint](doc/DeviceDailyMetricPoint.md)
+ - [DeviceDetailsResponse](doc/DeviceDetailsResponse.md)
+ - [DeviceHistoryEvent](doc/DeviceHistoryEvent.md)
  - [DeviceLinkApproveRequest](doc/DeviceLinkApproveRequest.md)
  - [DeviceLinkApproveResponse](doc/DeviceLinkApproveResponse.md)
  - [DeviceLinkPollResponse](doc/DeviceLinkPollResponse.md)
  - [DeviceLinkStartResponse](doc/DeviceLinkStartResponse.md)
+ - [DeviceTaskSummary](doc/DeviceTaskSummary.md)
  - [DirectMessage](doc/DirectMessage.md)
  - [DirectMessageCloseRequest](doc/DirectMessageCloseRequest.md)
  - [DirectMessageEntry](doc/DirectMessageEntry.md)
@@ -657,8 +714,11 @@ Class | Method | HTTP request | Description
  - [DiscoveredIntegration](doc/DiscoveredIntegration.md)
  - [EffectiveModelPolicy](doc/EffectiveModelPolicy.md)
  - [EntitlementLimits](doc/EntitlementLimits.md)
+ - [EntitlementMemberUsageSummary](doc/EntitlementMemberUsageSummary.md)
  - [EntitlementOverrideEntry](doc/EntitlementOverrideEntry.md)
  - [EntitlementUsage](doc/EntitlementUsage.md)
+ - [EntitlementUsageTrendPoint](doc/EntitlementUsageTrendPoint.md)
+ - [EntitlementUsageTrendsResponse](doc/EntitlementUsageTrendsResponse.md)
  - [Entitlements](doc/Entitlements.md)
  - [Event](doc/Event.md)
  - [EventStreamErrorFrame](doc/EventStreamErrorFrame.md)
@@ -680,6 +740,21 @@ Class | Method | HTTP request | Description
  - [IntegrationDomainPolicy](doc/IntegrationDomainPolicy.md)
  - [IntegrationTemplate](doc/IntegrationTemplate.md)
  - [Invoice](doc/Invoice.md)
+ - [JevCompletionBillingSource](doc/JevCompletionBillingSource.md)
+ - [JevDecideRequest](doc/JevDecideRequest.md)
+ - [JevDecideResponse](doc/JevDecideResponse.md)
+ - [JevDipMetricsSummary](doc/JevDipMetricsSummary.md)
+ - [JevKeySource](doc/JevKeySource.md)
+ - [JevMaxCostTier](doc/JevMaxCostTier.md)
+ - [JevPlatformProfileAvailability](doc/JevPlatformProfileAvailability.md)
+ - [JevProfileScope](doc/JevProfileScope.md)
+ - [JevPromptComplexityTier](doc/JevPromptComplexityTier.md)
+ - [JevPromptSignals](doc/JevPromptSignals.md)
+ - [JevReasoningTier](doc/JevReasoningTier.md)
+ - [JevRoutingProfile](doc/JevRoutingProfile.md)
+ - [JevRoutingProfileListResponse](doc/JevRoutingProfileListResponse.md)
+ - [JevRoutingRules](doc/JevRoutingRules.md)
+ - [JevSelectionMode](doc/JevSelectionMode.md)
  - [KVBotNamespace](doc/KVBotNamespace.md)
  - [KVEntry](doc/KVEntry.md)
  - [KVEntryList](doc/KVEntryList.md)
@@ -746,6 +821,8 @@ Class | Method | HTTP request | Description
  - [McpTool](doc/McpTool.md)
  - [Me](doc/Me.md)
  - [MemberAllocation](doc/MemberAllocation.md)
+ - [MemberTeamMcpServer](doc/MemberTeamMcpServer.md)
+ - [MemberTeamMcpServerList](doc/MemberTeamMcpServerList.md)
  - [MemoryFile](doc/MemoryFile.md)
  - [MemoryJournalEntry](doc/MemoryJournalEntry.md)
  - [ModelComplexity](doc/ModelComplexity.md)
@@ -759,6 +836,7 @@ Class | Method | HTTP request | Description
  - [ModelReasoningEffort](doc/ModelReasoningEffort.md)
  - [ModelRoutingMode](doc/ModelRoutingMode.md)
  - [ModelSelection](doc/ModelSelection.md)
+ - [MyJevRoutingConfig](doc/MyJevRoutingConfig.md)
  - [MyPermissions](doc/MyPermissions.md)
  - [NotificationDelivery](doc/NotificationDelivery.md)
  - [NotificationDeliveryStatus](doc/NotificationDeliveryStatus.md)
@@ -771,6 +849,7 @@ Class | Method | HTTP request | Description
  - [NotificationPriority](doc/NotificationPriority.md)
  - [NotificationScope](doc/NotificationScope.md)
  - [OidcProvider](doc/OidcProvider.md)
+ - [OidcProviderActivationResult](doc/OidcProviderActivationResult.md)
  - [OidcProviderCreateRequest](doc/OidcProviderCreateRequest.md)
  - [OidcProviderList](doc/OidcProviderList.md)
  - [OidcProviderPreset](doc/OidcProviderPreset.md)
@@ -789,9 +868,17 @@ Class | Method | HTTP request | Description
  - [PeerRequestDecisionRequest](doc/PeerRequestDecisionRequest.md)
  - [PeerRequestList](doc/PeerRequestList.md)
  - [PeerRequestStatus](doc/PeerRequestStatus.md)
+ - [PerMemberLimits](doc/PerMemberLimits.md)
+ - [PerUserBudgetConfig](doc/PerUserBudgetConfig.md)
+ - [PerUserBudgetMemberStatus](doc/PerUserBudgetMemberStatus.md)
+ - [PerUserBudgetResponse](doc/PerUserBudgetResponse.md)
  - [PermissionPair](doc/PermissionPair.md)
  - [PinStorageObjectRequest](doc/PinStorageObjectRequest.md)
+ - [PipelineConfig](doc/PipelineConfig.md)
  - [PipelineOutcome](doc/PipelineOutcome.md)
+ - [PipelinePromptRelease](doc/PipelinePromptRelease.md)
+ - [PipelinePromptReleaseListResponse](doc/PipelinePromptReleaseListResponse.md)
+ - [PipelinePromptStage](doc/PipelinePromptStage.md)
  - [PipelineStageTrace](doc/PipelineStageTrace.md)
  - [Plan](doc/Plan.md)
  - [PlatformAdminListResponse](doc/PlatformAdminListResponse.md)
@@ -801,6 +888,8 @@ Class | Method | HTTP request | Description
  - [PlatformAuditEventList](doc/PlatformAuditEventList.md)
  - [PlatformBifrostCircuitBreaker](doc/PlatformBifrostCircuitBreaker.md)
  - [PlatformBifrostConfig](doc/PlatformBifrostConfig.md)
+ - [PlatformBifrostModel](doc/PlatformBifrostModel.md)
+ - [PlatformBifrostModelList](doc/PlatformBifrostModelList.md)
  - [PlatformBifrostOverview](doc/PlatformBifrostOverview.md)
  - [PlatformBifrostProvider](doc/PlatformBifrostProvider.md)
  - [PlatformBifrostProviderListResponse](doc/PlatformBifrostProviderListResponse.md)
@@ -808,6 +897,8 @@ Class | Method | HTTP request | Description
  - [PlatformBifrostStatus](doc/PlatformBifrostStatus.md)
  - [PlatformConfigValidationResult](doc/PlatformConfigValidationResult.md)
  - [PlatformInferenceMeteringSummary](doc/PlatformInferenceMeteringSummary.md)
+ - [PlatformJevOverview](doc/PlatformJevOverview.md)
+ - [PlatformJevSettings](doc/PlatformJevSettings.md)
  - [PlatformMaintenanceState](doc/PlatformMaintenanceState.md)
  - [PlatformOrg](doc/PlatformOrg.md)
  - [PlatformOrgCreateRequest](doc/PlatformOrgCreateRequest.md)
@@ -830,8 +921,10 @@ Class | Method | HTTP request | Description
  - [PlatformTokenPolicyList](doc/PlatformTokenPolicyList.md)
  - [PlatformTokenPolicyPutRequest](doc/PlatformTokenPolicyPutRequest.md)
  - [PlatformUser](doc/PlatformUser.md)
+ - [PlatformUserCreateRequest](doc/PlatformUserCreateRequest.md)
  - [PlatformUserList](doc/PlatformUserList.md)
  - [PlatformUserMembershipAssignRequest](doc/PlatformUserMembershipAssignRequest.md)
+ - [PlatformUserUpdateRequest](doc/PlatformUserUpdateRequest.md)
  - [PluginInstall](doc/PluginInstall.md)
  - [PolicyRule](doc/PolicyRule.md)
  - [PolicyRuleInput](doc/PolicyRuleInput.md)
@@ -886,6 +979,7 @@ Class | Method | HTTP request | Description
  - [PublicServiceHealthStatus](doc/PublicServiceHealthStatus.md)
  - [PublicServiceParity](doc/PublicServiceParity.md)
  - [PublicServiceStatus](doc/PublicServiceStatus.md)
+ - [PublishPipelinePromptRequest](doc/PublishPipelinePromptRequest.md)
  - [PublisherKeyInfo](doc/PublisherKeyInfo.md)
  - [PushToken](doc/PushToken.md)
  - [PutAccountModelPolicyRequest](doc/PutAccountModelPolicyRequest.md)
@@ -897,13 +991,18 @@ Class | Method | HTTP request | Description
  - [PutIntegrationDomainPolicyRequest](doc/PutIntegrationDomainPolicyRequest.md)
  - [PutKnowledgeEntryRequest](doc/PutKnowledgeEntryRequest.md)
  - [PutKnownDirectoryEntryRequest](doc/PutKnownDirectoryEntryRequest.md)
+ - [PutPerUserBudgetRequest](doc/PutPerUserBudgetRequest.md)
  - [PutPlanRequest](doc/PutPlanRequest.md)
+ - [PutPlatformBifrostModelsRequest](doc/PutPlatformBifrostModelsRequest.md)
  - [PutPlatformBifrostProviderSecretRequest](doc/PutPlatformBifrostProviderSecretRequest.md)
+ - [PutPlatformJevSettingsRequest](doc/PutPlatformJevSettingsRequest.md)
  - [PutPlatformMaintenanceRequest](doc/PutPlatformMaintenanceRequest.md)
  - [PutPriceListEntryRequest](doc/PutPriceListEntryRequest.md)
  - [PutRoutineAttachmentsRequest](doc/PutRoutineAttachmentsRequest.md)
  - [PutStoragePolicyRequest](doc/PutStoragePolicyRequest.md)
  - [PutTeamInferenceConfigRequest](doc/PutTeamInferenceConfigRequest.md)
+ - [PutTeamJevPolicyRequest](doc/PutTeamJevPolicyRequest.md)
+ - [PutTeamPermissionsRequest](doc/PutTeamPermissionsRequest.md)
  - [ReauthDecision](doc/ReauthDecision.md)
  - [ReauthRequest](doc/ReauthRequest.md)
  - [ReauthRequestApproveRequest](doc/ReauthRequestApproveRequest.md)
@@ -930,6 +1029,7 @@ Class | Method | HTTP request | Description
  - [ResearchSourceKind](doc/ResearchSourceKind.md)
  - [ResearchStatus](doc/ResearchStatus.md)
  - [RestartComputerBrowserRequest](doc/RestartComputerBrowserRequest.md)
+ - [RestorePipelinePromptRequest](doc/RestorePipelinePromptRequest.md)
  - [RevokePlatformSecretRequest](doc/RevokePlatformSecretRequest.md)
  - [RotateByokKeyRequest](doc/RotateByokKeyRequest.md)
  - [RotateCredentialRequest](doc/RotateCredentialRequest.md)
@@ -974,6 +1074,7 @@ Class | Method | HTTP request | Description
  - [SelectionCandidate](doc/SelectionCandidate.md)
  - [SendNotificationRequest](doc/SendNotificationRequest.md)
  - [Session](doc/Session.md)
+ - [SettingsMenuItemCapability](doc/SettingsMenuItemCapability.md)
  - [ShowcaseBot](doc/ShowcaseBot.md)
  - [ShowcaseChannel](doc/ShowcaseChannel.md)
  - [ShowcaseGrant](doc/ShowcaseGrant.md)
@@ -1033,6 +1134,16 @@ Class | Method | HTTP request | Description
  - [TeamByokKeyList](doc/TeamByokKeyList.md)
  - [TeamInferenceCatalogModel](doc/TeamInferenceCatalogModel.md)
  - [TeamInferenceConfig](doc/TeamInferenceConfig.md)
+ - [TeamJevConfig](doc/TeamJevConfig.md)
+ - [TeamMcpServer](doc/TeamMcpServer.md)
+ - [TeamMcpServerList](doc/TeamMcpServerList.md)
+ - [TeamPermissionDeleteResult](doc/TeamPermissionDeleteResult.md)
+ - [TeamPermissionsConfig](doc/TeamPermissionsConfig.md)
+ - [TeamPromptsPolicySummary](doc/TeamPromptsPolicySummary.md)
+ - [TeamSharedIntegration](doc/TeamSharedIntegration.md)
+ - [TeamSharedPlugin](doc/TeamSharedPlugin.md)
+ - [TeamSharedSkill](doc/TeamSharedSkill.md)
+ - [TeamStoragePolicySummary](doc/TeamStoragePolicySummary.md)
  - [TestModelProfileRequest](doc/TestModelProfileRequest.md)
  - [TieredSelectableModel](doc/TieredSelectableModel.md)
  - [TokenClass](doc/TokenClass.md)
@@ -1044,10 +1155,16 @@ Class | Method | HTTP request | Description
  - [UndoKnowledgeEntryRequest](doc/UndoKnowledgeEntryRequest.md)
  - [UpdateBrowserBackendRequest](doc/UpdateBrowserBackendRequest.md)
  - [UpdateCredentialRequest](doc/UpdateCredentialRequest.md)
+ - [UpdateJevRoutingProfileRequest](doc/UpdateJevRoutingProfileRequest.md)
  - [UpdateModelProfileRequest](doc/UpdateModelProfileRequest.md)
+ - [UpdateOrgLimitsRequest](doc/UpdateOrgLimitsRequest.md)
  - [UpdatePlatformAdminRequest](doc/UpdatePlatformAdminRequest.md)
  - [UpdatePlatformPlanRequest](doc/UpdatePlatformPlanRequest.md)
+ - [UpdateTeamMcpServerRequest](doc/UpdateTeamMcpServerRequest.md)
  - [UpdateUserByokModelRequest](doc/UpdateUserByokModelRequest.md)
+ - [UpsertTeamSharedIntegrationRequest](doc/UpsertTeamSharedIntegrationRequest.md)
+ - [UpsertTeamSharedPluginRequest](doc/UpsertTeamSharedPluginRequest.md)
+ - [UpsertTeamSharedSkillRequest](doc/UpsertTeamSharedSkillRequest.md)
  - [UsageBudget](doc/UsageBudget.md)
  - [UsageExport](doc/UsageExport.md)
  - [UsageSummary](doc/UsageSummary.md)
@@ -1063,6 +1180,8 @@ Class | Method | HTTP request | Description
  - [UserTokenList](doc/UserTokenList.md)
  - [UserTokenSummary](doc/UserTokenSummary.md)
  - [WebhookEndpoint](doc/WebhookEndpoint.md)
+ - [WorkspaceCapabilities](doc/WorkspaceCapabilities.md)
+ - [WorkspaceSettingsMenuCapabilities](doc/WorkspaceSettingsMenuCapabilities.md)
  - [WriteComputerFileRequest](doc/WriteComputerFileRequest.md)
 
 

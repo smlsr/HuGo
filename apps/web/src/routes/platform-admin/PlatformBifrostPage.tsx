@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { components } from '@hugo/api-client-ts';
 import { useApiClient } from '../../app/api';
@@ -16,23 +16,22 @@ import {
   type ScreenLifecycleState,
   type StatusTone,
 } from '../../components/ui';
-import { OVAL_INPUT_STYLE, PILL_PADDING_STYLE, RevealableIdLabel } from '../byok/RevealableIdLabel';
+import {
+  OVAL_INPUT_STYLE,
+  PILL_PADDING_STYLE,
+  RevealableIdLabel,
+} from '../byok/RevealableIdLabel';
 
 type PlatformBifrostConfig = components['schemas']['PlatformBifrostConfig'];
+type PlatformBifrostModel = components['schemas']['PlatformBifrostModel'];
+type PlatformBifrostModelList = components['schemas']['PlatformBifrostModelList'];
 type PlatformBifrostOverview = components['schemas']['PlatformBifrostOverview'];
-type PlatformBifrostProvider = components['schemas']['PlatformBifrostProvider'];
 type PlatformBifrostStatus = components['schemas']['PlatformBifrostStatus'];
 type PlatformConfigValidationResult = components['schemas']['PlatformConfigValidationResult'];
 
-type GoogleBackendMode = 'google_vertex' | 'google_ai_studio';
-
-type SaveConfigAction =
-  | { kind: 'mode'; mode: GoogleBackendMode }
-  | { kind: 'config' };
-
 const BIFROST_STATUS_KEY = ['platform', 'bifrost', 'status'] as const;
 const BIFROST_CONFIG_KEY = ['platform', 'bifrost', 'config'] as const;
-const BIFROST_PROVIDERS_KEY = ['platform', 'bifrost', 'providers'] as const;
+const BIFROST_MODELS_KEY = ['platform', 'bifrost', 'models'] as const;
 const BIFROST_OVERVIEW_KEY = ['platform', 'bifrost', 'overview'] as const;
 
 function providerDisplayName(raw: string): string {
@@ -83,15 +82,10 @@ function extractError(error: unknown, fallback: string): string {
   return fallback;
 }
 
-function isGoogleProvider(prov: PlatformBifrostProvider): boolean {
-  const token = `${prov.provider_id ?? ''} ${prov.provider ?? ''}`.toLowerCase();
-  return token.includes('google') || token.includes('gemini') || token.includes('vertex');
-}
-
 function isEmptyBifrostState(
   status: PlatformBifrostStatus | undefined,
   cfg: PlatformBifrostConfig | undefined,
-  providers: readonly PlatformBifrostProvider[],
+  models: readonly PlatformBifrostModel[],
 ): boolean {
   const statusEmpty =
     !status ||
@@ -105,9 +99,21 @@ function isEmptyBifrostState(
     !cfg ||
     (cfgRec !== undefined && (cfgRec.audit_id === null || cfgRec.version === 0)) ||
     (!cfg.revision && !(cfg.config_text && cfg.config_text.trim()) && !cfg.google_backend_mode);
-  return configEmpty && statusEmpty && providers.length === 0;
+  return configEmpty && statusEmpty && models.length === 0;
 }
 
+/**
+ * S43 — Platform Admin Bifrost Manager (`/admin/platform/bifrost`, `CR-034`).
+ *
+ * Dedicated surface for Cloud Bifrost Router management:
+ * - Router health, active pools, hot reload, and supervised restart
+ * - 30-day Cloud Inference metering overview
+ * - Interactive toggle list of upstream models enabled on the Cloud Bifrost Router
+ *   (Layer 1 of the Cloud Inference model funnel: Bifrost -> Plan -> Org -> Bot)
+ * - Bifrost routing & fallback YAML config editor and validator
+ *
+ * Upstream provider API keys and Google Gemini backend mode live on Models & Keys (`S58`).
+ */
 export function PlatformBifrostPage() {
   const api = useApiClient();
   const perms = usePermissions();
@@ -119,25 +125,13 @@ export function PlatformBifrostPage() {
   const canWrite = permissionsLoaded && perms.hasPermission('platform_bifrost', 'write');
   const canAdmin = permissionsLoaded && perms.hasPermission('platform_bifrost', 'admin');
 
-  const [providerFilter, setProviderFilter] = useState('');
-  const [draftGoogleMode, setDraftGoogleMode] = useState<GoogleBackendMode | null>(null);
   const [draftConfigText, setDraftConfigText] = useState<string | null>(null);
-  const [rotatingProviderId, setRotatingProviderId] = useState<string | null>(null);
-  // Write-only masked provider API key; wiped immediately on submit/close/filter/offline/unmount.
-  const [providerSecretInput, setProviderSecretInput] = useState('');
+  const [modelSearch, setModelSearch] = useState('');
+  const [draftEnabledModelIds, setDraftEnabledModelIds] = useState<string[] | null>(null);
   const [validationResult, setValidationResult] = useState<PlatformConfigValidationResult | null>(
     null,
   );
-  const [probeResults, setProbeResults] = useState<
-    Record<string, PlatformConfigValidationResult>
-  >({});
   const [banner, setBanner] = useState<{ tone: StatusTone; text: string } | null>(null);
-
-  useEffect(() => {
-    return () => {
-      setProviderSecretInput('');
-    };
-  }, []);
 
   const statusQuery = useQuery({
     queryKey: BIFROST_STATUS_KEY,
@@ -163,15 +157,20 @@ export function PlatformBifrostPage() {
     },
   });
 
-  const providersQuery = useQuery({
-    queryKey: BIFROST_PROVIDERS_KEY,
+  const modelsQuery = useQuery({
+    queryKey: BIFROST_MODELS_KEY,
     enabled: canRead && online,
-    queryFn: async (): Promise<PlatformBifrostProvider[]> => {
-      const { data, error, response } = await api.GET('/api/v1/platform/bifrost/providers');
-      if (error || !response.ok || !data) {
-        throw new Error(extractError(error, 'Unable to load Bifrost provider pools.'));
+    retry: false,
+    queryFn: async (): Promise<PlatformBifrostModelList | null> => {
+      try {
+        const { data, response } = await api.GET('/api/v1/platform/bifrost/models');
+        if (!response.ok || !data || !Array.isArray(data.items)) {
+          return null;
+        }
+        return data;
+      } catch {
+        return null;
       }
-      return data.items ?? [];
     },
   });
 
@@ -201,38 +200,47 @@ export function PlatformBifrostPage() {
   const status = canRead ? statusQuery.data : undefined;
   const cfg = canRead ? configQuery.data : undefined;
   const overview = canRead ? (overviewQuery.data ?? null) : null;
-  const providers = useMemo(() => (canRead ? (providersQuery.data ?? []) : []), [canRead, providersQuery.data]);
+  const modelsList = canRead ? (modelsQuery.data ?? null) : null;
+  const routerModels = useMemo(() => modelsList?.items ?? [], [modelsList]);
 
-  const persistedGoogleMode: GoogleBackendMode =
+  const persistedEnabledIds = useMemo(
+    () => routerModels.filter((m) => m.enabled_in_router).map((m) => m.model_id),
+    [routerModels],
+  );
+  const effectiveEnabledSet = useMemo(
+    () => new Set(draftEnabledModelIds ?? persistedEnabledIds),
+    [draftEnabledModelIds, persistedEnabledIds],
+  );
+  const hasUnsavedModelChanges = draftEnabledModelIds !== null;
+
+  const filteredRouterModels = useMemo(() => {
+    const q = modelSearch.trim().toLowerCase();
+    if (!q) return routerModels;
+    return routerModels.filter(
+      (m) =>
+        m.model_id.toLowerCase().includes(q) ||
+        m.display_name.toLowerCase().includes(q) ||
+        m.provider.toLowerCase().includes(q) ||
+        (m.upstream_model ?? '').toLowerCase().includes(q),
+    );
+  }, [routerModels, modelSearch]);
+
+  const persistedGoogleMode =
     cfg?.google_backend_mode === 'google_ai_studio' ? 'google_ai_studio' : 'google_vertex';
-  const effectiveGoogleMode: GoogleBackendMode = draftGoogleMode ?? persistedGoogleMode;
   const effectiveConfigText = draftConfigText ?? cfg?.config_text ?? '';
 
-  const buildConfigBody = (action: SaveConfigAction): PlatformBifrostConfig => {
-    if (action.kind === 'mode') {
-      // Switching Gemini backend mode preserves the last persisted config_text rather than
-      // accidentally committing unsaved edits from the config textarea.
-      return {
-        revision: cfg?.revision,
-        config_text: cfg?.config_text ?? '',
-        google_backend_mode: action.mode,
-        default_vertex_project_id: cfg?.default_vertex_project_id,
-        default_vertex_region: cfg?.default_vertex_region,
-      };
-    }
-    return {
-      revision: cfg?.revision,
-      config_text: effectiveConfigText,
-      google_backend_mode: effectiveGoogleMode,
-      default_vertex_project_id: cfg?.default_vertex_project_id,
-      default_vertex_region: cfg?.default_vertex_region,
-    };
-  };
+  const buildConfigBody = (): PlatformBifrostConfig => ({
+    revision: cfg?.revision,
+    config_text: effectiveConfigText,
+    google_backend_mode: persistedGoogleMode,
+    default_vertex_project_id: cfg?.default_vertex_project_id,
+    default_vertex_region: cfg?.default_vertex_region,
+  });
 
   const validateMutation = useMutation({
     mutationFn: async (): Promise<PlatformConfigValidationResult> => {
       const { data, error, response } = await api.POST('/api/v1/platform/bifrost/validate', {
-        body: buildConfigBody({ kind: 'config' }),
+        body: buildConfigBody(),
       });
       if (error || !response.ok || !data) {
         throw new Error(extractError(error, 'Bifrost config validation failed.'));
@@ -254,44 +262,55 @@ export function PlatformBifrostPage() {
   });
 
   const saveConfigMutation = useMutation({
-    mutationFn: async (
-      action: SaveConfigAction,
-    ): Promise<{
-      action: SaveConfigAction;
-      requestedMode: string | undefined;
-      saved: PlatformBifrostConfig;
-    }> => {
-      const payload = buildConfigBody(action);
+    mutationFn: async (): Promise<PlatformBifrostConfig> => {
       const { data, error, response } = await api.PUT('/api/v1/platform/bifrost/config', {
-        body: payload,
+        body: buildConfigBody(),
       });
       if (error || !response.ok || !data) {
         throw new Error(extractError(error, 'Failed to save Bifrost config.'));
       }
-      return { action, requestedMode: payload.google_backend_mode, saved: data };
+      return data;
     },
-    onSuccess: ({ action, requestedMode, saved }) => {
-      setDraftGoogleMode(null);
-      if (action.kind === 'config') {
-        setDraftConfigText(null);
-      }
-      const resolvedMode = saved.google_backend_mode ?? requestedMode ?? persistedGoogleMode;
-      queryClient.setQueryData(BIFROST_CONFIG_KEY, {
-        ...saved,
-        google_backend_mode: resolvedMode,
-      });
+    onSuccess: (saved) => {
+      setDraftConfigText(null);
+      queryClient.setQueryData(BIFROST_CONFIG_KEY, saved);
       setBanner({
         tone: 'ok',
-        text: `Saved Bifrost config (${googleModeLabel(resolvedMode)}, rev ${saved.revision ?? 'new'}).`,
+        text: `Saved Bifrost router config (rev ${saved.revision ?? 'new'}).`,
       });
       void queryClient.invalidateQueries({ queryKey: BIFROST_STATUS_KEY });
-      void queryClient.invalidateQueries({ queryKey: BIFROST_PROVIDERS_KEY });
       void queryClient.invalidateQueries({ queryKey: BIFROST_OVERVIEW_KEY });
     },
     onError: (err) => {
-      // Revert optimistic mode draft back to persisted server state on failure.
-      setDraftGoogleMode(null);
       setBanner({ tone: 'error', text: extractError(err, 'Failed to save Bifrost config.') });
+    },
+  });
+
+  const saveModelsMutation = useMutation({
+    mutationFn: async (enabledModelIds: string[]): Promise<PlatformBifrostModelList> => {
+      const { data, error, response } = await api.PUT('/api/v1/platform/bifrost/models', {
+        body: { enabled_models: enabledModelIds },
+      });
+      if (error || !response.ok || !data) {
+        throw new Error(extractError(error, 'Failed to update enabled Bifrost models.'));
+      }
+      return data;
+    },
+    onSuccess: (updated) => {
+      setDraftEnabledModelIds(null);
+      queryClient.setQueryData(BIFROST_MODELS_KEY, updated);
+      setBanner({
+        tone: 'ok',
+        text: `Updated Cloud Bifrost Router models (${updated.enabled_models.length} of ${updated.items.length} enabled · rev ${updated.revision}).`,
+      });
+      void queryClient.invalidateQueries({ queryKey: BIFROST_CONFIG_KEY });
+      void queryClient.invalidateQueries({ queryKey: BIFROST_OVERVIEW_KEY });
+    },
+    onError: (err) => {
+      setBanner({
+        tone: 'error',
+        text: extractError(err, 'Failed to update enabled Bifrost models.'),
+      });
     },
   });
 
@@ -337,126 +356,25 @@ export function PlatformBifrostPage() {
     },
   });
 
-  const rotateProviderMutation = useMutation({
-    mutationFn: async (input: {
-      providerId: string;
-      secretValue: string;
-    }): Promise<PlatformBifrostProvider> => {
-      const { data, error, response } = await api.PUT(
-        '/api/v1/platform/bifrost/providers/{providerId}/secret',
-        {
-          params: { path: { providerId: input.providerId } },
-          body: {
-            google_backend_mode: persistedGoogleMode,
-            secret_value: input.secretValue,
-          },
-        },
-      );
-      if (error || !response.ok || !data) {
-        throw new Error(extractError(error, 'Failed to rotate provider key.'));
+  function toggleRouterModel(modelId: string) {
+    setDraftEnabledModelIds((prev) => {
+      const current = new Set(prev ?? persistedEnabledIds);
+      if (current.has(modelId)) {
+        current.delete(modelId);
+      } else {
+        current.add(modelId);
       }
-      return data;
-    },
-    onSuccess: (updated) => {
-      setProviderSecretInput('');
-      setRotatingProviderId(null);
-      setBanner({
-        tone: 'ok',
-        text: `Rotated platform provider key for ${updated.provider ?? updated.provider_id} (${updated.fingerprint ?? 'sealed'}).`,
-      });
-      void queryClient.invalidateQueries({ queryKey: BIFROST_CONFIG_KEY });
-      void queryClient.invalidateQueries({ queryKey: BIFROST_STATUS_KEY });
-      void queryClient.invalidateQueries({ queryKey: BIFROST_PROVIDERS_KEY });
-      void queryClient.invalidateQueries({ queryKey: BIFROST_OVERVIEW_KEY });
-    },
-    onError: (err) => {
-      setProviderSecretInput('');
-      setBanner({ tone: 'error', text: extractError(err, 'Failed to rotate provider key.') });
-    },
-  });
-
-  const testProviderMutation = useMutation({
-    mutationFn: async (
-      providerId: string,
-    ): Promise<{ providerId: string; result: PlatformConfigValidationResult }> => {
-      const { data, error, response } = await api.POST(
-        '/api/v1/platform/bifrost/providers/{providerId}/test',
-        {
-          params: { path: { providerId } },
-        },
-      );
-      if (error || !response.ok || !data) {
-        throw new Error(extractError(error, 'Provider health probe failed.'));
-      }
-      return { providerId, result: data };
-    },
-    onSuccess: ({ providerId, result }) => {
-      setProbeResults((prev) => ({ ...prev, [providerId]: result }));
-      setBanner({
-        tone: result.ok ? 'ok' : 'error',
-        text: `Provider ${providerId} test: ${result.ok ? 'Healthy' : 'Failed'} (${(result.messages ?? []).join('; ')})`,
-      });
-    },
-    onError: (err) => {
-      setBanner({ tone: 'error', text: extractError(err, 'Provider health probe failed.') });
-    },
-  });
-
-  const filteredProviders = useMemo(() => {
-    const q = providerFilter.trim().toLowerCase();
-    if (!q) {
-      return providers;
-    }
-    return providers.filter(
-      (p) =>
-        (p.provider ?? '').toLowerCase().includes(q) ||
-        (p.provider_id ?? '').toLowerCase().includes(q) ||
-        (p.health ?? '').toLowerCase().includes(q) ||
-        (p.credential_source ?? '').toLowerCase().includes(q),
-    );
-  }, [providers, providerFilter]);
-
-  // Wipe provider secret input whenever rotation form closes, is filtered out, switches to Vertex ADC, or goes offline.
-  useEffect(() => {
-    if (!rotatingProviderId || !canWrite || !online) {
-      setProviderSecretInput('');
-      if (!canWrite || !online) {
-        setRotatingProviderId(null);
-      }
-      return;
-    }
-    const matchingProvider = filteredProviders.find(
-      (p) => (p.provider_id ?? p.provider ?? 'provider') === rotatingProviderId,
-    );
-    const blockedByVertexAdc =
-      matchingProvider !== undefined &&
-      persistedGoogleMode === 'google_vertex' &&
-      isGoogleProvider(matchingProvider);
-    if (!matchingProvider || blockedByVertexAdc) {
-      setProviderSecretInput('');
-      setRotatingProviderId(null);
-    }
-  }, [rotatingProviderId, filteredProviders, persistedGoogleMode, canWrite, online]);
+      return routerModels.filter((m) => current.has(m.model_id)).map((m) => m.model_id);
+    });
+  }
 
   const lifecycle: ScreenLifecycleState = useMemo(() => {
-    if (!permissionsLoaded) {
-      return 'loading';
-    }
-    if (!canRead) {
-      return 'error';
-    }
-    if (!online) {
-      return 'offline';
-    }
-    if (statusQuery.isLoading || configQuery.isLoading || providersQuery.isLoading) {
-      return 'loading';
-    }
-    if (statusQuery.isError || configQuery.isError || providersQuery.isError) {
-      return 'error';
-    }
-    if (isEmptyBifrostState(status, cfg, providers)) {
-      return 'empty';
-    }
+    if (!permissionsLoaded) return 'loading';
+    if (!canRead) return 'error';
+    if (!online) return 'offline';
+    if (statusQuery.isLoading || configQuery.isLoading) return 'loading';
+    if (statusQuery.isError || configQuery.isError) return 'error';
+    if (isEmptyBifrostState(status, cfg, routerModels)) return 'empty';
     return 'ready';
   }, [
     permissionsLoaded,
@@ -464,13 +382,11 @@ export function PlatformBifrostPage() {
     online,
     statusQuery.isLoading,
     configQuery.isLoading,
-    providersQuery.isLoading,
     statusQuery.isError,
     configQuery.isError,
-    providersQuery.isError,
     status,
     cfg,
-    providers,
+    routerModels,
   ]);
 
   if (!permissionsLoaded) {
@@ -498,12 +414,11 @@ export function PlatformBifrostPage() {
     <section data-testid="screen-platform-bifrost" className="space-y-4">
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h1 className="m-0 text-xl font-semibold">
-            HuGo Inference Service &mdash; Bifrost Router &amp; Platform Keys
-          </h1>
+          <h1 className="m-0 text-xl font-semibold">Bifrost Manager</h1>
           <p className="m-0 mt-1 text-sm" style={{ color: 'var(--hugo-ink-secondary)' }}>
-            Manage the Cloud Bifrost router, platform-owned upstream provider keys, Gemini backend
-            mode (Vertex AI vs AI Studio), and models offered by the HuGo Inference Service.
+            Manage the Cloud Bifrost Router, toggle which upstream models are enabled for Cloud
+            Inference, validate routing/fallback configuration, and trigger reloads or restarts.
+            Manage upstream provider keys and Gemini backend mode under Models &amp; Keys.
           </p>
         </div>
 
@@ -555,7 +470,12 @@ export function PlatformBifrostPage() {
             borderRadius: 'var(--hugo-radius-sm)',
           }}
         >
-          <StatusPill tone={banner.tone} label={banner.tone === 'ok' ? 'OK' : 'Error'} />
+          <StatusPill
+            tone={banner.tone}
+            label={banner.tone === 'ok' ? 'OK' : 'Error'}
+            className="whitespace-nowrap shrink-0"
+            style={PILL_PADDING_STYLE}
+          />
           <span>{banner.text}</span>
         </div>
       )}
@@ -563,21 +483,21 @@ export function PlatformBifrostPage() {
       <ScreenState
         state={lifecycle}
         emptyTitle="No Bifrost router status available"
-        emptyDescription="Bifrost gateway telemetry and provider pools will appear here once registered."
+        emptyDescription="Bifrost gateway telemetry and model routing configuration will appear here once registered."
         errorMessage={extractError(
-          statusQuery.error ?? configQuery.error ?? providersQuery.error,
-          'Unable to load Bifrost admin.',
+          statusQuery.error ?? configQuery.error,
+          'Unable to load Bifrost Manager.',
         )}
         onRetry={() => {
           void statusQuery.refetch();
           void configQuery.refetch();
-          void providersQuery.refetch();
+          void modelsQuery.refetch();
           void overviewQuery.refetch();
         }}
         retryTestId="bifrost-retry"
       >
         <div className="space-y-4">
-          {/* Status + Google Backend Mode Switch */}
+          {/* Router Status & Metering */}
           <Card data-testid="bifrost-status-card">
             <CardHeader className="flex flex-wrap flex-row items-center justify-between gap-2">
               <div>
@@ -588,248 +508,162 @@ export function PlatformBifrostPage() {
                 </CardDescription>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
-                <span style={PILL_PADDING_STYLE}>
-                  <StatusPill
-                    data-testid="bifrost-plane-pill"
-                    tone="info"
-                    label="Cloud Bifrost (HuGo Inference)"
-                  />
-                </span>
+                <StatusPill
+                  data-testid="bifrost-plane-pill"
+                  tone="info"
+                  label="Cloud Bifrost (HuGo Inference)"
+                  className="whitespace-nowrap shrink-0"
+                  style={PILL_PADDING_STYLE}
+                />
                 <StatusPill
                   data-testid="bifrost-health-pill"
                   tone={status?.health === 'ok' ? 'ok' : 'warn'}
                   label={`Health: ${status?.health ?? 'unknown'}`}
+                  className="whitespace-nowrap shrink-0"
+                  style={PILL_PADDING_STYLE}
                 />
                 <StatusPill
                   data-testid="bifrost-google-mode-pill"
                   tone="info"
-                  label={googleModeLabel(effectiveGoogleMode)}
+                  label={googleModeLabel(persistedGoogleMode)}
+                  className="whitespace-nowrap shrink-0"
+                  style={PILL_PADDING_STYLE}
                 />
               </div>
             </CardHeader>
-            <CardContent className="flex flex-wrap items-end gap-3">
-              <label className="flex flex-col gap-1 text-sm">
-                <span className="font-medium">Platform Gemini Backend Mode</span>
-                <select
-                  aria-label="Platform Gemini backend mode"
-                  data-testid="bifrost-google-mode-pick"
-                  value={effectiveGoogleMode}
-                  disabled={!online || !canWrite || saveConfigMutation.isPending}
-                  onChange={(event) => {
-                    const nextMode = event.target.value as GoogleBackendMode;
-                    setDraftGoogleMode(nextMode);
-                    saveConfigMutation.mutate({ kind: 'mode', mode: nextMode });
-                  }}
-                  className="hugo-focus-ring border px-3.5 py-2 text-sm"
-                  style={{
-                    ...OVAL_INPUT_STYLE,
-                    backgroundColor: 'var(--hugo-surface-panel)',
-                    borderColor: 'var(--hugo-fill-border-strong)',
-                    color: 'var(--hugo-ink-primary)',
-                  }}
-                >
-                  <option value="google_vertex">google_vertex (Vertex AI / ADC)</option>
-                  <option value="google_ai_studio">google_ai_studio (AI Studio API key)</option>
-                </select>
-              </label>
-            </CardContent>
+            {overview && (
+              <CardContent data-testid="bifrost-overview-card">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span style={{ color: 'var(--hugo-ink-secondary)' }}>
+                    <strong>30-Day Cloud Metering:</strong>{' '}
+                    {overview.metering.total_requests.toLocaleString()} requests ·{' '}
+                    {overview.metering.active_org_accounts} active orgs · $
+                    {(overview.metering.total_cost_micros / 1_000_000).toFixed(2)} metered ·{' '}
+                    {overview.offered_models.length} models currently served
+                  </span>
+                  <StatusPill
+                    tone="ok"
+                    label={`Plane: ${overview.routing_plane}`}
+                    className="whitespace-nowrap shrink-0"
+                    style={PILL_PADDING_STYLE}
+                  />
+                </div>
+              </CardContent>
+            )}
           </Card>
 
-          {overview ? (
-            <Card data-testid="bifrost-overview-card">
-              <CardHeader className="flex flex-wrap flex-row items-center justify-between gap-2">
-                <div>
-                  <CardTitle>HuGo Inference Service Catalog &amp; 30-Day Metering</CardTitle>
-                  <CardDescription>
-                    Models served through Cloud Bifrost ({overview.offered_models.length} offered)
-                    &middot; {overview.metering.total_requests.toLocaleString()} requests &middot;{' '}
-                    {overview.metering.active_org_accounts} active orgs &middot; $
-                    {(overview.metering.total_cost_micros / 1_000_000).toFixed(2)} metered
-                  </CardDescription>
-                </div>
-                <span style={PILL_PADDING_STYLE}>
-                  <StatusPill tone="ok" label={`Plane: ${overview.routing_plane}`} />
-                </span>
-              </CardHeader>
-              <CardContent>
-                {overview.offered_models.length === 0 ? (
-                  <p className="m-0 text-xs" style={{ color: 'var(--hugo-ink-secondary)' }}>
-                    No HuGo Inference catalog models configured yet.
-                  </p>
-                ) : (
-                  <ul className="m-0 grid list-none gap-2 p-0 sm:grid-cols-2">
-                    {overview.offered_models.map((m) => (
+          {/* Interactive Cloud Bifrost Router Models Toggle Table */}
+          <Card data-testid="bifrost-models-card">
+            <CardHeader className="flex flex-wrap flex-row items-center justify-between gap-3">
+              <div>
+                <CardTitle>
+                  Available Cloud Bifrost Router Models ({effectiveEnabledSet.size} /{' '}
+                  {routerModels.length} enabled)
+                </CardTitle>
+                <CardDescription>
+                  Layer 1 governance: select which upstream models the Cloud Bifrost Router serves
+                  for HuGo Cloud Inference. Disabled models cannot be enabled on Plans or invoked
+                  by Organizations.
+                </CardDescription>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Input
+                  aria-label="Filter Bifrost router models"
+                  data-testid="bifrost-models-search"
+                  placeholder="Filter models…"
+                  value={modelSearch}
+                  onChange={(event) => setModelSearch(event.target.value)}
+                  style={OVAL_INPUT_STYLE}
+                />
+                <PermissionGate require={{ obj: 'platform_bifrost', act: 'write' }}>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    data-testid="bifrost-models-select-all"
+                    disabled={!online || routerModels.length === 0 || saveModelsMutation.isPending}
+                    onClick={() => setDraftEnabledModelIds(routerModels.map((m) => m.model_id))}
+                  >
+                    Enable all
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    data-testid="bifrost-models-disable-all"
+                    disabled={!online || routerModels.length === 0 || saveModelsMutation.isPending}
+                    onClick={() => setDraftEnabledModelIds([])}
+                  >
+                    Disable all
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    data-testid="bifrost-models-save"
+                    disabled={!online || !hasUnsavedModelChanges || saveModelsMutation.isPending}
+                    onClick={() => saveModelsMutation.mutate(Array.from(effectiveEnabledSet))}
+                  >
+                    {saveModelsMutation.isPending ? 'Saving…' : 'Save enabled models'}
+                  </Button>
+                </PermissionGate>
+              </div>
+            </CardHeader>
+            <CardContent>
+              {filteredRouterModels.length === 0 ? (
+                <p className="m-0 text-xs" style={{ color: 'var(--hugo-ink-secondary)' }}>
+                  No catalog models available for Cloud Bifrost routing.
+                </p>
+              ) : (
+                <ul className="m-0 grid list-none gap-2 p-0 sm:grid-cols-2">
+                  {filteredRouterModels.map((m) => {
+                    const checked = effectiveEnabledSet.has(m.model_id);
+                    return (
                       <li
-                        key={m.id}
-                        data-testid={`bifrost-offered-model-${m.id}`}
+                        key={m.model_id}
+                        data-testid={`bifrost-offered-model-${m.model_id}`}
                         className="flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-sm"
                         style={{ borderColor: 'var(--hugo-fill-border)' }}
                       >
-                        <div className="flex flex-wrap items-center gap-2">
-                          <RevealableIdLabel
-                            label={m.display_name}
-                            id={m.id}
-                            testId={`bifrost-model-label-${m.id}`}
+                        <label className="flex flex-1 cursor-pointer items-center gap-2.5">
+                          <input
+                            type="checkbox"
+                            data-testid={`bifrost-model-toggle-${m.model_id}`}
+                            aria-label={`Enable ${m.display_name} in Bifrost`}
+                            checked={checked}
+                            disabled={!canWrite || !online || saveModelsMutation.isPending}
+                            onChange={() => toggleRouterModel(m.model_id)}
                           />
-                          <span className="text-xs" style={{ color: 'var(--hugo-ink-secondary)' }}>
-                            ({providerDisplayName(m.provider)})
-                          </span>
-                        </div>
-                        <span style={PILL_PADDING_STYLE}>
-                          <StatusPill tone="info" label="Cloud Bifrost" />
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </CardContent>
-            </Card>
-          ) : null}
-
-          {/* Provider Pools */}
-          <Card>
-            <CardHeader className="flex flex-wrap flex-row items-center justify-between gap-2">
-              <div>
-                <CardTitle>Platform-Managed Provider Pools</CardTitle>
-                <CardDescription>
-                  Fingerprints and rotation metadata only; plaintext API keys are never returned or
-                  displayed.
-                </CardDescription>
-              </div>
-              <Input
-                aria-label="Filter Bifrost providers"
-                data-testid="bifrost-provider-filter"
-                placeholder="Filter by provider or health"
-                value={providerFilter}
-                onChange={(event) => setProviderFilter(event.target.value)}
-                style={OVAL_INPUT_STYLE}
-              />
-            </CardHeader>
-            <CardContent className="space-y-3">
-              {filteredProviders.map((prov) => {
-                const pid = prov.provider_id ?? prov.provider ?? 'provider';
-                const probe = probeResults[pid];
-                const usesVertexAdc =
-                  persistedGoogleMode === 'google_vertex' && isGoogleProvider(prov);
-                return (
-                  <div
-                    key={pid}
-                    data-testid={`bifrost-provider-row-${pid}`}
-                    className="space-y-2 border p-3"
-                    style={{
-                      borderColor: 'var(--hugo-fill-border)',
-                      borderRadius: 'var(--hugo-radius-sm)',
-                    }}
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <div className="text-sm font-semibold">
-                          <RevealableIdLabel
-                            label={providerDisplayName(prov.provider ?? pid)}
-                            id={pid}
-                            testId={`bifrost-provider-label-${pid}`}
-                          />
-                        </div>
-                        <div className="text-xs" style={{ color: 'var(--hugo-ink-secondary)' }}>
-                          Source: {prov.credential_source ?? 'platform_managed'} · Fingerprint:{' '}
-                          <span className="font-mono">{prov.fingerprint ?? 'masked'}</span> ·
-                          Rotated: {prov.rotated_at ?? '—'}
-                        </div>
-                      </div>
-                      <StatusPill
-                        tone={prov.health === 'ok' ? 'ok' : 'warn'}
-                        label={prov.health ?? 'unknown'}
-                      />
-                    </div>
-
-                    {probe && (
-                      <div
-                        data-testid={`bifrost-probe-${pid}`}
-                        className="flex items-center gap-2 text-xs"
-                      >
-                        <StatusPill
-                          tone={probe.ok ? 'ok' : 'error'}
-                          label={probe.ok ? 'Probe healthy' : 'Probe failed'}
-                        />
-                        <span>{(probe.messages ?? []).join(' · ')}</span>
-                      </div>
-                    )}
-
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        data-testid="bifrost-provider-test"
-                        disabled={!online || testProviderMutation.isPending}
-                        onClick={() => testProviderMutation.mutate(pid)}
-                      >
-                        Test provider
-                      </Button>
-                      <PermissionGate require={{ obj: 'platform_bifrost', act: 'write' }}>
-                        {usesVertexAdc ? (
-                          <StatusPill
-                            data-testid={`bifrost-provider-adc-${pid}`}
-                            tone="info"
-                            label="Uses Vertex AI ADC (no API key)"
-                          />
-                        ) : (
-                          <Button
-                            size="sm"
-                            variant="primary"
-                            data-testid="bifrost-provider-secret-rotate"
-                            disabled={!online}
-                            onClick={() => {
-                              setProviderSecretInput('');
-                              setRotatingProviderId(rotatingProviderId === pid ? null : pid);
-                            }}
-                          >
-                            Rotate key
-                          </Button>
-                        )}
-                      </PermissionGate>
-                    </div>
-
-                    {rotatingProviderId === pid && !usesVertexAdc && canWrite && online && (
-                      <form
-                        data-testid="bifrost-provider-rotate-form"
-                        className="flex flex-wrap items-end gap-2 border-t pt-2"
-                        style={{ borderColor: 'var(--hugo-fill-border)' }}
-                        onSubmit={(event) => {
-                          event.preventDefault();
-                          if (!providerSecretInput) {
-                            return;
-                          }
-                          const payload = providerSecretInput;
-                          setProviderSecretInput('');
-                          rotateProviderMutation.mutate({ providerId: pid, secretValue: payload });
-                        }}
-                      >
-                        <label className="flex min-w-[240px] flex-1 flex-col gap-1 text-sm">
-                          <span className="font-medium">
-                            New provider API key (write-only, masked)
-                          </span>
-                          <Input
-                            type="password"
-                            autoComplete="new-password"
-                            data-testid="bifrost-provider-secret-input"
-                            value={providerSecretInput}
-                            onChange={(event) => setProviderSecretInput(event.target.value)}
-                          />
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5 font-medium">
+                              <RevealableIdLabel
+                                label={m.display_name}
+                                id={m.model_id}
+                                testId={`bifrost-model-label-${m.model_id}`}
+                              />
+                              <span
+                                className="text-xs font-normal"
+                                style={{ color: 'var(--hugo-ink-secondary)' }}
+                              >
+                                ({providerDisplayName(m.provider)})
+                              </span>
+                            </div>
+                            <div
+                              className="font-mono text-xs"
+                              style={{ color: 'var(--hugo-ink-muted)' }}
+                            >
+                              {m.upstream_model ?? m.model_id}
+                            </div>
+                          </div>
                         </label>
-                        <Button
-                          type="submit"
-                          size="sm"
-                          variant="primary"
-                          data-testid="bifrost-provider-secret-submit"
-                          disabled={rotateProviderMutation.isPending}
-                        >
-                          Apply key rotation
-                        </Button>
-                      </form>
-                    )}
-                  </div>
-                );
-              })}
+                        <StatusPill
+                          tone={checked ? 'ok' : 'idle'}
+                          label={checked ? 'Enabled' : 'Disabled'}
+                          className="whitespace-nowrap shrink-0"
+                          style={PILL_PADDING_STYLE}
+                        />
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
             </CardContent>
           </Card>
 
@@ -866,6 +700,8 @@ export function PlatformBifrostPage() {
                   <StatusPill
                     tone={validationResult.ok ? 'ok' : 'error'}
                     label={validationResult.ok ? 'Config valid' : 'Config invalid'}
+                    className="whitespace-nowrap shrink-0"
+                    style={PILL_PADDING_STYLE}
                   />
                   <span>{(validationResult.messages ?? []).join(' · ')}</span>
                 </div>
@@ -887,7 +723,7 @@ export function PlatformBifrostPage() {
                     variant="primary"
                     data-testid="bifrost-config-save"
                     disabled={!online || saveConfigMutation.isPending}
-                    onClick={() => saveConfigMutation.mutate({ kind: 'config' })}
+                    onClick={() => saveConfigMutation.mutate()}
                   >
                     Save config
                   </Button>

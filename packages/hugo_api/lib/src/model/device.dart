@@ -43,6 +43,24 @@ class Device {
      this.expiresAt,
 
      this.reauthRequired,
+
+     this.createdByUserId,
+
+     this.createdByDisplayName,
+
+     this.createdByEmail,
+
+     this.runByUserId,
+
+     this.runByDisplayName,
+
+     this.runByEmail,
+
+     this.currentPeriodCostCents,
+
+     this.activeTaskCount,
+
+     this.latestPipelinePromptVersion,
   });
 
       /// Canonical device ULID.
@@ -186,6 +204,126 @@ class Device {
 
 
 
+      /// Canonical ULID of the user who created/linked this bot server or companion (CR-035).
+  @JsonKey(
+    
+    name: r'created_by_user_id',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? createdByUserId;
+
+
+
+      /// Display name of the user who created/linked this bot server or companion (CR-035).
+  @JsonKey(
+    
+    name: r'created_by_display_name',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? createdByDisplayName;
+
+
+
+      /// Account email of the user who created/linked this bot server or companion (CR-035).
+  @JsonKey(
+    
+    name: r'created_by_email',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? createdByEmail;
+
+
+
+      /// Canonical ULID of the user running/operating this bot server or companion (CR-035).
+  @JsonKey(
+    
+    name: r'run_by_user_id',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? runByUserId;
+
+
+
+      /// Display name of the user running/operating this bot server or companion (CR-035).
+  @JsonKey(
+    
+    name: r'run_by_display_name',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? runByDisplayName;
+
+
+
+      /// Account email of the user running/operating this bot server or companion (CR-035).
+  @JsonKey(
+    
+    name: r'run_by_email',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? runByEmail;
+
+
+
+      /// Current billing period HUGO Cloud cost in cents attributed to this server/node (CR-035).
+          // minimum: 0
+  @JsonKey(
+    
+    name: r'current_period_cost_cents',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final int? currentPeriodCostCents;
+
+
+
+      /// Count of active tasks running or queued on this server/node (CR-035).
+          // minimum: 0
+  @JsonKey(
+    
+    name: r'active_task_count',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final int? activeTaskCount;
+
+
+
+      /// Latest platform pipeline & prompts release version available for sync (CR-035).
+          // minimum: 0
+  @JsonKey(
+    
+    name: r'latest_pipeline_prompt_version',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final int? latestPipelinePromptVersion;
+
+
+
 
 
     @override
@@ -200,7 +338,16 @@ class Device {
       other.endpointKind == endpointKind &&
       other.tokenClass == tokenClass &&
       other.expiresAt == expiresAt &&
-      other.reauthRequired == reauthRequired;
+      other.reauthRequired == reauthRequired &&
+      other.createdByUserId == createdByUserId &&
+      other.createdByDisplayName == createdByDisplayName &&
+      other.createdByEmail == createdByEmail &&
+      other.runByUserId == runByUserId &&
+      other.runByDisplayName == runByDisplayName &&
+      other.runByEmail == runByEmail &&
+      other.currentPeriodCostCents == currentPeriodCostCents &&
+      other.activeTaskCount == activeTaskCount &&
+      other.latestPipelinePromptVersion == latestPipelinePromptVersion;
 
     @override
     int get hashCode =>
@@ -214,7 +361,16 @@ class Device {
         endpointKind.hashCode +
         tokenClass.hashCode +
         expiresAt.hashCode +
-        reauthRequired.hashCode;
+        reauthRequired.hashCode +
+        createdByUserId.hashCode +
+        createdByDisplayName.hashCode +
+        createdByEmail.hashCode +
+        runByUserId.hashCode +
+        runByDisplayName.hashCode +
+        runByEmail.hashCode +
+        currentPeriodCostCents.hashCode +
+        activeTaskCount.hashCode +
+        latestPipelinePromptVersion.hashCode;
 
   factory Device.fromJson(Map<String, dynamic> json) => _$DeviceFromJson(json);
 

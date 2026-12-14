@@ -13,6 +13,10 @@ uses_flutter_sdk() {
   grep -Eq '^[[:space:]]*sdk:[[:space:]]*flutter([[:space:]]|$)' "$pubspec"
 }
 
+flutter_strict_tools() {
+  [ "${CI:-}" = "true" ] || [ "${HUGO_CLOUDBUILD:-0}" = "1" ] || [ "${HUGO_REQUIRE_ALL_TOOLS:-0}" = "1" ]
+}
+
 REPO_ROOT="$(pwd -P)"
 PUB_LOCK_DIR=""
 
@@ -140,8 +144,12 @@ run_pkg_check() {
 
   if uses_flutter_sdk "$pubspec"; then
     if ! command -v flutter >/dev/null 2>&1; then
-      printf 'flutter is required to run %s checks in %s\n' "$phase" "$dir" >&2
-      exit 1
+      if flutter_strict_tools; then
+        printf 'flutter is required to run %s checks in %s\n' "$phase" "$dir" >&2
+        exit 1
+      fi
+      printf '[flutter-segment:%s] SKIP (local): flutter not installed for %s (enforced when CI=true)\n' "$phase" "$dir"
+      return 0
     fi
     case "$phase" in
       lint)
@@ -165,8 +173,12 @@ run_pkg_check() {
     elif command -v flutter >/dev/null 2>&1; then
       tool="flutter"
     else
-      printf 'dart or flutter is required to run %s checks in %s\n' "$phase" "$dir" >&2
-      exit 1
+      if flutter_strict_tools; then
+        printf 'dart or flutter is required to run %s checks in %s\n' "$phase" "$dir" >&2
+        exit 1
+      fi
+      printf '[flutter-segment:%s] SKIP (local): dart/flutter not installed for %s (enforced when CI=true)\n' "$phase" "$dir"
+      return 0
     fi
     case "$phase" in
       lint)
@@ -207,8 +219,12 @@ case "$phase" in
     fi
     if [ -d tests/flutter ] && [ -n "$(find tests/flutter -type f -name '*_test.dart' -print -quit 2>/dev/null)" ]; then
       if ! command -v flutter >/dev/null 2>&1; then
-        echo "flutter is required to run flutter contract checks" >&2
-        exit 1
+        if flutter_strict_tools; then
+          echo "flutter is required to run flutter contract checks" >&2
+          exit 1
+        fi
+        echo "[flutter-segment:contract] SKIP (local): flutter not installed for tests/flutter (enforced when CI=true)"
+        exit 0
       fi
       ensure_pub_get "$app_dir" "flutter"
       contract_concurrency="$(resolve_test_concurrency "$app_dir")"

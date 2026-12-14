@@ -47,6 +47,23 @@ assert_eq() {
   fi
 }
 
+tf_init_with_retry() {
+  local dir="$1"
+  local attempt rc=0
+  for attempt in 1 2 3; do
+    if terraform -chdir="$dir" init -input=false -backend=false >/dev/null; then
+      return 0
+    else
+      rc=$?
+    fi
+    if [ "$attempt" -lt 3 ]; then
+      rm -rf "${dir}/.terraform"
+      sleep $((attempt * 2))
+    fi
+  done
+  return "$rc"
+}
+
 # Build a stateful fake terraform binary in $1 backed by state dir $2 and log $3.
 make_fake_terraform() {
   local bin_dir="$1" state_dir="$2" log_file="$3"
@@ -398,7 +415,7 @@ test_AC2_api_enable_failure_names_api_and_blocks_partial_network() {
   local mod_copy="${work}/foundation"
   cp -R "$FOUNDATION_DIR" "$mod_copy"
   rm -rf "${mod_copy}/.terraform" "${mod_copy}/.terraform.lock.hcl"
-  terraform -chdir="$mod_copy" init -input=false -backend=false >/dev/null
+  tf_init_with_retry "$mod_copy"
   local dot_graph
   dot_graph="$(terraform -chdir="$mod_copy" graph -type=plan)"
 
@@ -501,9 +518,9 @@ test_AC3_clean_checkout_validate_fmt_tflint_and_native_tests() {
   rm -f "${work}/deploy/terraform/modules/foundation/.terraform.lock.hcl"
 
   terraform fmt -check -recursive "${work}/deploy/terraform"
-  terraform -chdir="${work}/deploy/terraform/envs/dev" init -input=false -backend=false >/dev/null
+  tf_init_with_retry "${work}/deploy/terraform/envs/dev"
   terraform -chdir="${work}/deploy/terraform/envs/dev" validate >/dev/null
-  terraform -chdir="${work}/deploy/terraform/modules/foundation" init -input=false -backend=false >/dev/null
+  tf_init_with_retry "${work}/deploy/terraform/modules/foundation"
   terraform -chdir="${work}/deploy/terraform/modules/foundation" test >/dev/null
   terraform -chdir="${work}/deploy/terraform/envs/dev" test >/dev/null
 

@@ -15,7 +15,10 @@ VERIFY_SKIP_CLEAN_LOGS ?= 0
 VERIFY_CLEAN_LOGS_ALLOWLIST_FILE ?=
 VERIFY_CLEAN_LOGS_ARGS ?=
 
-.PHONY: verify verify-smoke verify-clean-logs
+.PHONY: verify verify-smoke verify-clean-logs verify-live-companion
+
+verify-live-companion: ## Run stored 0- LIVE E2E individual-account Companion + HuGo Inference AUTO test (HUGO_BASE_URL=https://hugoai.smldev.net)
+	@bash scripts/verify-live-companion-e2e.sh
 
 verify-clean-logs: ## Run clean-log verification gate across Compose + OTel file logs or Cloud Logging
 	@set -euo pipefail; \

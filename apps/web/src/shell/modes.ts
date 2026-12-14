@@ -3,6 +3,10 @@ import { useQuery } from '@tanstack/react-query';
 import { useApiClient, type ApiClient } from '../app/api';
 import type { AuthUser, PermissionCheck } from '../app/auth';
 import type { ScreenId } from '../app/routes';
+import type {
+  SettingsMenuItemCapability,
+  WorkspaceCapabilities,
+} from './workspaceCapabilities';
 import type { StatusTone } from '../components/ui';
 
 export type WorkspaceMode = 'platform-admin' | 'org-admin' | 'user';
@@ -57,9 +61,11 @@ export const PLATFORM_ADMIN_ELIGIBILITY_PERMS: readonly PermissionCheck[] = [
   { obj: 'platform_org', act: 'read' },
   { obj: 'platform_audit', act: 'read' },
   { obj: 'platform_plan', act: 'read' },
+  { obj: 'platform_pipeline', act: 'read' },
   { obj: 'platform_secret', act: 'read' },
   { obj: 'platform_otel', act: 'read' },
   { obj: 'platform_bifrost', act: 'read' },
+  { obj: 'platform_jev', act: 'read' },
 ] as const;
 
 export const ORG_ADMIN_ELIGIBILITY_PERMS: readonly PermissionCheck[] = [
@@ -72,6 +78,8 @@ export const ORG_ADMIN_ELIGIBILITY_PERMS: readonly PermissionCheck[] = [
   { obj: 'oidc_provider', act: 'admin' },
   { obj: 'token_policy', act: 'admin' },
   { obj: 'team_inference', act: 'admin' },
+  { obj: 'team_permissions', act: 'admin' },
+  { obj: 'team_jev', act: 'admin' },
   { obj: 'model_policy', act: 'admin' },
   { obj: 'knowledge', act: 'admin' },
   { obj: 'browser_backend', act: 'admin' },
@@ -103,6 +111,7 @@ export const USER_MODE_ELIGIBILITY_PERMS: readonly PermissionCheck[] = [
   { obj: 'integration_policy', act: 'read' },
   { obj: 'model_profile', act: 'read' },
   { obj: 'user_byok', act: 'read' },
+  { obj: 'user_jev', act: 'read' },
   { obj: 'prompt', act: 'read' },
   { obj: 'plugin', act: 'read' },
   { obj: 'mcp_server', act: 'read' },
@@ -167,7 +176,7 @@ export const MODE_NAV_ITEMS: Readonly<Record<WorkspaceMode, readonly ModeNavItem
     {
       id: 'operator',
       screenId: 'S29',
-      label: 'Teams / Orgs Manager',
+      label: 'Operator Console',
       to: '/operator',
       testId: 'nav-operator',
       mode: 'platform-admin',
@@ -176,9 +185,18 @@ export const MODE_NAV_ITEMS: Readonly<Record<WorkspaceMode, readonly ModeNavItem
     {
       id: 'platform-orgs',
       screenId: 'S52',
-      label: 'Organizations & Users',
+      label: 'Manage Organizations',
       to: '/admin/platform/orgs',
       testId: 'nav-platform-orgs',
+      mode: 'platform-admin',
+      requiredPermissions: [{ obj: 'platform_org', act: 'read' }],
+    },
+    {
+      id: 'platform-users',
+      screenId: 'S57',
+      label: 'Manage Users',
+      to: '/admin/platform/users',
+      testId: 'nav-platform-users',
       mode: 'platform-admin',
       requiredPermissions: [{ obj: 'platform_org', act: 'read' }],
     },
@@ -190,6 +208,42 @@ export const MODE_NAV_ITEMS: Readonly<Record<WorkspaceMode, readonly ModeNavItem
       testId: 'nav-platform-plans',
       mode: 'platform-admin',
       requiredPermissions: [{ obj: 'platform_plan', act: 'read' }],
+    },
+    {
+      id: 'platform-models',
+      screenId: 'S58',
+      label: 'Models & Keys',
+      to: '/admin/platform/models',
+      testId: 'nav-platform-models',
+      mode: 'platform-admin',
+      requiredPermissions: [{ obj: 'platform_bifrost', act: 'read' }],
+    },
+    {
+      id: 'platform-bifrost',
+      screenId: 'S43',
+      label: 'Bifrost Manager',
+      to: '/admin/platform/bifrost',
+      testId: 'nav-platform-bifrost',
+      mode: 'platform-admin',
+      requiredPermissions: [{ obj: 'platform_bifrost', act: 'read' }],
+    },
+    {
+      id: 'platform-pipeline-prompts',
+      screenId: 'S60',
+      label: 'Pipeline & Prompts',
+      to: '/admin/platform/pipeline-prompts',
+      testId: 'nav-platform-pipeline-prompts',
+      mode: 'platform-admin',
+      requiredPermissions: [{ obj: 'platform_pipeline', act: 'read' }],
+    },
+    {
+      id: 'platform-jev-routing',
+      screenId: 'S62',
+      label: 'Auto & Routing (JEV)',
+      to: '/admin/platform/model-routing',
+      testId: 'nav-platform-jev-routing',
+      mode: 'platform-admin',
+      requiredPermissions: [{ obj: 'platform_jev', act: 'read' }],
     },
     {
       id: 'platform-health',
@@ -229,15 +283,6 @@ export const MODE_NAV_ITEMS: Readonly<Record<WorkspaceMode, readonly ModeNavItem
       testId: 'nav-platform-secrets',
       mode: 'platform-admin',
       requiredPermissions: [{ obj: 'platform_secret', act: 'read' }],
-    },
-    {
-      id: 'platform-bifrost',
-      screenId: 'S43',
-      label: 'HuGo Inference & Bifrost Router',
-      to: '/admin/platform/bifrost',
-      testId: 'nav-platform-bifrost',
-      mode: 'platform-admin',
-      requiredPermissions: [{ obj: 'platform_bifrost', act: 'read' }],
     },
     {
       id: 'platform-otel',
@@ -293,6 +338,24 @@ export const MODE_NAV_ITEMS: Readonly<Record<WorkspaceMode, readonly ModeNavItem
       requiredPermissions: [{ obj: 'policy', act: 'read' }],
     },
     {
+      id: 'portal-permissions',
+      screenId: 'S61',
+      label: 'Permissions',
+      to: '/portal/permissions',
+      testId: 'nav-portal-permissions',
+      mode: 'org-admin',
+      requiredPermissions: [{ obj: 'team_permissions', act: 'read' }],
+    },
+    {
+      id: 'portal-storage',
+      screenId: 'S36',
+      label: 'Org Storage',
+      to: '/portal/storage',
+      testId: 'nav-portal-storage',
+      mode: 'org-admin',
+      requiredPermissions: [{ obj: 'storage', act: 'read' }],
+    },
+    {
       id: 'org-fleet',
       screenId: 'S16',
       label: 'Org Fleet & Bot Servers',
@@ -345,6 +408,15 @@ export const MODE_NAV_ITEMS: Readonly<Record<WorkspaceMode, readonly ModeNavItem
       testId: 'nav-portal-team-inference',
       mode: 'org-admin',
       requiredPermissions: [{ obj: 'team_inference', act: 'read' }],
+    },
+    {
+      id: 'portal-jev-routing',
+      screenId: 'S63',
+      label: 'Team Routing (JEV)',
+      to: '/portal/model-routing',
+      testId: 'nav-portal-jev-routing',
+      mode: 'org-admin',
+      requiredPermissions: [{ obj: 'team_jev', act: 'read' }],
     },
     {
       id: 'S38-gov',
@@ -666,6 +738,158 @@ export function getModeNavItems(
   return resolved;
 }
 
+/**
+ * CR-036: Everything from `Skills` downward belongs strictly to User Settings Mode.
+ * When NOT in Settings Mode, these items are hidden from the User sidebar menu.
+ * When IN Settings Mode, ONLY these items are shown below the `<- Back` button.
+ */
+export const USER_SETTINGS_NAV_IDS: ReadonlySet<string> = new Set([
+  'skills',
+  'plugins',
+  'mcp',
+  'S37',
+  'browser-backends',
+  'credentials',
+  'models',
+  'my-byok-models',
+  'S38',
+  'prompts',
+  'S36',
+  'settings',
+]);
+
+export function isUserSettingsPath(pathname: string): boolean {
+  const clean = pathname.split('?')[0]?.split('#')[0] ?? '/';
+  return (
+    clean === '/skills' ||
+    clean.startsWith('/skills/') ||
+    clean === '/plugins' ||
+    clean.startsWith('/plugins/') ||
+    clean === '/mcp' ||
+    clean.startsWith('/mcp/') ||
+    clean === '/integrations' ||
+    clean.startsWith('/integrations/') ||
+    clean === '/browser-backends' ||
+    clean.startsWith('/browser-backends/') ||
+    clean === '/credentials' ||
+    clean.startsWith('/credentials/') ||
+    clean === '/models' ||
+    clean.startsWith('/models/') ||
+    clean === '/model-profiles' ||
+    clean === '/storage' ||
+    clean.startsWith('/storage/') ||
+    clean === '/settings' ||
+    clean.startsWith('/settings/')
+  );
+}
+
+export interface ResolvedUserSettingsNavItem extends ModeNavItem {
+  readonly enabled: boolean;
+  readonly personalAllowed: boolean;
+  readonly teamSharedCount: number;
+  readonly policyBadge?: 'Team only' | 'Disabled';
+  readonly policyReason?: string;
+}
+
+function capabilityForUserSettingsItem(
+  itemId: string,
+  capabilities: WorkspaceCapabilities | null | undefined,
+): SettingsMenuItemCapability | null {
+  const menu = capabilities?.settings_menu;
+  if (!menu) return null;
+  switch (itemId) {
+    case 'skills':
+      return menu.skills;
+    case 'plugins':
+      return menu.plugins;
+    case 'mcp':
+      return menu.mcp;
+    case 'S37':
+      return menu.integrations;
+    case 'models':
+    case 'S38':
+      return menu.models;
+    case 'my-byok-models':
+      return menu.byok;
+    case 'prompts':
+      return menu.prompts;
+    case 'S36':
+      return menu.storage;
+    default:
+      return null;
+  }
+}
+
+export function getUserPrimaryNavItems(
+  hasAnyPermission: (checks: readonly PermissionCheck[]) => boolean,
+): ModeNavItem[] {
+  return getModeNavItems('user', hasAnyPermission).filter(
+    (item) => !USER_SETTINGS_NAV_IDS.has(item.id),
+  );
+}
+
+export function getUserSettingsNavItems(
+  hasAnyPermission: (checks: readonly PermissionCheck[]) => boolean,
+  accountContext: AccountContextSummary,
+  capabilities?: WorkspaceCapabilities | null,
+): ResolvedUserSettingsNavItem[] {
+  const allSettingsItems = getModeNavItems('user', hasAnyPermission).filter((item) =>
+    USER_SETTINGS_NAV_IDS.has(item.id),
+  );
+
+  const isIndividualFallback = accountContext.status === 'individual';
+  const isAdminFallback =
+    hasAnyPermission([
+      { obj: 'team_permissions', act: 'admin' },
+      { obj: 'account', act: 'admin' },
+      { obj: 'platform_admin', act: 'read' },
+      { obj: 'platform', act: 'admin' },
+    ]) || accountContext.platformAdminVerified === true;
+
+  const canAccessPrompts =
+    capabilities != null
+      ? capabilities.can_access_prompts
+      : isIndividualFallback || isAdminFallback;
+  const canAccessUserStorage =
+    capabilities != null ? capabilities.can_access_user_storage : isIndividualFallback;
+
+  const resolved: ResolvedUserSettingsNavItem[] = [];
+  for (const item of allSettingsItems) {
+    // CR-036 #7: Prompts is shown ONLY if user is an individual or an admin.
+    if (item.id === 'prompts' && !canAccessPrompts) {
+      continue;
+    }
+    // CR-036 #8: Storage is shown in User Settings ONLY if individual; Org members manage Storage on Team Org Portal.
+    if (item.id === 'S36' && !canAccessUserStorage) {
+      continue;
+    }
+
+    const cap = capabilityForUserSettingsItem(item.id, capabilities);
+    const enabled = cap ? cap.enabled : true;
+    const personalAllowed = cap ? cap.personal_allowed : true;
+    const teamSharedCount = cap ? cap.team_shared_count : 0;
+
+    let policyBadge: 'Team only' | 'Disabled' | undefined;
+    if (!enabled) {
+      policyBadge = 'Disabled';
+    } else if (!personalAllowed && teamSharedCount > 0) {
+      policyBadge = 'Team only';
+    }
+
+    resolved.push({
+      ...item,
+      label: item.id === 'settings' ? 'Account Settings' : item.label,
+      enabled,
+      personalAllowed,
+      teamSharedCount,
+      policyBadge,
+      policyReason: cap?.reason,
+    });
+  }
+
+  return resolved;
+}
+
 export function getModeLandingPath(
   mode: WorkspaceMode,
   hasAnyPermission: (checks: readonly PermissionCheck[]) => boolean,
@@ -713,9 +937,12 @@ export function inferModeForPath(
   // Platform Admin exclusive routes
   if (
     clean === '/operator' ||
+    clean === '/admin/operator' ||
     clean.startsWith('/admin/platform/') ||
     clean.startsWith('/platform/') ||
-    clean === '/admin/system/health'
+    clean === '/admin/jev-routing' ||
+    clean === '/admin/system/health' ||
+    clean === '/admin/health'
   ) {
     return eligibleModes.includes('platform-admin') ? 'platform-admin' : null;
   }
@@ -743,6 +970,7 @@ export function inferModeForPath(
   // owns them, and transition out of Platform Admin (which does not include them).
   if (
     clean === '/devices' ||
+    clean.startsWith('/devices/') ||
     clean === '/integrations' ||
     clean === '/models/profiles' ||
     clean === '/model-profiles'

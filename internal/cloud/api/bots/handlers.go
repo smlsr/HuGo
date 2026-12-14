@@ -33,6 +33,7 @@ import (
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	"github.com/hugo-ai/hugo/internal/store/devices"
 	"github.com/hugo-ai/hugo/internal/store/inferencetiers"
+	jevstore "github.com/hugo-ai/hugo/internal/store/jevrouting"
 	"github.com/hugo-ai/hugo/pkg/ports"
 	"github.com/hugo-ai/hugo/pkg/ports/modelselect"
 )
@@ -702,6 +703,17 @@ func (s *Server) resolveInferenceTiers() *inferencetiers.Store {
 	if s.cloudApp != nil && s.cloudApp.Repos != nil {
 		if raw, ok := s.cloudApp.Repos.Lookup("inferencetiers.store"); ok {
 			if st, ok := raw.(*inferencetiers.Store); ok {
+				return st
+			}
+		}
+	}
+	return nil
+}
+
+func (s *Server) resolveJevRouting() *jevstore.Store {
+	if s.cloudApp != nil && s.cloudApp.Repos != nil {
+		if raw, ok := s.cloudApp.Repos.Lookup("jevrouting.store"); ok {
+			if st, ok := raw.(*jevstore.Store); ok {
 				return st
 			}
 		}
@@ -2225,46 +2237,151 @@ func (s *Server) enforceModelSelectionPolicy(
 	}
 
 	if sel.Mode == modelselect.SelectionModeProfile && sel.ProfileID != "" {
-		profiles := s.resolveModelProfiles()
-		if profiles == nil {
-			s.logOutcome(ctx, accountID, botID, "model_profiles_unavailable")
-			httpx.ErrorContext(w, ctx, http.StatusServiceUnavailable, httpx.CodeUnavailable, errors.New("model profiles repository is unavailable"))
-			return false
+		// CR-037: Allow selecting an eligible Platform, Team, or Personal JEV routing profile.
+		jevHandled := false
+		if jevSt := s.resolveJevRouting(); jevSt != nil {
+			jProf, jErr := jevSt.GetProfileByID(ctx, accountID, sel.ProfileID)
+			if jErr != nil && !errors.Is(jErr, ports.ErrNotFound) {
+				s.logOutcome(ctx, accountID, botID, "jev_profile_lookup_error")
+				httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("failed to verify JEV routing profile"))
+				return false
+			}
+			if jErr == nil {
+				jevHandled = true
+				acctInfo, aErr := jevSt.LookupAccount(ctx, accountID)
+				if aErr != nil {
+					s.logOutcome(ctx, accountID, botID, "jev_account_lookup_error")
+					httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("failed to verify account policy for JEV routing profile"))
+					return false
+				}
+				isOrg := strings.EqualFold(acctInfo.Kind, "org")
+				switch jProf.Scope {
+				case jevstore.ScopePlatform:
+					if !jProf.Enabled {
+						s.recordPolicyViolationAudit(ctx, accountID, "jev_profile_disabled")
+						httpx.ErrorContext(w, ctx, http.StatusForbidden, CodeModelPolicyViolation, &httpx.FieldError{
+							Field:   "/default_selection/profile_id",
+							Message: "JEV routing profile is disabled",
+						})
+						return false
+					}
+					if isOrg {
+						pol, pErr := jevSt.GetTeamPolicy(ctx, accountID)
+						if pErr != nil {
+							s.logOutcome(ctx, accountID, botID, "jev_team_policy_lookup_error")
+							httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("failed to verify organization JEV routing policy"))
+							return false
+						}
+						if !jevstore.IsPlatformProfileEnabledForTeam(pol, jProf.ID) {
+							s.recordPolicyViolationAudit(ctx, accountID, "jev_profile_disabled_for_team")
+							httpx.ErrorContext(w, ctx, http.StatusForbidden, CodeModelPolicyViolation, &httpx.FieldError{
+								Field:   "/default_selection/profile_id",
+								Message: "Platform JEV routing profile is disabled for this organization",
+							})
+							return false
+						}
+					}
+				case jevstore.ScopeTeam:
+					if jProf.AccountID != accountID {
+						s.writeBotNotFound(w, r, "model_profile", "read")
+						return false
+					}
+					if !jProf.Enabled {
+						s.recordPolicyViolationAudit(ctx, accountID, "jev_profile_disabled")
+						httpx.ErrorContext(w, ctx, http.StatusForbidden, CodeModelPolicyViolation, &httpx.FieldError{
+							Field:   "/default_selection/profile_id",
+							Message: "Team JEV routing profile is disabled",
+						})
+						return false
+					}
+				case jevstore.ScopeIndividual:
+					principal, hasPrincipal := enforcer.PrincipalFromContext(ctx)
+					if !hasPrincipal || strings.TrimSpace(principal.UserID) == "" || jProf.AccountID != accountID || jProf.OwnerUserID != principal.UserID {
+						s.writeBotNotFound(w, r, "model_profile", "read")
+						return false
+					}
+					if isOrg {
+						pol, pErr := jevSt.GetTeamPolicy(ctx, accountID)
+						if pErr != nil {
+							s.logOutcome(ctx, accountID, botID, "jev_team_policy_lookup_error")
+							httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("failed to verify organization JEV routing policy"))
+							return false
+						}
+						if !pol.AllowPersonalRoutingProfiles {
+							s.recordPolicyViolationAudit(ctx, accountID, "personal_jev_profiles_disabled_by_team")
+							httpx.ErrorContext(w, ctx, http.StatusForbidden, CodeModelPolicyViolation, &httpx.FieldError{
+								Field:   "/default_selection/profile_id",
+								Message: "Personal JEV routing profiles are disabled by your Team/Org Admin",
+							})
+							return false
+						}
+					}
+					if !jProf.Enabled {
+						s.recordPolicyViolationAudit(ctx, accountID, "jev_profile_disabled")
+						httpx.ErrorContext(w, ctx, http.StatusForbidden, CodeModelPolicyViolation, &httpx.FieldError{
+							Field:   "/default_selection/profile_id",
+							Message: "Personal JEV routing profile is disabled",
+						})
+						return false
+					}
+				}
+			}
 		}
-		prof, err := profiles.Get(ctx, sel.ProfileID)
-		if err != nil {
-			if errors.Is(err, ports.ErrNotFound) {
+		if !jevHandled {
+			profiles := s.resolveModelProfiles()
+			if profiles == nil {
+				s.logOutcome(ctx, accountID, botID, "model_profiles_unavailable")
+				httpx.ErrorContext(w, ctx, http.StatusServiceUnavailable, httpx.CodeUnavailable, errors.New("model profiles repository is unavailable"))
+				return false
+			}
+			prof, err := profiles.Get(ctx, sel.ProfileID)
+			if err != nil {
+				if errors.Is(err, ports.ErrNotFound) {
+					s.writeBotNotFound(w, r, "model_profile", "read")
+					return false
+				}
+				s.writeStoreError(w, r, accountID, botID, "get_model_profile", err)
+				return false
+			}
+			if prof.DeletedAt != nil || (prof.AccountID != "" && prof.AccountID != accountID) {
 				s.writeBotNotFound(w, r, "model_profile", "read")
 				return false
 			}
-			s.writeStoreError(w, r, accountID, botID, "get_model_profile", err)
-			return false
-		}
-		if prof.DeletedAt != nil || (prof.AccountID != "" && prof.AccountID != accountID) {
-			s.writeBotNotFound(w, r, "model_profile", "read")
-			return false
-		}
-		if prof.Scope == modelselect.ProfileScopeUser {
-			principal, hasPrincipal := enforcer.PrincipalFromContext(ctx)
-			if !hasPrincipal || strings.TrimSpace(principal.UserID) == "" || prof.OwnerUserID != principal.UserID {
-				s.writeBotNotFound(w, r, "model_profile", "read")
+			if prof.Scope == modelselect.ProfileScopeUser {
+				principal, hasPrincipal := enforcer.PrincipalFromContext(ctx)
+				if !hasPrincipal || strings.TrimSpace(principal.UserID) == "" || prof.OwnerUserID != principal.UserID {
+					s.writeBotNotFound(w, r, "model_profile", "read")
+					return false
+				}
+			}
+			if prof.Scope == modelselect.ProfileScopeBot && prof.BotID != "" && botID != "" && prof.BotID != botID {
+				s.recordPolicyViolationAudit(ctx, accountID, "model_profile_scope_mismatch")
+				s.logOutcome(ctx, accountID, botID, "model_policy_violation")
+				httpx.ErrorContext(w, ctx, http.StatusForbidden, CodeModelPolicyViolation, &httpx.FieldError{
+					Field:   "/default_selection/profile_id",
+					Message: "model profile is scoped to a different bot",
+				})
 				return false
 			}
-		}
-		if prof.Scope == modelselect.ProfileScopeBot && prof.BotID != "" && botID != "" && prof.BotID != botID {
-			s.recordPolicyViolationAudit(ctx, accountID, "model_profile_scope_mismatch")
-			s.logOutcome(ctx, accountID, botID, "model_policy_violation")
-			httpx.ErrorContext(w, ctx, http.StatusForbidden, CodeModelPolicyViolation, &httpx.FieldError{
-				Field:   "/default_selection/profile_id",
-				Message: "model profile is scoped to a different bot",
-			})
-			return false
 		}
 	}
 
 	if sel.Mode == modelselect.SelectionModeManual && sel.ModelRef != "" {
 		if tiers := s.resolveInferenceTiers(); tiers != nil {
 			if inferencetiers.IsPersonalByokModelRef(sel.ModelRef) {
+				if err := tiers.EvaluatePersonalByokAllowed(ctx, accountID); err != nil {
+					if errors.Is(err, inferencetiers.ErrPersonalByokDisabledByOrg) {
+						s.recordPolicyViolationAudit(ctx, accountID, "personal_byok_disabled_by_org")
+						s.logOutcome(ctx, accountID, botID, "model_policy_violation")
+						httpx.ErrorContext(w, ctx, http.StatusForbidden, CodeModelPolicyViolation, &httpx.FieldError{
+							Field:   "/default_selection/model_ref",
+							Message: "personal BYOK tokens are disabled by Organization policy",
+						})
+						return false
+					}
+					s.writeStoreError(w, r, accountID, botID, "evaluate_personal_byok_allowed", err)
+					return false
+				}
 				principal, hasPrincipal := enforcer.PrincipalFromContext(ctx)
 				if !hasPrincipal || strings.TrimSpace(principal.UserID) == "" {
 					s.recordPolicyViolationAudit(ctx, accountID, "personal_byok_owner_required")
@@ -2324,6 +2441,34 @@ func (s *Server) enforceModelSelectionPolicy(
 			} else if !strings.HasPrefix(strings.ToLower(sel.ModelRef), "local:") {
 				if err := tiers.EvaluateOrgInferenceAccess(ctx, accountID, sel.ModelRef, nil); err != nil {
 					switch {
+					case errors.Is(err, inferencetiers.ErrPlanCloudInferenceDisabled):
+						s.recordPolicyViolationAudit(ctx, accountID, "plan_cloud_inference_disabled")
+						s.logOutcome(ctx, accountID, botID, "model_policy_violation")
+						httpx.ErrorContext(w, ctx, http.StatusForbidden, CodeModelPolicyViolation, &httpx.FieldError{
+							Field:   "/default_selection/model_ref",
+							Message: "HuGo Cloud Inference is disabled on the account subscription plan",
+						})
+					case errors.Is(err, inferencetiers.ErrOrgCloudInferenceDisabled):
+						s.recordPolicyViolationAudit(ctx, accountID, "org_cloud_inference_disabled")
+						s.logOutcome(ctx, accountID, botID, "model_policy_violation")
+						httpx.ErrorContext(w, ctx, http.StatusForbidden, CodeModelPolicyViolation, &httpx.FieldError{
+							Field:   "/default_selection/model_ref",
+							Message: "HuGo Cloud Inference is disabled by Organization policy",
+						})
+					case errors.Is(err, inferencetiers.ErrModelNotEnabledInBifrost):
+						s.recordPolicyViolationAudit(ctx, accountID, "bifrost_model_disabled")
+						s.logOutcome(ctx, accountID, botID, "model_policy_violation")
+						httpx.ErrorContext(w, ctx, http.StatusForbidden, CodeModelPolicyViolation, &httpx.FieldError{
+							Field:   "/default_selection/model_ref",
+							Message: "model is not enabled on the Cloud Bifrost Router",
+						})
+					case errors.Is(err, inferencetiers.ErrModelNotEnabledInPlan):
+						s.recordPolicyViolationAudit(ctx, accountID, "plan_model_not_enabled")
+						s.logOutcome(ctx, accountID, botID, "model_policy_violation")
+						httpx.ErrorContext(w, ctx, http.StatusForbidden, CodeModelPolicyViolation, &httpx.FieldError{
+							Field:   "/default_selection/model_ref",
+							Message: "model is not enabled on the account subscription plan",
+						})
 					case errors.Is(err, inferencetiers.ErrTeamTokenDisabled):
 						s.recordPolicyViolationAudit(ctx, accountID, "org_team_token_disabled")
 						s.logOutcome(ctx, accountID, botID, "model_policy_violation")

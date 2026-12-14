@@ -1,0 +1,362 @@
+{
+  "uid": "hugo-api-sla-overview",
+  "title": "HUGO — API & SLA Overview",
+  "description": "Production API availability SLO (99.9%), p50/p95/p99 latency vs SLA targets, error budget burn, in-flight saturation, and traffic/error drilldowns by api_category, route_pattern, and HTTP status code (CR-038, docs/spec/OBSERVABILITY.md).",
+  "tags": ["hugo", "sla", "api", "otel"],
+  "timezone": "utc",
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": true,
+  "graphTooltip": 1,
+  "refresh": "30s",
+  "time": { "from": "now-1h", "to": "now" },
+  "templating": {
+    "list": [
+      {
+        "name": "datasource",
+        "type": "datasource",
+        "query": "prometheus",
+        "label": "Datasource",
+        "refresh": 1,
+        "hide": 0
+      },
+      {
+        "name": "env",
+        "type": "query",
+        "datasource": { "type": "prometheus", "uid": "${datasource}" },
+        "query": { "query": "label_values(hugo_http_server_requests_total, env)", "refId": "StandardVariableQuery" },
+        "label": "Environment",
+        "includeAll": true,
+        "multi": true,
+        "allValue": ".*",
+        "current": { "selected": true, "text": "All", "value": "$__all" },
+        "refresh": 2
+      },
+      {
+        "name": "service",
+        "type": "query",
+        "datasource": { "type": "prometheus", "uid": "${datasource}" },
+        "query": { "query": "label_values(hugo_http_server_requests_total{env=~\"$env\"}, service)", "refId": "StandardVariableQuery" },
+        "label": "Service",
+        "includeAll": true,
+        "multi": true,
+        "allValue": ".*",
+        "current": { "selected": true, "text": "All", "value": "$__all" },
+        "refresh": 2
+      },
+      {
+        "name": "api_category",
+        "type": "query",
+        "datasource": { "type": "prometheus", "uid": "${datasource}" },
+        "query": { "query": "label_values(hugo_http_server_requests_total{env=~\"$env\",service=~\"$service\"}, api_category)", "refId": "StandardVariableQuery" },
+        "label": "API Category",
+        "includeAll": true,
+        "multi": true,
+        "allValue": ".*",
+        "current": { "selected": true, "text": "All", "value": "$__all" },
+        "refresh": 2
+      },
+      {
+        "name": "provider",
+        "type": "query",
+        "datasource": { "type": "prometheus", "uid": "${datasource}" },
+        "query": { "query": "label_values(hugo_model_selections_total{env=~\"$env\"}, provider)", "refId": "StandardVariableQuery" },
+        "label": "Provider",
+        "includeAll": true,
+        "multi": true,
+        "allValue": ".*",
+        "current": { "selected": true, "text": "All", "value": "$__all" },
+        "refresh": 2
+      },
+      {
+        "name": "model",
+        "type": "query",
+        "datasource": { "type": "prometheus", "uid": "${datasource}" },
+        "query": { "query": "label_values(hugo_model_selections_total{env=~\"$env\",provider=~\"$provider\"}, model)", "refId": "StandardVariableQuery" },
+        "label": "Model",
+        "includeAll": true,
+        "multi": true,
+        "allValue": ".*",
+        "current": { "selected": true, "text": "All", "value": "$__all" },
+        "refresh": 2
+      },
+      {
+        "name": "inference_tier",
+        "type": "query",
+        "datasource": { "type": "prometheus", "uid": "${datasource}" },
+        "query": { "query": "label_values(hugo_model_selections_total{env=~\"$env\"}, inference_tier)", "refId": "StandardVariableQuery" },
+        "label": "Inference Tier",
+        "includeAll": true,
+        "multi": true,
+        "allValue": ".*",
+        "current": { "selected": true, "text": "All", "value": "$__all" },
+        "refresh": 2
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "gauge",
+      "title": "API Availability SLO (Target 99.9%)",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "x": 0, "y": 0, "w": 6, "h": 5 },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 98,
+          "max": 100,
+          "decimals": 3,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "red", "value": null },
+              { "color": "yellow", "value": 99.5 },
+              { "color": "green", "value": 99.9 }
+            ]
+          }
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "100 * (1 - (sum(increase(hugo_http_server_requests_total{env=~\"$env\",service=~\"$service\",api_category=~\"$api_category\",status_class=\"5xx\"}[$__range])) or vector(0)) / clamp_min(sum(increase(hugo_http_server_requests_total{env=~\"$env\",service=~\"$service\",api_category=~\"$api_category\"}[$__range])), 1))",
+          "legendFormat": "Availability %"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "99.9% Error Budget Burn (%)",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "x": 6, "y": 0, "w": 4, "h": 5 },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "decimals": 2,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "yellow", "value": 50 },
+              { "color": "red", "value": 100 }
+            ]
+          }
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "100 * (sum(increase(hugo_http_server_sla_breaches_total{env=~\"$env\",service=~\"$service\",api_category=~\"$api_category\",sla_bucket=\"availability_5xx\"}[$__range])) or vector(0)) / clamp_min(sum(increase(hugo_http_server_requests_total{env=~\"$env\",service=~\"$service\",api_category=~\"$api_category\"}[$__range])) * 0.001, 1)",
+          "legendFormat": "Budget Burn %"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "p95 Latency (ms)",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "x": 10, "y": 0, "w": 5, "h": 5 },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "decimals": 1,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "yellow", "value": 500 },
+              { "color": "red", "value": 1000 }
+            ]
+          }
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(hugo_http_server_duration_milliseconds_bucket{env=~\"$env\",service=~\"$service\",api_category=~\"$api_category\"}[$__rate_interval])))",
+          "legendFormat": "p95"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Total RPS",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "x": 15, "y": 0, "w": 5, "h": 5 },
+      "fieldConfig": { "defaults": { "unit": "reqps", "decimals": 1 } },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(hugo_http_server_requests_total{env=~\"$env\",service=~\"$service\",api_category=~\"$api_category\"}[$__rate_interval]))",
+          "legendFormat": "RPS"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "In-Flight Requests",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "x": 20, "y": 0, "w": 4, "h": 5 },
+      "fieldConfig": { "defaults": { "unit": "short", "decimals": 0 } },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(hugo_http_server_in_flight{env=~\"$env\",service=~\"$service\",api_category=~\"$api_category\"})",
+          "legendFormat": "In-Flight"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "API Latency Percentiles (p50 / p95 / p99 vs 500ms & 2500ms SLA)",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "x": 0, "y": 5, "w": 12, "h": 8 },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "custom": {
+            "thresholdsStyle": { "mode": "dashed" }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "yellow", "value": 500 },
+              { "color": "red", "value": 2500 }
+            ]
+          }
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.50, sum by (le) (rate(hugo_http_server_duration_milliseconds_bucket{env=~\"$env\",service=~\"$service\",api_category=~\"$api_category\"}[$__rate_interval])))",
+          "legendFormat": "p50"
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(hugo_http_server_duration_milliseconds_bucket{env=~\"$env\",service=~\"$service\",api_category=~\"$api_category\"}[$__rate_interval])))",
+          "legendFormat": "p95"
+        },
+        {
+          "refId": "C",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(hugo_http_server_duration_milliseconds_bucket{env=~\"$env\",service=~\"$service\",api_category=~\"$api_category\"}[$__rate_interval])))",
+          "legendFormat": "p99"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "SLA Breaches by Bucket & Category",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "x": 12, "y": 5, "w": 12, "h": 8 },
+      "fieldConfig": { "defaults": { "unit": "short", "custom": { "drawStyle": "bars", "stacking": { "mode": "normal" } } } },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (sla_bucket, api_category) (increase(hugo_http_server_sla_breaches_total{env=~\"$env\",service=~\"$service\",api_category=~\"$api_category\"}[$__rate_interval]))",
+          "legendFormat": "{{sla_bucket}} / {{api_category}}"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "API Traffic (RPS) by API Category",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "x": 0, "y": 13, "w": 12, "h": 8 },
+      "fieldConfig": { "defaults": { "unit": "reqps", "custom": { "fillOpacity": 20, "stacking": { "mode": "normal" } } } },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (api_category) (rate(hugo_http_server_requests_total{env=~\"$env\",service=~\"$service\",api_category=~\"$api_category\"}[$__rate_interval]))",
+          "legendFormat": "{{api_category}}"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "HTTP Error Drilldown (4xx / 5xx / 429 / 402 / 403)",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "x": 12, "y": 13, "w": 12, "h": 8 },
+      "fieldConfig": { "defaults": { "unit": "reqps", "custom": { "drawStyle": "bars", "stacking": { "mode": "normal" } } } },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (status_code, api_category) (rate(hugo_http_server_requests_total{env=~\"$env\",service=~\"$service\",api_category=~\"$api_category\",status_code=~\"400|401|402|403|404|409|422|429|5..\"}[$__rate_interval]))",
+          "legendFormat": "{{status_code}} ({{api_category}})"
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "bargauge",
+      "title": "Top 15 Routes by Request Volume",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "x": 0, "y": 21, "w": 12, "h": 8 },
+      "fieldConfig": { "defaults": { "unit": "short" } },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "topk(15, sum by (http_method, route_pattern) (increase(hugo_http_server_requests_total{env=~\"$env\",service=~\"$service\",api_category=~\"$api_category\"}[$__range])))",
+          "legendFormat": "{{http_method}} {{route_pattern}}",
+          "instant": true
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "type": "table",
+      "title": "Route Latency & Error SLA Breakdown",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "x": 12, "y": 21, "w": 12, "h": 8 },
+      "fieldConfig": { "defaults": { "unit": "ms", "decimals": 1 } },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "topk(20, histogram_quantile(0.95, sum by (le, api_category, route_pattern) (rate(hugo_http_server_duration_milliseconds_bucket{env=~\"$env\",service=~\"$service\",api_category=~\"$api_category\"}[$__rate_interval]))))",
+          "format": "table",
+          "instant": true
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "type": "timeseries",
+      "title": "In-Flight Requests by Category & Method",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "x": 0, "y": 29, "w": 12, "h": 7 },
+      "fieldConfig": { "defaults": { "unit": "short" } },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (api_category, http_method) (hugo_http_server_in_flight{env=~\"$env\",service=~\"$service\",api_category=~\"$api_category\"})",
+          "legendFormat": "{{api_category}} {{http_method}}"
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "Status Class Split (2xx / 3xx / 4xx / 5xx)",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "x": 12, "y": 29, "w": 12, "h": 7 },
+      "fieldConfig": { "defaults": { "unit": "reqps", "custom": { "fillOpacity": 25, "stacking": { "mode": "normal" } } } },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (status_class) (rate(hugo_http_server_requests_total{env=~\"$env\",service=~\"$service\",api_category=~\"$api_category\"}[$__rate_interval]))",
+          "legendFormat": "{{status_class}}"
+        }
+      ]
+    }
+  ]
+}

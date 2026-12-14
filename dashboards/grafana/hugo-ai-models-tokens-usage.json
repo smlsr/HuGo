@@ -1,0 +1,402 @@
+{
+  "uid": "hugo-ai-models-tokens-usage",
+  "title": "HUGO — AI Model Selections, Token Usage & Inference Performance",
+  "description": "Model routing selection modes (direct/auto/profile), inference tier split (cloud_bifrost/team_byok/personal_byok), provider & model popularity, input/output/cached/reasoning token rates, TTFT & inference duration, fallbacks/retries, and budget/quota enforcement (CR-038, docs/spec/OBSERVABILITY.md).",
+  "tags": ["hugo", "ai", "inference", "tokens", "otel"],
+  "timezone": "utc",
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": true,
+  "graphTooltip": 1,
+  "refresh": "30s",
+  "time": { "from": "now-1h", "to": "now" },
+  "templating": {
+    "list": [
+      {
+        "name": "datasource",
+        "type": "datasource",
+        "query": "prometheus",
+        "label": "Datasource",
+        "refresh": 1,
+        "hide": 0
+      },
+      {
+        "name": "env",
+        "type": "query",
+        "datasource": { "type": "prometheus", "uid": "${datasource}" },
+        "query": { "query": "label_values(hugo_model_selections_total, env)", "refId": "StandardVariableQuery" },
+        "label": "Environment",
+        "includeAll": true,
+        "multi": true,
+        "allValue": ".*",
+        "current": { "selected": true, "text": "All", "value": "$__all" },
+        "refresh": 2
+      },
+      {
+        "name": "service",
+        "type": "query",
+        "datasource": { "type": "prometheus", "uid": "${datasource}" },
+        "query": { "query": "label_values(hugo_model_selections_total{env=~\"$env\"}, service)", "refId": "StandardVariableQuery" },
+        "label": "Service",
+        "includeAll": true,
+        "multi": true,
+        "allValue": ".*",
+        "current": { "selected": true, "text": "All", "value": "$__all" },
+        "refresh": 2
+      },
+      {
+        "name": "api_category",
+        "type": "query",
+        "datasource": { "type": "prometheus", "uid": "${datasource}" },
+        "query": { "query": "label_values(hugo_http_server_requests_total{env=~\"$env\"}, api_category)", "refId": "StandardVariableQuery" },
+        "label": "API Category",
+        "includeAll": true,
+        "multi": true,
+        "allValue": ".*",
+        "current": { "selected": true, "text": "All", "value": "$__all" },
+        "refresh": 2
+      },
+      {
+        "name": "provider",
+        "type": "query",
+        "datasource": { "type": "prometheus", "uid": "${datasource}" },
+        "query": { "query": "label_values(hugo_model_selections_total{env=~\"$env\",service=~\"$service\"}, provider)", "refId": "StandardVariableQuery" },
+        "label": "Provider",
+        "includeAll": true,
+        "multi": true,
+        "allValue": ".*",
+        "current": { "selected": true, "text": "All", "value": "$__all" },
+        "refresh": 2
+      },
+      {
+        "name": "model",
+        "type": "query",
+        "datasource": { "type": "prometheus", "uid": "${datasource}" },
+        "query": { "query": "label_values(hugo_model_selections_total{env=~\"$env\",service=~\"$service\",provider=~\"$provider\"}, model)", "refId": "StandardVariableQuery" },
+        "label": "Model",
+        "includeAll": true,
+        "multi": true,
+        "allValue": ".*",
+        "current": { "selected": true, "text": "All", "value": "$__all" },
+        "refresh": 2
+      },
+      {
+        "name": "inference_tier",
+        "type": "query",
+        "datasource": { "type": "prometheus", "uid": "${datasource}" },
+        "query": { "query": "label_values(hugo_model_selections_total{env=~\"$env\",service=~\"$service\"}, inference_tier)", "refId": "StandardVariableQuery" },
+        "label": "Inference Tier",
+        "includeAll": true,
+        "multi": true,
+        "allValue": ".*",
+        "current": { "selected": true, "text": "All", "value": "$__all" },
+        "refresh": 2
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Token Throughput (tokens/s)",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "x": 0, "y": 0, "w": 5, "h": 5 },
+      "fieldConfig": { "defaults": { "unit": "short", "decimals": 1 } },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(hugo_llm_tokens_total{env=~\"$env\",service=~\"$service\",provider=~\"$provider\",model=~\"$model\",inference_tier=~\"$inference_tier\"}[$__rate_interval]))",
+          "legendFormat": "tokens/s"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "gauge",
+      "title": "Prompt Cache Hit Ratio (%)",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "x": 5, "y": 0, "w": 5, "h": 5 },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0,
+          "max": 100,
+          "decimals": 1,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "orange", "value": null },
+              { "color": "yellow", "value": 15 },
+              { "color": "green", "value": 30 }
+            ]
+          }
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "100 * (sum(increase(hugo_llm_tokens_total{env=~\"$env\",service=~\"$service\",provider=~\"$provider\",model=~\"$model\",inference_tier=~\"$inference_tier\",token_kind=\"cached\"}[$__range])) or vector(0)) / clamp_min(sum(increase(hugo_llm_tokens_total{env=~\"$env\",service=~\"$service\",provider=~\"$provider\",model=~\"$model\",inference_tier=~\"$inference_tier\",token_kind=~\"input|cached\"}[$__range])), 1)",
+          "legendFormat": "Cache Hit %"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "LLM TTFT p95 (ms)",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "x": 10, "y": 0, "w": 5, "h": 5 },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "yellow", "value": 1000 },
+              { "color": "red", "value": 2500 }
+            ]
+          }
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(hugo_llm_ttft_milliseconds_bucket{env=~\"$env\",service=~\"$service\",provider=~\"$provider\",model=~\"$model\",inference_tier=~\"$inference_tier\"}[$__rate_interval])))",
+          "legendFormat": "TTFT p95"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Upstream Fallbacks / Retries",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "x": 15, "y": 0, "w": 4, "h": 5 },
+      "fieldConfig": { "defaults": { "unit": "short", "decimals": 0 } },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(increase(hugo_model_fallbacks_total{env=~\"$env\",service=~\"$service\",provider=~\"$provider\",model=~\"$model\",inference_tier=~\"$inference_tier\"}[$__range])) or vector(0)",
+          "legendFormat": "Fallbacks"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "Quota Hard Stops",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "x": 19, "y": 0, "w": 5, "h": 5 },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "red", "value": 1 }
+            ]
+          }
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(increase(hugo_quota_checks_total{env=~\"$env\",service=~\"$service\",action=\"hard_stop\"}[$__range])) or vector(0)",
+          "legendFormat": "Hard Stops"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Model Selections by Mode (direct / auto / profile)",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "x": 0, "y": 5, "w": 12, "h": 8 },
+      "fieldConfig": { "defaults": { "unit": "ops", "custom": { "fillOpacity": 20, "stacking": { "mode": "normal" } } } },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (selection_mode, outcome) (rate(hugo_model_selections_total{env=~\"$env\",service=~\"$service\",provider=~\"$provider\",model=~\"$model\",inference_tier=~\"$inference_tier\"}[$__rate_interval]))",
+          "legendFormat": "{{selection_mode}} ({{outcome}})"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Inference Tier Split (cloud_bifrost / team_byok / personal_byok)",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "x": 12, "y": 5, "w": 12, "h": 8 },
+      "fieldConfig": { "defaults": { "unit": "short", "custom": { "drawStyle": "bars", "stacking": { "mode": "normal" } } } },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (inference_tier) (increase(hugo_model_selections_total{env=~\"$env\",service=~\"$service\",provider=~\"$provider\",model=~\"$model\",inference_tier=~\"$inference_tier\"}[$__rate_interval]))",
+          "legendFormat": "{{inference_tier}}"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Token Consumption Rate by Kind (input / output / cached / reasoning)",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "x": 0, "y": 13, "w": 12, "h": 8 },
+      "fieldConfig": { "defaults": { "unit": "short", "custom": { "fillOpacity": 25, "stacking": { "mode": "normal" } } } },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (token_kind) (rate(hugo_llm_tokens_total{env=~\"$env\",service=~\"$service\",provider=~\"$provider\",model=~\"$model\",inference_tier=~\"$inference_tier\"}[$__rate_interval]))",
+          "legendFormat": "{{token_kind}}"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "bargauge",
+      "title": "Top Models by Selections",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "x": 12, "y": 13, "w": 6, "h": 8 },
+      "fieldConfig": { "defaults": { "unit": "short" } },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "topk(12, sum by (provider, model) (increase(hugo_model_selections_total{env=~\"$env\",service=~\"$service\",provider=~\"$provider\",model=~\"$model\",inference_tier=~\"$inference_tier\"}[$__range])))",
+          "legendFormat": "{{provider}}/{{model}}",
+          "instant": true
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "table",
+      "title": "Token Usage Breakdown by Provider, Model & Tier",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "x": 18, "y": 13, "w": 6, "h": 8 },
+      "fieldConfig": { "defaults": { "unit": "short", "decimals": 0 } },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "topk(15, sum by (provider, model, inference_tier, token_kind) (increase(hugo_llm_tokens_total{env=~\"$env\",service=~\"$service\",provider=~\"$provider\",model=~\"$model\",inference_tier=~\"$inference_tier\"}[$__range])))",
+          "format": "table",
+          "instant": true
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "LLM Time-To-First-Token (TTFT p50 / p95 / p99 ms)",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "x": 0, "y": 21, "w": 12, "h": 8 },
+      "fieldConfig": { "defaults": { "unit": "ms" } },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.50, sum by (le, provider) (rate(hugo_llm_ttft_milliseconds_bucket{env=~\"$env\",service=~\"$service\",provider=~\"$provider\",model=~\"$model\",inference_tier=~\"$inference_tier\"}[$__rate_interval])))",
+          "legendFormat": "{{provider}} p50"
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum by (le, provider) (rate(hugo_llm_ttft_milliseconds_bucket{env=~\"$env\",service=~\"$service\",provider=~\"$provider\",model=~\"$model\",inference_tier=~\"$inference_tier\"}[$__rate_interval])))",
+          "legendFormat": "{{provider}} p95"
+        },
+        {
+          "refId": "C",
+          "expr": "histogram_quantile(0.99, sum by (le, provider) (rate(hugo_llm_ttft_milliseconds_bucket{env=~\"$env\",service=~\"$service\",provider=~\"$provider\",model=~\"$model\",inference_tier=~\"$inference_tier\"}[$__rate_interval])))",
+          "legendFormat": "{{provider}} p99"
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "type": "timeseries",
+      "title": "Full LLM Inference Duration (p50 / p95 / p99 ms)",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "x": 12, "y": 21, "w": 12, "h": 8 },
+      "fieldConfig": { "defaults": { "unit": "ms" } },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.50, sum by (le, provider, streaming) (rate(hugo_llm_inference_duration_milliseconds_bucket{env=~\"$env\",service=~\"$service\",provider=~\"$provider\",model=~\"$model\",inference_tier=~\"$inference_tier\"}[$__rate_interval])))",
+          "legendFormat": "{{provider}} stream={{streaming}} p50"
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum by (le, provider, streaming) (rate(hugo_llm_inference_duration_milliseconds_bucket{env=~\"$env\",service=~\"$service\",provider=~\"$provider\",model=~\"$model\",inference_tier=~\"$inference_tier\"}[$__rate_interval])))",
+          "legendFormat": "{{provider}} stream={{streaming}} p95"
+        },
+        {
+          "refId": "C",
+          "expr": "histogram_quantile(0.99, sum by (le, provider, streaming) (rate(hugo_llm_inference_duration_milliseconds_bucket{env=~\"$env\",service=~\"$service\",provider=~\"$provider\",model=~\"$model\",inference_tier=~\"$inference_tier\"}[$__rate_interval])))",
+          "legendFormat": "{{provider}} stream={{streaming}} p99"
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "Model Routing Decision Latency (p95 ms)",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "x": 0, "y": 29, "w": 8, "h": 7 },
+      "fieldConfig": { "defaults": { "unit": "ms" } },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le, selection_mode) (rate(hugo_model_routing_duration_milliseconds_bucket{env=~\"$env\",service=~\"$service\",inference_tier=~\"$inference_tier\"}[$__rate_interval])))",
+          "legendFormat": "{{selection_mode}} p95"
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "type": "timeseries",
+      "title": "Upstream Fallbacks & Retries by Reason",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "x": 8, "y": 29, "w": 8, "h": 7 },
+      "fieldConfig": { "defaults": { "unit": "short", "custom": { "drawStyle": "bars", "stacking": { "mode": "normal" } } } },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (provider, reason) (increase(hugo_model_fallbacks_total{env=~\"$env\",service=~\"$service\",provider=~\"$provider\",model=~\"$model\",inference_tier=~\"$inference_tier\"}[$__rate_interval]))",
+          "legendFormat": "{{provider}} / {{reason}}"
+        }
+      ]
+    },
+    {
+      "id": 15,
+      "type": "timeseries",
+      "title": "Budget & Quota Checks (allow / soft_alert / hard_stop)",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "x": 16, "y": 29, "w": 8, "h": 7 },
+      "fieldConfig": {
+        "defaults": { "unit": "short", "custom": { "drawStyle": "bars", "stacking": { "mode": "normal" } } },
+        "overrides": [
+          {
+            "matcher": { "id": "byFrameRefID", "options": "B" },
+            "properties": [
+              { "id": "custom.drawStyle", "value": "line" },
+              { "id": "custom.stacking", "value": { "mode": "none" } }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (limit_kind, action) (increase(hugo_quota_checks_total{env=~\"$env\",service=~\"$service\"}[$__rate_interval]))",
+          "legendFormat": "{{limit_kind}} / {{action}}"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (event) (increase(hugo_billing_budget_events_total{env=~\"$env\",service=~\"$service\"}[$__rate_interval]))",
+          "legendFormat": "budget_event:{{event}}"
+        }
+      ]
+    }
+  ]
+}

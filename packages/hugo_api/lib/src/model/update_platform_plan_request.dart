@@ -5,7 +5,9 @@
 // ignore_for_file: unused_element
 import 'package:hugo_api/src/model/platform_plan_status.dart';
 import 'package:hugo_api/src/model/platform_plan_billing_interval.dart';
+import 'package:hugo_api/src/model/per_member_limits.dart';
 import 'package:hugo_api/src/model/platform_plan_kind.dart';
+import 'package:hugo_api/src/model/aggregate_team_limits.dart';
 import 'package:hugo_api/src/model/platform_plan_quotas.dart';
 import 'package:copy_with_extension/copy_with_extension.dart';
 import 'package:json_annotation/json_annotation.dart';
@@ -34,6 +36,8 @@ class UpdatePlatformPlanRequest {
 
      this.priceCents,
 
+     this.priceMonthlyCents,
+
      this.currency,
 
      this.billingInterval,
@@ -45,6 +49,10 @@ class UpdatePlatformPlanRequest {
      this.isPublic,
 
      this.quotas,
+
+     this.perMemberLimits,
+
+     this.aggregateTeamLimits,
 
      this.reason,
   });
@@ -107,6 +115,20 @@ class UpdatePlatformPlanRequest {
 
 
   final int? priceCents;
+
+
+
+      /// Monthly subscription price in cents ($$/mo, CR-035).
+          // minimum: 0
+  @JsonKey(
+    
+    name: r'price_monthly_cents',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final int? priceMonthlyCents;
 
 
 
@@ -184,6 +206,30 @@ class UpdatePlatformPlanRequest {
 
   @JsonKey(
     
+    name: r'per_member_limits',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final PerMemberLimits? perMemberLimits;
+
+
+
+  @JsonKey(
+    
+    name: r'aggregate_team_limits',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final AggregateTeamLimits? aggregateTeamLimits;
+
+
+
+  @JsonKey(
+    
     name: r'reason',
     required: false,
     includeIfNull: false,
@@ -203,12 +249,15 @@ class UpdatePlatformPlanRequest {
       other.kind == kind &&
       other.tier == tier &&
       other.priceCents == priceCents &&
+      other.priceMonthlyCents == priceMonthlyCents &&
       other.currency == currency &&
       other.billingInterval == billingInterval &&
       other.status == status &&
       other.isDefault == isDefault &&
       other.isPublic == isPublic &&
       other.quotas == quotas &&
+      other.perMemberLimits == perMemberLimits &&
+      other.aggregateTeamLimits == aggregateTeamLimits &&
       other.reason == reason;
 
     @override
@@ -218,12 +267,15 @@ class UpdatePlatformPlanRequest {
         kind.hashCode +
         tier.hashCode +
         priceCents.hashCode +
+        priceMonthlyCents.hashCode +
         currency.hashCode +
         billingInterval.hashCode +
         status.hashCode +
         isDefault.hashCode +
         isPublic.hashCode +
         quotas.hashCode +
+        perMemberLimits.hashCode +
+        aggregateTeamLimits.hashCode +
         reason.hashCode;
 
   factory UpdatePlatformPlanRequest.fromJson(Map<String, dynamic> json) => _$UpdatePlatformPlanRequestFromJson(json);

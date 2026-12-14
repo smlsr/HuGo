@@ -51,6 +51,10 @@ func TestPlatformAdminOperationsMatrixCoverage(t *testing.T) {
 		{"listPlatformPlans", "platform_plan", "read"},
 		{"createPlatformPlan", "platform_plan", "write"},
 		{"updatePlatformPlan", "platform_plan", "write"},
+		{"listPlatformPipelinePrompts", "platform_pipeline", "read"},
+		{"publishPlatformPipelinePrompts", "platform_pipeline", "write"},
+		{"getPlatformPipelinePromptVersion", "platform_pipeline", "read"},
+		{"restorePlatformPipelinePromptVersion", "platform_pipeline", "write"},
 	}
 
 	tenantRoles := []string{"owner", "admin", "member", "viewer", "approver"}

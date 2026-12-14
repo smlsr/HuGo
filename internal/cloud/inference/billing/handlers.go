@@ -11,7 +11,9 @@ import (
 	"io"
 	"log/slog"
 	"math/big"
+	"net"
 	"net/http"
+	"net/smtp"
 	"net/url"
 	"os"
 	"sort"
@@ -71,6 +73,7 @@ type Config struct {
 	AuditRecorder   enforcer.AuditRecorder
 	Bus             ports.Bus
 	BudgetSink      ports.BudgetEventSink
+	Mail            ports.Mail
 	Instruments     *telemetry.Instruments
 	Logger          *slog.Logger
 	Clock           ports.Clock
@@ -93,6 +96,7 @@ type Handler struct {
 	auditRecorder   enforcer.AuditRecorder
 	bus             ports.Bus
 	budgetSink      ports.BudgetEventSink
+	mail            ports.Mail
 	instruments     *telemetry.Instruments
 	logger          *slog.Logger
 	clock           ports.Clock
@@ -150,11 +154,16 @@ func New(cfg Config) (*Handler, error) {
 		if budgetEventSink != nil {
 			meterOpts = append(meterOpts, meter.WithBudgetEvents(budgetEventSink, nil))
 		}
+		if cfg.Mail != nil {
+			meterOpts = append(meterOpts, meter.WithMail(cfg.Mail))
+		}
 		var err error
 		m, err = meter.New(cfg.Store, meterOpts...)
 		if err != nil {
 			return nil, fmt.Errorf("billing: init meter: %w", err)
 		}
+	} else if cfg.Mail != nil && m.PerUserBudgets() != nil {
+		m.PerUserBudgets().SetMail(cfg.Mail)
 	}
 
 	usageMeter := cfg.UsageMeter
@@ -191,6 +200,7 @@ func New(cfg Config) (*Handler, error) {
 		auditRecorder:   cfg.AuditRecorder,
 		bus:             cfg.Bus,
 		budgetSink:      cfg.BudgetSink,
+		mail:            cfg.Mail,
 		instruments:     cfg.Instruments,
 		logger:          logger,
 		clock:           clk,
@@ -250,8 +260,71 @@ func (s *serverWrapper) PutBillingBudget(w http.ResponseWriter, r *http.Request,
 	s.handler.PutBillingBudget(w, r, params)
 }
 
+func (s *serverWrapper) GetPerUserBudget(w http.ResponseWriter, r *http.Request) {
+	s.handler.GetPerUserBudget(w, r)
+}
+
+func (s *serverWrapper) PutPerUserBudget(w http.ResponseWriter, r *http.Request, params gen.PutPerUserBudgetParams) {
+	s.handler.PutPerUserBudget(w, r, params)
+}
+
 func (s *serverWrapper) ListPriceList(w http.ResponseWriter, r *http.Request, params gen.ListPriceListParams) {
 	s.handler.ListPriceList(w, r, params)
+}
+
+type smtpMailSender struct {
+	addr string
+}
+
+func (s *smtpMailSender) Send(ctx context.Context, msg ports.MailMessage) (ports.MailReceipt, error) {
+	if s == nil || strings.TrimSpace(s.addr) == "" {
+		return ports.MailReceipt{}, errors.New("smtp: address not configured")
+	}
+	if len(msg.To) == 0 {
+		return ports.MailReceipt{}, errors.New("smtp: recipient list is empty")
+	}
+	from := strings.TrimSpace(msg.From)
+	if from == "" {
+		from = meter.DefaultBudgetAlertSender
+	}
+	dialer := &net.Dialer{Timeout: 5 * time.Second}
+	conn, err := dialer.DialContext(ctx, "tcp", s.addr)
+	if err != nil {
+		return ports.MailReceipt{}, err
+	}
+	host, _, _ := net.SplitHostPort(s.addr)
+	client, err := smtp.NewClient(conn, host)
+	if err != nil {
+		_ = conn.Close()
+		return ports.MailReceipt{}, err
+	}
+	defer func() { _ = client.Close() }()
+	if err := client.Mail(from); err != nil {
+		return ports.MailReceipt{}, err
+	}
+	for _, rcpt := range msg.To {
+		if err := client.Rcpt(strings.TrimSpace(rcpt)); err != nil {
+			return ports.MailReceipt{}, err
+		}
+	}
+	w, err := client.Data()
+	if err != nil {
+		return ports.MailReceipt{}, err
+	}
+	payload := fmt.Sprintf("From: %s\r\nTo: %s\r\nSubject: %s\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n%s\r\n",
+		from, strings.Join(msg.To, ", "), strings.ReplaceAll(strings.ReplaceAll(msg.Subject, "\r", ""), "\n", ""), msg.TextBody)
+	if _, err := io.WriteString(w, payload); err != nil {
+		_ = w.Close()
+		return ports.MailReceipt{}, err
+	}
+	if err := w.Close(); err != nil {
+		return ports.MailReceipt{}, err
+	}
+	_ = client.Quit()
+	return ports.MailReceipt{
+		ProviderMessageID: msg.IdempotencyKey,
+		AcceptedAt:        time.Now().UTC(),
+	}, nil
 }
 
 // WireApp wires INFER-CREDITS HTTP endpoints (app.RoleAPI) and the nightly
@@ -358,6 +431,27 @@ func WireApp(a *app.App) {
 		inst = a.Telemetry.Instruments
 	}
 
+	var mailProvider ports.Mail
+	if a.Repos != nil {
+		if raw, ok := a.Repos.Lookup("mail.provider"); ok {
+			if mp, ok := raw.(ports.Mail); ok && mp != nil {
+				mailProvider = mp
+			}
+		}
+	}
+	if mailProvider == nil {
+		if smtpHost := strings.TrimSpace(os.Getenv("SMTP_HOST")); smtpHost != "" {
+			smtpPort := strings.TrimSpace(os.Getenv("SMTP_PORT"))
+			if smtpPort == "" {
+				smtpPort = "1025"
+			}
+			mailProvider = &smtpMailSender{addr: net.JoinHostPort(smtpHost, smtpPort)}
+			if a.Repos != nil {
+				a.Repos.Register("mail.provider", mailProvider)
+			}
+		}
+	}
+
 	if m == nil || (a.Bus != nil && !budgetEventsWired) {
 		budgetSink := NewBudgetEventBusSink(a.Bus, nil, a.Config.ServiceName)
 		meterOpts := []meter.Option{
@@ -365,6 +459,9 @@ func WireApp(a *app.App) {
 			meter.WithLogger(a.Logger),
 			meter.WithServiceName(a.Config.ServiceName),
 			meter.WithBudgetEvents(budgetSink, nil),
+		}
+		if mailProvider != nil {
+			meterOpts = append(meterOpts, meter.WithMail(mailProvider))
 		}
 		if inst != nil {
 			meterOpts = append(meterOpts, meter.WithInstruments(inst))
@@ -378,6 +475,8 @@ func WireApp(a *app.App) {
 				}
 			}
 		}
+	} else if mailProvider != nil && m.PerUserBudgets() != nil {
+		m.PerUserBudgets().SetMail(mailProvider)
 	}
 
 	if provider == nil {
@@ -437,6 +536,7 @@ func WireApp(a *app.App) {
 			Enforcer:        enf,
 			AuditRecorder:   auditRec,
 			Bus:             a.Bus,
+			Mail:            mailProvider,
 			Instruments:     inst,
 			Logger:          a.Logger,
 			Clock:           a.Clock,

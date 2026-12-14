@@ -12,6 +12,7 @@ export type OidcProviderPreset = components['schemas']['OidcProviderPreset'];
 export type OidcProviderCreateRequest = components['schemas']['OidcProviderCreateRequest'];
 export type OidcProviderUpdateRequest = components['schemas']['OidcProviderUpdateRequest'];
 export type OidcProviderTestResult = components['schemas']['OidcProviderTestResult'];
+export type OidcProviderActivationResult = components['schemas']['OidcProviderActivationResult'];
 export type Problem = components['schemas']['Problem'];
 
 export const OIDC_PRESETS: readonly OidcProviderPreset[] = [
@@ -131,6 +132,29 @@ export function useUpdateOidcProviderMutation() {
       });
       if (res.error || !res.data) {
         throw toApiError(res.error, res.response.status, 'Could not update OIDC provider.');
+      }
+      return res.data;
+    },
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: OIDC_PROVIDERS_QUERY_KEY });
+    },
+  });
+}
+
+export function useActivateOidcProviderMutation() {
+  const api = useApiClient();
+  const queryClient = useQueryClient();
+
+  return useMutation<OidcProviderActivationResult, SsoProvidersApiError, { providerId: string }>({
+    mutationFn: async ({ providerId }) => {
+      const res = await api.POST('/api/v1/oidc-providers/{providerId}/activate', {
+        params: {
+          path: { providerId },
+          header: { 'Idempotency-Key': createIdempotencyKey('oidc-activate') },
+        },
+      });
+      if (res.error || !res.data) {
+        throw toApiError(res.error, res.response.status, 'Could not activate OIDC provider.');
       }
       return res.data;
     },

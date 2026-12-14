@@ -201,6 +201,27 @@ export async function installClickFixture(
     case 'S51':
       await installS51Fixture(page, testid);
       return;
+    case 'S52':
+      await installS52Fixture(page);
+      return;
+    case 'S53':
+      await installS53Fixture(page);
+      return;
+    case 'S54':
+      await installS54Fixture(page);
+      return;
+    case 'S55':
+      await installS55Fixture(page);
+      return;
+    case 'S56':
+      await installS56Fixture(page);
+      return;
+    case 'S57':
+      await installS57Fixture(page);
+      return;
+    case 'S58':
+      await installS43Fixture(page);
+      return;
     default:
       return;
   }
@@ -1964,6 +1985,16 @@ async function installS19Fixture(page: Page): Promise<void> {
 }
 
 async function installS20Fixture(page: Page): Promise<void> {
+  await page.route('**/api/v1/platform/audit**', (route) => {
+    if (route.request().url().includes('format=csv')) {
+      return route.fulfill({ status: 200, contentType: 'text/csv', body: 'id,actor,action\nplat_1,operator@hugo.test,platform.org.updated\n' });
+    }
+    return json(route, {
+      items: [
+        { id: 'plat_1', actor: 'operator@hugo.test', action: 'platform.org.updated', resource_type: 'account', outcome: 'allow', at: NOW_ISO, created_at: NOW_ISO },
+      ],
+    });
+  });
   await page.route('**/api/v1/audit**', (route) => {
     if (route.request().url().includes('format=csv') || route.request().url().includes('/export')) {
       return route.fulfill({ status: 200, contentType: 'text/csv', body: 'id,actor,action\naud_1,owner@acme.test,bot.create\n' });
@@ -2291,6 +2322,18 @@ async function installS25Fixture(page: Page): Promise<void> {
       return json(route, { removed: true });
     }
     return json(route, { items: members });
+  });
+  await page.route('**/api/v1/accounts/*', (route) => {
+    if (route.request().method() === 'PATCH') {
+      const body = readJsonBody<Record<string, unknown>>(route);
+      return json(route, {
+        id: '01J0000000000000000000ACME',
+        slug: String(body.slug ?? 'acme'),
+        name: String(body.name ?? 'Acme Corp'),
+        kind: 'org',
+      });
+    }
+    return route.fallback();
   });
 }
 
@@ -3175,8 +3218,77 @@ async function installS43Fixture(page: Page): Promise<void> {
   let googleBackendMode = 'google_vertex';
   let configText = 'providers:\n  google:\n    mode: google_vertex';
   let revision = 'bf-1';
+  let enabledModels = ['hugo/fast', 'hugo/pro'];
+  const catalogItems = [
+    {
+      model_id: 'hugo/fast',
+      display_name: 'HuGo Fast',
+      provider: 'openai',
+      provider_display_name: 'OpenAI',
+      catalog_enabled: true,
+    },
+    {
+      model_id: 'hugo/pro',
+      display_name: 'HuGo Pro',
+      provider: 'anthropic',
+      provider_display_name: 'Anthropic',
+      catalog_enabled: true,
+    },
+  ];
   await page.route('**/api/v1/platform/bifrost**', (route) => {
     const url = route.request().url();
+    if (url.includes('/models')) {
+      if (isWriteMethod(route)) {
+        const body = readJsonBody<{ enabled_models?: string[] }>(route);
+        if (Array.isArray(body.enabled_models)) {
+          enabledModels = body.enabled_models;
+        }
+        revision = 'bf-models-2';
+      }
+      return json(route, {
+        revision,
+        enabled_models: enabledModels,
+        items: catalogItems.map((m) => ({
+          ...m,
+          enabled_in_router: enabledModels.includes(m.model_id),
+        })),
+      });
+    }
+    if (url.includes('/overview')) {
+      return json(route, {
+        service_name: 'HuGo Inference Service (Cloud Bifrost Router)',
+        routing_plane: 'cloud_bifrost',
+        boundary_policy: 'Cloud Bifrost exclusively executes platform-managed HuGo Inference requests.',
+        router_health: 'ok',
+        google_backend_mode: googleBackendMode,
+        active_provider_pools: ['google', 'openai'],
+        upstream_providers: [
+          {
+            provider_id: 'openai',
+            provider: 'openai',
+            credential_source: 'platform_managed',
+            health: 'ok',
+            fingerprint: 'sha256:oai',
+            rotated_at: NOW_ISO,
+          },
+        ],
+        offered_models: catalogItems.map((m) => ({
+          id: m.model_id,
+          display_name: m.display_name,
+          provider: m.provider,
+          enabled: enabledModels.includes(m.model_id),
+        })),
+        enabled_models: enabledModels,
+        metering: {
+          period_days: 30,
+          total_requests: 12,
+          total_input_tokens: 12000,
+          total_output_tokens: 4500,
+          total_cost_micros: 150000,
+          active_org_accounts: 2,
+        },
+      });
+    }
     if (url.includes('/validate')) {
       return json(route, { ok: true, messages: ['routing valid'] });
     }
@@ -4384,5 +4496,377 @@ async function installS51Fixture(page: Page, testid: string): Promise<void> {
       return json(route, { items: standingAttachments });
     }
     return json(route, { items: standingAttachments });
+  });
+}
+
+async function installS52Fixture(page: Page): Promise<void> {
+  const orgs: Array<Record<string, unknown>> = [
+    {
+      id: '01J0000000000000000000ACME',
+      slug: 'acme',
+      name: 'Acme Corp',
+      kind: 'org',
+      plan_id: 'pro',
+      plan_name: 'Pro',
+      max_seats: 25,
+      member_count: 4,
+      bot_count: 4,
+      policy_rule_count: 2,
+      cloud_inference_enabled: true,
+      allow_personal_byok: true,
+      created_at: NOW_ISO,
+    },
+    {
+      id: '01J0000000000000000000GLOB',
+      slug: 'globex',
+      name: 'Globex Personal',
+      kind: 'personal',
+      plan_id: 'free',
+      plan_name: 'Free',
+      max_seats: 1,
+      member_count: 1,
+      bot_count: 1,
+      policy_rule_count: 0,
+      cloud_inference_enabled: true,
+      allow_personal_byok: true,
+      created_at: NOW_ISO,
+    },
+  ];
+  await page.route('**/api/v1/platform/plans**', (route) =>
+    json(route, {
+      items: [
+        { id: 'free', slug: 'free', display_name: 'Free', kind: 'personal', tier: 'free', price_cents: 0, currency: 'USD', billing_interval: 'month', status: 'active', is_default: true, is_public: true, quotas: { max_bots: 1, max_seats: 1, max_companions: 1, max_always_on: 0, computer_hours_per_mo: 10, max_routines_per_bot: 5, monthly_token_limit: 500000, monthly_spend_limit_usd: 5, inference_credit_usd: 5, storage_gb: 5, allowed_sizes: ['small'], allowed_providers: ['docker'], hugo_inference_enabled: true, cloud_inference_models: ['hugo/fast'] } },
+        { id: 'pro', slug: 'pro', display_name: 'Pro', kind: 'org', tier: 'pro', price_cents: 2900, currency: 'USD', billing_interval: 'month', status: 'active', is_default: false, is_public: true, quotas: { max_bots: 10, max_seats: 25, max_companions: 5, max_always_on: 2, computer_hours_per_mo: 100, max_routines_per_bot: 50, monthly_token_limit: 5000000, monthly_spend_limit_usd: 50, inference_credit_usd: 50, storage_gb: 50, allowed_sizes: ['small', 'standard'], allowed_providers: ['docker', 'e2b'], hugo_inference_enabled: true, cloud_inference_models: ['hugo/fast', 'hugo/pro'] } },
+      ],
+    }),
+  );
+  await page.route('**/api/v1/platform/orgs**', (route) => {
+    if (route.request().method() === 'POST') {
+      const body = readJsonBody<Record<string, unknown>>(route);
+      const created = {
+        id: '01J0000000000000000NEWORG1',
+        slug: String(body.slug ?? 'new-org'),
+        name: String(body.name ?? 'New Org'),
+        kind: String(body.kind ?? 'org'),
+        plan_id: String(body.plan_id ?? 'pro'),
+        plan_name: 'Pro',
+        max_seats: 25,
+        member_count: 1,
+        bot_count: 0,
+        policy_rule_count: 0,
+        cloud_inference_enabled: body.cloud_inference_enabled !== false,
+        allow_personal_byok: body.allow_personal_byok !== false,
+        created_at: NOW_ISO,
+      };
+      orgs.push(created);
+      return json(route, created, 201);
+    }
+    if (route.request().method() === 'PATCH') {
+      const body = readJsonBody<Record<string, unknown>>(route);
+      const updated = { ...orgs[0], ...body };
+      orgs[0] = updated;
+      return json(route, updated);
+    }
+    return json(route, { items: orgs });
+  });
+}
+
+async function installS53Fixture(page: Page): Promise<void> {
+  const events = [
+    {
+      id: '01J0000000000000000PLATAUD1',
+      at: NOW_ISO,
+      actor: 'operator@hugo.test',
+      action: 'platform.org.updated',
+      resource_type: 'account',
+      resource_id: '01J0000000000000000000ACME',
+      outcome: 'allow',
+      summary: 'Updated organization Acme Corp',
+      metadata: { plan_id: 'pro' },
+      hash: 'sha256:abc123',
+      prev_hash: 'sha256:000000',
+    },
+  ];
+  await page.route('**/api/v1/platform/audit/export**', (route) => {
+    if (route.request().url().includes('format=json')) {
+      return json(route, { items: events, count: events.length });
+    }
+    return route.fulfill({
+      status: 200,
+      contentType: 'text/csv',
+      body: 'id,action\n01J0000000000000000PLATAUD1,platform.org.updated\n',
+    });
+  });
+  await page.route('**/api/v1/platform/audit**', (route) =>
+    json(route, { items: events }),
+  );
+  await page.route('**/api/v1/audit**', (route) =>
+    json(route, { items: events }),
+  );
+}
+
+async function installS54Fixture(page: Page): Promise<void> {
+  let keys = [
+    {
+      id: '01J0000000000000000TBK0001',
+      account_id: '01J0000000000000000000ACME',
+      provider: 'openai',
+      provider_display_name: 'OpenAI',
+      label: 'Acme OpenAI Key',
+      fingerprint: 'sha256:tbk1',
+      status: 'active',
+      routing_plane: 'direct_provider',
+      created_at: NOW_ISO,
+      version: 1,
+    },
+  ];
+  let config: Record<string, unknown> = {
+    account_id: '01J0000000000000000000ACME',
+    account_name: 'Acme Corp',
+    account_kind: 'org',
+    cloud_inference_enabled: true,
+    allow_personal_byok: true,
+    plan_cloud_inference_enabled: true,
+    plan_cloud_inference_models: ['hugo/fast', 'hugo/pro'],
+    team_token_enabled: true,
+    team_byok_enabled: true,
+    monthly_budget_micros: 250000000,
+    monthly_spend_micros: 12000000,
+    remaining_budget_micros: 238000000,
+    enabled_models: ['cloud:hugo/fast'],
+    version: 1,
+    byok_keys: keys,
+    available_catalog_models: [
+      {
+        model_ref: 'cloud:hugo/fast',
+        display_name: 'HuGo Fast',
+        provider: 'openai',
+        provider_display_name: 'OpenAI',
+        tier: 'hugo_inference',
+        routing_plane: 'cloud_bifrost',
+        enabled: true,
+      },
+      {
+        model_ref: 'cloud:hugo/pro',
+        display_name: 'HuGo Pro',
+        provider: 'anthropic',
+        provider_display_name: 'Anthropic',
+        tier: 'hugo_inference',
+        routing_plane: 'cloud_bifrost',
+        enabled: false,
+      },
+    ],
+  };
+  await page.route('**/api/v1/team/inference/byok-keys**', (route) => {
+    const url = route.request().url();
+    const method = route.request().method();
+    if (url.includes('/rotate') && method === 'POST') {
+      keys = keys.map((k) => ({ ...k, version: k.version + 1, fingerprint: 'sha256:tbk2' }));
+      config = { ...config, byok_keys: keys };
+      return json(route, keys[0]);
+    }
+    if (method === 'DELETE') {
+      keys = keys.map((k) => ({ ...k, status: 'revoked' }));
+      config = { ...config, byok_keys: keys };
+      return json(route, keys[0]);
+    }
+    if (method === 'POST') {
+      const body = readJsonBody<Record<string, unknown>>(route);
+      const created = {
+        id: '01J0000000000000000TBK0002',
+        account_id: '01J0000000000000000000ACME',
+        provider: String(body.provider ?? 'openai'),
+        provider_display_name: 'OpenAI',
+        label: String(body.label ?? 'New Team Key'),
+        fingerprint: 'sha256:tbknew',
+        status: 'active',
+        routing_plane: 'direct_provider',
+        created_at: NOW_ISO,
+        version: 1,
+      };
+      keys = [...keys, created];
+      config = { ...config, byok_keys: keys };
+      return json(route, created, 201);
+    }
+    return json(route, { items: keys });
+  });
+  await page.route('**/api/v1/team/inference**', (route) => {
+    if (route.request().method() === 'PUT') {
+      const body = readJsonBody<Record<string, unknown>>(route);
+      config = { ...config, ...body, byok_keys: keys, version: Number(config.version ?? 1) + 1 };
+      return json(route, config);
+    }
+    return json(route, { ...config, byok_keys: keys });
+  });
+}
+
+async function installS55Fixture(page: Page): Promise<void> {
+  let keys = [
+    { id: '01J0000000000000000UBK0001', account_id: '01J0000000000000000000ACME', user_id: '01J00000000000000000ACME01', provider: 'openai', provider_display_name: 'OpenAI', label: 'My OpenAI Key', fingerprint: 'sha256:ubk1', status: 'active', routing_plane: 'direct_provider', created_at: NOW_ISO, version: 1 },
+  ];
+  let models = [
+    { id: '01J0000000000000000UBM0001', account_id: '01J0000000000000000000ACME', user_id: '01J00000000000000000ACME01', key_id: '01J0000000000000000UBK0001', key_label: 'My OpenAI Key', provider: 'openai', provider_display_name: 'OpenAI', model_id: 'gpt-4.1', display_name: 'My GPT-4.1', model_ref: 'personal_byok:openai/gpt-4.1', enabled: true, routing_plane: 'direct_provider', created_at: NOW_ISO, updated_at: NOW_ISO },
+  ];
+  await page.route('**/api/v1/me/available-models**', (route) =>
+    json(route, {
+      account_id: '01J0000000000000000000ACME',
+      account_name: 'Acme Corp',
+      account_kind: 'org',
+      cloud_inference_enabled: true,
+      personal_tokens_allowed: true,
+      hugo_inference: [{ model_ref: 'cloud:hugo/fast', display_name: 'HuGo Fast', provider: 'openai', provider_display_name: 'OpenAI', tier: 'hugo_inference', routing_plane: 'cloud_bifrost', enabled: true }],
+      team_org: [],
+      personal_byok: models.filter((m) => m.enabled).map((m) => ({ model_ref: m.model_ref, display_name: m.display_name, provider: m.provider, provider_display_name: m.provider_display_name, tier: 'personal_byok', routing_plane: 'direct_provider', enabled: true })),
+    }),
+  );
+  await page.route('**/api/v1/me/byok/keys**', (route) => {
+    const url = route.request().url();
+    const method = route.request().method();
+    if (url.includes('/rotate') && method === 'POST') {
+      keys = keys.map((k) => ({ ...k, version: k.version + 1, fingerprint: 'sha256:ubk2' }));
+      return json(route, keys[0]);
+    }
+    if (method === 'DELETE') {
+      keys = keys.map((k) => ({ ...k, status: 'revoked' }));
+      return json(route, keys[0]);
+    }
+    if (method === 'POST') {
+      const body = readJsonBody<Record<string, unknown>>(route);
+      const created = { id: '01J0000000000000000UBK0002', account_id: '01J0000000000000000000ACME', user_id: '01J00000000000000000ACME01', provider: String(body.provider ?? 'openai'), provider_display_name: 'OpenAI', label: String(body.label ?? 'Added Personal Key'), fingerprint: 'sha256:ubknew', status: 'active', routing_plane: 'direct_provider', created_at: NOW_ISO, version: 1 };
+      keys = [...keys, created];
+      return json(route, created, 201);
+    }
+    return json(route, { items: keys });
+  });
+  await page.route('**/api/v1/me/byok/models**', (route) => {
+    const method = route.request().method();
+    if (method === 'POST') {
+      const body = readJsonBody<Record<string, unknown>>(route);
+      const created = { id: '01J0000000000000000UBM0002', account_id: '01J0000000000000000000ACME', user_id: '01J00000000000000000ACME01', key_id: String(body.key_id ?? keys[0]?.id ?? '01J0000000000000000UBK0001'), key_label: 'My OpenAI Key', provider: 'openai', provider_display_name: 'OpenAI', model_id: String(body.model_id ?? 'gpt-4o'), display_name: String(body.display_name ?? 'My GPT-4o'), model_ref: `personal_byok:openai/${String(body.model_id ?? 'gpt-4o')}`, enabled: true, routing_plane: 'direct_provider', created_at: NOW_ISO, updated_at: NOW_ISO };
+      models = [...models, created];
+      return json(route, created, 201);
+    }
+    if (method === 'PATCH') {
+      const body = readJsonBody<Record<string, unknown>>(route);
+      models = models.map((m) => ({ ...m, enabled: typeof body.enabled === 'boolean' ? body.enabled : !m.enabled }));
+      return json(route, models[0]);
+    }
+    if (method === 'DELETE') {
+      models = [];
+      return route.fulfill({ status: 204, body: '' });
+    }
+    return json(route, { items: models });
+  });
+}
+
+async function installS56Fixture(page: Page): Promise<void> {
+  await installS43Fixture(page);
+  let plans: Array<Record<string, unknown>> = [
+    {
+      id: 'pro',
+      slug: 'pro',
+      display_name: 'Pro Plan',
+      description: 'Pro subscription tier',
+      kind: 'org',
+      tier: 'pro',
+      price_cents: 2900,
+      currency: 'USD',
+      billing_interval: 'month',
+      status: 'active',
+      is_default: false,
+      is_public: true,
+      assigned_account_count: 2,
+      quotas: {
+        max_bots: 10,
+        max_seats: 25,
+        max_companions: 5,
+        max_always_on: 2,
+        computer_hours_per_mo: 100,
+        max_routines_per_bot: 50,
+        monthly_token_limit: 5000000,
+        monthly_spend_limit_usd: 50,
+        inference_credit_usd: 50,
+        storage_gb: 50,
+        allowed_sizes: ['small', 'standard'],
+        allowed_providers: ['docker', 'e2b'],
+        hugo_inference_enabled: true,
+        cloud_inference_models: ['hugo/fast', 'hugo/pro'],
+      },
+      created_at: NOW_ISO,
+      updated_at: NOW_ISO,
+    },
+  ];
+  await page.route('**/api/v1/platform/plans**', (route) => {
+    const method = route.request().method();
+    if (method === 'POST') {
+      const body = readJsonBody<Record<string, unknown>>(route);
+      const created = { ...plans[0], id: String(body.slug ?? 'custom'), slug: String(body.slug ?? 'custom'), display_name: String(body.display_name ?? 'Custom Plan'), ...body };
+      plans = [...plans, created];
+      return json(route, created, 201);
+    }
+    if (method === 'PATCH') {
+      const body = readJsonBody<Record<string, unknown>>(route);
+      plans = plans.map((p) => ({ ...p, ...body }));
+      return json(route, plans[0]);
+    }
+    return json(route, { items: plans });
+  });
+}
+
+async function installS57Fixture(page: Page): Promise<void> {
+  await installS52Fixture(page);
+  let users: Array<Record<string, unknown>> = [
+    {
+      id: '01J00000000000000000ACME01',
+      email: 'owner@acme.test',
+      display_name: 'Acme Owner',
+      status: 'active',
+      membership_type: 'member',
+      primary_account_id: '01J0000000000000000000ACME',
+      primary_account_name: 'Acme Corp',
+      primary_account_kind: 'org',
+      primary_role: 'owner',
+      memberships: [{ account_id: '01J0000000000000000000ACME', account_name: 'Acme Corp', account_slug: 'acme', account_kind: 'org', role: 'owner' }],
+      created_at: NOW_ISO,
+    },
+    {
+      id: '01J00000000000000000GLOB01',
+      email: 'solo@globex.test',
+      display_name: 'Solo Builder',
+      status: 'active',
+      membership_type: 'individual',
+      primary_account_id: '01J0000000000000000000GLOB',
+      primary_account_name: 'Globex Personal',
+      primary_account_kind: 'personal',
+      primary_role: 'owner',
+      memberships: [{ account_id: '01J0000000000000000000GLOB', account_name: 'Globex Personal', account_slug: 'globex', account_kind: 'personal', role: 'owner' }],
+      created_at: NOW_ISO,
+    },
+  ];
+  await page.route('**/api/v1/platform/users**', (route) => {
+    const url = route.request().url();
+    const method = route.request().method();
+    if (url.includes('/membership') && method === 'PUT') {
+      const body = readJsonBody<{ membership_type?: string; account_id?: string; role?: string }>(route);
+      const isInd = body.membership_type === 'individual';
+      users = users.map((u) =>
+        url.includes(String(u.id))
+          ? { ...u, membership_type: isInd ? 'individual' : 'member', primary_account_kind: isInd ? 'personal' : 'org', primary_role: isInd ? 'owner' : (body.role ?? 'member') }
+          : u,
+      );
+      return json(route, users[0]);
+    }
+    if (method === 'POST') {
+      const body = readJsonBody<Record<string, unknown>>(route);
+      const created = { ...users[1], id: '01J0000000000000000NEWUSR1', email: String(body.email ?? 'new@example.test'), display_name: String(body.display_name ?? 'New User') };
+      users = [...users, created];
+      return json(route, created, 201);
+    }
+    if (method === 'PATCH') {
+      const body = readJsonBody<Record<string, unknown>>(route);
+      users = users.map((u) => (url.includes(String(u.id)) ? { ...u, ...body } : u));
+      return json(route, users[0]);
+    }
+    return json(route, { items: users });
   });
 }

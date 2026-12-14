@@ -5846,11 +5846,41 @@ export interface paths {
          */
         get: operations["listPlatformUsers"];
         put?: never;
-        post?: never;
+        /**
+         * Create a new Platform User as Individual or Org Member (Platform Admin)
+         * @description Creates a new user account from Platform Admin (`S57` Manage Users),
+         *     provisioning either a standalone `individual` personal workspace or
+         *     enrolling them directly into a specified Team/Org (`member`) with a
+         *     canonical role (`CR-034`). Syncs Casbin `g` policy and writes an
+         *     immutable audit entry. Enforced strictly by Casbin `platform_org:write`.
+         */
+        post: operations["createPlatformUser"];
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/api/v1/platform/users/{userId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Update a Platform User display name or status (Platform Admin)
+         * @description Updates a user's display name or lifecycle status (`active`, `suspended`,
+         *     `disabled`) from Platform Admin (`S57` Manage Users, `CR-034`), writing an
+         *     immutable audit entry. Enforced strictly by Casbin `platform_org:write`.
+         */
+        patch: operations["updatePlatformUser"];
         trace?: never;
     };
     "/api/v1/platform/users/{userId}/membership": {
@@ -6380,6 +6410,38 @@ export interface paths {
          *     - Enforced strictly by Casbin (`x-authz: {obj: platform_bifrost, act: read}`).
          */
         post: operations["testPlatformBifrostProvider"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/platform/bifrost/models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List upstream models and their Cloud Bifrost Router enablement state (Platform Admin)
+         * @description Returns the upstream LLM catalog models along with whether each model is
+         *     currently enabled on the Cloud Bifrost Router for HuGo Cloud Inference
+         *     (`CR-034`). Subscription plans choose their Cloud Inference models from
+         *     the models enabled here. Enforced strictly by Casbin `platform_bifrost:read`.
+         */
+        get: operations["listPlatformBifrostModels"];
+        /**
+         * Update enabled models on the Cloud Bifrost Router (Platform Admin)
+         * @description Replaces the explicit allowlist of upstream catalog models enabled on the
+         *     Cloud Bifrost Router for HuGo Cloud Inference (`CR-034`). Writes an
+         *     immutable hash-chained `platform_admin_audit` row BEFORE persisting a new
+         *     `platform_config_revisions` revision (`component=bifrost`). Rejects any
+         *     tenant/personal BYOK model reference (`422`). Enforced strictly by Casbin
+         *     `platform_bifrost:write`.
+         */
+        put: operations["putPlatformBifrostModels"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -8273,6 +8335,941 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/devices/{deviceId}/details": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get bot server / fleet node details
+         * @description Returns rich operational details for a linked bot server, desktop host, or
+         *     companion owned by the caller's active tenant account, including creator
+         *     and runner attribution (display name and account email), current billing
+         *     period costs, active and recent tasks, multi-day usage/cost chart points,
+         *     and recent lifecycle/heartbeat/task history (CR-035).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: device, act: read}`) in domain `acct:<account_id>`.
+         *     - Addressing another tenant's device returns `404 not_found` with a refusal audit row.
+         */
+        get: operations["getDeviceDetails"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/billing/per-user-budget": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get organization per-user budget and member spend status
+         * @description Returns the organization's global per-user monthly budget configuration
+         *     (soft alert email threshold and hard stop threshold in cents) alongside
+         *     every org member's current billing period HUGO Cloud spend and budget
+         *     enforcement status (`ok`, `soft_alert_sent`, `hard_stopped`) (CR-035).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: billing, act: read}`).
+         */
+        get: operations["getPerUserBudget"];
+        /**
+         * Update organization per-user soft and hard monthly budget
+         * @description Creates or updates the organization's global per-user monthly budget
+         *     configuration (`enabled`, `soft_budget_cents`, `hard_budget_cents`) with
+         *     optimistic concurrency (`base_version`). Crossing `soft_budget_cents`
+         *     dispatches a once-per-period alert email to the member; crossing
+         *     `hard_budget_cents` blocks further metered HUGO Cloud usage for that
+         *     member until the next billing period or cap increase (CR-035).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: billing, act: admin}`).
+         */
+        put: operations["putPerUserBudget"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/entitlements/limits": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Configure org per-member and aggregate team limits
+         * @description Updates the active organization's Per-Member Limits and Aggregate Team
+         *     Limits configuration (including enable/disable toggles and numeric caps)
+         *     persisted under `account_entitlement_overrides` and returns the updated
+         *     resolved `Entitlements` payload (CR-035).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: billing, act: admin}`).
+         */
+        put: operations["updateOrgLimits"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/entitlements/usage-trends": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get organization usage charts, member breakdown, and period trends
+         * @description Returns daily token/cost/run series, per-member utilization breakdown
+         *     against Per-Member Limits, and period-over-period trend deltas (`+X%`/`-X%`)
+         *     for the Team / Org Plan & Limits screen (CR-035).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: entitlement, act: read}`).
+         */
+        get: operations["getEntitlementUsageTrends"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/oidc-providers/{providerId}/activate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Set one OIDC identity provider as the sole active IdP for the org
+         * @description Atomically activates the specified OIDC provider and deactivates any
+         *     previously active OIDC provider for the caller's active organization,
+         *     enforcing the CR-035 single-active-IdP-per-organization invariant.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: oidc_provider, act: admin}`).
+         *     - Addressing another tenant's provider returns `404 not_found` with an email-free refusal audit row.
+         */
+        post: operations["activateOidcProvider"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/platform/pipeline-prompts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List platform pipeline & prompt releases
+         * @description Returns the latest active versioned platform agent execution pipeline and
+         *     multi-stage prompt templates together with immutable version history
+         *     ordered newest first (CR-035).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: platform_pipeline, act: read}`) in platform domain `*`.
+         */
+        get: operations["listPlatformPipelinePrompts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/platform/pipeline-prompts/publish": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Publish new immutable platform pipeline & prompts release
+         * @description Publishes a new immutable, monotonically versioned platform agent
+         *     pipeline configuration and multi-stage prompt template set (`version = N+1`),
+         *     computes its canonical SHA-256 content digest, writes a hash-chained
+         *     `platform_admin_audit` record, and makes it immediately available to
+         *     members, companions, and `hugod` nodes via `/api/v1/runtime/pipeline-prompts/latest` (CR-035).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: platform_pipeline, act: write}`) in platform domain `*`.
+         */
+        post: operations["publishPlatformPipelinePrompts"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/platform/pipeline-prompts/versions/{version}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Inspect a specific immutable platform pipeline & prompts version
+         * @description Returns one historical or current immutable pipeline & prompts release by
+         *     numeric version identifier (CR-035).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: platform_pipeline, act: read}`) in platform domain `*`.
+         */
+        get: operations["getPlatformPipelinePromptVersion"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/platform/pipeline-prompts/versions/{version}/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Restore an earlier pipeline & prompts release as a new immutable version
+         * @description Publishes a new immutable release (`version = latest + 1`) whose
+         *     `pipeline_config` and `stages` copy the specified earlier version,
+         *     recording `restored_from_version` and a `platform_admin_audit` entry (CR-035).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: platform_pipeline, act: write}`) in platform domain `*`.
+         */
+        post: operations["restorePlatformPipelinePromptVersion"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/runtime/pipeline-prompts/latest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Fetch latest versioned platform pipeline & prompts for member/node/companion sync
+         * @description Authenticated sync endpoint polled by members, companions, and `hugod`
+         *     bot server nodes to keep their cached execution pipeline configuration
+         *     and multi-stage prompt templates up to date (CR-035).
+         *
+         *     - Supports conditional sync via `since_version` query parameter or
+         *       `If-None-Match` ETag header, returning `304 Not Modified` when the
+         *       caller already holds the latest version.
+         *     - Emits `ETag` (`"v<version>-<sha256[:16]>"`) and `X-Hugo-Pipeline-Version`.
+         *     - Enforced by Casbin (`x-authz: {obj: self, act: read}`).
+         */
+        get: operations["getLatestRuntimePipelinePrompts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/accounts/{accountId}/permissions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Team / Org Permissions governance configuration
+         * @description Returns the full Team / Org Permissions governance configuration for an
+         *     organization account (`accounts.kind == 'org'`): Personal MCP toggle and
+         *     host-bound MCP Allow List, Team-Enabled MCP Servers (strictly
+         *     `per_member_auth: true`), Team-Enabled Integrations + Personal
+         *     Integrations toggle, Team Skills + Personal Skills toggle, Team Plugins +
+         *     Personal Plugins toggle, Allowed Models + Personal Models & BYOK + Cloud
+         *     Inference toggles (synchronized with `team_inference_policies`), and
+         *     policy summaries for Platform-layer Prompts and Team / Org Portal Storage.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: team_permissions, act: read}`).
+         *     - Standalone `personal` accounts fail closed with `403 team_permissions_org_required`.
+         *     - Cross-tenant `accountId` lookups return `404`.
+         */
+        get: operations["getTeamPermissions"];
+        /**
+         * Update Team / Org Permissions governance toggles, MCP Allow List, and Allowed Models
+         * @description Updates Team / Org Permissions policy settings for an organization
+         *     account (`accounts.kind == 'org'`): Personal MCP enablement, MCP Allow
+         *     List, Personal Integrations/Skills/Plugins/BYOK enablement, Cloud
+         *     Inference enablement, and Allowed Models (synchronized with
+         *     `team_inference_policies`).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: team_permissions, act: admin}`).
+         *     - Rejects malformed MCP allowlist entries with `422`.
+         *     - Standalone `personal` accounts fail closed with `403 team_permissions_org_required`.
+         */
+        put: operations["putTeamPermissions"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/accounts/{accountId}/permissions/mcp-servers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Team-Enabled MCP Servers shared with Org members
+         * @description Lists Team-Enabled MCP Server definitions configured for an organization
+         *     account (`accounts.kind == 'org'`). Every Team-Enabled MCP Server enforces
+         *     `per_member_auth: true` so each member authenticates with their own
+         *     credentials.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: team_permissions, act: read}`).
+         *     - Never exposes individual member tokens or credentials.
+         */
+        get: operations["listTeamMcpServers"];
+        put?: never;
+        /**
+         * Add a Team-Enabled MCP Server shared with all Org members (per-member auth enforced)
+         * @description Creates a Team-Enabled MCP Server shared with all members of an
+         *     organization account (`accounts.kind == 'org'`). `per_member_auth` is
+         *     always forced to `true` — shared admin/org tokens are strictly disallowed;
+         *     every member connects using their own per-user credentials.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: team_permissions, act: admin}`).
+         *     - Duplicate server `name` within the account returns `409`.
+         */
+        post: operations["createTeamMcpServer"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/accounts/{accountId}/permissions/mcp-servers/{serverId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Remove a Team-Enabled MCP Server and cascade-revoke member auth rows
+         * @description Deletes a Team-Enabled MCP Server from the organization and scrubs all
+         *     associated per-member encrypted credential rows.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: team_permissions, act: admin}`).
+         *     - Cross-tenant `accountId` or unknown `serverId` returns `404`.
+         */
+        delete: operations["deleteTeamMcpServer"];
+        options?: never;
+        head?: never;
+        /**
+         * Update or enable/disable a Team-Enabled MCP Server
+         * @description Updates display metadata, URL, transport, auth type, scopes, or enabled
+         *     flag of a Team-Enabled MCP Server. `per_member_auth` remains locked to
+         *     `true`.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: team_permissions, act: admin}`).
+         *     - Cross-tenant `accountId` or unknown `serverId` returns `404`.
+         */
+        patch: operations["updateTeamMcpServer"];
+        trace?: never;
+    };
+    "/api/v1/accounts/{accountId}/permissions/integrations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Add or update a Team-Enabled Integration shared with Org members
+         * @description Upserts a Team-Enabled Integration by `(account_id, integration_key)` for
+         *     an organization account (`accounts.kind == 'org'`).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: team_permissions, act: admin}`).
+         */
+        post: operations["upsertTeamSharedIntegration"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/accounts/{accountId}/permissions/integrations/{integrationId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Remove a Team-Enabled Integration
+         * @description Deletes a Team-Enabled Integration entry from the organization.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: team_permissions, act: admin}`).
+         */
+        delete: operations["deleteTeamSharedIntegration"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/accounts/{accountId}/permissions/skills": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Add or update a Team Skill shared with Org members
+         * @description Upserts a Team Skill shared across members of an organization account
+         *     (`accounts.kind == 'org'`).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: team_permissions, act: admin}`).
+         */
+        post: operations["upsertTeamSharedSkill"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/accounts/{accountId}/permissions/skills/{skillId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Remove a Team Skill shared with Org members
+         * @description Removes a Team Skill entry from the organization's shared skill catalog.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: team_permissions, act: admin}`).
+         */
+        delete: operations["deleteTeamSharedSkill"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/accounts/{accountId}/permissions/plugins": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Add or update a Team Plugin shared with Org members
+         * @description Upserts a Team Plugin approved and shared across members of an
+         *     organization account (`accounts.kind == 'org'`).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: team_permissions, act: admin}`).
+         */
+        post: operations["upsertTeamSharedPlugin"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/accounts/{accountId}/permissions/plugins/{pluginId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Remove a Team Plugin shared with Org members
+         * @description Deletes a Team Plugin entry from the organization's shared plugin catalog.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: team_permissions, act: admin}`).
+         */
+        delete: operations["deleteTeamSharedPlugin"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/me/workspace-capabilities": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get caller's effective User Workspace Settings capabilities governed by tenancy and Team Permissions
+         * @description Returns the authenticated caller's effective workspace capabilities,
+         *     combining account tenancy (`individual` vs Org `member`), Casbin admin
+         *     capabilities, and (for Org members) the organization's active Team
+         *     Permissions policy (`allow_personal_mcp`, `mcp_allowlist`,
+         *     `allow_personal_integrations`, `allow_personal_skills`,
+         *     `allow_personal_plugins`, `allow_personal_byok`,
+         *     `cloud_inference_enabled`, `allowed_models`), enabled Team-shared
+         *     resources (Team MCP servers annotated strictly with the caller's own
+         *     per-member auth status, Team Integrations, Team Skills, Team Plugins),
+         *     and computed visibility/enablement for User Settings menu entries
+         *     (`Prompts` visible only for `individual` or admins; `Storage` visible in
+         *     User Settings only for `individual` and managed on `/portal/storage` for
+         *     Org members).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: self, act: read}`).
+         *     - Never exposes secrets or another member's auth credentials.
+         */
+        get: operations["getMyWorkspaceCapabilities"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/me/team-mcp-servers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Team-Enabled MCP Servers with the caller's own per-member auth status
+         * @description Lists all enabled Team-Enabled MCP Servers shared by the caller's
+         *     organization, annotated strictly with the authenticated caller's own
+         *     per-member connection status (`connected`, `disconnected`, `expired`).
+         *     Credentials are strictly per-user and never shared across Org members.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: mcp_server, act: read}`).
+         *     - Never returns plaintext tokens or another member's auth record.
+         */
+        get: operations["listMyTeamMcpServers"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/me/team-mcp-servers/{serverId}/auth": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Connect or update the caller's own per-member auth for a Team-Enabled MCP Server
+         * @description Vault-seals the authenticated caller's own personal OAuth/bearer/header
+         *     credentials for an enabled Team-Enabled MCP Server under per-member AAD
+         *     (`team_mcp_member:<account_id>:<user_id>:<server_id>`). Write-only: never
+         *     returns plaintext tokens and never shares credentials with other members
+         *     or admins.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: self, act: write}`).
+         *     - Disabled or cross-tenant `serverId` returns `404`.
+         */
+        put: operations["connectMyTeamMcpAuth"];
+        post?: never;
+        /**
+         * Disconnect and scrub the caller's own per-member auth for a Team-Enabled MCP Server
+         * @description Revokes the authenticated caller's own credential for the specified
+         *     Team-Enabled MCP Server and scrubs ciphertext and wrapped DEKs at rest.
+         *     Never affects any other member's connection.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: self, act: write}`).
+         *     - Unknown or cross-tenant `serverId` returns `404`.
+         */
+        delete: operations["disconnectMyTeamMcpAuth"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/platform/jev": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Platform JEV decisioning engine settings, dip metrics, and Platform Default profiles
+         * @description Returns the Platform Admin JEV Prompt Decisioning configuration, live JEV
+         *     dip billing metrics (total dips, BYOK dips billed, Cloud dips billed, total
+         *     dip revenue), eligible classifier models, and all Platform Default routing
+         *     profiles (`Auto`, `Cost Savings`, `Balanced`, `Deep Reasoning`, `Fast Triage`,
+         *     and custom Platform profiles).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: platform_jev, act: read}`).
+         */
+        get: operations["getPlatformJevConfig"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/platform/jev/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Update Platform JEV decisioning settings and mandatory dip fee pricing
+         * @description Updates Platform JEV enabled state, decisioning classifier model, and
+         *     mandatory `dip_fee_micros` (atomically synchronized to `price_list` SKU
+         *     `jev-decision-dip`) with optimistic concurrency and immutable
+         *     `platform_admin_audit` logging.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: platform_jev, act: write}`).
+         */
+        put: operations["putPlatformJevSettings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/platform/jev/profiles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Platform Default JEV routing profiles
+         * @description Returns all Platform-scoped JEV routing profiles.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: platform_jev, act: read}`).
+         */
+        get: operations["listPlatformJevProfiles"];
+        put?: never;
+        /**
+         * Create a Platform Default JEV routing profile
+         * @description Creates a Platform-scoped JEV routing profile available to Teams and Users.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: platform_jev, act: write}`).
+         */
+        post: operations["createPlatformJevProfile"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/platform/jev/profiles/{profileId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete a non-system Platform JEV routing profile
+         * @description Deletes a custom Platform JEV routing profile. Deleting the built-in system
+         *     `auto` profile is rejected with `409 Conflict`.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: platform_jev, act: write}`).
+         */
+        delete: operations["deletePlatformJevProfile"];
+        options?: never;
+        head?: never;
+        /**
+         * Update a Platform Default JEV routing profile
+         * @description Updates routing weights, complexity thresholds, enabled status, candidate
+         *     models, or metadata on a Platform-scoped JEV routing profile.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: platform_jev, act: write}`).
+         */
+        patch: operations["updatePlatformJevProfile"];
+        trace?: never;
+    };
+    "/api/v1/team/jev": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Team/Org JEV routing policy, Platform profile availability, and Team profiles
+         * @description Returns the Team/Org JEV routing configuration for an Organization account
+         *     (`accounts.kind == 'org'`): Platform default profiles with Team availability
+         *     toggles, Team-specific custom routing profiles, and the
+         *     `allow_personal_routing_profiles` toggle governing Org members.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: team_jev, act: read}`).
+         *     - Standalone `personal` accounts fail closed with `403 team_jev_org_required`.
+         */
+        get: operations["getTeamJevConfig"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/team/jev/policy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Update Team/Org JEV policy (Platform profile toggles & allow_personal_routing_profiles)
+         * @description Updates an Organization's JEV routing governance: which Platform default
+         *     profiles are enabled for Org members, optional Team default profile, and
+         *     whether Org members are permitted to create and maintain personal custom
+         *     JEV routing profiles (`allow_personal_routing_profiles`).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: team_jev, act: admin}`).
+         *     - Standalone `personal` accounts fail closed with `403 team_jev_org_required`.
+         */
+        put: operations["putTeamJevPolicy"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/team/jev/profiles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create a Team-specific custom JEV routing profile
+         * @description Creates a custom JEV routing profile scoped to the caller's Organization
+         *     targeting the Team's enabled HuGo Inference and Team BYOK models.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: team_jev, act: admin}`).
+         *     - Standalone `personal` accounts fail closed with `403 team_jev_org_required`.
+         */
+        post: operations["createTeamJevProfile"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/team/jev/profiles/{profileId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete a Team-specific JEV routing profile
+         * @description Deletes a custom JEV routing profile owned by the caller's Organization.
+         *     Cross-tenant profile IDs return `404 Not Found`.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: team_jev, act: admin}`).
+         */
+        delete: operations["deleteTeamJevProfile"];
+        options?: never;
+        head?: never;
+        /**
+         * Update a Team-specific JEV routing profile
+         * @description Updates a custom JEV routing profile belonging to the caller's Organization.
+         *     Cross-tenant profile IDs return `404 Not Found`.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: team_jev, act: admin}`).
+         */
+        patch: operations["updateTeamJevProfile"];
+        trace?: never;
+    };
+    "/api/v1/me/jev": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get caller's eligible JEV routing profiles (Platform, Team, Personal) and policy status
+         * @description Returns all JEV routing profiles eligible for the signed-in user across
+         *     Platform defaults (filtered by Team policy when in an Org), Team custom
+         *     profiles, and the caller's own Personal custom profiles, plus
+         *     `can_manage_personal_profiles` and any Team policy notice.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: user_jev, act: read}`).
+         */
+        get: operations["getMyJevRoutingConfig"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/me/jev/profiles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create an Individual / Personal custom JEV routing profile
+         * @description Creates a custom JEV routing profile owned by the signed-in user. Always
+         *     permitted for standalone `individual` (`accounts.kind == 'personal'`) users.
+         *     For Organization members (`accounts.kind == 'org'`), permitted only when
+         *     the Team's `allow_personal_routing_profiles` policy is enabled; otherwise
+         *     fails closed with `403 personal_jev_profiles_disabled_by_team`.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: user_jev, act: write}`).
+         */
+        post: operations["createMyJevProfile"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/me/jev/profiles/{profileId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete caller's Individual / Personal JEV routing profile
+         * @description Deletes a caller-owned personal JEV routing profile. Cross-user or
+         *     cross-tenant IDs return `404 Not Found`. Org members receive `403` when
+         *     `allow_personal_routing_profiles` is disabled by their Team/Org Admin.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: user_jev, act: write}`).
+         */
+        delete: operations["deleteMyJevProfile"];
+        options?: never;
+        head?: never;
+        /**
+         * Update caller's Individual / Personal JEV routing profile
+         * @description Updates a caller-owned personal JEV routing profile. Cross-user or
+         *     cross-tenant IDs return `404 Not Found`. Org members receive `403` when
+         *     `allow_personal_routing_profiles` is disabled by their Team/Org Admin.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: user_jev, act: write}`).
+         */
+        patch: operations["updateMyJevProfile"];
+        trace?: never;
+    };
+    "/api/v1/inference/jev/decide": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Resolve a model via Direct selection (no dip) or JEV Auto / Custom Profile (mandatory dip billing)
+         * @description Evaluates model selection for an incoming prompt across the caller's
+         *     eligible models (`cloud_bifrost`, `team_byok`, and `personal_byok`):
+         *
+         *     - `selection_mode = "direct"`: bypasses JEV prompt inspection completely
+         *       (`jev_invoked: false`, `dip_billed: false`, `dip_cost_micros: 0`).
+         *     - `selection_mode = "auto"` or `"profile"`: invokes JEV prompt inspection
+         *       and **ALWAYS bills the mandatory JEV dip** (`price_list` SKU
+         *       `jev-decision-dip`, `usage_ledger` `hosted_by = "hugo_cloud"`,
+         *       `tags.usage_kind = "jev_dip"`) even when the chosen model uses customer
+         *       Team BYOK (`tenant_byok`) or Personal BYOK (`personal_byok`).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: inference, act: use}`).
+         */
+        post: operations["decideJevModel"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -8583,6 +9580,8 @@ export interface components {
             jit_default_plan_id?: string;
             /** @description Optional allowlist of verified email domains. */
             allowed_domains?: string[];
+            /** @description When true and enabled is true, atomically deactivates any currently active OIDC provider for the organization (CR-035 single-active-IdP invariant). */
+            switch_active?: boolean;
         } & {
             [key: string]: unknown;
         };
@@ -8607,6 +9606,8 @@ export interface components {
             jit_default_plan_id?: string;
             /** @description Optional allowlist of verified email domains. */
             allowed_domains?: string[];
+            /** @description When true and enabled is true, atomically deactivates any currently active OIDC provider for the organization (CR-035 single-active-IdP invariant). */
+            switch_active?: boolean;
         } & {
             [key: string]: unknown;
         };
@@ -8998,6 +9999,36 @@ export interface components {
             expires_at?: string;
             /** @description True when the device credential requires owner re-authorization (F31). */
             reauth_required?: boolean;
+            /** @description Canonical ULID of the user who created/linked this bot server or companion (CR-035). */
+            created_by_user_id?: string;
+            /** @description Display name of the user who created/linked this bot server or companion (CR-035). */
+            created_by_display_name?: string;
+            /**
+             * Format: email
+             * @description Account email of the user who created/linked this bot server or companion (CR-035).
+             */
+            created_by_email?: string;
+            /** @description Canonical ULID of the user running/operating this bot server or companion (CR-035). */
+            run_by_user_id?: string;
+            /** @description Display name of the user running/operating this bot server or companion (CR-035). */
+            run_by_display_name?: string;
+            /**
+             * Format: email
+             * @description Account email of the user running/operating this bot server or companion (CR-035).
+             */
+            run_by_email?: string;
+            /**
+             * Format: int64
+             * @description Current billing period HUGO Cloud cost in cents attributed to this server/node (CR-035).
+             */
+            current_period_cost_cents?: number;
+            /** @description Count of active tasks running or queued on this server/node (CR-035). */
+            active_task_count?: number;
+            /**
+             * Format: int64
+             * @description Latest platform pipeline & prompts release version available for sync (CR-035).
+             */
+            latest_pipeline_prompt_version?: number;
         };
         /** @description Pending device link handle returned by `POST /api/v1/devices/link/start`. */
         DeviceLinkStartResponse: {
@@ -11393,6 +12424,15 @@ export interface components {
             overrides: components["schemas"]["EntitlementOverrideEntry"][];
             /** @description Organization per-member sub-allocations ordered deterministically by `user_id`. */
             member_allocations: components["schemas"]["MemberAllocation"][];
+            /**
+             * Format: int64
+             * @description Monthly plan subscription price in cents ($$/mo, CR-035).
+             */
+            price_monthly_cents?: number;
+            /** @description ISO 4217 currency code for plan pricing (e.g. `usd`). */
+            currency?: string;
+            per_member_limits?: components["schemas"]["PerMemberLimits"];
+            aggregate_team_limits?: components["schemas"]["AggregateTeamLimits"];
         };
         /** @description Projection of table `audit_events` (secret and tenant columns never returned). */
         AuditEvent: {
@@ -11732,6 +12772,8 @@ export interface components {
             allowed_sizes: ("small" | "standard" | "large")[];
             allowed_providers: ("docker" | "e2b" | "fly")[];
             hugo_inference_enabled: boolean;
+            /** @description Optional explicit allowlist of Cloud Bifrost Router model IDs enabled for this plan (`CR-034`). Empty array means no Cloud Inference models are enabled on this plan. */
+            cloud_inference_models?: string[];
         };
         /** @description Rich Platform Admin subscription plan representation backed by `plans` + live account counts (`CR-033`). */
         PlatformPlan: {
@@ -11746,6 +12788,11 @@ export interface components {
             tier: string;
             /** Format: int64 */
             price_cents: number;
+            /**
+             * Format: int64
+             * @description Monthly subscription price in cents ($$/mo; synchronized with price_cents for monthly plans, CR-035).
+             */
+            price_monthly_cents?: number;
             currency: string;
             billing_interval: components["schemas"]["PlatformPlanBillingInterval"];
             status: components["schemas"]["PlatformPlanStatus"];
@@ -11754,6 +12801,8 @@ export interface components {
             /** @description Live count of accounts currently assigned to this plan. */
             account_count: number;
             quotas: components["schemas"]["PlatformPlanQuotas"];
+            per_member_limits?: components["schemas"]["PerMemberLimits"];
+            aggregate_team_limits?: components["schemas"]["AggregateTeamLimits"];
             /** Format: date-time */
             created_at?: string;
             /** Format: date-time */
@@ -11778,12 +12827,19 @@ export interface components {
             tier?: string;
             /** Format: int64 */
             price_cents?: number;
+            /**
+             * Format: int64
+             * @description Monthly subscription price in cents ($$/mo, CR-035).
+             */
+            price_monthly_cents?: number;
             currency?: string;
             billing_interval?: components["schemas"]["PlatformPlanBillingInterval"];
             status?: components["schemas"]["PlatformPlanStatus"];
             is_default?: boolean;
             is_public?: boolean;
             quotas: components["schemas"]["PlatformPlanQuotas"];
+            per_member_limits?: components["schemas"]["PerMemberLimits"];
+            aggregate_team_limits?: components["schemas"]["AggregateTeamLimits"];
             reason?: string;
         };
         /** @description Partial update payload for `PATCH /api/v1/platform/plans/{planId}` (`CR-033`). */
@@ -11794,12 +12850,19 @@ export interface components {
             tier?: string;
             /** Format: int64 */
             price_cents?: number;
+            /**
+             * Format: int64
+             * @description Monthly subscription price in cents ($$/mo, CR-035).
+             */
+            price_monthly_cents?: number;
             currency?: string;
             billing_interval?: components["schemas"]["PlatformPlanBillingInterval"];
             status?: components["schemas"]["PlatformPlanStatus"];
             is_default?: boolean;
             is_public?: boolean;
             quotas?: components["schemas"]["PlatformPlanQuotas"];
+            per_member_limits?: components["schemas"]["PerMemberLimits"];
+            aggregate_team_limits?: components["schemas"]["AggregateTeamLimits"];
             reason?: string;
         };
         /**
@@ -12524,6 +13587,8 @@ export interface components {
             secret_revisions?: {
                 [key: string]: string;
             };
+            /** @description Explicit list of upstream catalog model IDs enabled on the Cloud Bifrost Router for HuGo Cloud Inference (`CR-034`). */
+            enabled_models?: string[];
             /** @description Operator audit reason recorded before mutating Bifrost config. */
             reason?: string;
             updated_by?: string;
@@ -15362,6 +16427,14 @@ export interface components {
             member_count: number;
             bot_count: number;
             rule_count: number;
+            /** @description Whether HuGo Cloud Inference (Bifrost) is enabled at the Org level (`CR-034`, defaults to true). */
+            cloud_inference_enabled?: boolean;
+            /** @description Whether members of this Org may configure/use Personal BYOK tokens (`CR-034`, defaults to true; when false, members must use company Team BYOK and/or Bifrost). */
+            allow_personal_byok?: boolean;
+            /** @description Human-readable display name of the assigned subscription plan. */
+            plan_name?: string;
+            /** @description Seat limit from the assigned subscription plan. */
+            max_seats?: number;
             /** Format: date-time */
             created_at: string;
         };
@@ -15380,6 +16453,10 @@ export interface components {
             /** Format: email */
             owner_email?: string;
             owner_user_id?: string;
+            /** @description Initial Org-level Cloud Inference (Bifrost) toggle (`CR-034`, defaults to true). */
+            cloud_inference_enabled?: boolean;
+            /** @description Initial Org-level Personal BYOK token permission (`CR-034`, defaults to true). */
+            allow_personal_byok?: boolean;
         };
         /** @description Request body to update an existing Team/Org from Platform Admin (`CR-030`). */
         PlatformOrgUpdateRequest: {
@@ -15388,6 +16465,28 @@ export interface components {
             plan_id?: string;
             /** @enum {string} */
             kind?: "org" | "personal";
+            /** @description Enable or disable HuGo Cloud Inference (Bifrost) at the Org level (`CR-034`). */
+            cloud_inference_enabled?: boolean;
+            /** @description Allow (`true`) or disable (`false`) Personal BYOK tokens for members of this Org (`CR-034`). */
+            allow_personal_byok?: boolean;
+        };
+        /** @description Request body to create a new platform user as an Individual or Org Member (`CR-034`). */
+        PlatformUserCreateRequest: {
+            /** Format: email */
+            email: string;
+            display_name: string;
+            /** @enum {string} */
+            membership_type?: "individual" | "member";
+            /** @description Target Team/Org ULID when `membership_type` is `member`. */
+            account_id?: string;
+            /** @enum {string} */
+            role?: "owner" | "admin" | "member" | "viewer" | "approver";
+        };
+        /** @description Request body to update a platform user's profile or lifecycle status (`CR-034`). */
+        PlatformUserUpdateRequest: {
+            display_name?: string;
+            /** @enum {string} */
+            status?: "active" | "suspended" | "disabled";
         };
         /** @description Platform-level directory row distinguishing standalone `individual` users from Org `member` users (`CR-030`). */
         PlatformUser: {
@@ -15511,7 +16610,38 @@ export interface components {
             active_provider_pools: string[];
             upstream_providers: components["schemas"]["PlatformBifrostProvider"][];
             offered_models: components["schemas"]["InferenceModel"][];
+            /** @description Model IDs currently enabled on the Cloud Bifrost Router (`CR-034`). */
+            enabled_models?: string[];
             metering: components["schemas"]["PlatformInferenceMeteringSummary"];
+        };
+        /** @description Upstream catalog model with Cloud Bifrost Router availability toggle (`CR-034`). */
+        PlatformBifrostModel: {
+            model_id: string;
+            display_name: string;
+            provider: string;
+            provider_display_name: string;
+            upstream_model?: string;
+            /** Format: int32 */
+            context_window?: number;
+            supports_tools?: boolean;
+            supports_vision?: boolean;
+            enabled_in_router: boolean;
+            catalog_enabled: boolean;
+        };
+        /** @description Cloud Bifrost Router model enablement catalog (`CR-034`). */
+        PlatformBifrostModelList: {
+            items: components["schemas"]["PlatformBifrostModel"][];
+            enabled_models: string[];
+            revision: string;
+            updated_by?: string;
+            /** Format: date-time */
+            updated_at?: string;
+            audit_id?: string;
+        };
+        /** @description Request body to set the explicit list of models enabled on the Cloud Bifrost Router (`CR-034`). */
+        PutPlatformBifrostModelsRequest: {
+            enabled_models: string[];
+            reason?: string;
         };
         /** @description Write-only request to seal a Team BYOK or Personal BYOK provider API key. */
         CreateByokKeyRequest: {
@@ -15573,6 +16703,14 @@ export interface components {
             team_token_enabled: boolean;
             team_token_available: boolean;
             team_byok_enabled: boolean;
+            /** @description Whether HuGo Cloud Inference (Bifrost) is enabled for this Organization (`CR-034`). */
+            cloud_inference_enabled?: boolean;
+            /** @description Whether Org members may configure/use Personal BYOK tokens (`CR-034`). When false, members must use company Team BYOK and/or HuGo Cloud Inference. */
+            allow_personal_byok?: boolean;
+            /** @description Whether the Organization's active subscription plan enables HuGo Cloud Inference (`CR-034`). */
+            plan_cloud_inference_enabled?: boolean;
+            /** @description Effective Cloud Inference model IDs permitted by both the Bifrost Router and the Organization's subscription plan (`CR-034`). */
+            plan_cloud_inference_models?: string[];
             /** Format: int64 */
             monthly_budget_micros: number;
             /** Format: int64 */
@@ -15590,6 +16728,10 @@ export interface components {
         PutTeamInferenceConfigRequest: {
             team_token_enabled: boolean;
             team_byok_enabled: boolean;
+            /** @description Enable or disable HuGo Cloud Inference (Bifrost) at the Org level (`CR-034`). */
+            cloud_inference_enabled?: boolean;
+            /** @description Allow (`true`) or disable (`false`) Personal BYOK tokens for Org members (`CR-034`). */
+            allow_personal_byok?: boolean;
             /** Format: int64 */
             monthly_budget_micros: number;
             enabled_models: string[];
@@ -15696,10 +16838,818 @@ export interface components {
             user_display_name: string;
             team_token_available: boolean;
             team_byok_available: boolean;
+            /** @description Whether HuGo Cloud Inference (Bifrost) is enabled by both the account's Plan and Organization policy (`CR-034`). */
+            cloud_inference_enabled?: boolean;
+            /** @description Whether Personal BYOK tokens are allowed for this user under their active Organization policy (`CR-034`). */
+            personal_tokens_allowed?: boolean;
+            /** @description Human-readable explanation when Personal BYOK tokens are disabled by Organization policy. */
+            personal_tokens_policy_note?: string;
             bifrost_boundary_note: string;
             hugo_inference: components["schemas"]["TieredSelectableModel"][];
             team_org: components["schemas"]["TieredSelectableModel"][];
             personal_byok: components["schemas"]["TieredSelectableModel"][];
+        };
+        /** @description Active or recent named task executed on a bot server / fleet node (CR-035). */
+        DeviceTaskSummary: {
+            /** @description Run or task ULID. */
+            id: string;
+            /** @description Bot ULID. */
+            bot_id: string;
+            /** @description Human-readable bot display name. */
+            bot_name: string;
+            /** @description Human-readable task title. */
+            task_name: string;
+            /** @enum {string} */
+            status: "queued" | "running" | "waiting_approval" | "succeeded" | "failed" | "cancelled";
+            /** Format: date-time */
+            started_at: string;
+            /** Format: date-time */
+            completed_at?: string;
+            /** Format: int64 */
+            cost_cents: number;
+            /** Format: int64 */
+            tokens: number;
+            created_by_display_name?: string;
+            /** Format: email */
+            created_by_email?: string;
+        };
+        /** @description One UTC day of server/node usage, cost, and task activity (CR-035). */
+        DeviceDailyMetricPoint: {
+            /** @description UTC date (`YYYY-MM-DD`). */
+            date: string;
+            /** Format: int64 */
+            cost_cents: number;
+            /** Format: int64 */
+            tokens: number;
+            task_count: number;
+            error_count: number;
+        };
+        /** @description Recent task run, heartbeat, or lifecycle timeline event for a bot server / fleet node (CR-035). */
+        DeviceHistoryEvent: {
+            id: string;
+            /** Format: date-time */
+            at: string;
+            /** @enum {string} */
+            kind: "task_run" | "heartbeat" | "lifecycle" | "budget";
+            title: string;
+            detail: string;
+            actor_name?: string;
+            /** Format: email */
+            actor_email?: string;
+            status: string;
+        };
+        /** @description Rich bot server / fleet node details payload returned by `GET /api/v1/devices/{deviceId}/details` (CR-035). */
+        DeviceDetailsResponse: {
+            device: components["schemas"]["Device"];
+            /** Format: date-time */
+            current_period_start: string;
+            /** Format: date-time */
+            current_period_end: string;
+            /** Format: int64 */
+            current_cost_cents: number;
+            /** Format: int64 */
+            current_cost_micros: number;
+            /** Format: int64 */
+            current_tokens: number;
+            active_task_count: number;
+            total_task_count: number;
+            current_tasks: components["schemas"]["DeviceTaskSummary"][];
+            daily_series: components["schemas"]["DeviceDailyMetricPoint"][];
+            history: components["schemas"]["DeviceHistoryEvent"][];
+        };
+        /** @description Organization-wide per-user monthly budget configuration (soft alert email, hard stop usage; CR-035). */
+        PerUserBudgetConfig: {
+            enabled: boolean;
+            /**
+             * Format: int64
+             * @description Monthly per-member spend threshold in cents that triggers a once-per-period alert email (0 disables soft email alert).
+             */
+            soft_budget_cents: number;
+            /**
+             * Format: int64
+             * @description Monthly per-member spend cap in cents that stops metered HUGO Cloud usage for that member (0 disables hard stop).
+             */
+            hard_budget_cents: number;
+            version: number;
+            updated_by?: string;
+            /** Format: date-time */
+            updated_at?: string;
+        };
+        TeamPermissionDeleteResult: {
+            deleted: boolean;
+            id: string;
+        };
+        TeamPromptsPolicySummary: {
+            /** @enum {string} */
+            scope: "platform_managed";
+            org_member_access: boolean;
+            individual_and_admin_access: boolean;
+            summary: string;
+        };
+        TeamStoragePolicySummary: {
+            /** @enum {string} */
+            scope: "team_org_portal";
+            portal_route: string;
+            org_member_user_settings_visible: boolean;
+            individual_user_settings_visible: boolean;
+            summary: string;
+        };
+        TeamMcpServer: {
+            id: string;
+            account_id: string;
+            name: string;
+            display_name: string;
+            description: string;
+            /** Format: uri */
+            server_url: string;
+            /** @enum {string} */
+            transport: "streamable_http" | "sse" | "stdio";
+            /** @enum {string} */
+            auth_type: "oauth" | "bearer" | "header";
+            required_scopes: string[];
+            /** @description Always true; every Org member authenticates with their own per-user credentials. */
+            per_member_auth: boolean;
+            enabled: boolean;
+            connected_member_count: number;
+            version: number;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        TeamMcpServerList: {
+            items: components["schemas"]["TeamMcpServer"][];
+        };
+        CreateTeamMcpServerRequest: {
+            name: string;
+            display_name: string;
+            description?: string;
+            /** Format: uri */
+            server_url: string;
+            /** @enum {string} */
+            transport: "streamable_http" | "sse" | "stdio";
+            /** @enum {string} */
+            auth_type: "oauth" | "bearer" | "header";
+            required_scopes?: string[];
+            enabled?: boolean;
+        };
+        UpdateTeamMcpServerRequest: {
+            display_name?: string;
+            description?: string;
+            /** Format: uri */
+            server_url?: string;
+            /** @enum {string} */
+            transport?: "streamable_http" | "sse" | "stdio";
+            /** @enum {string} */
+            auth_type?: "oauth" | "bearer" | "header";
+            required_scopes?: string[];
+            enabled?: boolean;
+        };
+        MemberTeamMcpServer: {
+            id: string;
+            account_id: string;
+            name: string;
+            display_name: string;
+            description: string;
+            /** Format: uri */
+            server_url: string;
+            /** @enum {string} */
+            transport: "streamable_http" | "sse" | "stdio";
+            /** @enum {string} */
+            auth_type: "oauth" | "bearer" | "header";
+            required_scopes: string[];
+            per_member_auth: boolean;
+            enabled: boolean;
+            /** @enum {string} */
+            member_auth_status: "connected" | "disconnected" | "expired";
+            member_account_hint?: string;
+            member_scopes: string[];
+            member_fingerprint?: string;
+            /** Format: date-time */
+            member_connected_at?: string;
+        };
+        MemberTeamMcpServerList: {
+            items: components["schemas"]["MemberTeamMcpServer"][];
+        };
+        ConnectTeamMcpAuthRequest: {
+            /** @description Caller's own personal OAuth token, bearer token, or header credential; sealed with envelope encryption and never echoed back. */
+            credential: string;
+            /** @description Optional human-readable hint (e.g. caller's own email or handle on the upstream service). */
+            account_hint?: string;
+            scopes?: string[];
+        };
+        TeamSharedIntegration: {
+            id: string;
+            account_id: string;
+            integration_key: string;
+            display_name: string;
+            category: string;
+            description: string;
+            /** @enum {string} */
+            auth_mode: "per_member_oauth" | "org_app" | "webhook";
+            enabled: boolean;
+            updated_by: string;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        UpsertTeamSharedIntegrationRequest: {
+            integration_key: string;
+            display_name: string;
+            category?: string;
+            description?: string;
+            /** @enum {string} */
+            auth_mode?: "per_member_oauth" | "org_app" | "webhook";
+            enabled?: boolean;
+        };
+        TeamSharedSkill: {
+            id: string;
+            account_id: string;
+            skill_key: string;
+            display_name: string;
+            description: string;
+            enabled: boolean;
+            updated_by: string;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        UpsertTeamSharedSkillRequest: {
+            skill_key: string;
+            display_name: string;
+            description?: string;
+            enabled?: boolean;
+        };
+        TeamSharedPlugin: {
+            id: string;
+            account_id: string;
+            plugin_name: string;
+            display_name: string;
+            description: string;
+            pinned_version: string;
+            enabled: boolean;
+            updated_by: string;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        UpsertTeamSharedPluginRequest: {
+            plugin_name: string;
+            display_name: string;
+            description?: string;
+            pinned_version?: string;
+            enabled?: boolean;
+        };
+        TeamPermissionsConfig: {
+            account_id: string;
+            account_name: string;
+            account_slug: string;
+            /** @enum {string} */
+            account_kind: "org" | "personal";
+            allow_personal_mcp: boolean;
+            mcp_allowlist: string[];
+            allow_personal_integrations: boolean;
+            allow_personal_skills: boolean;
+            allow_personal_plugins: boolean;
+            allow_personal_byok: boolean;
+            cloud_inference_enabled: boolean;
+            allowed_models: string[];
+            available_models: string[];
+            team_mcp_servers: components["schemas"]["TeamMcpServer"][];
+            team_integrations: components["schemas"]["TeamSharedIntegration"][];
+            team_skills: components["schemas"]["TeamSharedSkill"][];
+            team_plugins: components["schemas"]["TeamSharedPlugin"][];
+            prompts_policy: components["schemas"]["TeamPromptsPolicySummary"];
+            storage_policy: components["schemas"]["TeamStoragePolicySummary"];
+            version: number;
+            updated_by: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        /** @description Request payload for `PUT /api/v1/billing/per-user-budget` (CR-035). */
+        PutPerUserBudgetRequest: {
+            enabled: boolean;
+            /** Format: int64 */
+            soft_budget_cents: number;
+            /** Format: int64 */
+            hard_budget_cents: number;
+            /** @description Optional optimistic concurrency version; returns 409 on mismatch when supplied. */
+            base_version?: number;
+        };
+        /** @description Current billing period HUGO Cloud spend and budget status for one organization member (CR-035). */
+        PerUserBudgetMemberStatus: {
+            user_id: string;
+            display_name: string;
+            /** Format: email */
+            email: string;
+            role: string;
+            /** Format: int64 */
+            spend_cents: number;
+            /** Format: int64 */
+            spend_micros: number;
+            /** @enum {string} */
+            status: "ok" | "soft_alert_sent" | "hard_stopped";
+            /** Format: date-time */
+            soft_alert_sent_at?: string;
+            soft_pct: number;
+            hard_pct: number;
+        };
+        /** @description Organization per-user budget config and per-member current spend status (CR-035). */
+        PerUserBudgetResponse: {
+            account_id: string;
+            /** @description Billing period formatted as `YYYY-MM` (UTC). */
+            period: string;
+            config: components["schemas"]["PerUserBudgetConfig"];
+            members: components["schemas"]["PerUserBudgetMemberStatus"][];
+        };
+        /** @description Configurable and individually enableable Per-Member resource & usage limits (CR-035). */
+        PerMemberLimits: {
+            enabled: boolean;
+            /**
+             * Format: int64
+             * @description Monthly token allowance per member (0 means unlimited while enabled).
+             */
+            monthly_tokens_limit: number;
+            /** @description Maximum bots owned/created per member (0 means unlimited while enabled). */
+            max_bots_per_member: number;
+            /** @description Maximum companions/bot servers per member (0 means unlimited while enabled). */
+            max_companions_per_member: number;
+            /** @description Monthly metered runs per member (0 means unlimited while enabled). */
+            monthly_runs_limit: number;
+            /**
+             * Format: int64
+             * @description Monthly cloud spend cap in cents per member (0 means unlimited while enabled).
+             */
+            monthly_spend_cents_limit: number;
+        };
+        /** @description Configurable and individually enableable Aggregate Team resource & usage limits across an organization (CR-035). */
+        AggregateTeamLimits: {
+            enabled: boolean;
+            /**
+             * Format: int64
+             * @description Aggregate monthly token allowance across the whole organization (0 means unlimited while enabled).
+             */
+            monthly_tokens_limit: number;
+            /** @description Aggregate organization member seat cap (0 means unlimited while enabled). */
+            max_seats: number;
+            /** @description Aggregate organization bot cap (0 means unlimited while enabled). */
+            max_bots: number;
+            /** @description Aggregate organization companion / bot server cap (0 means unlimited while enabled). */
+            max_companions: number;
+            /** @description Aggregate concurrent active runs cap across the organization (0 means unlimited while enabled). */
+            max_concurrent_runs: number;
+            /**
+             * Format: int64
+             * @description Aggregate monthly cloud spend cap in cents across the organization (0 means unlimited while enabled).
+             */
+            monthly_spend_cents_limit: number;
+        };
+        /** @description Request payload for `PUT /api/v1/entitlements/limits` to configure org-level Per-Member and Aggregate Team limits (CR-035). */
+        UpdateOrgLimitsRequest: {
+            reason?: string;
+            per_member_limits?: components["schemas"]["PerMemberLimits"];
+            aggregate_team_limits?: components["schemas"]["AggregateTeamLimits"];
+        };
+        /** @description One UTC day point in the Team/Org Plan & Limits usage and cost trend chart (CR-035). */
+        EntitlementUsageTrendPoint: {
+            date: string;
+            /** Format: int64 */
+            tokens: number;
+            /** Format: int64 */
+            cost_cents: number;
+            runs: number;
+            active_members: number;
+        };
+        /** @description Current period usage and limit utilization for one member in the organization (CR-035). */
+        EntitlementMemberUsageSummary: {
+            user_id: string;
+            display_name: string;
+            /** Format: email */
+            email: string;
+            role: string;
+            /** Format: int64 */
+            tokens: number;
+            /** Format: int64 */
+            cost_cents: number;
+            runs: number;
+            bots: number;
+            companions: number;
+            token_utilization_pct: number;
+            spend_utilization_pct: number;
+        };
+        /** @description Multi-day token/cost/run trend series, period-over-period trend deltas, and member utilization breakdown (CR-035). */
+        EntitlementUsageTrendsResponse: {
+            account_id: string;
+            period: string;
+            window_days: number;
+            /** Format: int64 */
+            current_tokens: number;
+            /** Format: int64 */
+            previous_tokens: number;
+            /** Format: double */
+            tokens_trend_pct: number;
+            /** Format: int64 */
+            current_cost_cents: number;
+            /** Format: int64 */
+            previous_cost_cents: number;
+            /** Format: double */
+            cost_trend_pct: number;
+            current_runs: number;
+            previous_runs: number;
+            /** Format: double */
+            runs_trend_pct: number;
+            daily: components["schemas"]["EntitlementUsageTrendPoint"][];
+            members: components["schemas"]["EntitlementMemberUsageSummary"][];
+        };
+        /** @description Response payload for `POST /api/v1/oidc-providers/{providerId}/activate` (CR-035 single-active-IdP invariant). */
+        OidcProviderActivationResult: {
+            provider: components["schemas"]["OidcProvider"];
+            /** @description ULIDs of previously active OIDC providers atomically deactivated in the same transaction. */
+            deactivated_ids: string[];
+        };
+        /** @description One stage of the platform-managed multi-stage agent execution pipeline (aligned with CR-018; CR-035). */
+        PipelinePromptStage: {
+            /** @description Stable lowercase stage identifier (e.g. `pre_ai_safety`, `context_assembly`, `core_execution`, `tool_policy`, `compaction`, `reflection`). */
+            key: string;
+            title: string;
+            description: string;
+            order: number;
+            enabled: boolean;
+            /** @enum {string} */
+            model_role: "fast" | "balanced" | "frontier" | "reasoning";
+            system_prompt: string;
+            max_tokens: number;
+        };
+        /** @description Global agent execution pipeline knobs distributed to members, companions, and hugod nodes (CR-035). */
+        PipelineConfig: {
+            pre_ai_safety_enabled: boolean;
+            context_assembly_max_tokens: number;
+            tool_policy_strict: boolean;
+            compaction_trigger_tokens: number;
+            reflection_enabled: boolean;
+            sync_interval_seconds: number;
+        };
+        /** @description Immutable monotonically versioned platform pipeline & multi-stage prompts release (CR-035). */
+        PipelinePromptRelease: {
+            /** Format: int64 */
+            version: number;
+            /** @description Canonical lowercase hex SHA-256 content digest of `pipeline_config` + `stages`. */
+            sha256: string;
+            pipeline_config: components["schemas"]["PipelineConfig"];
+            stages: components["schemas"]["PipelinePromptStage"][];
+            release_notes: string;
+            published_by: string;
+            /** Format: email */
+            published_by_email?: string;
+            published_by_name?: string;
+            /** Format: int64 */
+            restored_from_version?: number;
+            /** Format: date-time */
+            published_at: string;
+        };
+        /** @description Latest release plus immutable version history returned by `GET /api/v1/platform/pipeline-prompts` (CR-035). */
+        PipelinePromptReleaseListResponse: {
+            latest: components["schemas"]["PipelinePromptRelease"];
+            versions: components["schemas"]["PipelinePromptRelease"][];
+        };
+        /** @description Request payload for `POST /api/v1/platform/pipeline-prompts/publish` (CR-035). */
+        PublishPipelinePromptRequest: {
+            pipeline_config: components["schemas"]["PipelineConfig"];
+            stages: components["schemas"]["PipelinePromptStage"][];
+            release_notes: string;
+        };
+        /** @description Optional release notes payload for `POST /api/v1/platform/pipeline-prompts/versions/{version}/restore` (CR-035). */
+        RestorePipelinePromptRequest: {
+            release_notes?: string;
+        };
+        PutTeamPermissionsRequest: {
+            allow_personal_mcp?: boolean;
+            mcp_allowlist?: string[];
+            allow_personal_integrations?: boolean;
+            allow_personal_skills?: boolean;
+            allow_personal_plugins?: boolean;
+            allow_personal_byok?: boolean;
+            cloud_inference_enabled?: boolean;
+            allowed_models?: string[];
+        };
+        SettingsMenuItemCapability: {
+            visible: boolean;
+            enabled: boolean;
+            personal_allowed: boolean;
+            team_shared_count: number;
+            reason: string;
+        };
+        WorkspaceSettingsMenuCapabilities: {
+            skills: components["schemas"]["SettingsMenuItemCapability"];
+            plugins: components["schemas"]["SettingsMenuItemCapability"];
+            mcp: components["schemas"]["SettingsMenuItemCapability"];
+            integrations: components["schemas"]["SettingsMenuItemCapability"];
+            models: components["schemas"]["SettingsMenuItemCapability"];
+            byok: components["schemas"]["SettingsMenuItemCapability"];
+            prompts: components["schemas"]["SettingsMenuItemCapability"];
+            storage: components["schemas"]["SettingsMenuItemCapability"];
+        };
+        WorkspaceCapabilities: {
+            account_id: string;
+            account_name: string;
+            account_slug: string;
+            /** @enum {string} */
+            account_kind: "org" | "personal";
+            /** @enum {string} */
+            membership_status: "individual" | "member";
+            is_org_admin: boolean;
+            is_platform_admin: boolean;
+            can_access_prompts: boolean;
+            can_access_user_storage: boolean;
+            can_access_portal_storage: boolean;
+            allow_personal_mcp: boolean;
+            mcp_allowlist: string[];
+            allow_personal_integrations: boolean;
+            allow_personal_skills: boolean;
+            allow_personal_plugins: boolean;
+            allow_personal_byok: boolean;
+            cloud_inference_enabled: boolean;
+            allowed_models: string[];
+            team_mcp_servers: components["schemas"]["MemberTeamMcpServer"][];
+            team_integrations: components["schemas"]["TeamSharedIntegration"][];
+            team_skills: components["schemas"]["TeamSharedSkill"][];
+            team_plugins: components["schemas"]["TeamSharedPlugin"][];
+            settings_menu: components["schemas"]["WorkspaceSettingsMenuCapabilities"];
+        };
+        /**
+         * @description Ownership scope of a JEV routing profile (Platform Cloud, Team/Org, or Individual User).
+         * @enum {string}
+         */
+        JevProfileScope: "platform" | "team" | "individual";
+        /**
+         * @description Maximum model cost tier allowed when JEV scores candidate models under a routing profile.
+         * @enum {string}
+         */
+        JevMaxCostTier: "economy" | "standard" | "flagship";
+        /**
+         * @description Model selection mode passed to JEV runtime decisioning (`direct` bypasses JEV with zero dip charge; `auto` and `profile` invoke JEV and always bill the dip).
+         * @enum {string}
+         */
+        JevSelectionMode: "direct" | "auto" | "profile";
+        /**
+         * @description Credential plane backing the resolved completion model.
+         * @enum {string}
+         */
+        JevKeySource: "cloud_bifrost" | "team_byok" | "personal_byok";
+        /**
+         * @description Billing source for the target model completion (JEV dip is always billed to HuGo Cloud separately when `selection_mode` is `auto` or `profile`).
+         * @enum {string}
+         */
+        JevCompletionBillingSource: "hugo_cloud" | "tenant_byok" | "personal_byok";
+        /**
+         * @description Reasoning intensity tier selected by JEV prompt inspection.
+         * @enum {string}
+         */
+        JevReasoningTier: "low" | "medium" | "high";
+        /**
+         * @description Complexity bucket inferred from prompt length and task cues.
+         * @enum {string}
+         */
+        JevPromptComplexityTier: "simple" | "medium" | "complex";
+        /** @description Optional structured hints guiding JEV model selection within a routing profile. */
+        JevRoutingRules: {
+            /** @description Prefer eligible Team BYOK or Personal BYOK models when quality/cost scores tie. */
+            prefer_byok?: boolean;
+            /** @description Prefer models with tool-calling support when tool cues are detected. */
+            prefer_tools_model?: boolean;
+            /** @description Prefer higher-reasoning models when multi-step architecture or debugging cues are detected. */
+            prefer_reasoning_model?: boolean;
+            /** @description Short operator/team/user routing guidance for classifier tie-breaking. */
+            system_hint?: string;
+        };
+        /** @description JEV Auto or Custom model routing profile maintained at Platform, Team, or Individual scope. */
+        JevRoutingProfile: {
+            id: string;
+            scope: components["schemas"]["JevProfileScope"];
+            account_id?: string;
+            owner_user_id?: string;
+            slug: string;
+            display_name: string;
+            description: string;
+            is_system: boolean;
+            enabled: boolean;
+            /** Format: int32 */
+            cost_weight: number;
+            /** Format: int32 */
+            quality_weight: number;
+            /** Format: int32 */
+            latency_weight: number;
+            /** Format: int32 */
+            simple_max_chars: number;
+            /** Format: int32 */
+            complex_min_chars: number;
+            max_cost_tier: components["schemas"]["JevMaxCostTier"];
+            candidate_models: string[];
+            routing_rules: components["schemas"]["JevRoutingRules"];
+            /** Format: int64 */
+            version: number;
+            created_by?: string;
+            updated_by?: string;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        /** @description List of JEV routing profiles. */
+        JevRoutingProfileListResponse: {
+            items: components["schemas"]["JevRoutingProfile"][];
+        };
+        /** @description Request body to create a Platform, Team, or Individual JEV routing profile. */
+        CreateJevRoutingProfileRequest: {
+            slug: string;
+            display_name: string;
+            description?: string;
+            enabled?: boolean;
+            /** Format: int32 */
+            cost_weight?: number;
+            /** Format: int32 */
+            quality_weight?: number;
+            /** Format: int32 */
+            latency_weight?: number;
+            /** Format: int32 */
+            simple_max_chars?: number;
+            /** Format: int32 */
+            complex_min_chars?: number;
+            max_cost_tier?: components["schemas"]["JevMaxCostTier"];
+            candidate_models?: string[];
+            routing_rules?: components["schemas"]["JevRoutingRules"];
+        };
+        /** @description Request body to update an existing JEV routing profile. */
+        UpdateJevRoutingProfileRequest: {
+            display_name?: string;
+            description?: string;
+            enabled?: boolean;
+            /** Format: int32 */
+            cost_weight?: number;
+            /** Format: int32 */
+            quality_weight?: number;
+            /** Format: int32 */
+            latency_weight?: number;
+            /** Format: int32 */
+            simple_max_chars?: number;
+            /** Format: int32 */
+            complex_min_chars?: number;
+            max_cost_tier?: components["schemas"]["JevMaxCostTier"];
+            candidate_models?: string[];
+            routing_rules?: components["schemas"]["JevRoutingRules"];
+            /** Format: int64 */
+            expected_version?: number;
+        };
+        /** @description Platform-wide JEV prompt decisioning settings and mandatory dip pricing. */
+        PlatformJevSettings: {
+            enabled: boolean;
+            classifier_model: string;
+            /** Format: int64 */
+            dip_fee_micros: number;
+            dip_price_per_1k_usd: string;
+            dip_sku: string;
+            include_classifier_tokens: boolean;
+            /** Format: int64 */
+            version: number;
+            updated_by: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        /** @description Request body to update Platform JEV decisioning settings and dip fee. */
+        PutPlatformJevSettingsRequest: {
+            enabled: boolean;
+            classifier_model: string;
+            /** Format: int64 */
+            dip_fee_micros: number;
+            include_classifier_tokens?: boolean;
+            /** Format: int64 */
+            expected_version?: number;
+            reason?: string;
+        };
+        /** @description Aggregated JEV dip billing metrics across HuGo Cloud, Team BYOK, and Personal BYOK completions. */
+        JevDipMetricsSummary: {
+            /** Format: int64 */
+            total_dips: number;
+            /** Format: int64 */
+            cloud_dips_billed: number;
+            /** Format: int64 */
+            byok_dips_billed: number;
+            /** Format: int64 */
+            team_byok_dips_billed: number;
+            /** Format: int64 */
+            personal_byok_dips_billed: number;
+            /** Format: int64 */
+            total_dip_revenue_micros: number;
+        };
+        /** @description Platform Admin JEV routing overview combining engine settings, dip metrics, and Platform Default profiles. */
+        PlatformJevOverview: {
+            settings: components["schemas"]["PlatformJevSettings"];
+            metrics: components["schemas"]["JevDipMetricsSummary"];
+            classifier_candidates: string[];
+            profiles: components["schemas"]["JevRoutingProfile"][];
+        };
+        /** @description Platform default JEV profile annotated with whether a Team/Org enables it for Org members. */
+        JevPlatformProfileAvailability: {
+            profile: components["schemas"]["JevRoutingProfile"];
+            enabled_for_team: boolean;
+        };
+        /** @description Team/Org JEV routing governance, Platform profile toggles, and Team-specific custom profiles. */
+        TeamJevConfig: {
+            account_id: string;
+            account_name: string;
+            /** @enum {string} */
+            account_kind: "org" | "personal";
+            allow_personal_routing_profiles: boolean;
+            platform_profiles_configured: boolean;
+            enabled_platform_profile_ids: string[];
+            default_profile_id?: string;
+            /** Format: int64 */
+            dip_fee_micros: number;
+            jev_enabled: boolean;
+            platform_profiles: components["schemas"]["JevPlatformProfileAvailability"][];
+            team_profiles: components["schemas"]["JevRoutingProfile"][];
+            /** Format: int64 */
+            version: number;
+            updated_by: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        /** @description Request body to update Team/Org JEV routing governance policy. */
+        PutTeamJevPolicyRequest: {
+            allow_personal_routing_profiles: boolean;
+            enabled_platform_profile_ids: string[];
+            /** @description Optional ULID of the default JEV routing profile for the Team (empty string clears default). */
+            default_profile_id?: string;
+            /** Format: int64 */
+            expected_version?: number;
+        };
+        /** @description Caller's eligible JEV routing profiles across Platform, Team, and Personal scopes plus personal-profile policy status. */
+        MyJevRoutingConfig: {
+            account_id: string;
+            account_name: string;
+            /** @enum {string} */
+            account_kind: "org" | "personal";
+            user_id: string;
+            user_display_name: string;
+            can_manage_personal_profiles: boolean;
+            personal_profiles_policy_notice: string;
+            jev_enabled: boolean;
+            /** Format: int64 */
+            dip_fee_micros: number;
+            platform_profiles: components["schemas"]["JevRoutingProfile"][];
+            team_profiles: components["schemas"]["JevRoutingProfile"][];
+            personal_profiles: components["schemas"]["JevRoutingProfile"][];
+        };
+        /** @description Extracted prompt signals inspected by JEV during model decisioning. */
+        JevPromptSignals: {
+            /** Format: int32 */
+            char_count: number;
+            /** Format: int32 */
+            estimated_tokens: number;
+            complexity_tier: components["schemas"]["JevPromptComplexityTier"];
+            cues: string[];
+        };
+        /** @description Runtime JEV prompt decisioning request (`direct` avoids JEV and bills zero dip; `auto` and `profile` invoke JEV and always bill the dip). */
+        JevDecideRequest: {
+            selection_mode: components["schemas"]["JevSelectionMode"];
+            prompt?: string;
+            direct_model_ref?: string;
+            profile_id?: string;
+            profile_slug?: string;
+            bot_id?: string;
+            run_id?: string;
+            conversation_id?: string;
+            idempotency_key?: string;
+            dry_run?: boolean;
+        };
+        /** @description JEV model decisioning receipt with resolved target model, key source, and mandatory dip billing evidence. */
+        JevDecideResponse: {
+            decision_id: string;
+            selection_mode: components["schemas"]["JevSelectionMode"];
+            jev_invoked: boolean;
+            classifier_model: string;
+            profile_id?: string;
+            profile_name?: string;
+            profile_scope?: components["schemas"]["JevProfileScope"];
+            resolved_model: string;
+            resolved_model_display_name: string;
+            resolved_provider: string;
+            reasoning_tier: components["schemas"]["JevReasoningTier"];
+            key_source: components["schemas"]["JevKeySource"];
+            completion_billing_source: components["schemas"]["JevCompletionBillingSource"];
+            dip_billed: boolean;
+            /** Format: int64 */
+            dip_cost_micros: number;
+            /** Format: int64 */
+            dip_fee_micros: number;
+            /** Format: int64 */
+            classifier_token_cost_micros: number;
+            usage_ledger_id?: string;
+            prompt_signals: components["schemas"]["JevPromptSignals"];
+            rationale: string;
         };
     };
     responses: {
@@ -31608,6 +33558,10 @@ export interface operations {
             query?: {
                 /** @description Filter users by tenancy classification (`individual`, `member`, or `all`). */
                 membership_type?: "individual" | "member" | "all";
+                /** @description Alias for `membership_type` (`individual`, `member`, or `all`, `CR-034`). */
+                tenancy_type?: "individual" | "member" | "all";
+                /** @description Optional Team/Org account ULID or slug to filter users belonging to that specific Organization (`CR-034`). */
+                org_id?: string;
                 /** @description Case-insensitive substring filter on email or display name. */
                 q?: string;
             };
@@ -31662,6 +33616,152 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    createPlatformUser: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "email": "new.member@acme.test",
+                 *       "display_name": "New Acme Member",
+                 *       "membership_type": "member",
+                 *       "account_id": "01J0000000000000000000ACME",
+                 *       "role": "member"
+                 *     }
+                 */
+                "application/json": components["schemas"]["PlatformUserCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Created platform user. */
+            201: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000ACME99",
+                     *       "email": "new.member@acme.test",
+                     *       "display_name": "New Acme Member",
+                     *       "status": "active",
+                     *       "auth_type": "password",
+                     *       "membership_type": "member",
+                     *       "primary_account_id": "01J0000000000000000000ACME",
+                     *       "primary_account_name": "Acme Robotics",
+                     *       "primary_account_slug": "acme",
+                     *       "primary_account_kind": "org",
+                     *       "primary_role": "member",
+                     *       "memberships": [
+                     *         {
+                     *           "account_id": "01J0000000000000000000ACME",
+                     *           "account_name": "Acme Robotics",
+                     *           "account_slug": "acme",
+                     *           "account_kind": "org",
+                     *           "membership_type": "member",
+                     *           "role": "member"
+                     *         }
+                     *       ],
+                     *       "created_at": "2026-12-12T15:00:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformUser"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    updatePlatformUser: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description Target user ULID.
+                 * @example 01J00000000000000000ACME03
+                 */
+                userId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "display_name": "Updated Member Name",
+                 *       "status": "active"
+                 *     }
+                 */
+                "application/json": components["schemas"]["PlatformUserUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated platform user. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000ACME03",
+                     *       "email": "member@acme.test",
+                     *       "display_name": "Updated Member Name",
+                     *       "status": "active",
+                     *       "auth_type": "sso",
+                     *       "membership_type": "member",
+                     *       "primary_account_id": "01J0000000000000000000ACME",
+                     *       "primary_account_name": "Acme Robotics",
+                     *       "primary_account_slug": "acme",
+                     *       "primary_account_kind": "org",
+                     *       "primary_role": "member",
+                     *       "memberships": [
+                     *         {
+                     *           "account_id": "01J0000000000000000000ACME",
+                     *           "account_name": "Acme Robotics",
+                     *           "account_slug": "acme",
+                     *           "account_kind": "org",
+                     *           "membership_type": "member",
+                     *           "role": "member"
+                     *         }
+                     *       ],
+                     *       "created_at": "2026-01-01T00:00:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformUser"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            422: components["responses"]["Validation"];
             429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
             503: components["responses"]["Unavailable"];
@@ -32989,6 +35089,130 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listPlatformBifrostModels: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Cloud Bifrost Router model enablement list. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "items": [
+                     *         {
+                     *           "model_id": "hugo/fast",
+                     *           "display_name": "HuGo Fast",
+                     *           "provider": "hugo",
+                     *           "provider_display_name": "HuGo Managed",
+                     *           "upstream_model": "google/gemini-2.5-flash",
+                     *           "context_window": 1000000,
+                     *           "supports_tools": true,
+                     *           "supports_vision": true,
+                     *           "enabled_in_router": true,
+                     *           "catalog_enabled": true
+                     *         }
+                     *       ],
+                     *       "enabled_models": [
+                     *         "hugo/fast"
+                     *       ],
+                     *       "revision": "bf-1",
+                     *       "updated_by": "user:01J0000000000000000000OPER",
+                     *       "updated_at": "2026-12-12T15:00:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformBifrostModelList"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    putPlatformBifrostModels: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "enabled_models": [
+                 *         "hugo/fast",
+                 *         "hugo/smart",
+                 *         "gemini-2.5-pro"
+                 *       ],
+                 *       "reason": "Enable production Gemini and HuGo tiers on Cloud Bifrost Router"
+                 *     }
+                 */
+                "application/json": components["schemas"]["PutPlatformBifrostModelsRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated Cloud Bifrost Router model enablement list. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "items": [
+                     *         {
+                     *           "model_id": "hugo/fast",
+                     *           "display_name": "HuGo Fast",
+                     *           "provider": "hugo",
+                     *           "provider_display_name": "HuGo Managed",
+                     *           "upstream_model": "google/gemini-2.5-flash",
+                     *           "context_window": 1000000,
+                     *           "supports_tools": true,
+                     *           "supports_vision": true,
+                     *           "enabled_in_router": true,
+                     *           "catalog_enabled": true
+                     *         }
+                     *       ],
+                     *       "enabled_models": [
+                     *         "hugo/fast",
+                     *         "hugo/smart",
+                     *         "gemini-2.5-pro"
+                     *       ],
+                     *       "revision": "bf-2",
+                     *       "updated_by": "user:01J0000000000000000000OPER",
+                     *       "updated_at": "2026-12-12T15:05:00Z",
+                     *       "audit_id": "01J00000000000000000AUDIT2"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformBifrostModelList"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            422: components["responses"]["Validation"];
             429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
             503: components["responses"]["Unavailable"];
@@ -39324,6 +41548,3101 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getDeviceDetails: {
+        parameters: {
+            query?: {
+                /**
+                 * @description Number of trailing UTC days to include in `daily_series` (default 14, range 7..30).
+                 * @example 14
+                 */
+                days?: number;
+            };
+            header?: never;
+            path: {
+                /**
+                 * @description Canonical device ULID.
+                 * @example 01J00000000000000000000101
+                 */
+                deviceId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "device": {
+                     *         "id": "01J00000000000000000000101",
+                     *         "name": "Acme Mac Studio",
+                     *         "kind": "desktop",
+                     *         "version": "0.1.0.1.abcdef123",
+                     *         "created_at": "2026-12-10T00:00:00Z",
+                     *         "created_by_user_id": "01J00000000000000000000001",
+                     *         "created_by_display_name": "Ada Owner",
+                     *         "created_by_email": "owner@acme.test",
+                     *         "run_by_user_id": "01J00000000000000000000001",
+                     *         "run_by_display_name": "Ada Owner",
+                     *         "run_by_email": "owner@acme.test",
+                     *         "current_period_cost_cents": 1840,
+                     *         "active_task_count": 2,
+                     *         "latest_pipeline_prompt_version": 2
+                     *       },
+                     *       "current_period_start": "2026-12-01T00:00:00Z",
+                     *       "current_period_end": "2027-01-01T00:00:00Z",
+                     *       "current_cost_cents": 1840,
+                     *       "current_cost_micros": 18400000,
+                     *       "current_tokens": 412500,
+                     *       "active_task_count": 2,
+                     *       "total_task_count": 14,
+                     *       "current_tasks": [
+                     *         {
+                     *           "id": "01J00000000000000000000901",
+                     *           "bot_id": "01J00000000000000000000020",
+                     *           "bot_name": "Atlas",
+                     *           "task_name": "Morning Invoice Triage",
+                     *           "status": "running",
+                     *           "started_at": "2026-12-14T08:15:00Z",
+                     *           "cost_cents": 215,
+                     *           "tokens": 48200,
+                     *           "created_by_display_name": "Ada Owner",
+                     *           "created_by_email": "owner@acme.test"
+                     *         }
+                     *       ],
+                     *       "daily_series": [
+                     *         {
+                     *           "date": "2026-12-13",
+                     *           "cost_cents": 420,
+                     *           "tokens": 96000,
+                     *           "task_count": 4,
+                     *           "error_count": 0
+                     *         },
+                     *         {
+                     *           "date": "2026-12-14",
+                     *           "cost_cents": 310,
+                     *           "tokens": 71000,
+                     *           "task_count": 3,
+                     *           "error_count": 0
+                     *         }
+                     *       ],
+                     *       "history": [
+                     *         {
+                     *           "id": "01J0000000000000000000H001",
+                     *           "at": "2026-12-14T08:15:00Z",
+                     *           "kind": "task_run",
+                     *           "title": "Morning Invoice Triage started",
+                     *           "detail": "Atlas executing scheduled inbox triage on Acme Mac Studio",
+                     *           "actor_name": "Ada Owner",
+                     *           "actor_email": "owner@acme.test",
+                     *           "status": "running"
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": components["schemas"]["DeviceDetailsResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getPerUserBudget: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "account_id": "01J00000000000000000000010",
+                     *       "period": "2026-12",
+                     *       "config": {
+                     *         "enabled": true,
+                     *         "soft_budget_cents": 2500,
+                     *         "hard_budget_cents": 5000,
+                     *         "version": 1,
+                     *         "updated_by": "user:01J00000000000000000000001",
+                     *         "updated_at": "2026-12-14T00:00:00Z"
+                     *       },
+                     *       "members": [
+                     *         {
+                     *           "user_id": "01J00000000000000000000001",
+                     *           "display_name": "Ada Owner",
+                     *           "email": "owner@acme.test",
+                     *           "role": "owner",
+                     *           "spend_cents": 1850,
+                     *           "spend_micros": 18500000,
+                     *           "status": "ok",
+                     *           "soft_pct": 74,
+                     *           "hard_pct": 37
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PerUserBudgetResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    putPerUserBudget: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "enabled": true,
+                 *       "soft_budget_cents": 2500,
+                 *       "hard_budget_cents": 5000,
+                 *       "base_version": 1
+                 *     }
+                 */
+                "application/json": components["schemas"]["PutPerUserBudgetRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "account_id": "01J00000000000000000000010",
+                     *       "period": "2026-12",
+                     *       "config": {
+                     *         "enabled": true,
+                     *         "soft_budget_cents": 2500,
+                     *         "hard_budget_cents": 5000,
+                     *         "version": 2,
+                     *         "updated_by": "user:01J00000000000000000000001",
+                     *         "updated_at": "2026-12-14T12:00:00Z"
+                     *       },
+                     *       "members": []
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PerUserBudgetResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    updateOrgLimits: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "reason": "Q4 team limit alignment",
+                 *       "per_member_limits": {
+                 *         "enabled": true,
+                 *         "monthly_tokens_limit": 500000,
+                 *         "max_bots_per_member": 3,
+                 *         "max_companions_per_member": 2,
+                 *         "monthly_runs_limit": 500,
+                 *         "monthly_spend_cents_limit": 5000
+                 *       },
+                 *       "aggregate_team_limits": {
+                 *         "enabled": true,
+                 *         "monthly_tokens_limit": 5000000,
+                 *         "max_seats": 25,
+                 *         "max_bots": 25,
+                 *         "max_companions": 10,
+                 *         "max_concurrent_runs": 12,
+                 *         "monthly_spend_cents_limit": 25000
+                 *       }
+                 *     }
+                 */
+                "application/json": components["schemas"]["UpdateOrgLimitsRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "account_id": "01J00000000000000000000010",
+                     *       "plan_id": "pro",
+                     *       "plan_name": "Pro",
+                     *       "price_monthly_cents": 2900,
+                     *       "currency": "usd",
+                     *       "limits": {
+                     *         "max_bots": 10,
+                     *         "max_companions": 3,
+                     *         "max_always_on": 1,
+                     *         "allowed_sizes": [
+                     *           "small",
+                     *           "standard"
+                     *         ],
+                     *         "allowed_providers": [
+                     *           "docker",
+                     *           "e2b",
+                     *           "fly"
+                     *         ],
+                     *         "computer_hours_per_mo": 100,
+                     *         "max_routines_per_bot": 50,
+                     *         "inference_credit_usd": 50
+                     *       },
+                     *       "plan_defaults": {
+                     *         "max_bots": 10,
+                     *         "max_companions": 3,
+                     *         "max_always_on": 1,
+                     *         "allowed_sizes": [
+                     *           "small",
+                     *           "standard"
+                     *         ],
+                     *         "allowed_providers": [
+                     *           "docker",
+                     *           "e2b",
+                     *           "fly"
+                     *         ],
+                     *         "computer_hours_per_mo": 100,
+                     *         "max_routines_per_bot": 50,
+                     *         "inference_credit_usd": 50
+                     *       },
+                     *       "usage": {
+                     *         "bots": 4,
+                     *         "companions": 2,
+                     *         "managed_companions": 2,
+                     *         "own_provider_companions": 0,
+                     *         "local_docker_computers": 1,
+                     *         "always_on": 1,
+                     *         "computer_hours_used": 12.5,
+                     *         "routines_max_per_bot": 2,
+                     *         "inference_credit_used_usd": 8.25
+                     *       },
+                     *       "overrides": [],
+                     *       "member_allocations": [],
+                     *       "per_member_limits": {
+                     *         "enabled": true,
+                     *         "monthly_tokens_limit": 500000,
+                     *         "max_bots_per_member": 3,
+                     *         "max_companions_per_member": 2,
+                     *         "monthly_runs_limit": 500,
+                     *         "monthly_spend_cents_limit": 5000
+                     *       },
+                     *       "aggregate_team_limits": {
+                     *         "enabled": true,
+                     *         "monthly_tokens_limit": 5000000,
+                     *         "max_seats": 25,
+                     *         "max_bots": 25,
+                     *         "max_companions": 10,
+                     *         "max_concurrent_runs": 12,
+                     *         "monthly_spend_cents_limit": 25000
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["Entitlements"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getEntitlementUsageTrends: {
+        parameters: {
+            query?: {
+                /**
+                 * @description Trailing UTC day window (`7`, `14`, or `30`; default `14`).
+                 * @example 14
+                 */
+                days?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "account_id": "01J00000000000000000000010",
+                     *       "period": "2026-12",
+                     *       "window_days": 14,
+                     *       "current_tokens": 1480000,
+                     *       "previous_tokens": 1210000,
+                     *       "tokens_trend_pct": 22.3,
+                     *       "current_cost_cents": 6420,
+                     *       "previous_cost_cents": 5300,
+                     *       "cost_trend_pct": 21.1,
+                     *       "current_runs": 184,
+                     *       "previous_runs": 162,
+                     *       "runs_trend_pct": 13.6,
+                     *       "daily": [
+                     *         {
+                     *           "date": "2026-12-13",
+                     *           "tokens": 142000,
+                     *           "cost_cents": 615,
+                     *           "runs": 18,
+                     *           "active_members": 3
+                     *         },
+                     *         {
+                     *           "date": "2026-12-14",
+                     *           "tokens": 165000,
+                     *           "cost_cents": 710,
+                     *           "runs": 21,
+                     *           "active_members": 4
+                     *         }
+                     *       ],
+                     *       "members": [
+                     *         {
+                     *           "user_id": "01J00000000000000000000001",
+                     *           "display_name": "Ada Owner",
+                     *           "email": "owner@acme.test",
+                     *           "role": "owner",
+                     *           "tokens": 520000,
+                     *           "cost_cents": 2250,
+                     *           "runs": 64,
+                     *           "bots": 2,
+                     *           "companions": 1,
+                     *           "token_utilization_pct": 52,
+                     *           "spend_utilization_pct": 45
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": components["schemas"]["EntitlementUsageTrendsResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    activateOidcProvider: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description Target OIDC provider ULID.
+                 * @example 01J00000000000000000000050
+                 */
+                providerId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "provider": {
+                     *         "id": "01J00000000000000000000050",
+                     *         "idp": "google",
+                     *         "issuer": "https://accounts.google.com",
+                     *         "client_id": "hugo-google-client",
+                     *         "redirect_uris": [
+                     *           "https://hugo.localtest.me/api/v1/auth/sso/callback"
+                     *         ],
+                     *         "enabled": true
+                     *       },
+                     *       "deactivated_ids": [
+                     *         "01J00000000000000000000049"
+                     *       ]
+                     *     }
+                     */
+                    "application/json": components["schemas"]["OidcProviderActivationResult"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listPlatformPipelinePrompts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "latest": {
+                     *         "version": 2,
+                     *         "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                     *         "pipeline_config": {
+                     *           "pre_ai_safety_enabled": true,
+                     *           "context_assembly_max_tokens": 32000,
+                     *           "tool_policy_strict": true,
+                     *           "compaction_trigger_tokens": 24000,
+                     *           "reflection_enabled": true,
+                     *           "sync_interval_seconds": 60
+                     *         },
+                     *         "stages": [
+                     *           {
+                     *             "key": "pre_ai_safety",
+                     *             "title": "Pre-AI Safety & Routing",
+                     *             "description": "Classifies untrusted inputs and routes requests before core model execution.",
+                     *             "order": 1,
+                     *             "enabled": true,
+                     *             "model_role": "fast",
+                     *             "system_prompt": "Inspect inbound content for prompt injection and policy hazards before routing.",
+                     *             "max_tokens": 1024
+                     *           }
+                     *         ],
+                     *         "release_notes": "Tighten untrusted-input guardrails and compaction thresholds.",
+                     *         "published_by": "01J00000000000000000000011",
+                     *         "published_by_email": "operator@hugo.test",
+                     *         "published_by_name": "Platform Operator",
+                     *         "published_at": "2026-12-14T00:00:00Z"
+                     *       },
+                     *       "versions": []
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PipelinePromptReleaseListResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    publishPlatformPipelinePrompts: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "pipeline_config": {
+                 *         "pre_ai_safety_enabled": true,
+                 *         "context_assembly_max_tokens": 32000,
+                 *         "tool_policy_strict": true,
+                 *         "compaction_trigger_tokens": 24000,
+                 *         "reflection_enabled": true,
+                 *         "sync_interval_seconds": 60
+                 *       },
+                 *       "stages": [
+                 *         {
+                 *           "key": "pre_ai_safety",
+                 *           "title": "Pre-AI Safety & Routing",
+                 *           "description": "Classifies untrusted inputs and routes requests before core model execution.",
+                 *           "order": 1,
+                 *           "enabled": true,
+                 *           "model_role": "fast",
+                 *           "system_prompt": "Inspect inbound content for prompt injection and policy hazards before routing.",
+                 *           "max_tokens": 1024
+                 *         }
+                 *       ],
+                 *       "release_notes": "Release v3 with updated compaction guidance."
+                 *     }
+                 */
+                "application/json": components["schemas"]["PublishPipelinePromptRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "version": 3,
+                     *       "sha256": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+                     *       "pipeline_config": {
+                     *         "pre_ai_safety_enabled": true,
+                     *         "context_assembly_max_tokens": 32000,
+                     *         "tool_policy_strict": true,
+                     *         "compaction_trigger_tokens": 24000,
+                     *         "reflection_enabled": true,
+                     *         "sync_interval_seconds": 60
+                     *       },
+                     *       "stages": [
+                     *         {
+                     *           "key": "pre_ai_safety",
+                     *           "title": "Pre-AI Safety & Routing",
+                     *           "description": "Classifies untrusted inputs and routes requests before core model execution.",
+                     *           "order": 1,
+                     *           "enabled": true,
+                     *           "model_role": "fast",
+                     *           "system_prompt": "Inspect inbound content for prompt injection and policy hazards before routing.",
+                     *           "max_tokens": 1024
+                     *         }
+                     *       ],
+                     *       "release_notes": "Release v3 with updated compaction guidance.",
+                     *       "published_by": "01J00000000000000000000011",
+                     *       "published_by_email": "operator@hugo.test",
+                     *       "published_by_name": "Platform Operator",
+                     *       "published_at": "2026-12-14T12:00:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PipelinePromptRelease"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getPlatformPipelinePromptVersion: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /**
+                 * @description Positive integer release version.
+                 * @example 1
+                 */
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "version": 1,
+                     *       "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+                     *       "pipeline_config": {
+                     *         "pre_ai_safety_enabled": true,
+                     *         "context_assembly_max_tokens": 32000,
+                     *         "tool_policy_strict": true,
+                     *         "compaction_trigger_tokens": 24000,
+                     *         "reflection_enabled": true,
+                     *         "sync_interval_seconds": 60
+                     *       },
+                     *       "stages": [],
+                     *       "release_notes": "Initial baseline platform pipeline and multi-stage prompts.",
+                     *       "published_by": "01J00000000000000000000011",
+                     *       "published_by_email": "operator@hugo.test",
+                     *       "published_by_name": "Platform Operator",
+                     *       "published_at": "2026-12-10T00:00:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PipelinePromptRelease"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    restorePlatformPipelinePromptVersion: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description Historical release version to restore.
+                 * @example 1
+                 */
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                /**
+                 * @example {
+                 *       "release_notes": "Roll back to baseline v1 prompts."
+                 *     }
+                 */
+                "application/json": components["schemas"]["RestorePipelinePromptRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "version": 3,
+                     *       "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+                     *       "pipeline_config": {
+                     *         "pre_ai_safety_enabled": true,
+                     *         "context_assembly_max_tokens": 32000,
+                     *         "tool_policy_strict": true,
+                     *         "compaction_trigger_tokens": 24000,
+                     *         "reflection_enabled": true,
+                     *         "sync_interval_seconds": 60
+                     *       },
+                     *       "stages": [],
+                     *       "release_notes": "Restored from v1",
+                     *       "published_by": "01J00000000000000000000011",
+                     *       "published_by_email": "operator@hugo.test",
+                     *       "published_by_name": "Platform Operator",
+                     *       "restored_from_version": 1,
+                     *       "published_at": "2026-12-14T12:05:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PipelinePromptRelease"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getLatestRuntimePipelinePrompts: {
+        parameters: {
+            query?: {
+                /**
+                 * @description Caller's currently cached release version; returns `304 Not Modified` when already at or ahead of the latest version.
+                 * @example 1
+                 */
+                since_version?: number;
+            };
+            header?: {
+                /**
+                 * @description Optional ETag from a prior response for conditional `304 Not Modified` checks.
+                 * @example "v2-0123456789abcdef"
+                 */
+                "If-None-Match"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Strong version/digest ETag for conditional polling. */
+                    ETag?: string;
+                    /** @description Integer version of the returned pipeline & prompts release. */
+                    "X-Hugo-Pipeline-Version"?: string;
+                    /** @description Always `private, no-cache`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "version": 2,
+                     *       "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                     *       "pipeline_config": {
+                     *         "pre_ai_safety_enabled": true,
+                     *         "context_assembly_max_tokens": 32000,
+                     *         "tool_policy_strict": true,
+                     *         "compaction_trigger_tokens": 24000,
+                     *         "reflection_enabled": true,
+                     *         "sync_interval_seconds": 60
+                     *       },
+                     *       "stages": [
+                     *         {
+                     *           "key": "pre_ai_safety",
+                     *           "title": "Pre-AI Safety & Routing",
+                     *           "description": "Classifies untrusted inputs and routes requests before core model execution.",
+                     *           "order": 1,
+                     *           "enabled": true,
+                     *           "model_role": "fast",
+                     *           "system_prompt": "Inspect inbound content for prompt injection and policy hazards before routing.",
+                     *           "max_tokens": 1024
+                     *         }
+                     *       ],
+                     *       "release_notes": "Tighten untrusted-input guardrails and compaction thresholds.",
+                     *       "published_by": "01J00000000000000000000011",
+                     *       "published_by_email": "operator@hugo.test",
+                     *       "published_by_name": "Platform Operator",
+                     *       "published_at": "2026-12-14T00:00:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PipelinePromptRelease"];
+                };
+            };
+            /** @description Not Modified — caller already holds the latest pipeline & prompts release. */
+            304: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    /** @description Strong version/digest ETag of the current release. */
+                    ETag?: string;
+                    /** @description Integer version of the current release. */
+                    "X-Hugo-Pipeline-Version"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getTeamPermissions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /**
+                 * @description ULID of the organization account.
+                 * @example 01J0000000000000000000ACME
+                 */
+                accountId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "account_id": "01J0000000000000000000ACME",
+                     *       "account_name": "Acme Robotics",
+                     *       "account_slug": "acme",
+                     *       "account_kind": "org",
+                     *       "allow_personal_mcp": true,
+                     *       "mcp_allowlist": [
+                     *         "https://hugo.localtest.me/*",
+                     *         "https://mcp.linear.app/*",
+                     *         "*.acme.test"
+                     *       ],
+                     *       "allow_personal_integrations": true,
+                     *       "allow_personal_skills": true,
+                     *       "allow_personal_plugins": true,
+                     *       "allow_personal_byok": true,
+                     *       "cloud_inference_enabled": true,
+                     *       "allowed_models": [
+                     *         "hugo/fast",
+                     *         "hugo/smart",
+                     *         "claude-sonnet-4-6"
+                     *       ],
+                     *       "available_models": [
+                     *         "hugo/fast",
+                     *         "hugo/smart",
+                     *         "claude-sonnet-4-6",
+                     *         "gpt-5"
+                     *       ],
+                     *       "team_mcp_servers": [],
+                     *       "team_integrations": [],
+                     *       "team_skills": [],
+                     *       "team_plugins": [],
+                     *       "prompts_policy": {
+                     *         "scope": "platform_managed",
+                     *         "org_member_access": false,
+                     *         "individual_and_admin_access": true,
+                     *         "summary": "Prompts are maintained at the Platform layer and are visible in User Settings only for individual accounts and admins."
+                     *       },
+                     *       "storage_policy": {
+                     *         "scope": "team_org_portal",
+                     *         "portal_route": "/portal/storage",
+                     *         "org_member_user_settings_visible": false,
+                     *         "individual_user_settings_visible": true,
+                     *         "summary": "Storage for Org members is managed centrally on the Team / Org Portal (/portal/storage). Individual users manage storage in User Settings."
+                     *       },
+                     *       "version": 1,
+                     *       "updated_by": "owner@acme.test",
+                     *       "updated_at": "2026-12-14T10:00:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["TeamPermissionsConfig"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    putTeamPermissions: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description ULID of the organization account.
+                 * @example 01J0000000000000000000ACME
+                 */
+                accountId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "allow_personal_mcp": true,
+                 *       "mcp_allowlist": [
+                 *         "https://hugo.localtest.me/*",
+                 *         "https://mcp.linear.app/*"
+                 *       ],
+                 *       "allow_personal_integrations": true,
+                 *       "allow_personal_skills": false,
+                 *       "allow_personal_plugins": false,
+                 *       "allow_personal_byok": true,
+                 *       "cloud_inference_enabled": true,
+                 *       "allowed_models": [
+                 *         "hugo/fast",
+                 *         "hugo/smart"
+                 *       ]
+                 *     }
+                 */
+                "application/json": components["schemas"]["PutTeamPermissionsRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "account_id": "01J0000000000000000000ACME",
+                     *       "account_name": "Acme Robotics",
+                     *       "account_slug": "acme",
+                     *       "account_kind": "org",
+                     *       "allow_personal_mcp": true,
+                     *       "mcp_allowlist": [
+                     *         "https://hugo.localtest.me/*",
+                     *         "https://mcp.linear.app/*"
+                     *       ],
+                     *       "allow_personal_integrations": true,
+                     *       "allow_personal_skills": false,
+                     *       "allow_personal_plugins": false,
+                     *       "allow_personal_byok": true,
+                     *       "cloud_inference_enabled": true,
+                     *       "allowed_models": [
+                     *         "hugo/fast",
+                     *         "hugo/smart"
+                     *       ],
+                     *       "available_models": [
+                     *         "hugo/fast",
+                     *         "hugo/smart"
+                     *       ],
+                     *       "team_mcp_servers": [],
+                     *       "team_integrations": [],
+                     *       "team_skills": [],
+                     *       "team_plugins": [],
+                     *       "prompts_policy": {
+                     *         "scope": "platform_managed",
+                     *         "org_member_access": false,
+                     *         "individual_and_admin_access": true,
+                     *         "summary": "Prompts are maintained at the Platform layer and are visible in User Settings only for individual accounts and admins."
+                     *       },
+                     *       "storage_policy": {
+                     *         "scope": "team_org_portal",
+                     *         "portal_route": "/portal/storage",
+                     *         "org_member_user_settings_visible": false,
+                     *         "individual_user_settings_visible": true,
+                     *         "summary": "Storage for Org members is managed centrally on the Team / Org Portal (/portal/storage). Individual users manage storage in User Settings."
+                     *       },
+                     *       "version": 2,
+                     *       "updated_by": "owner@acme.test",
+                     *       "updated_at": "2026-12-14T10:05:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["TeamPermissionsConfig"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listTeamMcpServers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /**
+                 * @description ULID of the organization account.
+                 * @example 01J0000000000000000000ACME
+                 */
+                accountId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "items": [
+                     *         {
+                     *           "id": "01J0000000000000000TMCP001",
+                     *           "account_id": "01J0000000000000000000ACME",
+                     *           "name": "team-linear",
+                     *           "display_name": "Linear Workspace MCP",
+                     *           "description": "Shared engineering issue tracker MCP; each member connects with their own Linear OAuth account.",
+                     *           "server_url": "https://mcp.linear.app/mcp",
+                     *           "transport": "streamable_http",
+                     *           "auth_type": "oauth",
+                     *           "required_scopes": [
+                     *             "read",
+                     *             "write"
+                     *           ],
+                     *           "per_member_auth": true,
+                     *           "enabled": true,
+                     *           "connected_member_count": 2,
+                     *           "version": 1,
+                     *           "created_at": "2026-12-14T10:00:00Z",
+                     *           "updated_at": "2026-12-14T10:00:00Z"
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": components["schemas"]["TeamMcpServerList"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    createTeamMcpServer: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description ULID of the organization account.
+                 * @example 01J0000000000000000000ACME
+                 */
+                accountId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "name": "team-jira",
+                 *       "display_name": "Jira Engineering MCP",
+                 *       "description": "Team Jira server; every member signs in with their own Atlassian account.",
+                 *       "server_url": "https://mcp.atlassian.com/jira",
+                 *       "transport": "streamable_http",
+                 *       "auth_type": "oauth",
+                 *       "required_scopes": [
+                 *         "read:jira-work",
+                 *         "write:jira-work"
+                 *       ],
+                 *       "enabled": true
+                 *     }
+                 */
+                "application/json": components["schemas"]["CreateTeamMcpServerRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J0000000000000000TMCP003",
+                     *       "account_id": "01J0000000000000000000ACME",
+                     *       "name": "team-jira",
+                     *       "display_name": "Jira Engineering MCP",
+                     *       "description": "Team Jira server; every member signs in with their own Atlassian account.",
+                     *       "server_url": "https://mcp.atlassian.com/jira",
+                     *       "transport": "streamable_http",
+                     *       "auth_type": "oauth",
+                     *       "required_scopes": [
+                     *         "read:jira-work",
+                     *         "write:jira-work"
+                     *       ],
+                     *       "per_member_auth": true,
+                     *       "enabled": true,
+                     *       "connected_member_count": 0,
+                     *       "version": 1,
+                     *       "created_at": "2026-12-14T10:10:00Z",
+                     *       "updated_at": "2026-12-14T10:10:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["TeamMcpServer"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    deleteTeamMcpServer: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /**
+                 * @description ULID of the organization account.
+                 * @example 01J0000000000000000000ACME
+                 */
+                accountId: string;
+                /**
+                 * @description ULID of the Team-Enabled MCP Server.
+                 * @example 01J0000000000000000TMCP001
+                 */
+                serverId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "deleted": true,
+                     *       "id": "01J0000000000000000TMCP001"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["TeamPermissionDeleteResult"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    updateTeamMcpServer: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /**
+                 * @description ULID of the organization account.
+                 * @example 01J0000000000000000000ACME
+                 */
+                accountId: string;
+                /**
+                 * @description ULID of the Team-Enabled MCP Server.
+                 * @example 01J0000000000000000TMCP001
+                 */
+                serverId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "display_name": "Linear Engineering MCP",
+                 *       "enabled": false
+                 *     }
+                 */
+                "application/json": components["schemas"]["UpdateTeamMcpServerRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J0000000000000000TMCP001",
+                     *       "account_id": "01J0000000000000000000ACME",
+                     *       "name": "team-linear",
+                     *       "display_name": "Linear Engineering MCP",
+                     *       "description": "Shared engineering issue tracker MCP; each member connects with their own Linear OAuth account.",
+                     *       "server_url": "https://mcp.linear.app/mcp",
+                     *       "transport": "streamable_http",
+                     *       "auth_type": "oauth",
+                     *       "required_scopes": [
+                     *         "read",
+                     *         "write"
+                     *       ],
+                     *       "per_member_auth": true,
+                     *       "enabled": false,
+                     *       "connected_member_count": 2,
+                     *       "version": 2,
+                     *       "created_at": "2026-12-14T10:00:00Z",
+                     *       "updated_at": "2026-12-14T10:15:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["TeamMcpServer"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    upsertTeamSharedIntegration: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description ULID of the organization account.
+                 * @example 01J0000000000000000000ACME
+                 */
+                accountId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "integration_key": "linear",
+                 *       "display_name": "Linear Issue Tracking",
+                 *       "category": "engineering",
+                 *       "description": "Shared Linear integration; members authenticate with their own OAuth account.",
+                 *       "auth_mode": "per_member_oauth",
+                 *       "enabled": true
+                 *     }
+                 */
+                "application/json": components["schemas"]["UpsertTeamSharedIntegrationRequest"];
+            };
+        };
+        responses: {
+            /** @description Saved */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J0000000000000000TNG0001",
+                     *       "account_id": "01J0000000000000000000ACME",
+                     *       "integration_key": "linear",
+                     *       "display_name": "Linear Issue Tracking",
+                     *       "category": "engineering",
+                     *       "description": "Shared Linear integration; members authenticate with their own OAuth account.",
+                     *       "auth_mode": "per_member_oauth",
+                     *       "enabled": true,
+                     *       "updated_by": "owner@acme.test",
+                     *       "created_at": "2026-12-14T10:00:00Z",
+                     *       "updated_at": "2026-12-14T10:00:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["TeamSharedIntegration"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    deleteTeamSharedIntegration: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /**
+                 * @description ULID of the organization account.
+                 * @example 01J0000000000000000000ACME
+                 */
+                accountId: string;
+                /**
+                 * @description ULID of the Team-Enabled Integration.
+                 * @example 01J0000000000000000TNG0001
+                 */
+                integrationId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "deleted": true,
+                     *       "id": "01J0000000000000000TNG0001"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["TeamPermissionDeleteResult"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    upsertTeamSharedSkill: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description ULID of the organization account.
+                 * @example 01J0000000000000000000ACME
+                 */
+                accountId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "skill_key": "weekly-report",
+                 *       "display_name": "Weekly Executive Report",
+                 *       "description": "Curated Acme weekly reporting skill shared with all org members.",
+                 *       "enabled": true
+                 *     }
+                 */
+                "application/json": components["schemas"]["UpsertTeamSharedSkillRequest"];
+            };
+        };
+        responses: {
+            /** @description Saved */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J0000000000000000TSK0001",
+                     *       "account_id": "01J0000000000000000000ACME",
+                     *       "skill_key": "weekly-report",
+                     *       "display_name": "Weekly Executive Report",
+                     *       "description": "Curated Acme weekly reporting skill shared with all org members.",
+                     *       "enabled": true,
+                     *       "updated_by": "owner@acme.test",
+                     *       "created_at": "2026-12-14T10:00:00Z",
+                     *       "updated_at": "2026-12-14T10:00:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["TeamSharedSkill"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    deleteTeamSharedSkill: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /**
+                 * @description ULID of the organization account.
+                 * @example 01J0000000000000000000ACME
+                 */
+                accountId: string;
+                /**
+                 * @description ULID of the Team Skill.
+                 * @example 01J0000000000000000TSK0001
+                 */
+                skillId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "deleted": true,
+                     *       "id": "01J0000000000000000TSK0001"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["TeamPermissionDeleteResult"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    upsertTeamSharedPlugin: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description ULID of the organization account.
+                 * @example 01J0000000000000000000ACME
+                 */
+                accountId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "plugin_name": "acme/acme-crm",
+                 *       "display_name": "Acme CRM Connector",
+                 *       "description": "Signed Acme CRM plugin approved for all team members.",
+                 *       "pinned_version": "1.4.0",
+                 *       "enabled": true
+                 *     }
+                 */
+                "application/json": components["schemas"]["UpsertTeamSharedPluginRequest"];
+            };
+        };
+        responses: {
+            /** @description Saved */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J0000000000000000TPG0001",
+                     *       "account_id": "01J0000000000000000000ACME",
+                     *       "plugin_name": "acme/acme-crm",
+                     *       "display_name": "Acme CRM Connector",
+                     *       "description": "Signed Acme CRM plugin approved for all team members.",
+                     *       "pinned_version": "1.4.0",
+                     *       "enabled": true,
+                     *       "updated_by": "owner@acme.test",
+                     *       "created_at": "2026-12-14T10:00:00Z",
+                     *       "updated_at": "2026-12-14T10:00:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["TeamSharedPlugin"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    deleteTeamSharedPlugin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /**
+                 * @description ULID of the organization account.
+                 * @example 01J0000000000000000000ACME
+                 */
+                accountId: string;
+                /**
+                 * @description ULID of the Team Plugin.
+                 * @example 01J0000000000000000TPG0001
+                 */
+                pluginId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "deleted": true,
+                     *       "id": "01J0000000000000000TPG0001"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["TeamPermissionDeleteResult"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getMyWorkspaceCapabilities: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "account_id": "01J0000000000000000000ACME",
+                     *       "account_name": "Acme Robotics",
+                     *       "account_slug": "acme",
+                     *       "account_kind": "org",
+                     *       "membership_status": "member",
+                     *       "is_org_admin": false,
+                     *       "is_platform_admin": false,
+                     *       "can_access_prompts": false,
+                     *       "can_access_user_storage": false,
+                     *       "can_access_portal_storage": false,
+                     *       "allow_personal_mcp": true,
+                     *       "mcp_allowlist": [
+                     *         "https://hugo.localtest.me/*",
+                     *         "https://mcp.linear.app/*"
+                     *       ],
+                     *       "allow_personal_integrations": true,
+                     *       "allow_personal_skills": true,
+                     *       "allow_personal_plugins": true,
+                     *       "allow_personal_byok": true,
+                     *       "cloud_inference_enabled": true,
+                     *       "allowed_models": [
+                     *         "hugo/fast",
+                     *         "hugo/smart"
+                     *       ],
+                     *       "team_mcp_servers": [],
+                     *       "team_integrations": [],
+                     *       "team_skills": [],
+                     *       "team_plugins": [],
+                     *       "settings_menu": {
+                     *         "skills": {
+                     *           "visible": true,
+                     *           "enabled": true,
+                     *           "personal_allowed": true,
+                     *           "team_shared_count": 2,
+                     *           "reason": ""
+                     *         },
+                     *         "plugins": {
+                     *           "visible": true,
+                     *           "enabled": true,
+                     *           "personal_allowed": true,
+                     *           "team_shared_count": 1,
+                     *           "reason": ""
+                     *         },
+                     *         "mcp": {
+                     *           "visible": true,
+                     *           "enabled": true,
+                     *           "personal_allowed": true,
+                     *           "team_shared_count": 2,
+                     *           "reason": ""
+                     *         },
+                     *         "integrations": {
+                     *           "visible": true,
+                     *           "enabled": true,
+                     *           "personal_allowed": true,
+                     *           "team_shared_count": 3,
+                     *           "reason": ""
+                     *         },
+                     *         "models": {
+                     *           "visible": true,
+                     *           "enabled": true,
+                     *           "personal_allowed": true,
+                     *           "team_shared_count": 2,
+                     *           "reason": ""
+                     *         },
+                     *         "byok": {
+                     *           "visible": true,
+                     *           "enabled": true,
+                     *           "personal_allowed": true,
+                     *           "team_shared_count": 0,
+                     *           "reason": ""
+                     *         },
+                     *         "prompts": {
+                     *           "visible": false,
+                     *           "enabled": false,
+                     *           "personal_allowed": false,
+                     *           "team_shared_count": 0,
+                     *           "reason": "Prompts are managed at the Platform layer and are hidden for organization members."
+                     *         },
+                     *         "storage": {
+                     *           "visible": false,
+                     *           "enabled": false,
+                     *           "personal_allowed": false,
+                     *           "team_shared_count": 0,
+                     *           "reason": "Storage for organization members is managed centrally on the Team / Org Portal (/portal/storage)."
+                     *         }
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["WorkspaceCapabilities"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listMyTeamMcpServers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "items": [
+                     *         {
+                     *           "id": "01J0000000000000000TMCP001",
+                     *           "account_id": "01J0000000000000000000ACME",
+                     *           "name": "team-linear",
+                     *           "display_name": "Linear Workspace MCP",
+                     *           "description": "Shared engineering issue tracker MCP; each member connects with their own Linear OAuth account.",
+                     *           "server_url": "https://mcp.linear.app/mcp",
+                     *           "transport": "streamable_http",
+                     *           "auth_type": "oauth",
+                     *           "required_scopes": [
+                     *             "read",
+                     *             "write"
+                     *           ],
+                     *           "per_member_auth": true,
+                     *           "enabled": true,
+                     *           "member_auth_status": "connected",
+                     *           "member_account_hint": "member@acme.test",
+                     *           "member_scopes": [
+                     *             "read",
+                     *             "write"
+                     *           ],
+                     *           "member_connected_at": "2026-12-14T10:00:00Z"
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": components["schemas"]["MemberTeamMcpServerList"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    connectMyTeamMcpAuth: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description ULID of the Team-Enabled MCP Server.
+                 * @example 01J0000000000000000TMCP001
+                 */
+                serverId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "credential": "oauth_demo_member_token_123456",
+                 *       "account_hint": "member@acme.test",
+                 *       "scopes": [
+                 *         "read",
+                 *         "write"
+                 *       ]
+                 *     }
+                 */
+                "application/json": components["schemas"]["ConnectTeamMcpAuthRequest"];
+            };
+        };
+        responses: {
+            /** @description Connected */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J0000000000000000TMCP001",
+                     *       "account_id": "01J0000000000000000000ACME",
+                     *       "name": "team-linear",
+                     *       "display_name": "Linear Workspace MCP",
+                     *       "description": "Shared engineering issue tracker MCP; each member connects with their own Linear OAuth account.",
+                     *       "server_url": "https://mcp.linear.app/mcp",
+                     *       "transport": "streamable_http",
+                     *       "auth_type": "oauth",
+                     *       "required_scopes": [
+                     *         "read",
+                     *         "write"
+                     *       ],
+                     *       "per_member_auth": true,
+                     *       "enabled": true,
+                     *       "member_auth_status": "connected",
+                     *       "member_account_hint": "member@acme.test",
+                     *       "member_scopes": [
+                     *         "read",
+                     *         "write"
+                     *       ],
+                     *       "member_fingerprint": "sha256:9f86d081884c",
+                     *       "member_connected_at": "2026-12-14T10:20:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["MemberTeamMcpServer"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    disconnectMyTeamMcpAuth: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /**
+                 * @description ULID of the Team-Enabled MCP Server.
+                 * @example 01J0000000000000000TMCP001
+                 */
+                serverId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Disconnected */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J0000000000000000TMCP001",
+                     *       "account_id": "01J0000000000000000000ACME",
+                     *       "name": "team-linear",
+                     *       "display_name": "Linear Workspace MCP",
+                     *       "description": "Shared engineering issue tracker MCP; each member connects with their own Linear OAuth account.",
+                     *       "server_url": "https://mcp.linear.app/mcp",
+                     *       "transport": "streamable_http",
+                     *       "auth_type": "oauth",
+                     *       "required_scopes": [
+                     *         "read",
+                     *         "write"
+                     *       ],
+                     *       "per_member_auth": true,
+                     *       "enabled": true,
+                     *       "member_auth_status": "disconnected",
+                     *       "member_scopes": []
+                     *     }
+                     */
+                    "application/json": components["schemas"]["MemberTeamMcpServer"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getPlatformJevConfig: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "settings": {
+                     *         "enabled": true,
+                     *         "classifier_model": "gemini-2.5-flash",
+                     *         "dip_fee_micros": 500,
+                     *         "dip_price_per_1k_usd": "0.50",
+                     *         "dip_sku": "jev-decision-dip",
+                     *         "include_classifier_tokens": true,
+                     *         "version": 1,
+                     *         "updated_by": "01J00000000000000000000001",
+                     *         "updated_at": "2026-12-14T08:00:00Z"
+                     *       },
+                     *       "metrics": {
+                     *         "total_dips": 3,
+                     *         "cloud_dips_billed": 1,
+                     *         "byok_dips_billed": 2,
+                     *         "team_byok_dips_billed": 1,
+                     *         "personal_byok_dips_billed": 1,
+                     *         "total_dip_revenue_micros": 1620
+                     *       },
+                     *       "classifier_candidates": [
+                     *         "gemini-2.5-flash",
+                     *         "gemini-3-flash-preview",
+                     *         "hugo/router-fast"
+                     *       ],
+                     *       "profiles": []
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformJevOverview"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    putPlatformJevSettings: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "enabled": true,
+                 *       "classifier_model": "gemini-2.5-flash",
+                 *       "dip_fee_micros": 750,
+                 *       "include_classifier_tokens": true,
+                 *       "reason": "Adjust JEV dip fee to $0.75 per 1k dips"
+                 *     }
+                 */
+                "application/json": components["schemas"]["PutPlatformJevSettingsRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "enabled": true,
+                     *       "classifier_model": "gemini-2.5-flash",
+                     *       "dip_fee_micros": 750,
+                     *       "dip_price_per_1k_usd": "0.75",
+                     *       "dip_sku": "jev-decision-dip",
+                     *       "include_classifier_tokens": true,
+                     *       "version": 2,
+                     *       "updated_by": "01J00000000000000000000001",
+                     *       "updated_at": "2026-12-14T08:05:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformJevSettings"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listPlatformJevProfiles: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "items": [
+                     *         {
+                     *           "id": "01J0000000000000000JEV0001",
+                     *           "scope": "platform",
+                     *           "slug": "auto",
+                     *           "display_name": "Auto",
+                     *           "description": "Balanced Platform JEV automatic model selector across eligible models.",
+                     *           "is_system": true,
+                     *           "enabled": true,
+                     *           "cost_weight": 34,
+                     *           "quality_weight": 33,
+                     *           "latency_weight": 33,
+                     *           "simple_max_chars": 320,
+                     *           "complex_min_chars": 1800,
+                     *           "max_cost_tier": "flagship",
+                     *           "candidate_models": [
+                     *             "cloud:google/gemini-2.5-flash",
+                     *             "cloud:anthropic/claude-sonnet-4-6"
+                     *           ],
+                     *           "routing_rules": {
+                     *             "prefer_tools_model": true,
+                     *             "prefer_reasoning_model": true
+                     *           },
+                     *           "version": 1,
+                     *           "created_at": "2026-12-14T08:00:00Z",
+                     *           "updated_at": "2026-12-14T08:00:00Z"
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": components["schemas"]["JevRoutingProfileListResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    createPlatformJevProfile: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "slug": "code-velocity",
+                 *       "display_name": "Code Velocity",
+                 *       "description": "Prioritizes fast coding models for short edits and flagship models for multi-file refactors.",
+                 *       "enabled": true,
+                 *       "cost_weight": 25,
+                 *       "quality_weight": 45,
+                 *       "latency_weight": 30,
+                 *       "simple_max_chars": 280,
+                 *       "complex_min_chars": 1400,
+                 *       "max_cost_tier": "flagship",
+                 *       "candidate_models": [
+                 *         "cloud:google/gemini-2.5-flash",
+                 *         "cloud:anthropic/claude-sonnet-4-6"
+                 *       ]
+                 *     }
+                 */
+                "application/json": components["schemas"]["CreateJevRoutingProfileRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J0000000000000000JEV0099",
+                     *       "scope": "platform",
+                     *       "slug": "code-velocity",
+                     *       "display_name": "Code Velocity",
+                     *       "description": "Prioritizes fast coding models for short edits and flagship models for multi-file refactors.",
+                     *       "is_system": false,
+                     *       "enabled": true,
+                     *       "cost_weight": 25,
+                     *       "quality_weight": 45,
+                     *       "latency_weight": 30,
+                     *       "simple_max_chars": 280,
+                     *       "complex_min_chars": 1400,
+                     *       "max_cost_tier": "flagship",
+                     *       "candidate_models": [
+                     *         "cloud:google/gemini-2.5-flash",
+                     *         "cloud:anthropic/claude-sonnet-4-6"
+                     *       ],
+                     *       "routing_rules": {},
+                     *       "version": 1,
+                     *       "created_at": "2026-12-14T08:10:00Z",
+                     *       "updated_at": "2026-12-14T08:10:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["JevRoutingProfile"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    deletePlatformJevProfile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description ULID of the Platform JEV routing profile. */
+                profileId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    updatePlatformJevProfile: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /** @description ULID of the JEV routing profile. */
+                profileId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "display_name": "Cost Savings",
+                 *       "cost_weight": 80,
+                 *       "quality_weight": 10,
+                 *       "latency_weight": 10,
+                 *       "max_cost_tier": "economy",
+                 *       "enabled": true
+                 *     }
+                 */
+                "application/json": components["schemas"]["UpdateJevRoutingProfileRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J0000000000000000JEV0002",
+                     *       "scope": "platform",
+                     *       "slug": "cost-savings",
+                     *       "display_name": "Cost Savings",
+                     *       "description": "Minimizes inference spend by favoring economy models and BYOK keys where eligible.",
+                     *       "is_system": false,
+                     *       "enabled": true,
+                     *       "cost_weight": 80,
+                     *       "quality_weight": 10,
+                     *       "latency_weight": 10,
+                     *       "simple_max_chars": 600,
+                     *       "complex_min_chars": 2800,
+                     *       "max_cost_tier": "economy",
+                     *       "candidate_models": [
+                     *         "cloud:google/gemini-2.5-flash"
+                     *       ],
+                     *       "routing_rules": {},
+                     *       "version": 2,
+                     *       "created_at": "2026-12-14T08:00:00Z",
+                     *       "updated_at": "2026-12-14T08:15:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["JevRoutingProfile"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getTeamJevConfig: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "account_id": "01J0000000000000000000ACME",
+                     *       "account_name": "Acme Robotics",
+                     *       "account_kind": "org",
+                     *       "allow_personal_routing_profiles": true,
+                     *       "platform_profiles_configured": true,
+                     *       "enabled_platform_profile_ids": [
+                     *         "01J0000000000000000JEV0001",
+                     *         "01J0000000000000000JEV0002"
+                     *       ],
+                     *       "dip_fee_micros": 500,
+                     *       "jev_enabled": true,
+                     *       "platform_profiles": [],
+                     *       "team_profiles": [],
+                     *       "version": 1,
+                     *       "updated_by": "01J00000000000000000ACME01",
+                     *       "updated_at": "2026-12-14T08:00:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["TeamJevConfig"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    putTeamJevPolicy: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "allow_personal_routing_profiles": false,
+                 *       "enabled_platform_profile_ids": [
+                 *         "01J0000000000000000JEV0001",
+                 *         "01J0000000000000000JEV0002"
+                 *       ]
+                 *     }
+                 */
+                "application/json": components["schemas"]["PutTeamJevPolicyRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "account_id": "01J0000000000000000000ACME",
+                     *       "account_name": "Acme Robotics",
+                     *       "account_kind": "org",
+                     *       "allow_personal_routing_profiles": false,
+                     *       "platform_profiles_configured": true,
+                     *       "enabled_platform_profile_ids": [
+                     *         "01J0000000000000000JEV0001",
+                     *         "01J0000000000000000JEV0002"
+                     *       ],
+                     *       "dip_fee_micros": 500,
+                     *       "jev_enabled": true,
+                     *       "platform_profiles": [],
+                     *       "team_profiles": [],
+                     *       "version": 2,
+                     *       "updated_by": "01J00000000000000000ACME01",
+                     *       "updated_at": "2026-12-14T08:15:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["TeamJevConfig"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    createTeamJevProfile: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "slug": "acme-support-fast",
+                 *       "display_name": "Acme Support Fast",
+                 *       "description": "Routes support triage to low-cost Team BYOK or fast Cloud models.",
+                 *       "enabled": true,
+                 *       "cost_weight": 75,
+                 *       "quality_weight": 10,
+                 *       "latency_weight": 15,
+                 *       "simple_max_chars": 500,
+                 *       "complex_min_chars": 2400,
+                 *       "max_cost_tier": "economy",
+                 *       "candidate_models": [
+                 *         "team_byok:openai/gpt-4.1-mini",
+                 *         "cloud:google/gemini-2.5-flash"
+                 *       ]
+                 *     }
+                 */
+                "application/json": components["schemas"]["CreateJevRoutingProfileRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J0000000000000000JEV0199",
+                     *       "scope": "team",
+                     *       "account_id": "01J0000000000000000000ACME",
+                     *       "slug": "acme-support-fast",
+                     *       "display_name": "Acme Support Fast",
+                     *       "description": "Routes support triage to low-cost Team BYOK or fast Cloud models.",
+                     *       "is_system": false,
+                     *       "enabled": true,
+                     *       "cost_weight": 75,
+                     *       "quality_weight": 10,
+                     *       "latency_weight": 15,
+                     *       "simple_max_chars": 500,
+                     *       "complex_min_chars": 2400,
+                     *       "max_cost_tier": "economy",
+                     *       "candidate_models": [
+                     *         "team_byok:openai/gpt-4.1-mini",
+                     *         "cloud:google/gemini-2.5-flash"
+                     *       ],
+                     *       "routing_rules": {},
+                     *       "version": 1,
+                     *       "created_at": "2026-12-14T08:15:00Z",
+                     *       "updated_at": "2026-12-14T08:15:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["JevRoutingProfile"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    deleteTeamJevProfile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description ULID of the Team JEV routing profile. */
+                profileId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    updateTeamJevProfile: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /** @description ULID of the Team JEV routing profile. */
+                profileId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "display_name": "Acme Cost Savings",
+                 *       "cost_weight": 85,
+                 *       "quality_weight": 10,
+                 *       "latency_weight": 5,
+                 *       "enabled": true
+                 *     }
+                 */
+                "application/json": components["schemas"]["UpdateJevRoutingProfileRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J0000000000000000JEV0101",
+                     *       "scope": "team",
+                     *       "account_id": "01J0000000000000000000ACME",
+                     *       "slug": "acme-cost-savings",
+                     *       "display_name": "Acme Cost Savings",
+                     *       "description": "Prefers Acme Team BYOK OpenAI mini and economical Cloud Inference models.",
+                     *       "is_system": false,
+                     *       "enabled": true,
+                     *       "cost_weight": 85,
+                     *       "quality_weight": 10,
+                     *       "latency_weight": 5,
+                     *       "simple_max_chars": 550,
+                     *       "complex_min_chars": 2600,
+                     *       "max_cost_tier": "economy",
+                     *       "candidate_models": [
+                     *         "team_byok:openai/gpt-4.1-mini",
+                     *         "cloud:google/gemini-2.5-flash"
+                     *       ],
+                     *       "routing_rules": {},
+                     *       "version": 2,
+                     *       "created_at": "2026-12-14T08:00:00Z",
+                     *       "updated_at": "2026-12-14T08:20:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["JevRoutingProfile"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getMyJevRoutingConfig: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "account_id": "01J0000000000000000000ACME",
+                     *       "account_name": "Acme Robotics",
+                     *       "account_kind": "org",
+                     *       "user_id": "01J00000000000000000ACME01",
+                     *       "user_display_name": "Acme Owner",
+                     *       "can_manage_personal_profiles": true,
+                     *       "personal_profiles_policy_notice": "Personal custom JEV routing profiles are enabled by your Team/Org Admin.",
+                     *       "jev_enabled": true,
+                     *       "dip_fee_micros": 500,
+                     *       "platform_profiles": [],
+                     *       "team_profiles": [],
+                     *       "personal_profiles": []
+                     *     }
+                     */
+                    "application/json": components["schemas"]["MyJevRoutingConfig"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    createMyJevProfile: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "slug": "my-byok-saver",
+                 *       "display_name": "My BYOK Cost Saver",
+                 *       "description": "Uses my personal Anthropic BYOK model for deep prompts and fast models for triage.",
+                 *       "enabled": true,
+                 *       "cost_weight": 70,
+                 *       "quality_weight": 20,
+                 *       "latency_weight": 10,
+                 *       "simple_max_chars": 400,
+                 *       "complex_min_chars": 1800,
+                 *       "max_cost_tier": "standard",
+                 *       "candidate_models": [
+                 *         "personal_byok:anthropic/claude-sonnet-4-6",
+                 *         "cloud:google/gemini-2.5-flash"
+                 *       ]
+                 *     }
+                 */
+                "application/json": components["schemas"]["CreateJevRoutingProfileRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J0000000000000000JEV0299",
+                     *       "scope": "individual",
+                     *       "account_id": "01J0000000000000000000ACME",
+                     *       "owner_user_id": "01J00000000000000000ACME01",
+                     *       "slug": "my-byok-saver",
+                     *       "display_name": "My BYOK Cost Saver",
+                     *       "description": "Uses my personal Anthropic BYOK model for deep prompts and fast models for triage.",
+                     *       "is_system": false,
+                     *       "enabled": true,
+                     *       "cost_weight": 70,
+                     *       "quality_weight": 20,
+                     *       "latency_weight": 10,
+                     *       "simple_max_chars": 400,
+                     *       "complex_min_chars": 1800,
+                     *       "max_cost_tier": "standard",
+                     *       "candidate_models": [
+                     *         "personal_byok:anthropic/claude-sonnet-4-6",
+                     *         "cloud:google/gemini-2.5-flash"
+                     *       ],
+                     *       "routing_rules": {},
+                     *       "version": 1,
+                     *       "created_at": "2026-12-14T08:25:00Z",
+                     *       "updated_at": "2026-12-14T08:25:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["JevRoutingProfile"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    deleteMyJevProfile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description ULID of the caller's personal JEV routing profile. */
+                profileId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    updateMyJevProfile: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /** @description ULID of the caller's personal JEV routing profile. */
+                profileId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "display_name": "Owner Personal Balanced",
+                 *       "cost_weight": 50,
+                 *       "quality_weight": 30,
+                 *       "latency_weight": 20,
+                 *       "enabled": true
+                 *     }
+                 */
+                "application/json": components["schemas"]["UpdateJevRoutingProfileRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J0000000000000000JEV0201",
+                     *       "scope": "individual",
+                     *       "account_id": "01J0000000000000000000ACME",
+                     *       "owner_user_id": "01J00000000000000000ACME01",
+                     *       "slug": "owner-personal-balanced",
+                     *       "display_name": "Owner Personal Balanced",
+                     *       "description": "Balances personal Anthropic BYOK with Acme Cloud models.",
+                     *       "is_system": false,
+                     *       "enabled": true,
+                     *       "cost_weight": 50,
+                     *       "quality_weight": 30,
+                     *       "latency_weight": 20,
+                     *       "simple_max_chars": 350,
+                     *       "complex_min_chars": 1800,
+                     *       "max_cost_tier": "flagship",
+                     *       "candidate_models": [
+                     *         "personal_byok:anthropic/claude-sonnet-4-6",
+                     *         "cloud:google/gemini-2.5-flash"
+                     *       ],
+                     *       "routing_rules": {},
+                     *       "version": 2,
+                     *       "created_at": "2026-12-14T08:00:00Z",
+                     *       "updated_at": "2026-12-14T08:30:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["JevRoutingProfile"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    decideJevModel: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "selection_mode": "profile",
+                 *       "profile_slug": "cost-savings",
+                 *       "prompt": "Summarize these three short support tickets into bullet points."
+                 *     }
+                 */
+                "application/json": components["schemas"]["JevDecideRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "decision_id": "01J0000000000000000DEC0001",
+                     *       "selection_mode": "profile",
+                     *       "jev_invoked": true,
+                     *       "classifier_model": "gemini-2.5-flash",
+                     *       "profile_id": "01J0000000000000000JEV0002",
+                     *       "profile_name": "Cost Savings",
+                     *       "profile_scope": "platform",
+                     *       "resolved_model": "team_byok:openai/gpt-4.1-mini",
+                     *       "resolved_model_display_name": "GPT-4.1 Mini (Team BYOK)",
+                     *       "resolved_provider": "openai",
+                     *       "reasoning_tier": "low",
+                     *       "key_source": "team_byok",
+                     *       "completion_billing_source": "tenant_byok",
+                     *       "dip_billed": true,
+                     *       "dip_cost_micros": 540,
+                     *       "dip_fee_micros": 500,
+                     *       "classifier_token_cost_micros": 40,
+                     *       "usage_ledger_id": "01J0000000000000000D1P0002",
+                     *       "prompt_signals": {
+                     *         "char_count": 66,
+                     *         "estimated_tokens": 17,
+                     *         "complexity_tier": "simple",
+                     *         "cues": [
+                     *           "short_prompt"
+                     *         ]
+                     *       },
+                     *       "rationale": "JEV inspected the prompt under Cost Savings (cost=80, quality=10, latency=10) and selected team_byok:openai/gpt-4.1-mini. Mandatory JEV dip billed even though completion uses tenant_byok."
+                     *     }
+                     */
+                    "application/json": components["schemas"]["JevDecideResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            402: components["responses"]["PaymentRequired"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];

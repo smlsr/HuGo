@@ -17,6 +17,7 @@ export interface WorkspaceModeSwitcherProps {
   readonly eligibleModes: readonly WorkspaceMode[];
   readonly onSelectMode: (mode: WorkspaceMode) => void;
   readonly onOpenUserSettings: () => void;
+  readonly inUserSettingsMode?: boolean;
 }
 
 function GearIcon() {
@@ -74,6 +75,7 @@ export function WorkspaceModeSwitcher({
   eligibleModes,
   onSelectMode,
   onOpenUserSettings,
+  inUserSettingsMode = false,
 }: WorkspaceModeSwitcherProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -331,15 +333,22 @@ export function WorkspaceModeSwitcher({
           <button
             type="button"
             data-testid="user-settings-gear"
-            aria-label="User Settings"
-            title="User Mode Settings"
+            aria-label={inUserSettingsMode ? 'Exit Settings Menu' : 'User Settings'}
+            aria-pressed={inUserSettingsMode}
+            title={inUserSettingsMode ? 'Back to Workspace Menu' : 'Open User Settings Menu'}
             onClick={onOpenUserSettings}
             className="hugo-focus-ring hugo-transition inline-flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center border"
             style={{
               borderRadius: 'var(--hugo-radius-md)',
-              borderColor: 'var(--hugo-fill-border-strong)',
-              backgroundColor: 'var(--hugo-fill-control)',
-              color: 'var(--hugo-ink-primary)',
+              borderColor: inUserSettingsMode
+                ? activeMeta.accentVar
+                : 'var(--hugo-fill-border-strong)',
+              backgroundColor: inUserSettingsMode
+                ? activeMeta.surfaceTintVar
+                : 'var(--hugo-fill-control)',
+              color: inUserSettingsMode
+                ? activeMeta.accentVar
+                : 'var(--hugo-ink-primary)',
             }}
           >
             <GearIcon />

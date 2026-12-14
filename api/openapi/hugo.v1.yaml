@@ -496,6 +496,8 @@ paths:
     $ref: paths/platform.yaml#/~1api~1v1~1platform~1orgs~1{accountId}
   /api/v1/platform/users:
     $ref: paths/platform.yaml#/~1api~1v1~1platform~1users
+  /api/v1/platform/users/{userId}:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1users~1{userId}
   /api/v1/platform/users/{userId}/membership:
     $ref: paths/platform.yaml#/~1api~1v1~1platform~1users~1{userId}~1membership
   /api/v1/platform/audit/events:
@@ -536,6 +538,8 @@ paths:
     $ref: paths/platform.yaml#/~1api~1v1~1platform~1bifrost~1providers~1{providerId}~1revoke
   /api/v1/platform/bifrost/providers/{providerId}/test:
     $ref: paths/platform.yaml#/~1api~1v1~1platform~1bifrost~1providers~1{providerId}~1test
+  /api/v1/platform/bifrost/models:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1bifrost~1models
   /api/v1/client/version-policy:
     $ref: paths/platform.yaml#/~1api~1v1~1client~1version-policy
   /api/v1/admin/client-version-policies/{platform}:
@@ -698,6 +702,74 @@ paths:
     $ref: paths/inference_tiers.yaml#/~1api~1v1~1me~1byok~1models~1{modelId}
   /api/v1/me/available-models:
     $ref: paths/inference_tiers.yaml#/~1api~1v1~1me~1available-models
+  /api/v1/devices/{deviceId}/details:
+    $ref: paths/cr035_fleet_budgets_prompts.yaml#/~1api~1v1~1devices~1{deviceId}~1details
+  /api/v1/billing/per-user-budget:
+    $ref: paths/cr035_fleet_budgets_prompts.yaml#/~1api~1v1~1billing~1per-user-budget
+  /api/v1/entitlements/limits:
+    $ref: paths/cr035_fleet_budgets_prompts.yaml#/~1api~1v1~1entitlements~1limits
+  /api/v1/entitlements/usage-trends:
+    $ref: paths/cr035_fleet_budgets_prompts.yaml#/~1api~1v1~1entitlements~1usage-trends
+  /api/v1/oidc-providers/{providerId}/activate:
+    $ref: paths/cr035_fleet_budgets_prompts.yaml#/~1api~1v1~1oidc-providers~1{providerId}~1activate
+  /api/v1/platform/pipeline-prompts:
+    $ref: paths/cr035_fleet_budgets_prompts.yaml#/~1api~1v1~1platform~1pipeline-prompts
+  /api/v1/platform/pipeline-prompts/publish:
+    $ref: paths/cr035_fleet_budgets_prompts.yaml#/~1api~1v1~1platform~1pipeline-prompts~1publish
+  /api/v1/platform/pipeline-prompts/versions/{version}:
+    $ref: paths/cr035_fleet_budgets_prompts.yaml#/~1api~1v1~1platform~1pipeline-prompts~1versions~1{version}
+  /api/v1/platform/pipeline-prompts/versions/{version}/restore:
+    $ref: paths/cr035_fleet_budgets_prompts.yaml#/~1api~1v1~1platform~1pipeline-prompts~1versions~1{version}~1restore
+  /api/v1/runtime/pipeline-prompts/latest:
+    $ref: paths/cr035_fleet_budgets_prompts.yaml#/~1api~1v1~1runtime~1pipeline-prompts~1latest
+  /api/v1/accounts/{accountId}/permissions:
+    $ref: paths/team_permissions.yaml#/~1api~1v1~1accounts~1{accountId}~1permissions
+  /api/v1/accounts/{accountId}/permissions/mcp-servers:
+    $ref: paths/team_permissions.yaml#/~1api~1v1~1accounts~1{accountId}~1permissions~1mcp-servers
+  /api/v1/accounts/{accountId}/permissions/mcp-servers/{serverId}:
+    $ref: paths/team_permissions.yaml#/~1api~1v1~1accounts~1{accountId}~1permissions~1mcp-servers~1{serverId}
+  /api/v1/accounts/{accountId}/permissions/integrations:
+    $ref: paths/team_permissions.yaml#/~1api~1v1~1accounts~1{accountId}~1permissions~1integrations
+  /api/v1/accounts/{accountId}/permissions/integrations/{integrationId}:
+    $ref: paths/team_permissions.yaml#/~1api~1v1~1accounts~1{accountId}~1permissions~1integrations~1{integrationId}
+  /api/v1/accounts/{accountId}/permissions/skills:
+    $ref: paths/team_permissions.yaml#/~1api~1v1~1accounts~1{accountId}~1permissions~1skills
+  /api/v1/accounts/{accountId}/permissions/skills/{skillId}:
+    $ref: paths/team_permissions.yaml#/~1api~1v1~1accounts~1{accountId}~1permissions~1skills~1{skillId}
+  /api/v1/accounts/{accountId}/permissions/plugins:
+    $ref: paths/team_permissions.yaml#/~1api~1v1~1accounts~1{accountId}~1permissions~1plugins
+  /api/v1/accounts/{accountId}/permissions/plugins/{pluginId}:
+    $ref: paths/team_permissions.yaml#/~1api~1v1~1accounts~1{accountId}~1permissions~1plugins~1{pluginId}
+  /api/v1/me/workspace-capabilities:
+    $ref: paths/team_permissions.yaml#/~1api~1v1~1me~1workspace-capabilities
+  /api/v1/me/team-mcp-servers:
+    $ref: paths/team_permissions.yaml#/~1api~1v1~1me~1team-mcp-servers
+  /api/v1/me/team-mcp-servers/{serverId}/auth:
+    $ref: paths/team_permissions.yaml#/~1api~1v1~1me~1team-mcp-servers~1{serverId}~1auth
+  /api/v1/platform/jev:
+    $ref: paths/jev_routing.yaml#/~1api~1v1~1platform~1jev
+  /api/v1/platform/jev/settings:
+    $ref: paths/jev_routing.yaml#/~1api~1v1~1platform~1jev~1settings
+  /api/v1/platform/jev/profiles:
+    $ref: paths/jev_routing.yaml#/~1api~1v1~1platform~1jev~1profiles
+  /api/v1/platform/jev/profiles/{profileId}:
+    $ref: paths/jev_routing.yaml#/~1api~1v1~1platform~1jev~1profiles~1{profileId}
+  /api/v1/team/jev:
+    $ref: paths/jev_routing.yaml#/~1api~1v1~1team~1jev
+  /api/v1/team/jev/policy:
+    $ref: paths/jev_routing.yaml#/~1api~1v1~1team~1jev~1policy
+  /api/v1/team/jev/profiles:
+    $ref: paths/jev_routing.yaml#/~1api~1v1~1team~1jev~1profiles
+  /api/v1/team/jev/profiles/{profileId}:
+    $ref: paths/jev_routing.yaml#/~1api~1v1~1team~1jev~1profiles~1{profileId}
+  /api/v1/me/jev:
+    $ref: paths/jev_routing.yaml#/~1api~1v1~1me~1jev
+  /api/v1/me/jev/profiles:
+    $ref: paths/jev_routing.yaml#/~1api~1v1~1me~1jev~1profiles
+  /api/v1/me/jev/profiles/{profileId}:
+    $ref: paths/jev_routing.yaml#/~1api~1v1~1me~1jev~1profiles~1{profileId}
+  /api/v1/inference/jev/decide:
+    $ref: paths/jev_routing.yaml#/~1api~1v1~1inference~1jev~1decide
 components:
   securitySchemes:
     session:
@@ -1495,6 +1567,9 @@ components:
           description: Optional allowlist of verified email domains.
           items:
             type: string
+        switch_active:
+          type: boolean
+          description: When true and enabled is true, atomically deactivates any currently active OIDC provider for the organization (CR-035 single-active-IdP invariant).
     OidcProviderUpdateRequest:
       type: object
       description: Partial update payload for an existing tenant-scoped OIDC identity provider. Omitted fields retain their stored values; `secret_ref` is write-only and never returned.
@@ -1534,6 +1609,9 @@ components:
           description: Optional allowlist of verified email domains.
           items:
             type: string
+        switch_active:
+          type: boolean
+          description: When true and enabled is true, atomically deactivates any currently active OIDC provider for the organization (CR-035 single-active-IdP invariant).
     OidcProviderTestRequest:
       type: object
       description: Optional probe options payload for `POST /api/v1/oidc-providers/{providerId}:test` (may be empty `{}`).
@@ -2185,6 +2263,40 @@ components:
         reauth_required:
           type: boolean
           description: True when the device credential requires owner re-authorization (F31).
+        created_by_user_id:
+          type: string
+          description: Canonical ULID of the user who created/linked this bot server or companion (CR-035).
+        created_by_display_name:
+          type: string
+          description: Display name of the user who created/linked this bot server or companion (CR-035).
+        created_by_email:
+          type: string
+          format: email
+          description: Account email of the user who created/linked this bot server or companion (CR-035).
+        run_by_user_id:
+          type: string
+          description: Canonical ULID of the user running/operating this bot server or companion (CR-035).
+        run_by_display_name:
+          type: string
+          description: Display name of the user running/operating this bot server or companion (CR-035).
+        run_by_email:
+          type: string
+          format: email
+          description: Account email of the user running/operating this bot server or companion (CR-035).
+        current_period_cost_cents:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Current billing period HUGO Cloud cost in cents attributed to this server/node (CR-035).
+        active_task_count:
+          type: integer
+          minimum: 0
+          description: Count of active tasks running or queued on this server/node (CR-035).
+        latest_pipeline_prompt_version:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Latest platform pipeline & prompts release version available for sync (CR-035).
     DeviceLinkStartResponse:
       type: object
       description: Pending device link handle returned by `POST /api/v1/devices/link/start`.
@@ -6429,6 +6541,18 @@ components:
           description: Organization per-member sub-allocations ordered deterministically by `user_id`.
           items:
             $ref: '#/components/schemas/MemberAllocation'
+        price_monthly_cents:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Monthly plan subscription price in cents ($$/mo, CR-035).
+        currency:
+          type: string
+          description: ISO 4217 currency code for plan pricing (e.g. `usd`).
+        per_member_limits:
+          $ref: '#/components/schemas/PerMemberLimits'
+        aggregate_team_limits:
+          $ref: '#/components/schemas/AggregateTeamLimits'
     AuditEvent:
       type: object
       description: Projection of table `audit_events` (secret and tenant columns never returned).
@@ -6982,6 +7106,11 @@ components:
             - fly
         hugo_inference_enabled:
           type: boolean
+        cloud_inference_models:
+          type: array
+          description: Optional explicit allowlist of Cloud Bifrost Router model IDs enabled for this plan (`CR-034`). Empty array means no Cloud Inference models are enabled on this plan.
+          items:
+            type: string
     PlatformPlan:
       type: object
       description: Rich Platform Admin subscription plan representation backed by `plans` + live account counts (`CR-033`).
@@ -7021,6 +7150,11 @@ components:
           type: integer
           format: int64
           minimum: 0
+        price_monthly_cents:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Monthly subscription price in cents ($$/mo; synchronized with price_cents for monthly plans, CR-035).
         currency:
           type: string
           minLength: 3
@@ -7039,6 +7173,10 @@ components:
           description: Live count of accounts currently assigned to this plan.
         quotas:
           $ref: '#/components/schemas/PlatformPlanQuotas'
+        per_member_limits:
+          $ref: '#/components/schemas/PerMemberLimits'
+        aggregate_team_limits:
+          $ref: '#/components/schemas/AggregateTeamLimits'
         created_at:
           type: string
           format: date-time
@@ -7098,6 +7236,11 @@ components:
           type: integer
           format: int64
           minimum: 0
+        price_monthly_cents:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Monthly subscription price in cents ($$/mo, CR-035).
         currency:
           type: string
           minLength: 3
@@ -7112,6 +7255,10 @@ components:
           type: boolean
         quotas:
           $ref: '#/components/schemas/PlatformPlanQuotas'
+        per_member_limits:
+          $ref: '#/components/schemas/PerMemberLimits'
+        aggregate_team_limits:
+          $ref: '#/components/schemas/AggregateTeamLimits'
         reason:
           type: string
           maxLength: 500
@@ -7135,6 +7282,11 @@ components:
           type: integer
           format: int64
           minimum: 0
+        price_monthly_cents:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Monthly subscription price in cents ($$/mo, CR-035).
         currency:
           type: string
           minLength: 3
@@ -7149,6 +7301,10 @@ components:
           type: boolean
         quotas:
           $ref: '#/components/schemas/PlatformPlanQuotas'
+        per_member_limits:
+          $ref: '#/components/schemas/PerMemberLimits'
+        aggregate_team_limits:
+          $ref: '#/components/schemas/AggregateTeamLimits'
         reason:
           type: string
           maxLength: 500
@@ -8579,6 +8735,11 @@ components:
           additionalProperties:
             type: string
           description: Metadata-only snapshot of active platform-managed provider secret versions.
+        enabled_models:
+          type: array
+          description: Explicit list of upstream catalog model IDs enabled on the Cloud Bifrost Router for HuGo Cloud Inference (`CR-034`).
+          items:
+            type: string
         reason:
           type: string
           maxLength: 500
@@ -14867,6 +15028,19 @@ components:
         rule_count:
           type: integer
           minimum: 0
+        cloud_inference_enabled:
+          type: boolean
+          description: Whether HuGo Cloud Inference (Bifrost) is enabled at the Org level (`CR-034`, defaults to true).
+        allow_personal_byok:
+          type: boolean
+          description: Whether members of this Org may configure/use Personal BYOK tokens (`CR-034`, defaults to true; when false, members must use company Team BYOK and/or Bifrost).
+        plan_name:
+          type: string
+          description: Human-readable display name of the assigned subscription plan.
+        max_seats:
+          type: integer
+          minimum: 0
+          description: Seat limit from the assigned subscription plan.
         created_at:
           type: string
           format: date-time
@@ -14911,6 +15085,12 @@ components:
           format: email
         owner_user_id:
           type: string
+        cloud_inference_enabled:
+          type: boolean
+          description: Initial Org-level Cloud Inference (Bifrost) toggle (`CR-034`, defaults to true).
+        allow_personal_byok:
+          type: boolean
+          description: Initial Org-level Personal BYOK token permission (`CR-034`, defaults to true).
     PlatformOrgUpdateRequest:
       type: object
       description: Request body to update an existing Team/Org from Platform Admin (`CR-030`).
@@ -14930,6 +15110,56 @@ components:
           enum:
           - org
           - personal
+        cloud_inference_enabled:
+          type: boolean
+          description: Enable or disable HuGo Cloud Inference (Bifrost) at the Org level (`CR-034`).
+        allow_personal_byok:
+          type: boolean
+          description: Allow (`true`) or disable (`false`) Personal BYOK tokens for members of this Org (`CR-034`).
+    PlatformUserCreateRequest:
+      type: object
+      description: Request body to create a new platform user as an Individual or Org Member (`CR-034`).
+      required:
+      - email
+      - display_name
+      properties:
+        email:
+          type: string
+          format: email
+        display_name:
+          type: string
+          minLength: 1
+          maxLength: 128
+        membership_type:
+          type: string
+          enum:
+          - individual
+          - member
+        account_id:
+          type: string
+          description: Target Team/Org ULID when `membership_type` is `member`.
+        role:
+          type: string
+          enum:
+          - owner
+          - admin
+          - member
+          - viewer
+          - approver
+    PlatformUserUpdateRequest:
+      type: object
+      description: Request body to update a platform user's profile or lifecycle status (`CR-034`).
+      properties:
+        display_name:
+          type: string
+          minLength: 1
+          maxLength: 128
+        status:
+          type: string
+          enum:
+          - active
+          - suspended
+          - disabled
     PlatformUser:
       type: object
       description: Platform-level directory row distinguishing standalone `individual` users from Org `member` users (`CR-030`).
@@ -15200,8 +15430,83 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/InferenceModel'
+        enabled_models:
+          type: array
+          description: Model IDs currently enabled on the Cloud Bifrost Router (`CR-034`).
+          items:
+            type: string
         metering:
           $ref: '#/components/schemas/PlatformInferenceMeteringSummary'
+    PlatformBifrostModel:
+      type: object
+      description: Upstream catalog model with Cloud Bifrost Router availability toggle (`CR-034`).
+      required:
+      - model_id
+      - display_name
+      - provider
+      - provider_display_name
+      - enabled_in_router
+      - catalog_enabled
+      properties:
+        model_id:
+          type: string
+        display_name:
+          type: string
+        provider:
+          type: string
+        provider_display_name:
+          type: string
+        upstream_model:
+          type: string
+        context_window:
+          type: integer
+          format: int32
+        supports_tools:
+          type: boolean
+        supports_vision:
+          type: boolean
+        enabled_in_router:
+          type: boolean
+        catalog_enabled:
+          type: boolean
+    PlatformBifrostModelList:
+      type: object
+      description: Cloud Bifrost Router model enablement catalog (`CR-034`).
+      required:
+      - items
+      - enabled_models
+      - revision
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/PlatformBifrostModel'
+        enabled_models:
+          type: array
+          items:
+            type: string
+        revision:
+          type: string
+        updated_by:
+          type: string
+        updated_at:
+          type: string
+          format: date-time
+        audit_id:
+          type: string
+    PutPlatformBifrostModelsRequest:
+      type: object
+      description: Request body to set the explicit list of models enabled on the Cloud Bifrost Router (`CR-034`).
+      required:
+      - enabled_models
+      properties:
+        enabled_models:
+          type: array
+          items:
+            type: string
+        reason:
+          type: string
+          maxLength: 500
     CreateByokKeyRequest:
       type: object
       description: Write-only request to seal a Team BYOK or Personal BYOK provider API key.
@@ -15368,6 +15673,20 @@ components:
           type: boolean
         team_byok_enabled:
           type: boolean
+        cloud_inference_enabled:
+          type: boolean
+          description: Whether HuGo Cloud Inference (Bifrost) is enabled for this Organization (`CR-034`).
+        allow_personal_byok:
+          type: boolean
+          description: Whether Org members may configure/use Personal BYOK tokens (`CR-034`). When false, members must use company Team BYOK and/or HuGo Cloud Inference.
+        plan_cloud_inference_enabled:
+          type: boolean
+          description: Whether the Organization's active subscription plan enables HuGo Cloud Inference (`CR-034`).
+        plan_cloud_inference_models:
+          type: array
+          description: Effective Cloud Inference model IDs permitted by both the Bifrost Router and the Organization's subscription plan (`CR-034`).
+          items:
+            type: string
         monthly_budget_micros:
           type: integer
           format: int64
@@ -15407,6 +15726,12 @@ components:
           type: boolean
         team_byok_enabled:
           type: boolean
+        cloud_inference_enabled:
+          type: boolean
+          description: Enable or disable HuGo Cloud Inference (Bifrost) at the Org level (`CR-034`).
+        allow_personal_byok:
+          type: boolean
+          description: Allow (`true`) or disable (`false`) Personal BYOK tokens for Org members (`CR-034`).
         monthly_budget_micros:
           type: integer
           format: int64
@@ -15685,6 +16010,15 @@ components:
           type: boolean
         team_byok_available:
           type: boolean
+        cloud_inference_enabled:
+          type: boolean
+          description: Whether HuGo Cloud Inference (Bifrost) is enabled by both the account's Plan and Organization policy (`CR-034`).
+        personal_tokens_allowed:
+          type: boolean
+          description: Whether Personal BYOK tokens are allowed for this user under their active Organization policy (`CR-034`).
+        personal_tokens_policy_note:
+          type: string
+          description: Human-readable explanation when Personal BYOK tokens are disabled by Organization policy.
         bifrost_boundary_note:
           type: string
         hugo_inference:
@@ -15699,3 +16033,2149 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/TieredSelectableModel'
+    DeviceTaskSummary:
+      type: object
+      description: Active or recent named task executed on a bot server / fleet node (CR-035).
+      required:
+      - id
+      - bot_id
+      - bot_name
+      - task_name
+      - status
+      - started_at
+      - cost_cents
+      - tokens
+      properties:
+        id:
+          type: string
+          description: Run or task ULID.
+        bot_id:
+          type: string
+          description: Bot ULID.
+        bot_name:
+          type: string
+          description: Human-readable bot display name.
+        task_name:
+          type: string
+          description: Human-readable task title.
+        status:
+          type: string
+          enum:
+          - queued
+          - running
+          - waiting_approval
+          - succeeded
+          - failed
+          - cancelled
+        started_at:
+          type: string
+          format: date-time
+        completed_at:
+          type: string
+          format: date-time
+        cost_cents:
+          type: integer
+          format: int64
+          minimum: 0
+        tokens:
+          type: integer
+          format: int64
+          minimum: 0
+        created_by_display_name:
+          type: string
+        created_by_email:
+          type: string
+          format: email
+    DeviceDailyMetricPoint:
+      type: object
+      description: One UTC day of server/node usage, cost, and task activity (CR-035).
+      required:
+      - date
+      - cost_cents
+      - tokens
+      - task_count
+      - error_count
+      properties:
+        date:
+          type: string
+          description: UTC date (`YYYY-MM-DD`).
+        cost_cents:
+          type: integer
+          format: int64
+          minimum: 0
+        tokens:
+          type: integer
+          format: int64
+          minimum: 0
+        task_count:
+          type: integer
+          minimum: 0
+        error_count:
+          type: integer
+          minimum: 0
+    DeviceHistoryEvent:
+      type: object
+      description: Recent task run, heartbeat, or lifecycle timeline event for a bot server / fleet node (CR-035).
+      required:
+      - id
+      - at
+      - kind
+      - title
+      - detail
+      - status
+      properties:
+        id:
+          type: string
+        at:
+          type: string
+          format: date-time
+        kind:
+          type: string
+          enum:
+          - task_run
+          - heartbeat
+          - lifecycle
+          - budget
+        title:
+          type: string
+        detail:
+          type: string
+        actor_name:
+          type: string
+        actor_email:
+          type: string
+          format: email
+        status:
+          type: string
+    DeviceDetailsResponse:
+      type: object
+      description: Rich bot server / fleet node details payload returned by `GET /api/v1/devices/{deviceId}/details` (CR-035).
+      required:
+      - device
+      - current_period_start
+      - current_period_end
+      - current_cost_cents
+      - current_cost_micros
+      - current_tokens
+      - active_task_count
+      - total_task_count
+      - current_tasks
+      - daily_series
+      - history
+      properties:
+        device:
+          $ref: '#/components/schemas/Device'
+        current_period_start:
+          type: string
+          format: date-time
+        current_period_end:
+          type: string
+          format: date-time
+        current_cost_cents:
+          type: integer
+          format: int64
+          minimum: 0
+        current_cost_micros:
+          type: integer
+          format: int64
+          minimum: 0
+        current_tokens:
+          type: integer
+          format: int64
+          minimum: 0
+        active_task_count:
+          type: integer
+          minimum: 0
+        total_task_count:
+          type: integer
+          minimum: 0
+        current_tasks:
+          type: array
+          items:
+            $ref: '#/components/schemas/DeviceTaskSummary'
+        daily_series:
+          type: array
+          items:
+            $ref: '#/components/schemas/DeviceDailyMetricPoint'
+        history:
+          type: array
+          items:
+            $ref: '#/components/schemas/DeviceHistoryEvent'
+    PerUserBudgetConfig:
+      type: object
+      description: Organization-wide per-user monthly budget configuration (soft alert email, hard stop usage; CR-035).
+      required:
+      - enabled
+      - soft_budget_cents
+      - hard_budget_cents
+      - version
+      properties:
+        enabled:
+          type: boolean
+        soft_budget_cents:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Monthly per-member spend threshold in cents that triggers a once-per-period alert email (0 disables soft email alert).
+        hard_budget_cents:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Monthly per-member spend cap in cents that stops metered HUGO Cloud usage for that member (0 disables hard stop).
+        version:
+          type: integer
+          minimum: 0
+        updated_by:
+          type: string
+        updated_at:
+          type: string
+          format: date-time
+    TeamPermissionDeleteResult:
+      type: object
+      additionalProperties: false
+      required:
+      - deleted
+      - id
+      properties:
+        deleted:
+          type: boolean
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+    TeamPromptsPolicySummary:
+      type: object
+      additionalProperties: false
+      required:
+      - scope
+      - org_member_access
+      - individual_and_admin_access
+      - summary
+      properties:
+        scope:
+          type: string
+          enum:
+          - platform_managed
+        org_member_access:
+          type: boolean
+        individual_and_admin_access:
+          type: boolean
+        summary:
+          type: string
+    TeamStoragePolicySummary:
+      type: object
+      additionalProperties: false
+      required:
+      - scope
+      - portal_route
+      - org_member_user_settings_visible
+      - individual_user_settings_visible
+      - summary
+      properties:
+        scope:
+          type: string
+          enum:
+          - team_org_portal
+        portal_route:
+          type: string
+        org_member_user_settings_visible:
+          type: boolean
+        individual_user_settings_visible:
+          type: boolean
+        summary:
+          type: string
+    TeamMcpServer:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - account_id
+      - name
+      - display_name
+      - description
+      - server_url
+      - transport
+      - auth_type
+      - required_scopes
+      - per_member_auth
+      - enabled
+      - connected_member_count
+      - version
+      - created_at
+      - updated_at
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        account_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+        display_name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        description:
+          type: string
+          maxLength: 500
+        server_url:
+          type: string
+          format: uri
+        transport:
+          type: string
+          enum:
+          - streamable_http
+          - sse
+          - stdio
+        auth_type:
+          type: string
+          enum:
+          - oauth
+          - bearer
+          - header
+        required_scopes:
+          type: array
+          items:
+            type: string
+        per_member_auth:
+          type: boolean
+          description: Always true; every Org member authenticates with their own per-user credentials.
+        enabled:
+          type: boolean
+        connected_member_count:
+          type: integer
+          minimum: 0
+        version:
+          type: integer
+          minimum: 1
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    TeamMcpServerList:
+      type: object
+      additionalProperties: false
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/TeamMcpServer'
+    CreateTeamMcpServerRequest:
+      type: object
+      additionalProperties: false
+      required:
+      - name
+      - display_name
+      - server_url
+      - transport
+      - auth_type
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+          pattern: ^[a-z0-9][a-z0-9._-]{0,79}$
+        display_name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        description:
+          type: string
+          maxLength: 500
+        server_url:
+          type: string
+          format: uri
+          minLength: 8
+          maxLength: 512
+        transport:
+          type: string
+          enum:
+          - streamable_http
+          - sse
+          - stdio
+        auth_type:
+          type: string
+          enum:
+          - oauth
+          - bearer
+          - header
+        required_scopes:
+          type: array
+          items:
+            type: string
+        enabled:
+          type: boolean
+    UpdateTeamMcpServerRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        display_name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        description:
+          type: string
+          maxLength: 500
+        server_url:
+          type: string
+          format: uri
+          minLength: 8
+          maxLength: 512
+        transport:
+          type: string
+          enum:
+          - streamable_http
+          - sse
+          - stdio
+        auth_type:
+          type: string
+          enum:
+          - oauth
+          - bearer
+          - header
+        required_scopes:
+          type: array
+          items:
+            type: string
+        enabled:
+          type: boolean
+    MemberTeamMcpServer:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - account_id
+      - name
+      - display_name
+      - description
+      - server_url
+      - transport
+      - auth_type
+      - required_scopes
+      - per_member_auth
+      - enabled
+      - member_auth_status
+      - member_scopes
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        account_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        name:
+          type: string
+        display_name:
+          type: string
+        description:
+          type: string
+        server_url:
+          type: string
+          format: uri
+        transport:
+          type: string
+          enum:
+          - streamable_http
+          - sse
+          - stdio
+        auth_type:
+          type: string
+          enum:
+          - oauth
+          - bearer
+          - header
+        required_scopes:
+          type: array
+          items:
+            type: string
+        per_member_auth:
+          type: boolean
+        enabled:
+          type: boolean
+        member_auth_status:
+          type: string
+          enum:
+          - connected
+          - disconnected
+          - expired
+        member_account_hint:
+          type: string
+        member_scopes:
+          type: array
+          items:
+            type: string
+        member_fingerprint:
+          type: string
+        member_connected_at:
+          type: string
+          format: date-time
+    MemberTeamMcpServerList:
+      type: object
+      additionalProperties: false
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/MemberTeamMcpServer'
+    ConnectTeamMcpAuthRequest:
+      type: object
+      additionalProperties: false
+      required:
+      - credential
+      properties:
+        credential:
+          type: string
+          minLength: 6
+          maxLength: 4096
+          writeOnly: true
+          description: Caller's own personal OAuth token, bearer token, or header credential; sealed with envelope encryption and never echoed back.
+        account_hint:
+          type: string
+          maxLength: 160
+          description: Optional human-readable hint (e.g. caller's own email or handle on the upstream service).
+        scopes:
+          type: array
+          items:
+            type: string
+    TeamSharedIntegration:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - account_id
+      - integration_key
+      - display_name
+      - category
+      - description
+      - auth_mode
+      - enabled
+      - updated_by
+      - created_at
+      - updated_at
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        account_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        integration_key:
+          type: string
+          minLength: 1
+          maxLength: 80
+        display_name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        category:
+          type: string
+          maxLength: 64
+        description:
+          type: string
+          maxLength: 500
+        auth_mode:
+          type: string
+          enum:
+          - per_member_oauth
+          - org_app
+          - webhook
+        enabled:
+          type: boolean
+        updated_by:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    UpsertTeamSharedIntegrationRequest:
+      type: object
+      additionalProperties: false
+      required:
+      - integration_key
+      - display_name
+      properties:
+        integration_key:
+          type: string
+          minLength: 1
+          maxLength: 80
+          pattern: ^[a-z0-9][a-z0-9._-]{0,79}$
+        display_name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        category:
+          type: string
+          maxLength: 64
+        description:
+          type: string
+          maxLength: 500
+        auth_mode:
+          type: string
+          enum:
+          - per_member_oauth
+          - org_app
+          - webhook
+        enabled:
+          type: boolean
+    TeamSharedSkill:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - account_id
+      - skill_key
+      - display_name
+      - description
+      - enabled
+      - updated_by
+      - created_at
+      - updated_at
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        account_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        skill_key:
+          type: string
+          minLength: 1
+          maxLength: 80
+        display_name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        description:
+          type: string
+          maxLength: 500
+        enabled:
+          type: boolean
+        updated_by:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    UpsertTeamSharedSkillRequest:
+      type: object
+      additionalProperties: false
+      required:
+      - skill_key
+      - display_name
+      properties:
+        skill_key:
+          type: string
+          minLength: 1
+          maxLength: 80
+          pattern: ^[a-z0-9][a-z0-9._/-]{0,79}$
+        display_name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        description:
+          type: string
+          maxLength: 500
+        enabled:
+          type: boolean
+    TeamSharedPlugin:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - account_id
+      - plugin_name
+      - display_name
+      - description
+      - pinned_version
+      - enabled
+      - updated_by
+      - created_at
+      - updated_at
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        account_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        plugin_name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        display_name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        description:
+          type: string
+          maxLength: 500
+        pinned_version:
+          type: string
+          maxLength: 64
+        enabled:
+          type: boolean
+        updated_by:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    UpsertTeamSharedPluginRequest:
+      type: object
+      additionalProperties: false
+      required:
+      - plugin_name
+      - display_name
+      properties:
+        plugin_name:
+          type: string
+          minLength: 1
+          maxLength: 120
+          pattern: ^[a-z0-9][a-z0-9._/@-]{0,119}$
+        display_name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        description:
+          type: string
+          maxLength: 500
+        pinned_version:
+          type: string
+          maxLength: 64
+        enabled:
+          type: boolean
+    TeamPermissionsConfig:
+      type: object
+      additionalProperties: false
+      required:
+      - account_id
+      - account_name
+      - account_slug
+      - account_kind
+      - allow_personal_mcp
+      - mcp_allowlist
+      - allow_personal_integrations
+      - allow_personal_skills
+      - allow_personal_plugins
+      - allow_personal_byok
+      - cloud_inference_enabled
+      - allowed_models
+      - available_models
+      - team_mcp_servers
+      - team_integrations
+      - team_skills
+      - team_plugins
+      - prompts_policy
+      - storage_policy
+      - version
+      - updated_by
+      - updated_at
+      properties:
+        account_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        account_name:
+          type: string
+        account_slug:
+          type: string
+        account_kind:
+          type: string
+          enum:
+          - org
+          - personal
+        allow_personal_mcp:
+          type: boolean
+        mcp_allowlist:
+          type: array
+          items:
+            type: string
+        allow_personal_integrations:
+          type: boolean
+        allow_personal_skills:
+          type: boolean
+        allow_personal_plugins:
+          type: boolean
+        allow_personal_byok:
+          type: boolean
+        cloud_inference_enabled:
+          type: boolean
+        allowed_models:
+          type: array
+          items:
+            type: string
+        available_models:
+          type: array
+          items:
+            type: string
+        team_mcp_servers:
+          type: array
+          items:
+            $ref: '#/components/schemas/TeamMcpServer'
+        team_integrations:
+          type: array
+          items:
+            $ref: '#/components/schemas/TeamSharedIntegration'
+        team_skills:
+          type: array
+          items:
+            $ref: '#/components/schemas/TeamSharedSkill'
+        team_plugins:
+          type: array
+          items:
+            $ref: '#/components/schemas/TeamSharedPlugin'
+        prompts_policy:
+          $ref: '#/components/schemas/TeamPromptsPolicySummary'
+        storage_policy:
+          $ref: '#/components/schemas/TeamStoragePolicySummary'
+        version:
+          type: integer
+          minimum: 1
+        updated_by:
+          type: string
+        updated_at:
+          type: string
+          format: date-time
+    PutPerUserBudgetRequest:
+      type: object
+      description: Request payload for `PUT /api/v1/billing/per-user-budget` (CR-035).
+      required:
+      - enabled
+      - soft_budget_cents
+      - hard_budget_cents
+      properties:
+        enabled:
+          type: boolean
+        soft_budget_cents:
+          type: integer
+          format: int64
+          minimum: 0
+        hard_budget_cents:
+          type: integer
+          format: int64
+          minimum: 0
+        base_version:
+          type: integer
+          minimum: 0
+          description: Optional optimistic concurrency version; returns 409 on mismatch when supplied.
+    PerUserBudgetMemberStatus:
+      type: object
+      description: Current billing period HUGO Cloud spend and budget status for one organization member (CR-035).
+      required:
+      - user_id
+      - display_name
+      - email
+      - role
+      - spend_cents
+      - spend_micros
+      - status
+      - soft_pct
+      - hard_pct
+      properties:
+        user_id:
+          type: string
+        display_name:
+          type: string
+        email:
+          type: string
+          format: email
+        role:
+          type: string
+        spend_cents:
+          type: integer
+          format: int64
+          minimum: 0
+        spend_micros:
+          type: integer
+          format: int64
+          minimum: 0
+        status:
+          type: string
+          enum:
+          - ok
+          - soft_alert_sent
+          - hard_stopped
+        soft_alert_sent_at:
+          type: string
+          format: date-time
+        soft_pct:
+          type: integer
+          minimum: 0
+        hard_pct:
+          type: integer
+          minimum: 0
+    PerUserBudgetResponse:
+      type: object
+      description: Organization per-user budget config and per-member current spend status (CR-035).
+      required:
+      - account_id
+      - period
+      - config
+      - members
+      properties:
+        account_id:
+          type: string
+        period:
+          type: string
+          description: Billing period formatted as `YYYY-MM` (UTC).
+        config:
+          $ref: '#/components/schemas/PerUserBudgetConfig'
+        members:
+          type: array
+          items:
+            $ref: '#/components/schemas/PerUserBudgetMemberStatus'
+    PerMemberLimits:
+      type: object
+      description: Configurable and individually enableable Per-Member resource & usage limits (CR-035).
+      required:
+      - enabled
+      - monthly_tokens_limit
+      - max_bots_per_member
+      - max_companions_per_member
+      - monthly_runs_limit
+      - monthly_spend_cents_limit
+      properties:
+        enabled:
+          type: boolean
+        monthly_tokens_limit:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Monthly token allowance per member (0 means unlimited while enabled).
+        max_bots_per_member:
+          type: integer
+          minimum: 0
+          description: Maximum bots owned/created per member (0 means unlimited while enabled).
+        max_companions_per_member:
+          type: integer
+          minimum: 0
+          description: Maximum companions/bot servers per member (0 means unlimited while enabled).
+        monthly_runs_limit:
+          type: integer
+          minimum: 0
+          description: Monthly metered runs per member (0 means unlimited while enabled).
+        monthly_spend_cents_limit:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Monthly cloud spend cap in cents per member (0 means unlimited while enabled).
+    AggregateTeamLimits:
+      type: object
+      description: Configurable and individually enableable Aggregate Team resource & usage limits across an organization (CR-035).
+      required:
+      - enabled
+      - monthly_tokens_limit
+      - max_seats
+      - max_bots
+      - max_companions
+      - max_concurrent_runs
+      - monthly_spend_cents_limit
+      properties:
+        enabled:
+          type: boolean
+        monthly_tokens_limit:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Aggregate monthly token allowance across the whole organization (0 means unlimited while enabled).
+        max_seats:
+          type: integer
+          minimum: 0
+          description: Aggregate organization member seat cap (0 means unlimited while enabled).
+        max_bots:
+          type: integer
+          minimum: 0
+          description: Aggregate organization bot cap (0 means unlimited while enabled).
+        max_companions:
+          type: integer
+          minimum: 0
+          description: Aggregate organization companion / bot server cap (0 means unlimited while enabled).
+        max_concurrent_runs:
+          type: integer
+          minimum: 0
+          description: Aggregate concurrent active runs cap across the organization (0 means unlimited while enabled).
+        monthly_spend_cents_limit:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Aggregate monthly cloud spend cap in cents across the organization (0 means unlimited while enabled).
+    UpdateOrgLimitsRequest:
+      type: object
+      description: Request payload for `PUT /api/v1/entitlements/limits` to configure org-level Per-Member and Aggregate Team limits (CR-035).
+      properties:
+        reason:
+          type: string
+          maxLength: 500
+        per_member_limits:
+          $ref: '#/components/schemas/PerMemberLimits'
+        aggregate_team_limits:
+          $ref: '#/components/schemas/AggregateTeamLimits'
+    EntitlementUsageTrendPoint:
+      type: object
+      description: One UTC day point in the Team/Org Plan & Limits usage and cost trend chart (CR-035).
+      required:
+      - date
+      - tokens
+      - cost_cents
+      - runs
+      - active_members
+      properties:
+        date:
+          type: string
+        tokens:
+          type: integer
+          format: int64
+          minimum: 0
+        cost_cents:
+          type: integer
+          format: int64
+          minimum: 0
+        runs:
+          type: integer
+          minimum: 0
+        active_members:
+          type: integer
+          minimum: 0
+    EntitlementMemberUsageSummary:
+      type: object
+      description: Current period usage and limit utilization for one member in the organization (CR-035).
+      required:
+      - user_id
+      - display_name
+      - email
+      - role
+      - tokens
+      - cost_cents
+      - runs
+      - bots
+      - companions
+      - token_utilization_pct
+      - spend_utilization_pct
+      properties:
+        user_id:
+          type: string
+        display_name:
+          type: string
+        email:
+          type: string
+          format: email
+        role:
+          type: string
+        tokens:
+          type: integer
+          format: int64
+          minimum: 0
+        cost_cents:
+          type: integer
+          format: int64
+          minimum: 0
+        runs:
+          type: integer
+          minimum: 0
+        bots:
+          type: integer
+          minimum: 0
+        companions:
+          type: integer
+          minimum: 0
+        token_utilization_pct:
+          type: integer
+          minimum: 0
+        spend_utilization_pct:
+          type: integer
+          minimum: 0
+    EntitlementUsageTrendsResponse:
+      type: object
+      description: Multi-day token/cost/run trend series, period-over-period trend deltas, and member utilization breakdown (CR-035).
+      required:
+      - account_id
+      - period
+      - window_days
+      - current_tokens
+      - previous_tokens
+      - tokens_trend_pct
+      - current_cost_cents
+      - previous_cost_cents
+      - cost_trend_pct
+      - current_runs
+      - previous_runs
+      - runs_trend_pct
+      - daily
+      - members
+      properties:
+        account_id:
+          type: string
+        period:
+          type: string
+        window_days:
+          type: integer
+          minimum: 7
+          maximum: 30
+        current_tokens:
+          type: integer
+          format: int64
+          minimum: 0
+        previous_tokens:
+          type: integer
+          format: int64
+          minimum: 0
+        tokens_trend_pct:
+          type: number
+          format: double
+        current_cost_cents:
+          type: integer
+          format: int64
+          minimum: 0
+        previous_cost_cents:
+          type: integer
+          format: int64
+          minimum: 0
+        cost_trend_pct:
+          type: number
+          format: double
+        current_runs:
+          type: integer
+          minimum: 0
+        previous_runs:
+          type: integer
+          minimum: 0
+        runs_trend_pct:
+          type: number
+          format: double
+        daily:
+          type: array
+          items:
+            $ref: '#/components/schemas/EntitlementUsageTrendPoint'
+        members:
+          type: array
+          items:
+            $ref: '#/components/schemas/EntitlementMemberUsageSummary'
+    OidcProviderActivationResult:
+      type: object
+      description: Response payload for `POST /api/v1/oidc-providers/{providerId}/activate` (CR-035 single-active-IdP invariant).
+      required:
+      - provider
+      - deactivated_ids
+      properties:
+        provider:
+          $ref: '#/components/schemas/OidcProvider'
+        deactivated_ids:
+          type: array
+          items:
+            type: string
+          description: ULIDs of previously active OIDC providers atomically deactivated in the same transaction.
+    PipelinePromptStage:
+      type: object
+      description: One stage of the platform-managed multi-stage agent execution pipeline (aligned with CR-018; CR-035).
+      required:
+      - key
+      - title
+      - description
+      - order
+      - enabled
+      - model_role
+      - system_prompt
+      - max_tokens
+      properties:
+        key:
+          type: string
+          description: Stable lowercase stage identifier (e.g. `pre_ai_safety`, `context_assembly`, `core_execution`, `tool_policy`, `compaction`, `reflection`).
+        title:
+          type: string
+        description:
+          type: string
+        order:
+          type: integer
+          minimum: 1
+        enabled:
+          type: boolean
+        model_role:
+          type: string
+          enum:
+          - fast
+          - balanced
+          - frontier
+          - reasoning
+        system_prompt:
+          type: string
+          minLength: 1
+        max_tokens:
+          type: integer
+          minimum: 128
+          maximum: 200000
+    PipelineConfig:
+      type: object
+      description: Global agent execution pipeline knobs distributed to members, companions, and hugod nodes (CR-035).
+      required:
+      - pre_ai_safety_enabled
+      - context_assembly_max_tokens
+      - tool_policy_strict
+      - compaction_trigger_tokens
+      - reflection_enabled
+      - sync_interval_seconds
+      properties:
+        pre_ai_safety_enabled:
+          type: boolean
+        context_assembly_max_tokens:
+          type: integer
+          minimum: 1024
+          maximum: 500000
+        tool_policy_strict:
+          type: boolean
+        compaction_trigger_tokens:
+          type: integer
+          minimum: 1024
+          maximum: 500000
+        reflection_enabled:
+          type: boolean
+        sync_interval_seconds:
+          type: integer
+          minimum: 15
+          maximum: 3600
+    PipelinePromptRelease:
+      type: object
+      description: Immutable monotonically versioned platform pipeline & multi-stage prompts release (CR-035).
+      required:
+      - version
+      - sha256
+      - pipeline_config
+      - stages
+      - release_notes
+      - published_by
+      - published_at
+      properties:
+        version:
+          type: integer
+          format: int64
+          minimum: 1
+        sha256:
+          type: string
+          description: Canonical lowercase hex SHA-256 content digest of `pipeline_config` + `stages`.
+        pipeline_config:
+          $ref: '#/components/schemas/PipelineConfig'
+        stages:
+          type: array
+          items:
+            $ref: '#/components/schemas/PipelinePromptStage'
+        release_notes:
+          type: string
+        published_by:
+          type: string
+        published_by_email:
+          type: string
+          format: email
+        published_by_name:
+          type: string
+        restored_from_version:
+          type: integer
+          format: int64
+          minimum: 1
+        published_at:
+          type: string
+          format: date-time
+    PipelinePromptReleaseListResponse:
+      type: object
+      description: Latest release plus immutable version history returned by `GET /api/v1/platform/pipeline-prompts` (CR-035).
+      required:
+      - latest
+      - versions
+      properties:
+        latest:
+          $ref: '#/components/schemas/PipelinePromptRelease'
+        versions:
+          type: array
+          items:
+            $ref: '#/components/schemas/PipelinePromptRelease'
+    PublishPipelinePromptRequest:
+      type: object
+      description: Request payload for `POST /api/v1/platform/pipeline-prompts/publish` (CR-035).
+      required:
+      - pipeline_config
+      - stages
+      - release_notes
+      properties:
+        pipeline_config:
+          $ref: '#/components/schemas/PipelineConfig'
+        stages:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/PipelinePromptStage'
+        release_notes:
+          type: string
+          minLength: 1
+          maxLength: 1000
+    RestorePipelinePromptRequest:
+      type: object
+      description: Optional release notes payload for `POST /api/v1/platform/pipeline-prompts/versions/{version}/restore` (CR-035).
+      properties:
+        release_notes:
+          type: string
+          maxLength: 1000
+    PutTeamPermissionsRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        allow_personal_mcp:
+          type: boolean
+        mcp_allowlist:
+          type: array
+          items:
+            type: string
+        allow_personal_integrations:
+          type: boolean
+        allow_personal_skills:
+          type: boolean
+        allow_personal_plugins:
+          type: boolean
+        allow_personal_byok:
+          type: boolean
+        cloud_inference_enabled:
+          type: boolean
+        allowed_models:
+          type: array
+          items:
+            type: string
+    SettingsMenuItemCapability:
+      type: object
+      additionalProperties: false
+      required:
+      - visible
+      - enabled
+      - personal_allowed
+      - team_shared_count
+      - reason
+      properties:
+        visible:
+          type: boolean
+        enabled:
+          type: boolean
+        personal_allowed:
+          type: boolean
+        team_shared_count:
+          type: integer
+          minimum: 0
+        reason:
+          type: string
+    WorkspaceSettingsMenuCapabilities:
+      type: object
+      additionalProperties: false
+      required:
+      - skills
+      - plugins
+      - mcp
+      - integrations
+      - models
+      - byok
+      - prompts
+      - storage
+      properties:
+        skills:
+          $ref: '#/components/schemas/SettingsMenuItemCapability'
+        plugins:
+          $ref: '#/components/schemas/SettingsMenuItemCapability'
+        mcp:
+          $ref: '#/components/schemas/SettingsMenuItemCapability'
+        integrations:
+          $ref: '#/components/schemas/SettingsMenuItemCapability'
+        models:
+          $ref: '#/components/schemas/SettingsMenuItemCapability'
+        byok:
+          $ref: '#/components/schemas/SettingsMenuItemCapability'
+        prompts:
+          $ref: '#/components/schemas/SettingsMenuItemCapability'
+        storage:
+          $ref: '#/components/schemas/SettingsMenuItemCapability'
+    WorkspaceCapabilities:
+      type: object
+      additionalProperties: false
+      required:
+      - account_id
+      - account_name
+      - account_slug
+      - account_kind
+      - membership_status
+      - is_org_admin
+      - is_platform_admin
+      - can_access_prompts
+      - can_access_user_storage
+      - can_access_portal_storage
+      - allow_personal_mcp
+      - mcp_allowlist
+      - allow_personal_integrations
+      - allow_personal_skills
+      - allow_personal_plugins
+      - allow_personal_byok
+      - cloud_inference_enabled
+      - allowed_models
+      - team_mcp_servers
+      - team_integrations
+      - team_skills
+      - team_plugins
+      - settings_menu
+      properties:
+        account_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        account_name:
+          type: string
+        account_slug:
+          type: string
+        account_kind:
+          type: string
+          enum:
+          - org
+          - personal
+        membership_status:
+          type: string
+          enum:
+          - individual
+          - member
+        is_org_admin:
+          type: boolean
+        is_platform_admin:
+          type: boolean
+        can_access_prompts:
+          type: boolean
+        can_access_user_storage:
+          type: boolean
+        can_access_portal_storage:
+          type: boolean
+        allow_personal_mcp:
+          type: boolean
+        mcp_allowlist:
+          type: array
+          items:
+            type: string
+        allow_personal_integrations:
+          type: boolean
+        allow_personal_skills:
+          type: boolean
+        allow_personal_plugins:
+          type: boolean
+        allow_personal_byok:
+          type: boolean
+        cloud_inference_enabled:
+          type: boolean
+        allowed_models:
+          type: array
+          items:
+            type: string
+        team_mcp_servers:
+          type: array
+          items:
+            $ref: '#/components/schemas/MemberTeamMcpServer'
+        team_integrations:
+          type: array
+          items:
+            $ref: '#/components/schemas/TeamSharedIntegration'
+        team_skills:
+          type: array
+          items:
+            $ref: '#/components/schemas/TeamSharedSkill'
+        team_plugins:
+          type: array
+          items:
+            $ref: '#/components/schemas/TeamSharedPlugin'
+        settings_menu:
+          $ref: '#/components/schemas/WorkspaceSettingsMenuCapabilities'
+    JevProfileScope:
+      type: string
+      description: Ownership scope of a JEV routing profile (Platform Cloud, Team/Org, or Individual User).
+      enum:
+        - platform
+        - team
+        - individual
+      x-enum-varnames:
+        - JevProfileScopePlatform
+        - JevProfileScopeTeam
+        - JevProfileScopeIndividual
+    JevMaxCostTier:
+      type: string
+      description: Maximum model cost tier allowed when JEV scores candidate models under a routing profile.
+      enum:
+        - economy
+        - standard
+        - flagship
+      x-enum-varnames:
+        - JevMaxCostTierEconomy
+        - JevMaxCostTierStandard
+        - JevMaxCostTierFlagship
+    JevSelectionMode:
+      type: string
+      description: Model selection mode passed to JEV runtime decisioning (`direct` bypasses JEV with zero dip charge; `auto` and `profile` invoke JEV and always bill the dip).
+      enum:
+        - direct
+        - auto
+        - profile
+      x-enum-varnames:
+        - JevSelectionModeDirect
+        - JevSelectionModeAuto
+        - JevSelectionModeProfile
+    JevKeySource:
+      type: string
+      description: Credential plane backing the resolved completion model.
+      enum:
+        - cloud_bifrost
+        - team_byok
+        - personal_byok
+      x-enum-varnames:
+        - JevKeySourceCloudBifrost
+        - JevKeySourceTeamByok
+        - JevKeySourcePersonalByok
+    JevCompletionBillingSource:
+      type: string
+      description: Billing source for the target model completion (JEV dip is always billed to HuGo Cloud separately when `selection_mode` is `auto` or `profile`).
+      enum:
+        - hugo_cloud
+        - tenant_byok
+        - personal_byok
+      x-enum-varnames:
+        - JevCompletionBillingSourceHugoCloud
+        - JevCompletionBillingSourceTenantByok
+        - JevCompletionBillingSourcePersonalByok
+    JevReasoningTier:
+      type: string
+      description: Reasoning intensity tier selected by JEV prompt inspection.
+      enum:
+        - low
+        - medium
+        - high
+      x-enum-varnames:
+        - JevReasoningTierLow
+        - JevReasoningTierMedium
+        - JevReasoningTierHigh
+    JevPromptComplexityTier:
+      type: string
+      description: Complexity bucket inferred from prompt length and task cues.
+      enum:
+        - simple
+        - medium
+        - complex
+      x-enum-varnames:
+        - JevPromptComplexityTierSimple
+        - JevPromptComplexityTierMedium
+        - JevPromptComplexityTierComplex
+    JevRoutingRules:
+      type: object
+      description: Optional structured hints guiding JEV model selection within a routing profile.
+      properties:
+        prefer_byok:
+          type: boolean
+          description: Prefer eligible Team BYOK or Personal BYOK models when quality/cost scores tie.
+        prefer_tools_model:
+          type: boolean
+          description: Prefer models with tool-calling support when tool cues are detected.
+        prefer_reasoning_model:
+          type: boolean
+          description: Prefer higher-reasoning models when multi-step architecture or debugging cues are detected.
+        system_hint:
+          type: string
+          maxLength: 500
+          description: Short operator/team/user routing guidance for classifier tie-breaking.
+    JevRoutingProfile:
+      type: object
+      description: JEV Auto or Custom model routing profile maintained at Platform, Team, or Individual scope.
+      required:
+      - id
+      - scope
+      - slug
+      - display_name
+      - description
+      - is_system
+      - enabled
+      - cost_weight
+      - quality_weight
+      - latency_weight
+      - simple_max_chars
+      - complex_min_chars
+      - max_cost_tier
+      - candidate_models
+      - routing_rules
+      - version
+      - created_at
+      - updated_at
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        scope:
+          $ref: '#/components/schemas/JevProfileScope'
+        account_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        owner_user_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        slug:
+          type: string
+          minLength: 2
+          maxLength: 64
+        display_name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        description:
+          type: string
+          maxLength: 500
+        is_system:
+          type: boolean
+        enabled:
+          type: boolean
+        cost_weight:
+          type: integer
+          format: int32
+          minimum: 0
+          maximum: 100
+        quality_weight:
+          type: integer
+          format: int32
+          minimum: 0
+          maximum: 100
+        latency_weight:
+          type: integer
+          format: int32
+          minimum: 0
+          maximum: 100
+        simple_max_chars:
+          type: integer
+          format: int32
+          minimum: 0
+          maximum: 200000
+        complex_min_chars:
+          type: integer
+          format: int32
+          minimum: 0
+          maximum: 200000
+        max_cost_tier:
+          $ref: '#/components/schemas/JevMaxCostTier'
+        candidate_models:
+          type: array
+          items:
+            type: string
+        routing_rules:
+          $ref: '#/components/schemas/JevRoutingRules'
+        version:
+          type: integer
+          format: int64
+          minimum: 1
+        created_by:
+          type: string
+        updated_by:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    JevRoutingProfileListResponse:
+      type: object
+      description: List of JEV routing profiles.
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/JevRoutingProfile'
+    CreateJevRoutingProfileRequest:
+      type: object
+      description: Request body to create a Platform, Team, or Individual JEV routing profile.
+      required:
+      - slug
+      - display_name
+      properties:
+        slug:
+          type: string
+          minLength: 2
+          maxLength: 64
+        display_name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        description:
+          type: string
+          maxLength: 500
+        enabled:
+          type: boolean
+        cost_weight:
+          type: integer
+          format: int32
+          minimum: 0
+          maximum: 100
+        quality_weight:
+          type: integer
+          format: int32
+          minimum: 0
+          maximum: 100
+        latency_weight:
+          type: integer
+          format: int32
+          minimum: 0
+          maximum: 100
+        simple_max_chars:
+          type: integer
+          format: int32
+          minimum: 0
+          maximum: 200000
+        complex_min_chars:
+          type: integer
+          format: int32
+          minimum: 0
+          maximum: 200000
+        max_cost_tier:
+          $ref: '#/components/schemas/JevMaxCostTier'
+        candidate_models:
+          type: array
+          items:
+            type: string
+        routing_rules:
+          $ref: '#/components/schemas/JevRoutingRules'
+    UpdateJevRoutingProfileRequest:
+      type: object
+      description: Request body to update an existing JEV routing profile.
+      properties:
+        display_name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        description:
+          type: string
+          maxLength: 500
+        enabled:
+          type: boolean
+        cost_weight:
+          type: integer
+          format: int32
+          minimum: 0
+          maximum: 100
+        quality_weight:
+          type: integer
+          format: int32
+          minimum: 0
+          maximum: 100
+        latency_weight:
+          type: integer
+          format: int32
+          minimum: 0
+          maximum: 100
+        simple_max_chars:
+          type: integer
+          format: int32
+          minimum: 0
+          maximum: 200000
+        complex_min_chars:
+          type: integer
+          format: int32
+          minimum: 0
+          maximum: 200000
+        max_cost_tier:
+          $ref: '#/components/schemas/JevMaxCostTier'
+        candidate_models:
+          type: array
+          items:
+            type: string
+        routing_rules:
+          $ref: '#/components/schemas/JevRoutingRules'
+        expected_version:
+          type: integer
+          format: int64
+          minimum: 1
+    PlatformJevSettings:
+      type: object
+      description: Platform-wide JEV prompt decisioning settings and mandatory dip pricing.
+      required:
+      - enabled
+      - classifier_model
+      - dip_fee_micros
+      - dip_price_per_1k_usd
+      - dip_sku
+      - include_classifier_tokens
+      - version
+      - updated_by
+      - updated_at
+      properties:
+        enabled:
+          type: boolean
+        classifier_model:
+          type: string
+        dip_fee_micros:
+          type: integer
+          format: int64
+          minimum: 0
+        dip_price_per_1k_usd:
+          type: string
+        dip_sku:
+          type: string
+        include_classifier_tokens:
+          type: boolean
+        version:
+          type: integer
+          format: int64
+          minimum: 1
+        updated_by:
+          type: string
+        updated_at:
+          type: string
+          format: date-time
+    PutPlatformJevSettingsRequest:
+      type: object
+      description: Request body to update Platform JEV decisioning settings and dip fee.
+      required:
+      - enabled
+      - classifier_model
+      - dip_fee_micros
+      properties:
+        enabled:
+          type: boolean
+        classifier_model:
+          type: string
+          minLength: 1
+          maxLength: 128
+        dip_fee_micros:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 10000000
+        include_classifier_tokens:
+          type: boolean
+        expected_version:
+          type: integer
+          format: int64
+          minimum: 1
+        reason:
+          type: string
+          maxLength: 500
+    JevDipMetricsSummary:
+      type: object
+      description: Aggregated JEV dip billing metrics across HuGo Cloud, Team BYOK, and Personal BYOK completions.
+      required:
+      - total_dips
+      - cloud_dips_billed
+      - byok_dips_billed
+      - team_byok_dips_billed
+      - personal_byok_dips_billed
+      - total_dip_revenue_micros
+      properties:
+        total_dips:
+          type: integer
+          format: int64
+        cloud_dips_billed:
+          type: integer
+          format: int64
+        byok_dips_billed:
+          type: integer
+          format: int64
+        team_byok_dips_billed:
+          type: integer
+          format: int64
+        personal_byok_dips_billed:
+          type: integer
+          format: int64
+        total_dip_revenue_micros:
+          type: integer
+          format: int64
+    PlatformJevOverview:
+      type: object
+      description: Platform Admin JEV routing overview combining engine settings, dip metrics, and Platform Default profiles.
+      required:
+      - settings
+      - metrics
+      - classifier_candidates
+      - profiles
+      properties:
+        settings:
+          $ref: '#/components/schemas/PlatformJevSettings'
+        metrics:
+          $ref: '#/components/schemas/JevDipMetricsSummary'
+        classifier_candidates:
+          type: array
+          items:
+            type: string
+        profiles:
+          type: array
+          items:
+            $ref: '#/components/schemas/JevRoutingProfile'
+    JevPlatformProfileAvailability:
+      type: object
+      description: Platform default JEV profile annotated with whether a Team/Org enables it for Org members.
+      required:
+      - profile
+      - enabled_for_team
+      properties:
+        profile:
+          $ref: '#/components/schemas/JevRoutingProfile'
+        enabled_for_team:
+          type: boolean
+    TeamJevConfig:
+      type: object
+      description: Team/Org JEV routing governance, Platform profile toggles, and Team-specific custom profiles.
+      required:
+      - account_id
+      - account_name
+      - account_kind
+      - allow_personal_routing_profiles
+      - platform_profiles_configured
+      - enabled_platform_profile_ids
+      - dip_fee_micros
+      - jev_enabled
+      - platform_profiles
+      - team_profiles
+      - version
+      - updated_by
+      - updated_at
+      properties:
+        account_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        account_name:
+          type: string
+        account_kind:
+          type: string
+          enum:
+          - org
+          - personal
+        allow_personal_routing_profiles:
+          type: boolean
+        platform_profiles_configured:
+          type: boolean
+        enabled_platform_profile_ids:
+          type: array
+          items:
+            type: string
+            pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        default_profile_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        dip_fee_micros:
+          type: integer
+          format: int64
+        jev_enabled:
+          type: boolean
+        platform_profiles:
+          type: array
+          items:
+            $ref: '#/components/schemas/JevPlatformProfileAvailability'
+        team_profiles:
+          type: array
+          items:
+            $ref: '#/components/schemas/JevRoutingProfile'
+        version:
+          type: integer
+          format: int64
+          minimum: 1
+        updated_by:
+          type: string
+        updated_at:
+          type: string
+          format: date-time
+    PutTeamJevPolicyRequest:
+      type: object
+      description: Request body to update Team/Org JEV routing governance policy.
+      required:
+      - allow_personal_routing_profiles
+      - enabled_platform_profile_ids
+      properties:
+        allow_personal_routing_profiles:
+          type: boolean
+        enabled_platform_profile_ids:
+          type: array
+          items:
+            type: string
+            pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        default_profile_id:
+          type: string
+          description: Optional ULID of the default JEV routing profile for the Team (empty string clears default).
+        expected_version:
+          type: integer
+          format: int64
+          minimum: 1
+    MyJevRoutingConfig:
+      type: object
+      description: Caller's eligible JEV routing profiles across Platform, Team, and Personal scopes plus personal-profile policy status.
+      required:
+      - account_id
+      - account_name
+      - account_kind
+      - user_id
+      - user_display_name
+      - can_manage_personal_profiles
+      - personal_profiles_policy_notice
+      - jev_enabled
+      - dip_fee_micros
+      - platform_profiles
+      - team_profiles
+      - personal_profiles
+      properties:
+        account_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        account_name:
+          type: string
+        account_kind:
+          type: string
+          enum:
+          - org
+          - personal
+        user_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        user_display_name:
+          type: string
+        can_manage_personal_profiles:
+          type: boolean
+        personal_profiles_policy_notice:
+          type: string
+        jev_enabled:
+          type: boolean
+        dip_fee_micros:
+          type: integer
+          format: int64
+        platform_profiles:
+          type: array
+          items:
+            $ref: '#/components/schemas/JevRoutingProfile'
+        team_profiles:
+          type: array
+          items:
+            $ref: '#/components/schemas/JevRoutingProfile'
+        personal_profiles:
+          type: array
+          items:
+            $ref: '#/components/schemas/JevRoutingProfile'
+    JevPromptSignals:
+      type: object
+      description: Extracted prompt signals inspected by JEV during model decisioning.
+      required:
+      - char_count
+      - estimated_tokens
+      - complexity_tier
+      - cues
+      properties:
+        char_count:
+          type: integer
+          format: int32
+        estimated_tokens:
+          type: integer
+          format: int32
+        complexity_tier:
+          $ref: '#/components/schemas/JevPromptComplexityTier'
+        cues:
+          type: array
+          items:
+            type: string
+    JevDecideRequest:
+      type: object
+      description: Runtime JEV prompt decisioning request (`direct` avoids JEV and bills zero dip; `auto` and `profile` invoke JEV and always bill the dip).
+      required:
+      - selection_mode
+      properties:
+        selection_mode:
+          $ref: '#/components/schemas/JevSelectionMode'
+        prompt:
+          type: string
+          maxLength: 200000
+        direct_model_ref:
+          type: string
+          maxLength: 200
+        profile_id:
+          type: string
+          maxLength: 64
+        profile_slug:
+          type: string
+          maxLength: 64
+        bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        run_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        conversation_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        idempotency_key:
+          type: string
+          maxLength: 128
+        dry_run:
+          type: boolean
+    JevDecideResponse:
+      type: object
+      description: JEV model decisioning receipt with resolved target model, key source, and mandatory dip billing evidence.
+      required:
+      - decision_id
+      - selection_mode
+      - jev_invoked
+      - classifier_model
+      - resolved_model
+      - resolved_model_display_name
+      - resolved_provider
+      - reasoning_tier
+      - key_source
+      - completion_billing_source
+      - dip_billed
+      - dip_cost_micros
+      - dip_fee_micros
+      - classifier_token_cost_micros
+      - prompt_signals
+      - rationale
+      properties:
+        decision_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        selection_mode:
+          $ref: '#/components/schemas/JevSelectionMode'
+        jev_invoked:
+          type: boolean
+        classifier_model:
+          type: string
+        profile_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        profile_name:
+          type: string
+        profile_scope:
+          $ref: '#/components/schemas/JevProfileScope'
+        resolved_model:
+          type: string
+        resolved_model_display_name:
+          type: string
+        resolved_provider:
+          type: string
+        reasoning_tier:
+          $ref: '#/components/schemas/JevReasoningTier'
+        key_source:
+          $ref: '#/components/schemas/JevKeySource'
+        completion_billing_source:
+          $ref: '#/components/schemas/JevCompletionBillingSource'
+        dip_billed:
+          type: boolean
+        dip_cost_micros:
+          type: integer
+          format: int64
+        dip_fee_micros:
+          type: integer
+          format: int64
+        classifier_token_cost_micros:
+          type: integer
+          format: int64
+        usage_ledger_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        prompt_signals:
+          $ref: '#/components/schemas/JevPromptSignals'
+        rationale:
+          type: string

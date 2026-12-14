@@ -14,6 +14,7 @@ import (
 	"github.com/hugo-ai/hugo/api/gen"
 	"github.com/hugo-ai/hugo/internal/agent/loop"
 	"github.com/hugo-ai/hugo/internal/agent/pipeline/hydrate"
+	"github.com/hugo-ai/hugo/internal/agent/prompts/interpolate"
 	"github.com/hugo-ai/hugo/internal/bot/app"
 	"github.com/hugo-ai/hugo/internal/bot/eventlog"
 	"github.com/hugo-ai/hugo/internal/engine/registry"
@@ -209,6 +210,19 @@ func (s *Server) SendMessage(w http.ResponseWriter, r *http.Request, conversatio
 	}
 
 	fenceCopy := fence
+	parsedModels := parseBotModels(bot.ModelsJSON, s.defaultModelRef)
+	localIdentity := interpolate.Identity{
+		BotID:         bot.ID,
+		Name:          strings.TrimSpace(bot.Name),
+		DisplayName:   interpolate.ResolveDisplayName("", bot.Name, ""),
+		AccountID:     ident.AccountID,
+		PlatformName:  interpolate.DefaultPlatformName,
+		CompanionName: "Local Bot Server",
+		CompanionKind: "host",
+		RoutingMode:   interpolate.ParseRoutingFromModelsJSON(bot.ModelsJSON, parsedModels.Main.Effort, parsedModels.Main.Model),
+		Model:         parsedModels.Main.Model,
+		Scenario:      "chat",
+	}.WithClock(now, "").Normalized()
 	runReq := &loop.Run{
 		ID:             runID,
 		AccountID:      ident.AccountID,
@@ -217,7 +231,8 @@ func (s *Server) SendMessage(w http.ResponseWriter, r *http.Request, conversatio
 		ParentRunID:    parentRun,
 		Origin:         origin,
 		PolicyMode:     resolvePolicyMode(bot.ApprovalMode),
-		Models:         parseBotModels(bot.ModelsJSON, s.defaultModelRef),
+		Models:         parsedModels,
+		Identity:       &localIdentity,
 		Soul:           bot.Instructions,
 		MemoryOn:       bot.MemoryOn,
 		History:        history,

@@ -2991,6 +2991,148 @@
         $ref: '../hugo.v1.yaml#/components/responses/Internal'
       '503':
         $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/api/v1/platform/bifrost/models:
+  get:
+    operationId: listPlatformBifrostModels
+    tags:
+    - platform
+    summary: List upstream models and their Cloud Bifrost Router enablement state (Platform Admin)
+    description: |
+      Returns the upstream LLM catalog models along with whether each model is
+      currently enabled on the Cloud Bifrost Router for HuGo Cloud Inference
+      (`CR-034`). Subscription plans choose their Cloud Inference models from
+      the models enabled here. Enforced strictly by Casbin `platform_bifrost:read`.
+    x-audience: internal
+    x-status: implemented
+    x-ticket: CR-034
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: platform_bifrost
+      act: read
+    responses:
+      '200':
+        description: Cloud Bifrost Router model enablement list.
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/PlatformBifrostModelList'
+            example:
+              items:
+              - model_id: hugo/fast
+                display_name: HuGo Fast
+                provider: hugo
+                provider_display_name: HuGo Managed
+                upstream_model: google/gemini-2.5-flash
+                context_window: 1000000
+                supports_tools: true
+                supports_vision: true
+                enabled_in_router: true
+                catalog_enabled: true
+              enabled_models:
+              - hugo/fast
+              revision: bf-1
+              updated_by: user:01J0000000000000000000OPER
+              updated_at: '2026-12-12T15:00:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+  put:
+    operationId: putPlatformBifrostModels
+    tags:
+    - platform
+    summary: Update enabled models on the Cloud Bifrost Router (Platform Admin)
+    description: |
+      Replaces the explicit allowlist of upstream catalog models enabled on the
+      Cloud Bifrost Router for HuGo Cloud Inference (`CR-034`). Writes an
+      immutable hash-chained `platform_admin_audit` row BEFORE persisting a new
+      `platform_config_revisions` revision (`component=bifrost`). Rejects any
+      tenant/personal BYOK model reference (`422`). Enforced strictly by Casbin
+      `platform_bifrost:write`.
+    x-audience: internal
+    x-status: implemented
+    x-ticket: CR-034
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: platform_bifrost
+      act: write
+    parameters:
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/PutPlatformBifrostModelsRequest'
+          example:
+            enabled_models:
+            - hugo/fast
+            - hugo/smart
+            - gemini-2.5-pro
+            reason: Enable production Gemini and HuGo tiers on Cloud Bifrost Router
+    responses:
+      '200':
+        description: Updated Cloud Bifrost Router model enablement list.
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/PlatformBifrostModelList'
+            example:
+              items:
+              - model_id: hugo/fast
+                display_name: HuGo Fast
+                provider: hugo
+                provider_display_name: HuGo Managed
+                upstream_model: google/gemini-2.5-flash
+                context_window: 1000000
+                supports_tools: true
+                supports_vision: true
+                enabled_in_router: true
+                catalog_enabled: true
+              enabled_models:
+              - hugo/fast
+              - hugo/smart
+              - gemini-2.5-pro
+              revision: bf-2
+              updated_by: user:01J0000000000000000000OPER
+              updated_at: '2026-12-12T15:05:00Z'
+              audit_id: 01J00000000000000000AUDIT2
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
 /api/v1/openapi.json:
   get:
     operationId: getPrivateOpenAPIJSON
@@ -3352,6 +3494,22 @@
         - individual
         - member
         - all
+    - name: tenancy_type
+      in: query
+      required: false
+      description: Alias for `membership_type` (`individual`, `member`, or `all`, `CR-034`).
+      schema:
+        type: string
+        enum:
+        - individual
+        - member
+        - all
+    - name: org_id
+      in: query
+      required: false
+      description: Optional Team/Org account ULID or slug to filter users belonging to that specific Organization (`CR-034`).
+      schema:
+        type: string
     - name: q
       in: query
       required: false
@@ -3398,6 +3556,175 @@
         $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
       '403':
         $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+  post:
+    operationId: createPlatformUser
+    tags:
+    - platform
+    summary: Create a new Platform User as Individual or Org Member (Platform Admin)
+    description: |
+      Creates a new user account from Platform Admin (`S57` Manage Users),
+      provisioning either a standalone `individual` personal workspace or
+      enrolling them directly into a specified Team/Org (`member`) with a
+      canonical role (`CR-034`). Syncs Casbin `g` policy and writes an
+      immutable audit entry. Enforced strictly by Casbin `platform_org:write`.
+    x-audience: internal
+    x-status: implemented
+    x-ticket: CR-034
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: platform_org
+      act: write
+    parameters:
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/PlatformUserCreateRequest'
+          example:
+            email: new.member@acme.test
+            display_name: New Acme Member
+            membership_type: member
+            account_id: 01J0000000000000000000ACME
+            role: member
+    responses:
+      '201':
+        description: Created platform user.
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/PlatformUser'
+            example:
+              id: 01J00000000000000000ACME99
+              email: new.member@acme.test
+              display_name: New Acme Member
+              status: active
+              auth_type: password
+              membership_type: member
+              primary_account_id: 01J0000000000000000000ACME
+              primary_account_name: Acme Robotics
+              primary_account_slug: acme
+              primary_account_kind: org
+              primary_role: member
+              memberships:
+              - account_id: 01J0000000000000000000ACME
+                account_name: Acme Robotics
+                account_slug: acme
+                account_kind: org
+                membership_type: member
+                role: member
+              created_at: '2026-12-12T15:00:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/api/v1/platform/users/{userId}:
+  patch:
+    operationId: updatePlatformUser
+    tags:
+    - platform
+    summary: Update a Platform User display name or status (Platform Admin)
+    description: |
+      Updates a user's display name or lifecycle status (`active`, `suspended`,
+      `disabled`) from Platform Admin (`S57` Manage Users, `CR-034`), writing an
+      immutable audit entry. Enforced strictly by Casbin `platform_org:write`.
+    x-audience: internal
+    x-status: implemented
+    x-ticket: CR-034
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: platform_org
+      act: write
+    parameters:
+    - name: userId
+      in: path
+      required: true
+      description: Target user ULID.
+      schema:
+        type: string
+      example: 01J00000000000000000ACME03
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/PlatformUserUpdateRequest'
+          example:
+            display_name: Updated Member Name
+            status: active
+    responses:
+      '200':
+        description: Updated platform user.
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/PlatformUser'
+            example:
+              id: 01J00000000000000000ACME03
+              email: member@acme.test
+              display_name: Updated Member Name
+              status: active
+              auth_type: sso
+              membership_type: member
+              primary_account_id: 01J0000000000000000000ACME
+              primary_account_name: Acme Robotics
+              primary_account_slug: acme
+              primary_account_kind: org
+              primary_role: member
+              memberships:
+              - account_id: 01J0000000000000000000ACME
+                account_name: Acme Robotics
+                account_slug: acme
+                account_kind: org
+                membership_type: member
+                role: member
+              created_at: '2026-01-01T00:00:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
       '429':
         $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
       '500':

@@ -17,6 +17,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/store/bots"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	"github.com/hugo-ai/hugo/internal/store/devices"
+	tiersstore "github.com/hugo-ai/hugo/internal/store/inferencetiers"
 	storemodelprofiles "github.com/hugo-ai/hugo/internal/store/modelprofiles"
 	"github.com/hugo-ai/hugo/pkg/ports"
 	"github.com/hugo-ai/hugo/pkg/ports/modelselect"
@@ -197,6 +198,13 @@ func WireApp(a *app.App) {
 		if rawCore, ok := a.Repos.Lookup("core.store"); ok {
 			if cs, ok := rawCore.(*corestore.Store); ok && cs != nil && cs.DB() != nil {
 				coreDB = cs.DB()
+				tiersDialect := tiersstore.DialectSQLite
+				if cs.Dialect() == corestore.DialectPostgres {
+					tiersDialect = tiersstore.DialectPostgres
+				}
+				if ts, tsErr := tiersstore.New(tiersDialect, coreDB); tsErr == nil {
+					cfg.CloudModelFilter = ts
+				}
 			}
 		}
 

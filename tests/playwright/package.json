@@ -4,12 +4,12 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "tsc --noEmit && playwright test --list",
+    "test": "tsc --noEmit && tsc --noEmit -p tsconfig.e2e.json && playwright test --list",
     "e2e": "playwright test",
     "verify": "playwright test",
     "list": "playwright test --list",
-    "lint": "tsc --noEmit",
-    "typecheck": "tsc --noEmit"
+    "lint": "tsc --noEmit && tsc --noEmit -p tsconfig.e2e.json",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.e2e.json"
   },
   "dependencies": {
     "yaml": "^2.8.0"

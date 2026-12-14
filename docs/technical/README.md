@@ -8,6 +8,7 @@ This document describes HUGO's system architecture, core subsystems, data and sa
 - [MCP Paste Parser](mcp-paste.md)
 - [Policy Cards & Evaluation](policy-cards.md)
 - [Routines & Watch Triggers](routines-watch.md)
+- [Dashboards — Datadog & Grafana OTLP Boards (`CR-038`)](../../dashboards/README.md)
 - [Architecture Decision Records (ADRs)](../adr/README.md)
 
 ---
@@ -170,7 +171,7 @@ Every target defined across `Makefile` and `make/*/*.mk` is documented below. Ru
 | `build` | `make/build/build.mk` | Compiles all six stamped Go binaries (`hugo`, `hugo-boxd`, `hugo-cloud`, `hugo-fakes`, `hugo-healthshim`, `hugod`) into `dist/<os>_<arch>/` and writes `dist/build.json`. Pass `BIN=<name>` to build a single binary or override `GOOS`/`GOARCH`. |
 | `fmt` | `make/core/core.mk` | Runs `gofmt -s -w` on all Go source files outside `HUGO/`. |
 | `lint` | `make/core/core.mk` | Verifies Go toolchain (`check-go`), absence of `go.work`, `gofmt` cleanliness, and `go vet ./...`. |
-| `hooks` | `make/ci/ci.mk` | Configures repo-local `git config core.hooksPath .githooks` so pre-push gates run automatically. |
+| `hooks` | `make/ci/ci.mk` | Configures repo-local `git config core.hooksPath .githooks` so pre-push gates run automatically (also auto-invoked by `fmt`, `lint`, `gen`, `verify`, `ci-fast`, `ci-local`, `ci-retry`, `ci-resume`, and `.cursor/environment.json`). |
 
 ### Code Generation & OpenAPI / AsyncAPI Contracts
 
@@ -211,8 +212,10 @@ Every target defined across `Makefile` and `make/*/*.mk` is documented below. Ru
 | Target | Defined In | Usage & Behavior |
 | --- | --- | --- |
 | `ci-affected` | `make/ci/ci.mk` | Prints CI segments from `scripts/ci/segments.yaml` affected by changes against `origin/main`. |
-| `ci-fast` | `make/ci/ci.mk` | Runs `lint` and `unit` phases in parallel for affected CI segments (`ALL=1` runs every segment). |
-| `ci-local` | `make/ci/ci.mk`, `make/core/core.mk` | Runs `lint`, `unit`, and `contract` phases in parallel for affected CI segments (`ALL=1` runs every segment). |
+| `ci-fast` | `make/ci/ci.mk` | Runs resumable `lint` and `unit` phases in parallel for affected CI segments (`ALL=1` runs every segment; `FORCE=1` bypasses cached passes; auto-installs git hooks). |
+| `ci-local` | `make/ci/ci.mk`, `make/core/core.mk` | Runs resumable incremental `lint`, `unit`, and `contract` phases in parallel for affected CI segments (`[cached-pass]` skips unchanged passing steps, `[re-run]` retries failed/changed steps, `[continue]` runs remaining unrun steps; `ALL=1` runs every segment; `SEGMENTS=<csv>` narrows to specific segments; `FORCE=1` bypasses cache; auto-installs git hooks and writes `.git/.hugo-ci-local-ok` when clean and full). |
+| `ci-retry` | `make/ci/ci.mk` | Convenience alias for `ci-local`: resumes local CI after local fixes, skipping `[cached-pass]` steps, re-running failed/changed steps (`[re-run]`), and continuing unrun steps (`[continue]`). |
+| `ci-resume` | `make/ci/ci.mk` | Convenience alias for `ci-local`: resumes an incomplete or previously failing local CI pipeline from `.hugo-ci-local-state.json` (pass `FORCE=1` for a clean full re-run). |
 | `integration-train` | `make/ci/ci.mk` | Creates a temporary worktree from `origin/main`, merges 5 to 8 approved `t/*` ticket branches (`BRANCHES="t/ID-1 ... t/ID-5"`; `scripts/ci/build-integration-train.sh` exits `2` outside 5..8 branches or if any branch does not match `t/*`), runs `make gen && CI_BASE=origin/main make ci-local` per branch (dropping any branch with a merge conflict, failed check, or missing `Ticket:` trailer rather than aborting the train; `--name`/`--worktree` are script-only flags). |
 | `test` | `make/core/core.mk`, `make/verify/testplan.mk` | Runs Go unit tests by default (`go test ./...`) or runs one named test-plan facet (`make test FACET=install ENV=ci`). |
 | `test-plan` | `make/verify/testplan.mk` | Lists all facets in `tests/plan/runner/matrix.yaml` with commands, cadence, and catalog counts. |
@@ -227,6 +230,7 @@ Every target defined across `Makefile` and `make/*/*.mk` is documented below. Ru
 | `verify-smoke` | `make/verify/verify.mk` | Runs smoke verification (all 11 seeded persona logins + ingress/IdP checks) writing `verification/report.{json,html}`. |
 | `verify-otel` | `make/stack/otel.mk` | Asserts OTel collector file-exporter instruments match `docs/spec/OBSERVABILITY.md` and `make version`. |
 | `verify-clean-logs` | `make/verify/verify.mk` | Runs `scripts/stack/clean_logs_check.py` asserting zero unexpected `WARN`/`ERROR` records in Compose + OTel logs or Cloud Logging. |
+| `verify-live-companion` | `make/verify/verify.mk` | Runs the stored `0- LIVE E2E` companion validation suite (`scripts/verify-live-companion-e2e.sh`) provisioning/reusing an `individual` account with HuGo Inference + `AUTO` mode, enrolling a real `hugod` companion on the VM, running Playwright + two Muse/Grok-Bot tasks, and asserting output correctness, prompt identity interpolation, history persistence, billing metering, and clean companion logs (`artifacts/live-companion-e2e/summary.json`). |
 
 ### Flutter Client App
 

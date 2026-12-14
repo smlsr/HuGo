@@ -53,6 +53,8 @@ const ALL_THREE_MODE_PERMS: readonly PermissionCheck[] = [
   { obj: 'registry', act: 'read' },
   // Platform Admin capabilities
   { obj: 'platform', act: 'read' },
+  { obj: 'platform_org', act: 'read' },
+  { obj: 'platform_plan', act: 'read' },
   { obj: 'platform_maintenance', act: 'read' },
   { obj: 'platform_admin', act: 'read' },
   { obj: 'platform_secret', act: 'read' },
@@ -293,15 +295,16 @@ describe('CR-028 Three-Mode Workspace Switcher, Individual vs Member Status, Use
       );
     });
     expect(screen.getByTestId('shell-mode-badge')).toHaveTextContent('PLATFORM ADMIN');
-    expect(screen.getByTestId('nav-operator')).toHaveTextContent('Teams / Orgs Manager');
+    expect(screen.getByTestId('nav-operator')).toHaveTextContent('Operator Console');
+    expect(screen.getByTestId('nav-platform-orgs')).toHaveTextContent('Manage Organizations');
+    expect(screen.getByTestId('nav-platform-users')).toHaveTextContent('Manage Users');
+    expect(screen.getByTestId('nav-platform-models')).toHaveTextContent('Models & Keys');
+    expect(screen.getByTestId('nav-platform-bifrost')).toHaveTextContent('Bifrost Manager');
     expect(screen.getByTestId('nav-platform-audit')).toHaveTextContent(
       'Platform Audit Logs',
     );
     expect(screen.getByTestId('nav-platform-admins')).toBeInTheDocument();
     expect(screen.getByTestId('nav-platform-secrets')).toBeInTheDocument();
-    expect(screen.getByTestId('nav-platform-bifrost')).toHaveTextContent(
-      'HuGo Inference & Bifrost Router',
-    );
     expect(screen.getByTestId('nav-platform-otel')).toBeInTheDocument();
     // User & Org Admin nav items are excluded from Platform Admin menu
     expect(screen.queryByTestId('nav-roster')).not.toBeInTheDocument();
@@ -540,10 +543,14 @@ describe('CR-028 Three-Mode Workspace Switcher, Individual vs Member Status, Use
 
     expect(await screen.findByTestId('screen-roster')).toBeInTheDocument();
 
-    // User Mode -> gear button visible
+    // User Mode -> gear button visible; clicking enters User Settings Mode (`<- Back` + Skills downward)
     const gear = screen.getByTestId('user-settings-gear');
     expect(gear).toBeInTheDocument();
     await user.click(gear);
+    expect(await screen.findByTestId('user-settings-back')).toBeInTheDocument();
+
+    // Open Quick Preferences & Profile drawer with all 5 tabs inside Settings Mode
+    await user.click(screen.getByTestId('user-settings-quick-open'));
 
     expect(await screen.findByTestId('user-settings-panel')).toBeInTheDocument();
     expect(screen.getByTestId('user-settings-section-profile')).toBeInTheDocument();
@@ -950,6 +957,7 @@ describe('CR-028 Three-Mode Workspace Switcher, Individual vs Member Status, Use
 
     // User Settings tabs: WAI-ARIA tabpanel + ArrowRight navigation + non-spinning Notifications tab without notification:read
     await user.click(screen.getByTestId('user-settings-gear'));
+    await user.click(await screen.findByTestId('user-settings-quick-open'));
     const profileTab = await screen.findByTestId('user-settings-tab-profile');
     expect(profileTab).toHaveAttribute('aria-controls', 'user-settings-panel-profile');
     expect(screen.getByRole('tabpanel')).toHaveAttribute(
@@ -1004,6 +1012,7 @@ describe('CR-028 Three-Mode Workspace Switcher, Individual vs Member Status, Use
       );
     });
     await user.click(screen.getByTestId('user-settings-gear'));
+    await user.click(await screen.findByTestId('user-settings-quick-open'));
     expect(await screen.findByText('alpha@acme.test')).toBeInTheDocument();
     renderA.unmount();
 
@@ -1032,6 +1041,7 @@ describe('CR-028 Three-Mode Workspace Switcher, Individual vs Member Status, Use
       );
     });
     await user.click(screen.getByTestId('user-settings-gear'));
+    await user.click(await screen.findByTestId('user-settings-quick-open'));
     expect(await screen.findByText('beta@other.test')).toBeInTheDocument();
     expect(screen.queryByText('alpha@acme.test')).not.toBeInTheDocument();
     renderB.unmount();

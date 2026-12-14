@@ -775,13 +775,15 @@ func (s *Service) PollDeviceLink(ctx context.Context, req gen.PollDeviceLinkJSON
 
 		acctID = strings.TrimSpace(*cur.AccountID)
 		devRecord := storedevices.Device{
-			ID:        storedevices.NewULID(now),
-			AccountID: acctID,
-			Name:      name,
-			Kind:      kind,
-			PublicKey: cloneBytes(curPub),
-			Version:   cloneStringPtr(version),
-			CreatedAt: now,
+			ID:              storedevices.NewULID(now),
+			AccountID:       acctID,
+			Name:            name,
+			Kind:            kind,
+			PublicKey:       cloneBytes(curPub),
+			Version:         cloneStringPtr(version),
+			CreatedByUserID: cloneStringPtr(cur.ApprovedBy),
+			RunByUserID:     cloneStringPtr(cur.ApprovedBy),
+			CreatedAt:       now,
 		}
 		if putErr := s.devices.Put(ports.WithAccount(txCtx, acctID), devRecord); putErr != nil {
 			return putErr
@@ -1003,11 +1005,13 @@ func DeviceToGen(d storedevices.Device) gen.Device {
 	kind := d.Kind
 	createdAt := d.CreatedAt.UTC()
 	out := gen.Device{
-		Id:        &id,
-		Name:      &name,
-		Kind:      &kind,
-		Version:   cloneStringPtr(d.Version),
-		CreatedAt: &createdAt,
+		Id:              &id,
+		Name:            &name,
+		Kind:            &kind,
+		Version:         cloneStringPtr(d.Version),
+		CreatedByUserId: cloneStringPtr(d.CreatedByUserID),
+		RunByUserId:     cloneStringPtr(d.RunByUserID),
+		CreatedAt:       &createdAt,
 	}
 	if d.LastSeenAt != nil {
 		t := d.LastSeenAt.UTC()
@@ -1315,6 +1319,8 @@ func cloneDevice(d storedevices.Device) storedevices.Device {
 	out := d
 	out.PublicKey = cloneBytes(d.PublicKey)
 	out.Version = cloneStringPtr(d.Version)
+	out.CreatedByUserID = cloneStringPtr(d.CreatedByUserID)
+	out.RunByUserID = cloneStringPtr(d.RunByUserID)
 	if d.LastSeenAt != nil {
 		t := *d.LastSeenAt
 		out.LastSeenAt = &t

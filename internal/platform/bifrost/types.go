@@ -107,6 +107,8 @@ type ConfigDocument struct {
 	ReloadMode             string            `json:"reload_mode"`
 	Routing                RoutingPolicy     `json:"routing"`
 	SecretRevisions        map[string]string `json:"secret_revisions,omitempty"`
+	EnabledModels          []string          `json:"enabled_models,omitempty"`
+	EnabledModelsSet       bool              `json:"-"`
 	UpdatedBy              string            `json:"updated_by,omitempty"`
 	UpdatedAt              time.Time         `json:"updated_at"`
 	AuditID                string            `json:"audit_id,omitempty"`
@@ -217,8 +219,18 @@ type PutConfigInput struct {
 	VertexRegions          []string
 	ReloadMode             string
 	Routing                *RoutingPolicy
+	EnabledModels          []string
+	EnabledModelsSet       bool
 	Reason                 string
 	ExtraFields            map[string]any
+}
+
+// PutEnabledModelsInput holds operator input to update the Cloud Bifrost Router
+// enabled-models allowlist independently of other config fields (CR-034).
+type PutEnabledModelsInput struct {
+	Actor         string
+	EnabledModels []string
+	Reason        string
 }
 
 // PutProviderSecretInput holds write-only operator input to rotate or bind a platform Bifrost provider key/ref.

@@ -319,6 +319,12 @@ func (h *Handler) ListOidcProviders(w http.ResponseWriter, r *http.Request, _ ge
 	_ = httpx.WriteJSON(w, http.StatusOK, resp)
 }
 
+// activeIDPActivator is optionally implemented by *providers.Store for atomic
+// single-active-IdP activation (CR-035).
+type activeIDPActivator interface {
+	Activate(ctx context.Context, id string) (provider.Provider, []string, error)
+}
+
 // CreateOidcProvider implements POST /api/v1/oidc-providers (`createOidcProvider`).
 func (h *Handler) CreateOidcProvider(w http.ResponseWriter, r *http.Request, _ gen.CreateOidcProviderParams) {
 	principal, accountID, ok := h.authorize(w, r, "createOidcProvider")
@@ -357,6 +363,7 @@ func (h *Handler) CreateOidcProvider(w http.ResponseWriter, r *http.Request, _ g
 		if req.Enabled != nil {
 			p.Enabled = *req.Enabled
 		}
+		switchActive := req.SwitchActive != nil && *req.SwitchActive
 
 		p, err := h.normalizeAndValidate(p)
 		if err != nil {
@@ -366,7 +373,20 @@ func (h *Handler) CreateOidcProvider(w http.ResponseWriter, r *http.Request, _ g
 		}
 
 		acctCtx := ports.WithAccount(r.Context(), accountID)
-		saved, err := h.store.Put(acctCtx, p)
+		putCtx := acctCtx
+		if switchActive && p.Enabled {
+			putCtx = providers.WithSwitchActiveIDP(acctCtx)
+		}
+		if p.Enabled {
+			if _, isAtomic := h.store.(activeIDPActivator); !isAtomic {
+				if err := h.enforceSingleActiveFallback(acctCtx, p.ID, switchActive); err != nil {
+					h.logOutcome(r.Context(), slog.LevelWarn, accountID, "create_single_active_conflict", slog.String("operation", "createOidcProvider"))
+					h.writeStoreError(w, r, err)
+					return
+				}
+			}
+		}
+		saved, err := h.store.Put(putCtx, p)
 		if err != nil {
 			h.logOutcome(r.Context(), slog.LevelWarn, accountID, "create_error", slog.String("operation", "createOidcProvider"))
 			h.writeStoreError(w, r, err)
@@ -435,6 +455,7 @@ func (h *Handler) UpdateOidcProvider(w http.ResponseWriter, r *http.Request, pro
 		if req.SecretRef != nil {
 			existing.SecretRef = *req.SecretRef
 		}
+		switchActive := req.SwitchActive != nil && *req.SwitchActive
 		putCtx := acctCtx
 		if req.Enabled != nil {
 			existing.Enabled = *req.Enabled
@@ -442,12 +463,25 @@ func (h *Handler) UpdateOidcProvider(w http.ResponseWriter, r *http.Request, pro
 				putCtx = providers.WithExplicitDisable(acctCtx)
 			}
 		}
+		if switchActive && existing.Enabled {
+			putCtx = providers.WithSwitchActiveIDP(putCtx)
+		}
 
 		existing, err = h.normalizeAndValidate(existing)
 		if err != nil {
 			h.logOutcome(r.Context(), slog.LevelInfo, accountID, "update_validation_failed", slog.String("operation", "updateOidcProvider"))
 			kit.WriteError(w, r, err)
 			return
+		}
+
+		if existing.Enabled {
+			if _, isAtomic := h.store.(activeIDPActivator); !isAtomic {
+				if err := h.enforceSingleActiveFallback(acctCtx, existing.ID, switchActive); err != nil {
+					h.logOutcome(r.Context(), slog.LevelWarn, accountID, "update_single_active_conflict", slog.String("operation", "updateOidcProvider"))
+					h.writeStoreError(w, r, err)
+					return
+				}
+			}
 		}
 
 		saved, err := h.store.Put(putCtx, existing)
@@ -466,6 +500,105 @@ func (h *Handler) UpdateOidcProvider(w http.ResponseWriter, r *http.Request, pro
 		w.Header().Set("Cache-Control", "no-store")
 		_ = httpx.WriteJSON(w, http.StatusOK, dto)
 	})
+}
+
+// ActivateOidcProvider implements POST /api/v1/oidc-providers/{providerId}/activate (`activateOidcProvider`, CR-035).
+func (h *Handler) ActivateOidcProvider(w http.ResponseWriter, r *http.Request, providerId string, _ gen.ActivateOidcProviderParams) {
+	principal, accountID, ok := h.authorize(w, r, "activateOidcProvider")
+	if !ok {
+		return
+	}
+
+	h.withIdempotency(w, r, principal, accountID, func(w http.ResponseWriter, r *http.Request) {
+		id := strings.TrimSpace(providerId)
+		if id == "" {
+			h.rejectNotFoundOrCrossTenant(w, r, principal, "activateOidcProvider", "activate_not_found")
+			return
+		}
+
+		acctCtx := ports.WithAccount(r.Context(), accountID)
+		var saved provider.Provider
+		var deactivatedIDs []string
+		var err error
+
+		if act, isAtomic := h.store.(activeIDPActivator); isAtomic {
+			saved, deactivatedIDs, err = act.Activate(acctCtx, id)
+		} else {
+			saved, deactivatedIDs, err = h.activateFallback(acctCtx, id)
+		}
+		if err != nil {
+			if errors.Is(err, provider.ErrNotFound) || errors.Is(err, ports.ErrNotFound) {
+				h.rejectNotFoundOrCrossTenant(w, r, principal, "activateOidcProvider", "activate_not_found")
+				return
+			}
+			h.logOutcome(r.Context(), slog.LevelWarn, accountID, "activate_error", slog.String("operation", "activateOidcProvider"))
+			h.writeStoreError(w, r, err)
+			return
+		}
+		if deactivatedIDs == nil {
+			deactivatedIDs = []string{}
+		}
+
+		res := gen.OidcProviderActivationResult{
+			Provider:       providers.ToAPI(saved),
+			DeactivatedIds: deactivatedIDs,
+		}
+		h.logOutcome(r.Context(), slog.LevelInfo, accountID, "activate_ok",
+			slog.String("operation", "activateOidcProvider"),
+			slog.String("idp", saved.IDP),
+			slog.Int("deactivated_count", len(deactivatedIDs)),
+		)
+		w.Header().Set("Cache-Control", "no-store")
+		_ = httpx.WriteJSON(w, http.StatusOK, res)
+	})
+}
+
+func (h *Handler) enforceSingleActiveFallback(acctCtx context.Context, targetID string, switchActive bool) error {
+	items, err := h.store.List(acctCtx)
+	if err != nil {
+		return err
+	}
+	for _, it := range items {
+		if !it.Enabled || it.ID == targetID {
+			continue
+		}
+		if !switchActive {
+			return providers.ErrSingleActiveIDPConflict
+		}
+		it.Enabled = false
+		if _, err := h.store.Put(providers.WithExplicitDisable(acctCtx), it); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (h *Handler) activateFallback(acctCtx context.Context, targetID string) (provider.Provider, []string, error) {
+	target, err := h.store.Get(acctCtx, targetID)
+	if err != nil {
+		return provider.Provider{}, nil, err
+	}
+	items, err := h.store.List(acctCtx)
+	if err != nil {
+		return provider.Provider{}, nil, err
+	}
+	deactivated := make([]string, 0)
+	for _, it := range items {
+		if !it.Enabled || it.ID == target.ID {
+			continue
+		}
+		it.Enabled = false
+		if _, putErr := h.store.Put(providers.WithExplicitDisable(acctCtx), it); putErr != nil {
+			return provider.Provider{}, nil, putErr
+		}
+		deactivated = append(deactivated, it.ID)
+	}
+	target.Enabled = true
+	saved, err := h.store.Put(acctCtx, target)
+	if err != nil {
+		return provider.Provider{}, nil, err
+	}
+	return saved, deactivated, nil
 }
 
 // TestOidcProvider implements POST /api/v1/oidc-providers/{providerId}:test (`testOidcProvider`).
@@ -895,6 +1028,10 @@ func (h *Handler) writeStoreError(w http.ResponseWriter, r *http.Request, err er
 	var fe *provider.FieldError
 	if errors.As(err, &fe) && fe != nil {
 		kit.WriteError(w, r, fe)
+		return
+	}
+	if errors.Is(err, providers.ErrSingleActiveIDPConflict) {
+		httpx.ErrorContext(w, r.Context(), http.StatusConflict, "single_active_idp_conflict", errors.New("an organization can have at most one active SSO identity provider; use switch_active or activate to switch"))
 		return
 	}
 	if errors.Is(err, providers.ErrDuplicateEnabledIDP) {
@@ -1437,6 +1574,13 @@ func (s *providerAdminServer) TestOidcProvider(w http.ResponseWriter, r *http.Re
 		return
 	}
 	s.handler.TestOidcProvider(w, r, providerId, params)
+}
+
+func (s *providerAdminServer) ActivateOidcProvider(w http.ResponseWriter, r *http.Request, providerId string, params gen.ActivateOidcProviderParams) {
+	if s.failClosedIfUnready(w, r) {
+		return
+	}
+	s.handler.ActivateOidcProvider(w, r, providerId, params)
 }
 
 // WireApp wires the OIDC provider admin API handlers onto hugo-cloud's API App
