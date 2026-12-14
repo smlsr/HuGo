@@ -454,7 +454,7 @@ export function McpServersRoute({ onOpenAuthUrl }: McpServersRouteProps = {}) {
                 }}
               />
 
-              {parsedDraft && (
+              {parsedDraft && personalMcpAllowed && (
                 <div
                   data-testid="mcp-parsed-form"
                   className="space-y-3 border p-3"
@@ -524,7 +524,7 @@ export function McpServersRoute({ onOpenAuthUrl }: McpServersRouteProps = {}) {
                       size="sm"
                       variant="primary"
                       data-testid="mcp-draft-save"
-                      disabled={createMutation.isPending}
+                      disabled={!online || createMutation.isPending || !personalMcpAllowed}
                       onClick={() => void handleSaveParsedDraft()}
                     >
                       {createMutation.isPending ? 'Adding…' : 'Add MCP server'}

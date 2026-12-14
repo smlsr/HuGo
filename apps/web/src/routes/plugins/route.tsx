@@ -788,6 +788,8 @@ export function PluginsRoute() {
             canInstall={
               online &&
               canAdmin &&
+              (personalPluginsAllowed ||
+                teamApprovedPluginNames.has(installCardPlugin.name.toLowerCase())) &&
               Boolean(installCardPlugin.version) &&
               Boolean(installCardPlugin.digest)
             }

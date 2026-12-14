@@ -742,7 +742,7 @@ export function SkillsRoute() {
       )}
 
       {/* Import skill flow: preview then add */}
-      {importOpen && canWrite && (
+      {importOpen && canWrite && personalSkillsAllowed && (
         <Card data-testid="skill-import-panel">
           <CardHeader>
             <div>
@@ -850,7 +850,7 @@ export function SkillsRoute() {
       )}
 
       {/* SKILL.md Create / Edit editor */}
-      {editorMode !== 'none' && canWrite && (
+      {editorMode !== 'none' && canWrite && (editorMode !== 'create' || personalSkillsAllowed) && (
         <Card data-testid="skill-editor">
           <CardHeader>
             <div>

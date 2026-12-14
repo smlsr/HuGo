@@ -94,6 +94,14 @@ export function PersonalByokModelsPanel({ compact = false }: PersonalByokModelsP
   const [modelSupportsVision, setModelSupportsVision] = useState(true);
 
   useEffect(() => {
+    if (!personalByokAllowed) {
+      setShowAddKeyForm(false);
+      setShowAddModelForm(false);
+      setNewKeySecret('');
+    }
+  }, [personalByokAllowed]);
+
+  useEffect(() => {
     return () => {
       setNewKeySecret('');
       setRotateSecret('');
@@ -422,6 +430,14 @@ export function PersonalByokModelsPanel({ compact = false }: PersonalByokModelsP
           'Only HuGo Inference routes through Cloud Bifrost. Personal BYOK and Team BYOK keys execute directly from your bot to your configured upstream provider.'}
       </div>
 
+      {!personalByokAllowed && (
+        <TeamPolicyBanner
+          testId="byok-team-policy-disabled"
+          title="Personal Models & BYOK are disabled by your Team"
+          description="Your organization administrator has disabled adding personal BYOK keys and custom models. Use Team-enabled models or Cloud Inference per your organization policy."
+        />
+      )}
+
       <ScreenState
         state={lifecycle}
         errorMessage={
@@ -516,13 +532,6 @@ export function PersonalByokModelsPanel({ compact = false }: PersonalByokModelsP
         ) : null}
 
         {/* Tier 3a: Personal BYOK Keys */}
-        {!personalByokAllowed && (
-          <TeamPolicyBanner
-            testId="byok-team-policy-disabled"
-            title="Personal Models & BYOK are disabled by your Team"
-            description="Your organization administrator has disabled adding personal BYOK keys and custom models. Use Team-enabled models or Cloud Inference per your organization policy."
-          />
-        )}
         <Card data-testid="my-byok-keys-card">
           <CardHeader>
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -546,7 +555,7 @@ export function PersonalByokModelsPanel({ compact = false }: PersonalByokModelsP
             </div>
           </CardHeader>
           <CardContent className="space-y-3">
-            {showAddKeyForm && canWrite ? (
+            {showAddKeyForm && canWrite && personalByokAllowed ? (
               <form
                 onSubmit={handleAddKeySubmit}
                 data-testid="my-byok-key-form"
@@ -743,7 +752,7 @@ export function PersonalByokModelsPanel({ compact = false }: PersonalByokModelsP
             </div>
           </CardHeader>
           <CardContent className="space-y-3">
-            {showAddModelForm && canWrite ? (
+            {showAddModelForm && canWrite && personalByokAllowed ? (
               <form
                 onSubmit={handleAddModelSubmit}
                 data-testid="my-byok-model-form"
@@ -917,7 +926,7 @@ export function PersonalByokModelsPanel({ compact = false }: PersonalByokModelsP
             <Button
               size="sm"
               data-testid="my-byok-key-add"
-              disabled={!online || !canWrite}
+              disabled={!online || !canWrite || !personalByokAllowed}
               onClick={() => setShowAddKeyForm(true)}
             >
               Add Personal Key
