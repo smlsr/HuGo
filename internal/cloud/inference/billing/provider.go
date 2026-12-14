@@ -30,6 +30,12 @@ const (
 	// docs/spec/CONFIG-KEYS.md).
 	DefaultWebhookSecretRef = "env:BILLING_WEBHOOK_SECRET"
 
+	// DefaultWebhookSecretGSMRef and DefaultWebhookSecretGSMID are the GCP
+	// Secret Manager fallback references used in non-local cloud deployments
+	// when env:BILLING_WEBHOOK_SECRET is unset (CR-042).
+	DefaultWebhookSecretGSMRef = "gsm:BILLING_WEBHOOK_SECRET"
+	DefaultWebhookSecretGSMID  = "hugo-billing-webhook-secret"
+
 	// HeaderHugoSignature carries HMAC-SHA256 webhook signatures (`sha256=<hex>`).
 	HeaderHugoSignature = "X-Hugo-Signature"
 
@@ -52,6 +58,7 @@ var _ ports.Billing = (*HMACBillingProvider)(nil)
 type ProviderConfig struct {
 	Secrets             ports.Secrets
 	WebhookSecretRef    string
+	FallbackSecretRefs  []string
 	StaticWebhookSecret string
 
 	// CheckoutBaseURL is the hosted checkout URL prefix when running without a
@@ -75,14 +82,15 @@ type ProviderConfig struct {
 // and configurable hosted checkout sessions (local or hugo-fakes HTTP double;
 // zero live vendor SDKs).
 type HMACBillingProvider struct {
-	secrets          ports.Secrets
-	webhookSecretRef string
-	staticSecret     string
-	checkoutBaseURL  string
-	checkoutEndpoint string
-	httpClient       *http.Client
-	stripeTolerance  time.Duration
-	clock            ports.Clock
+	secrets            ports.Secrets
+	webhookSecretRef   string
+	fallbackSecretRefs []string
+	staticSecret       string
+	checkoutBaseURL    string
+	checkoutEndpoint   string
+	httpClient         *http.Client
+	stripeTolerance    time.Duration
+	clock              ports.Clock
 
 	mu        sync.Mutex
 	byIdemKey map[string]ports.BillingCheckoutSession
@@ -93,6 +101,21 @@ func NewHMACBillingProvider(cfg ProviderConfig) *HMACBillingProvider {
 	ref := strings.TrimSpace(cfg.WebhookSecretRef)
 	if ref == "" {
 		ref = DefaultWebhookSecretRef
+	}
+	var fallbacks []string
+	if len(cfg.FallbackSecretRefs) > 0 {
+		seen := make(map[string]struct{}, len(cfg.FallbackSecretRefs))
+		for _, r := range cfg.FallbackSecretRefs {
+			trimmed := strings.TrimSpace(r)
+			if trimmed == "" || trimmed == ref {
+				continue
+			}
+			if _, dup := seen[trimmed]; dup {
+				continue
+			}
+			seen[trimmed] = struct{}{}
+			fallbacks = append(fallbacks, trimmed)
+		}
 	}
 	baseURL := strings.TrimRight(strings.TrimSpace(cfg.CheckoutBaseURL), "/")
 	if baseURL == "" {
@@ -107,15 +130,16 @@ func NewHMACBillingProvider(cfg ProviderConfig) *HMACBillingProvider {
 		clk = ports.RealClock{}
 	}
 	return &HMACBillingProvider{
-		secrets:          cfg.Secrets,
-		webhookSecretRef: ref,
-		staticSecret:     cfg.StaticWebhookSecret,
-		checkoutBaseURL:  baseURL,
-		checkoutEndpoint: strings.TrimSpace(cfg.CheckoutEndpoint),
-		httpClient:       client,
-		stripeTolerance:  cfg.StripeTolerance,
-		clock:            clk,
-		byIdemKey:        make(map[string]ports.BillingCheckoutSession),
+		secrets:            cfg.Secrets,
+		webhookSecretRef:   ref,
+		fallbackSecretRefs: fallbacks,
+		staticSecret:       cfg.StaticWebhookSecret,
+		checkoutBaseURL:    baseURL,
+		checkoutEndpoint:   strings.TrimSpace(cfg.CheckoutEndpoint),
+		httpClient:         client,
+		stripeTolerance:    cfg.StripeTolerance,
+		clock:              clk,
+		byIdemKey:          make(map[string]ports.BillingCheckoutSession),
 	}
 }
 
@@ -292,33 +316,86 @@ func (p *HMACBillingProvider) VerifyWebhook(ctx context.Context, req ports.Billi
 
 func (p *HMACBillingProvider) resolveWebhookSecret(ctx context.Context) (string, error) {
 	staticSecret := strings.TrimSpace(p.staticSecret)
+	usableStatic := staticSecret != "" && !strings.HasPrefix(staticSecret, "__GENERATE")
+
 	if p.secrets != nil && p.webhookSecretRef != "" {
 		if _, parseErr := ports.ParseSecretRef(p.webhookSecretRef); parseErr != nil {
-			if staticSecret != "" && !strings.HasPrefix(staticSecret, "__GENERATE") {
+			if usableStatic {
 				return staticSecret, nil
 			}
 			return "", fmt.Errorf("%w: %w", ErrWebhookSecretUnavailable, parseErr)
 		}
 		raw, err := p.secrets.Get(ctx, p.webhookSecretRef)
 		if err != nil {
-			if errors.Is(err, ports.ErrNotFound) && staticSecret != "" && !strings.HasPrefix(staticSecret, "__GENERATE") {
-				return staticSecret, nil
+			if errors.Is(err, ports.ErrNotFound) {
+				if fallback, ok := p.resolveFallbackWebhookSecrets(ctx); ok {
+					return fallback, nil
+				}
+				if usableStatic {
+					return staticSecret, nil
+				}
 			}
 			return "", fmt.Errorf("%w: %w", ErrWebhookSecretUnavailable, err)
 		}
 		s := strings.TrimSpace(raw)
-		if s == "" || strings.HasPrefix(s, "__GENERATE") {
-			if staticSecret != "" && !strings.HasPrefix(staticSecret, "__GENERATE") {
+		if strings.HasPrefix(strings.ToLower(s), "gsm:") {
+			indirectRef := "gsm:" + strings.TrimSpace(s[4:])
+			if resolved, ok := p.resolveSingleGSMRef(ctx, indirectRef); ok {
+				return resolved, nil
+			}
+			// Explicit gsm: override on the primary ref must fail closed rather
+			// than silently falling back to default GSM or static secrets.
+			return "", fmt.Errorf("%w: unresolved gsm secret reference", ErrWebhookSecretUnavailable)
+		}
+		if s == "" {
+			if fallback, ok := p.resolveFallbackWebhookSecrets(ctx); ok {
+				return fallback, nil
+			}
+			if usableStatic {
+				return staticSecret, nil
+			}
+			return "", fmt.Errorf("%w: empty or placeholder secret", ErrWebhookSecretUnavailable)
+		}
+		if strings.HasPrefix(s, "__GENERATE") {
+			if usableStatic {
 				return staticSecret, nil
 			}
 			return "", fmt.Errorf("%w: empty or placeholder secret", ErrWebhookSecretUnavailable)
 		}
 		return s, nil
 	}
-	if staticSecret != "" && !strings.HasPrefix(staticSecret, "__GENERATE") {
+	if usableStatic {
 		return staticSecret, nil
 	}
 	return "", fmt.Errorf("%w: webhook secret not configured", ErrWebhookSecretUnavailable)
+}
+
+func (p *HMACBillingProvider) resolveFallbackWebhookSecrets(ctx context.Context) (string, bool) {
+	if p.secrets == nil || len(p.fallbackSecretRefs) == 0 {
+		return "", false
+	}
+	for _, ref := range p.fallbackSecretRefs {
+		if resolved, ok := p.resolveSingleGSMRef(ctx, ref); ok {
+			return resolved, true
+		}
+	}
+	return "", false
+}
+
+func (p *HMACBillingProvider) resolveSingleGSMRef(ctx context.Context, ref string) (string, bool) {
+	parsed, err := ports.ParseSecretRef(ref)
+	if err != nil {
+		return "", false
+	}
+	raw, err := p.secrets.Get(ctx, parsed.String())
+	if err != nil {
+		return "", false
+	}
+	s := strings.TrimSpace(raw)
+	if s == "" || strings.HasPrefix(s, "__GENERATE") || strings.HasPrefix(strings.ToLower(s), "gsm:") {
+		return "", false
+	}
+	return s, true
 }
 
 func verifyHugoSignature(secret, headerVal string, payload []byte) bool {

@@ -193,6 +193,8 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 		}
 		if strings.TrimSpace(cfg.OTLPEndpoint) != "" {
 			telOpts = append(telOpts, telemetry.WithEndpoint(cfg.OTLPEndpoint))
+		} else if !hasExplicitOTLPEndpoint() {
+			telOpts = append(telOpts, telemetry.WithNoExport())
 		}
 		providers, err := telemetry.Setup(ctx, ServiceName, telOpts...)
 		if err != nil {
@@ -450,4 +452,18 @@ func (a *App) handleVersion(w http.ResponseWriter, _ *http.Request) {
 		"buildDate":   buildinfo.Built(),
 	}
 	_ = httpx.WriteJSON(w, http.StatusOK, payload)
+}
+
+func hasExplicitOTLPEndpoint() bool {
+	for _, k := range []string{
+		"OTEL_EXPORTER_OTLP_ENDPOINT",
+		"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+		"OTEL_EXPORTER_OTLP_METRICS_ENDPOINT",
+		"OTEL_EXPORTER_OTLP_LOGS_ENDPOINT",
+	} {
+		if strings.TrimSpace(os.Getenv(k)) != "" {
+			return true
+		}
+	}
+	return false
 }

@@ -138,22 +138,22 @@ run "AC1_least_privilege_secret_iam_binds_only_manifest_consumers" {
   }
 
   # Total bindings across the 19 cloud secrets from scripts/secrets/manifest.yaml:
-  # DATABASE_URL(3) + REDIS_URL(4) + SESSION_SIGNING_KEY(2) + BIFROST_ADMIN_KEY(2) +
+  # DATABASE_URL(4) + REDIS_URL(4) + SESSION_SIGNING_KEY(2) + BIFROST_ADMIN_KEY(2) +
   # BILLING_WEBHOOK_SECRET(1) + MAIL_INBOUND_SECRET(1) + FLY(2) + E2B(2) + APNS(2) + FCM(2) + WEBPUSH(2) +
   # BROWSERBASE_API_KEY(2) + BROWSERBASE_PROJECT_ID(2) + KERNEL_API_KEY(2) + HUGO_DIRECTORY_SIGNING_KEY(2) +
   # HUGO_GOOGLE_OIDC_CLIENT_SECRET(1) + HUGO_GOOGLE_OIDC_CLIENT_ID(1) + HUGO_BOOTSTRAP_ADMIN_PASSWORD(1) +
-  # HUGO_SIGNUP_SECRET(1) = 35.
+  # HUGO_SIGNUP_SECRET(1) = 36.
   assert {
-    condition     = length(google_secret_manager_secret_iam_member.consumer_accessor) == 35
-    error_message = "Expected exactly 35 least-privilege secretAccessor bindings matching manifest consumers."
+    condition     = length(google_secret_manager_secret_iam_member.consumer_accessor) == 36
+    error_message = "Expected exactly 36 least-privilege secretAccessor bindings matching manifest consumers."
   }
 
   assert {
     condition = (
       contains(keys(google_secret_manager_secret_iam_member.consumer_accessor), "DATABASE_URL/hugo-cloud-api") &&
+      contains(keys(google_secret_manager_secret_iam_member.consumer_accessor), "DATABASE_URL/hugo-cloud-hub") &&
       contains(keys(google_secret_manager_secret_iam_member.consumer_accessor), "DATABASE_URL/hugo-cloud-scheduler") &&
       contains(keys(google_secret_manager_secret_iam_member.consumer_accessor), "DATABASE_URL/hugo-cloud-worker") &&
-      !contains(keys(google_secret_manager_secret_iam_member.consumer_accessor), "DATABASE_URL/hugo-cloud-hub") &&
       !contains(keys(google_secret_manager_secret_iam_member.consumer_accessor), "DATABASE_URL/hugo-bifrost") &&
       contains(keys(google_secret_manager_secret_iam_member.consumer_accessor), "BIFROST_ADMIN_KEY/hugo-bifrost") &&
       !contains(keys(google_secret_manager_secret_iam_member.consumer_accessor), "SESSION_SIGNING_KEY/hugo-bifrost") &&

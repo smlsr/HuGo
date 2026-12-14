@@ -510,6 +510,7 @@ assert_contains "AC3 phase (c) builds hugo-otel-collector image" "$CALL_LOG" "ot
 assert_contains "AC3 phase (d) deploys with SKIP_PUBLIC_SMOKE=1" "$CALL_LOG" "SKIP_PUBLIC_SMOKE=1"
 assert_contains "AC3 phase (e) runs cloud-seed ENV=dev" "$CALL_LOG" "cloud-seed ENV=dev"
 assert_contains "AC3 phase (e) bootstraps hugo-admin-password in Secret Manager" "$OUT_LOG" "Bootstrapped Secret Manager secret hugo-admin-password"
+assert_contains "AC3 phase (e) bootstraps hugo-signup-secret in Secret Manager" "$OUT_LOG" "Bootstrapped Secret Manager secret hugo-signup-secret"
 assert_contains "AC3 phase (e) reconciles canonical cloud Google OIDC provider" "$OUT_LOG" "Reconciled canonical cloud Google OIDC provider 01J00000000000000000000281"
 assert_contains "AC3 phase (f) polls PROVISIONING then ACTIVE" "$OUT_LOG" "state=PROVISIONING"
 assert_contains "AC3 phase (f) detects ACTIVE + HTTP 200" "$OUT_LOG" "state=ACTIVE https_healthz=200"
@@ -520,6 +521,18 @@ if [ -s "${TEST_SECRETS_DIR}/hugo-bootstrap-admin-password" ]; then
   ok "AC3 phase (e) mirrors hugo-admin-password into hugo-bootstrap-admin-password"
 else
   bad "AC3 phase (e) mirrors hugo-admin-password into hugo-bootstrap-admin-password"
+fi
+if [ -s "${TEST_SECRETS_DIR}/hugo-signup-secret" ] && [ "${#TEST_SECRET_VALUE}" -gt 0 ]; then
+  signup_val="$(cat "${TEST_SECRETS_DIR}/hugo-signup-secret")"
+  if [[ "$signup_val" =~ ^[0-9a-f]{64}$ ]]; then
+    ok "AC3 phase (e) stores 64-char hex random hugo-signup-secret"
+  else
+    bad "AC3 phase (e) hugo-signup-secret format invalid (len=${#signup_val})"
+  fi
+  assert_not_contains "AC3 signup secret never printed to stdout/stderr" "$OUT_LOG" "$signup_val"
+  assert_not_contains "AC3 signup secret never written to summary.json" "$SUMMARY_FILE" "$signup_val"
+else
+  bad "AC3 phase (e) bootstraps hugo-signup-secret in Secret Manager"
 fi
 assert_not_contains "AC3 signing key never printed to stdout/stderr" "$OUT_LOG" "$TEST_SECRET_VALUE"
 assert_not_contains "AC3 admin password never printed to stdout/stderr" "$OUT_LOG" "$(cat "${TEST_SECRETS_DIR}/hugo-admin-password")"
@@ -1006,6 +1019,12 @@ GCLOUD_BIN="${STUB_BIN}/gcloud" \
       ok "AC8 unseal pass also bootstraps hugo-admin-password"
     else
       bad "AC8 unseal pass also bootstraps hugo-admin-password"
+    fi
+    if [ -s "${SEAL_GSM}/hugo-signup-secret" ]; then
+      ok "AC8 unseal pass also bootstraps hugo-signup-secret"
+      assert_not_contains "AC8 unseal output never prints plaintext hugo-signup-secret" "$UNSEAL_OUT" "$(cat "${SEAL_GSM}/hugo-signup-secret")"
+    else
+      bad "AC8 unseal pass also bootstraps hugo-signup-secret"
     fi
   else
     cat "$UNSEAL_OUT" >&2

@@ -2132,3 +2132,261 @@ func TestAC4_FailedReplacementAndConcurrentEvictionPresenceOrdering(t *testing.T
 		}
 	}
 }
+
+func TestCR042_RoleHubLazyStoresResolveGSMDatabaseURL(t *testing.T) {
+	t.Setenv("DATABASE_URL", "")
+	t.Setenv("HUGO_HUB_DATABASE_URL", "")
+	t.Setenv("HUGO_TUNNEL_SERVER_NAME", "")
+	t.Setenv("HUGO_API_BASE_URL", "")
+	t.Setenv("HUGO_API_URL", "")
+	t.Setenv("HUGO_ENFORCE_CLIENT_VERSION", "")
+
+	const (
+		accountID = "01J0000000000000000000000A"
+		deviceID  = "01J00000000000000000000092"
+	)
+
+	seedHubSQLite := func(t *testing.T) (string, *testDevice) {
+		t.Helper()
+		dbPath := filepath.Join(t.TempDir(), "hub_gsm_wire.db")
+		seedCtx := context.Background()
+		cStore, err := corestore.Open(seedCtx, corestore.Config{
+			Dialect: corestore.DialectSQLite,
+			DSN:     dbPath,
+		})
+		if err != nil {
+			t.Fatalf("corestore.Open: %v", err)
+		}
+		if err := cStore.Migrate(seedCtx); err != nil {
+			_ = cStore.Close()
+			t.Fatalf("corestore.Migrate: %v", err)
+		}
+		sqlDB, err := cStore.DB().DB()
+		if err != nil {
+			_ = cStore.Close()
+			t.Fatalf("sql.DB: %v", err)
+		}
+		if err := storedevices.MigrateSQLiteCloudTables(seedCtx, sqlDB); err != nil {
+			_ = cStore.Close()
+			t.Fatalf("MigrateSQLiteCloudTables: %v", err)
+		}
+		if err := prodcapstore.MigrateSQLite(seedCtx, sqlDB); err != nil {
+			_ = cStore.Close()
+			t.Fatalf("prodcapstore.MigrateSQLite: %v", err)
+		}
+		pub, priv, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			_ = cStore.Close()
+			t.Fatalf("ed25519.GenerateKey: %v", err)
+		}
+		now := time.Now().UTC()
+		if err := cStore.Accounts().Put(seedCtx, corestore.Account{
+			ID:        accountID,
+			Name:      "Acme Hub GSM",
+			Slug:      "acme-hub-gsm",
+			PlanID:    "pro",
+			CreatedAt: now,
+		}); err != nil {
+			_ = cStore.Close()
+			t.Fatalf("seed account: %v", err)
+		}
+		devStore, err := storedevices.NewStore(cStore.DB(), storedevices.DialectSQLite)
+		if err != nil {
+			_ = cStore.Close()
+			t.Fatalf("storedevices.NewStore: %v", err)
+		}
+		if err := devStore.Devices.Put(ports.WithAccount(seedCtx, accountID), storedevices.Device{
+			ID:        deviceID,
+			AccountID: accountID,
+			Name:      "gsm-companion",
+			Kind:      "companion",
+			PublicKey: pub,
+			CreatedAt: now,
+		}); err != nil {
+			_ = cStore.Close()
+			t.Fatalf("seed device: %v", err)
+		}
+		_ = cStore.Close()
+		return dbPath, &testDevice{
+			id:        deviceID,
+			accountID: accountID,
+			pub:       pub,
+			priv:      priv,
+		}
+	}
+
+	noExportOpts := app.WithTelemetryOptions(
+		telemetry.WithNoExport(),
+		telemetry.WithLogWriter(io.Discard),
+		telemetry.WithWarningWriter(io.Discard),
+		telemetry.WithSetGlobal(false),
+	)
+
+	t.Run("SecretIDs_GSM_DATABASE_URL_WiresVerifierAndAuthenticatesDevice", func(t *testing.T) {
+		dbPath, dev := seedHubSQLite(t)
+		secrets := fakes.NewMemorySecrets(map[string]string{
+			"gsm:DATABASE_URL": dbPath,
+		})
+		bus := fakes.NewMemoryBus(ports.RealClock{})
+		hubApp, err := app.New(context.Background(), app.Config{
+			Role:       app.RoleHub,
+			Env:        "dev",
+			BaseURL:    "https://hugoai.smldev.net",
+			GCPProject: "hugo-517401",
+			SecretIDs: map[string]string{
+				"DATABASE_URL": "hugo-database-url",
+			},
+		}, noExportOpts, app.WithSecrets(secrets), app.WithRegistrations(func(a *app.App) {
+			a.Bus = bus
+		}), app.WithRegistrations(tunnelhub.WireApp))
+		if err != nil {
+			t.Fatalf("app.New(RoleHub): %v", err)
+		}
+		defer func() { _ = hubApp.Close(context.Background()) }()
+
+		if hubApp.Config.Role.UsesPostgres() {
+			t.Fatalf("RoleHub.UsesPostgres() must remain false")
+		}
+		if _, ok := hubApp.Repos.Lookup("devices.verifier"); !ok {
+			t.Fatalf("expected devices.verifier to be wired from gsm:DATABASE_URL")
+		}
+		if _, ok := hubApp.Repos.Lookup(prodcapstore.RepoNameClientVersionPolicies); !ok {
+			t.Fatalf("expected client_version_policies to be wired from gsm:DATABASE_URL")
+		}
+
+		srv := httptest.NewServer(hubApp.Router)
+		defer srv.Close()
+
+		client := dialTunnelDevice(t, srv.URL, *dev, nil)
+		defer client.close()
+
+		rawHub, _ := hubApp.Repos.Lookup(tunnelhub.RepoNameHub)
+		h := rawHub.(*tunnelhub.Hub)
+		if _, err := h.Sessions().GetForAccount(accountID, deviceID); err != nil {
+			t.Fatalf("expected authenticated device session over GSM-wired RoleHub: %v", err)
+		}
+	})
+
+	t.Run("Explicit_GSM_Ref_In_Env_ResolvesViaSecrets", func(t *testing.T) {
+		dbPath, dev := seedHubSQLite(t)
+		secrets := fakes.NewMemorySecrets(map[string]string{
+			"env:HUGO_HUB_DATABASE_URL": "gsm:hugo-database-url",
+			"gsm:hugo-database-url":     dbPath,
+		})
+		bus := fakes.NewMemoryBus(ports.RealClock{})
+		hubApp, err := app.New(context.Background(), app.Config{
+			Role:    app.RoleHub,
+			Env:     "dev",
+			BaseURL: "https://hugoai.smldev.net",
+		}, noExportOpts, app.WithSecrets(secrets), app.WithRegistrations(func(a *app.App) {
+			a.Bus = bus
+		}), app.WithRegistrations(tunnelhub.WireApp))
+		if err != nil {
+			t.Fatalf("app.New(RoleHub): %v", err)
+		}
+		defer func() { _ = hubApp.Close(context.Background()) }()
+
+		if _, ok := hubApp.Repos.Lookup("devices.verifier"); !ok {
+			t.Fatalf("expected devices.verifier to be wired from explicit gsm: env ref")
+		}
+
+		srv := httptest.NewServer(hubApp.Router)
+		defer srv.Close()
+		client := dialTunnelDevice(t, srv.URL, *dev, nil)
+		defer client.close()
+	})
+
+	t.Run("Missing_GSM_Secret_FailsClosedWith4401", func(t *testing.T) {
+		secrets := fakes.NewMemorySecrets(nil)
+		bus := fakes.NewMemoryBus(ports.RealClock{})
+		hubApp, err := app.New(context.Background(), app.Config{
+			Role:       app.RoleHub,
+			Env:        "dev",
+			BaseURL:    "https://hugoai.smldev.net",
+			GCPProject: "hugo-517401",
+			SecretIDs: map[string]string{
+				"DATABASE_URL": "hugo-database-url",
+			},
+		}, noExportOpts, app.WithSecrets(secrets), app.WithRegistrations(func(a *app.App) {
+			a.Bus = bus
+		}), app.WithRegistrations(tunnelhub.WireApp))
+		if err != nil {
+			t.Fatalf("app.New(RoleHub): %v", err)
+		}
+		defer func() { _ = hubApp.Close(context.Background()) }()
+
+		if _, ok := hubApp.Repos.Lookup("devices.verifier"); ok {
+			t.Fatalf("expected devices.verifier to remain unwired when GSM resolution fails")
+		}
+
+		srv := httptest.NewServer(hubApp.Router)
+		defer srv.Close()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/api/v1/tunnel"
+		wsFail, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{Subprotocols: []string{tunnelhub.Subprotocol}})
+		if err != nil {
+			t.Fatalf("dial fail-closed hub: %v", err)
+		}
+		_, _, err = wsFail.Read(ctx)
+		if got := websocket.CloseStatus(err); got != tunnelhub.CloseCodeUnauthorized {
+			t.Fatalf("missing GSM secret close code = %d, want 4401 (err=%v)", got, err)
+		}
+		_ = wsFail.CloseNow()
+	})
+
+	t.Run("Transient_GSM_Failure_RetriesAndRecoversOnNextDial", func(t *testing.T) {
+		dbPath, dev := seedHubSQLite(t)
+		secrets := fakes.NewMemorySecrets(nil)
+		clk := fakes.NewFakeClock(time.Date(2026, 12, 14, 18, 0, 0, 0, time.UTC))
+		bus := fakes.NewMemoryBus(clk)
+		hubApp, err := app.New(context.Background(), app.Config{
+			Role:       app.RoleHub,
+			Env:        "dev",
+			BaseURL:    "https://hugoai.smldev.net",
+			GCPProject: "hugo-517401",
+			SecretIDs: map[string]string{
+				"DATABASE_URL": "hugo-database-url",
+			},
+		}, noExportOpts, app.WithClock(clk), app.WithSecrets(secrets), app.WithRegistrations(func(a *app.App) {
+			a.Bus = bus
+		}), app.WithRegistrations(tunnelhub.WireApp))
+		if err != nil {
+			t.Fatalf("app.New(RoleHub): %v", err)
+		}
+		defer func() { _ = hubApp.Close(context.Background()) }()
+
+		srv := httptest.NewServer(hubApp.Router)
+		defer srv.Close()
+
+		// Initially GSM secret is unavailable (e.g. IAM propagation delay) -> fails closed 4401.
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/api/v1/tunnel"
+		wsFail, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{Subprotocols: []string{tunnelhub.Subprotocol}})
+		if err != nil {
+			t.Fatalf("dial before secret available: %v", err)
+		}
+		_, _, err = wsFail.Read(ctx)
+		if got := websocket.CloseStatus(err); got != tunnelhub.CloseCodeUnauthorized {
+			t.Fatalf("initial missing GSM secret close code = %d, want 4401 (err=%v)", got, err)
+		}
+		_ = wsFail.CloseNow()
+
+		// Secret becomes readable and retry cooldown elapses -> next dial self-heals without pod restart.
+		if err := secrets.Put(context.Background(), "gsm:DATABASE_URL", dbPath); err != nil {
+			t.Fatalf("secrets.Put: %v", err)
+		}
+		clk.Advance(11 * time.Second)
+
+		client := dialTunnelDevice(t, srv.URL, *dev, nil)
+		defer client.close()
+
+		rawHub, _ := hubApp.Repos.Lookup(tunnelhub.RepoNameHub)
+		h := rawHub.(*tunnelhub.Hub)
+		if _, err := h.Sessions().GetForAccount(accountID, deviceID); err != nil {
+			t.Fatalf("expected self-healed authenticated device session after GSM recovery: %v", err)
+		}
+	})
+}

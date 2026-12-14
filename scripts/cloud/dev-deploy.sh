@@ -75,6 +75,7 @@ GOOGLE_OIDC_CLIENT_ID_SECRET="${GOOGLE_OIDC_CLIENT_ID_SECRET:-hugo-google-oidc-c
 GOOGLE_OIDC_CLIENT_SECRET_ID="${GOOGLE_OIDC_CLIENT_SECRET_ID:-hugo-google-oidc-client-secret}"
 ADMIN_PASSWORD_SECRET_ID="${ADMIN_PASSWORD_SECRET_ID:-hugo-admin-password}"
 BOOTSTRAP_ADMIN_PASSWORD_SECRET_ID="${BOOTSTRAP_ADMIN_PASSWORD_SECRET_ID:-hugo-bootstrap-admin-password}"
+SIGNUP_SECRET_ID="${SIGNUP_SECRET_ID:-hugo-signup-secret}"
 BIFROST_ADMIN_KEY_SECRET_ID="${BIFROST_ADMIN_KEY_SECRET_ID:-hugo-bifrost-admin-key}"
 BIFROST_VK_SECRET_ID="${BIFROST_VK_SECRET_ID:-hugo-bifrost-vk}"
 BIFROST_READY_VK_NAME="${BIFROST_READY_VK_NAME:-dev-ready-probe}"
@@ -951,6 +952,33 @@ ensure_dev_admin_password() {
   log "Bootstrapped Secret Manager secret ${ADMIN_PASSWORD_SECRET_ID} in project ${PROJECT_ID}"
 }
 
+# Idempotently ensures the GCP-secret-gated sign-up secret (`hugo-signup-secret`)
+# has an enabled Secret Manager version on dev and grants `hugo-cloud-api` GSA
+# secretAccessor without ever printing the secret value (CR-042).
+ensure_dev_signup_secret() {
+  [ -n "${SIGNUP_SECRET_ID:-}" ] || return 0
+  local api_gsa="${HUGO_API_GSA:-${TF_API_GSA:-hugo-${ENV_NAME}-api@${PROJECT_ID}.iam.gserviceaccount.com}}"
+  if gsm_has_enabled_version "$SIGNUP_SECRET_ID"; then
+    "$GCLOUD_BIN" secrets add-iam-policy-binding "$SIGNUP_SECRET_ID" \
+      --project="$PROJECT_ID" \
+      --member="serviceAccount:${api_gsa}" \
+      --role="roles/secretmanager.secretAccessor" >/dev/null 2>&1 || true
+    return 0
+  fi
+  local generated=""
+  generated="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
+  [ -n "$generated" ] || die "failed to generate signup secret"
+  mask_secret "$generated"
+  gsm_put_secret_if_changed "$SIGNUP_SECRET_ID" "$generated" \
+    || die "failed to bootstrap Secret Manager secret '${SIGNUP_SECRET_ID}' in project ${PROJECT_ID}"
+  "$GCLOUD_BIN" secrets add-iam-policy-binding "$SIGNUP_SECRET_ID" \
+    --project="$PROJECT_ID" \
+    --member="serviceAccount:${api_gsa}" \
+    --role="roles/secretmanager.secretAccessor" >/dev/null 2>&1 || true
+  unset generated
+  log "Bootstrapped Secret Manager secret ${SIGNUP_SECRET_ID} in project ${PROJECT_ID}"
+}
+
 make_ram_dir() {
   local base="$work_dir"
   if [ -d "/dev/shm" ] && [ -w "/dev/shm" ]; then
@@ -1408,6 +1436,7 @@ run_seed() {
   ensure_kubeconfig
   unseal_google_oidc_secrets_if_present
   ensure_dev_admin_password
+  ensure_dev_signup_secret
   resolve_dev_google_oidc_secrets
 
   local seed_google_cid=""
@@ -1615,6 +1644,7 @@ main() {
   if [ "$UNSEAL_ONLY" = "1" ]; then
     unseal_google_oidc_secrets_if_present
     ensure_dev_admin_password
+    ensure_dev_signup_secret
     resolve_dev_google_oidc_secrets
     write_summary
     log "Unseal bootstrap complete: google_oidc_ready=${DEV_GOOGLE_OIDC_READY} (project=${PROJECT_ID})"
