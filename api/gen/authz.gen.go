@@ -27,6 +27,13 @@ type PublicOperationAuthz struct {
 // OperationAuthzTable maps every protected OpenAPI operationId to its
 // Casbin (obj, act) requirement.
 var OperationAuthzTable = map[string]OperationAuthz{
+	"activateOidcProvider": {
+		OperationID: "activateOidcProvider",
+		Method:      "POST",
+		Path:        "/api/v1/oidc-providers/{providerId}/activate",
+		Obj:         "oidc_provider",
+		Act:         "admin",
+	},
 	"activatePromptOverride": {
 		OperationID: "activatePromptOverride",
 		Method:      "POST",
@@ -797,6 +804,13 @@ var OperationAuthzTable = map[string]OperationAuthz{
 		Obj:         "device",
 		Act:         "read",
 	},
+	"getDeviceDetails": {
+		OperationID: "getDeviceDetails",
+		Method:      "GET",
+		Path:        "/api/v1/devices/{deviceId}/details",
+		Obj:         "device",
+		Act:         "read",
+	},
 	"getDirectMessage": {
 		OperationID: "getDirectMessage",
 		Method:      "GET",
@@ -816,6 +830,13 @@ var OperationAuthzTable = map[string]OperationAuthz{
 		Method:      "GET",
 		Path:        "/api/v1/prompt-slots/{slotId}/effective",
 		Obj:         "prompt",
+		Act:         "read",
+	},
+	"getEntitlementUsageTrends": {
+		OperationID: "getEntitlementUsageTrends",
+		Method:      "GET",
+		Path:        "/api/v1/entitlements/usage-trends",
+		Obj:         "entitlement",
 		Act:         "read",
 	},
 	"getEntitlements": {
@@ -844,6 +865,13 @@ var OperationAuthzTable = map[string]OperationAuthz{
 		Method:      "GET",
 		Path:        "/api/v1/knowledge/{entryId}",
 		Obj:         "knowledge",
+		Act:         "read",
+	},
+	"getLatestRuntimePipelinePrompts": {
+		OperationID: "getLatestRuntimePipelinePrompts",
+		Method:      "GET",
+		Path:        "/api/v1/runtime/pipeline-prompts/latest",
+		Obj:         "self",
 		Act:         "read",
 	},
 	"getMcpServer": {
@@ -902,6 +930,13 @@ var OperationAuthzTable = map[string]OperationAuthz{
 		Obj:         "browser_routing",
 		Act:         "read",
 	},
+	"getPerUserBudget": {
+		OperationID: "getPerUserBudget",
+		Method:      "GET",
+		Path:        "/api/v1/billing/per-user-budget",
+		Obj:         "billing",
+		Act:         "read",
+	},
 	"getPlatformBifrostConfig": {
 		OperationID: "getPlatformBifrostConfig",
 		Method:      "GET",
@@ -942,6 +977,13 @@ var OperationAuthzTable = map[string]OperationAuthz{
 		Method:      "GET",
 		Path:        "/api/v1/platform/otel/status",
 		Obj:         "platform_otel",
+		Act:         "read",
+	},
+	"getPlatformPipelinePromptVersion": {
+		OperationID: "getPlatformPipelinePromptVersion",
+		Method:      "GET",
+		Path:        "/api/v1/platform/pipeline-prompts/versions/{version}",
+		Obj:         "platform_pipeline",
 		Act:         "read",
 	},
 	"getPrivateOpenAPIJSON": {
@@ -1511,6 +1553,13 @@ var OperationAuthzTable = map[string]OperationAuthz{
 		Obj:         "platform_org",
 		Act:         "read",
 	},
+	"listPlatformPipelinePrompts": {
+		OperationID: "listPlatformPipelinePrompts",
+		Method:      "GET",
+		Path:        "/api/v1/platform/pipeline-prompts",
+		Obj:         "platform_pipeline",
+		Act:         "read",
+	},
 	"listPlatformPlans": {
 		OperationID: "listPlatformPlans",
 		Method:      "GET",
@@ -1826,6 +1875,13 @@ var OperationAuthzTable = map[string]OperationAuthz{
 		Obj:         "knowledge",
 		Act:         "admin",
 	},
+	"publishPlatformPipelinePrompts": {
+		OperationID: "publishPlatformPipelinePrompts",
+		Method:      "POST",
+		Path:        "/api/v1/platform/pipeline-prompts/publish",
+		Obj:         "platform_pipeline",
+		Act:         "write",
+	},
 	"publishPlugin": {
 		OperationID: "publishPlugin",
 		Method:      "POST",
@@ -1971,6 +2027,13 @@ var OperationAuthzTable = map[string]OperationAuthz{
 		Method:      "PUT",
 		Path:        "/api/v1/browser/routing",
 		Obj:         "browser_routing",
+		Act:         "admin",
+	},
+	"putPerUserBudget": {
+		OperationID: "putPerUserBudget",
+		Method:      "PUT",
+		Path:        "/api/v1/billing/per-user-budget",
+		Obj:         "billing",
 		Act:         "admin",
 	},
 	"putPlan": {
@@ -2168,6 +2231,13 @@ var OperationAuthzTable = map[string]OperationAuthz{
 		Path:        "/api/v1/platform/otel/restart",
 		Obj:         "platform_otel",
 		Act:         "admin",
+	},
+	"restorePlatformPipelinePromptVersion": {
+		OperationID: "restorePlatformPipelinePromptVersion",
+		Method:      "POST",
+		Path:        "/api/v1/platform/pipeline-prompts/versions/{version}/restore",
+		Obj:         "platform_pipeline",
+		Act:         "write",
 	},
 	"revertPromptOverride": {
 		OperationID: "revertPromptOverride",
@@ -2673,6 +2743,13 @@ var OperationAuthzTable = map[string]OperationAuthz{
 		Obj:         "oidc_provider",
 		Act:         "admin",
 	},
+	"updateOrgLimits": {
+		OperationID: "updateOrgLimits",
+		Method:      "PUT",
+		Path:        "/api/v1/entitlements/limits",
+		Obj:         "billing",
+		Act:         "admin",
+	},
 	"updatePlatformAdmin": {
 		OperationID: "updatePlatformAdmin",
 		Method:      "PATCH",
@@ -2947,6 +3024,8 @@ var operationAuthzByRoute = map[routeAuthzKey]OperationAuthz{
 	{method: "PUT", path: "/api/v1/billing/budget"}:                                                OperationAuthzTable["putBillingBudget"],
 	{method: "POST", path: "/api/v1/billing/checkout"}:                                             OperationAuthzTable["createCheckout"],
 	{method: "GET", path: "/api/v1/billing/invoices"}:                                              OperationAuthzTable["listInvoices"],
+	{method: "GET", path: "/api/v1/billing/per-user-budget"}:                                       OperationAuthzTable["getPerUserBudget"],
+	{method: "PUT", path: "/api/v1/billing/per-user-budget"}:                                       OperationAuthzTable["putPerUserBudget"],
 	{method: "GET", path: "/api/v1/billing/price-list"}:                                            OperationAuthzTable["listPriceList"],
 	{method: "GET", path: "/api/v1/billing/usage"}:                                                 OperationAuthzTable["listUsage"],
 	{method: "GET", path: "/api/v1/billing/usage/export"}:                                          OperationAuthzTable["exportUsage"],
@@ -3060,6 +3139,7 @@ var operationAuthzByRoute = map[routeAuthzKey]OperationAuthz{
 	{method: "GET", path: "/api/v1/devices"}:                                                       OperationAuthzTable["listDevices"],
 	{method: "POST", path: "/api/v1/devices/link/approve"}:                                         OperationAuthzTable["approveDeviceLink"],
 	{method: "GET", path: "/api/v1/devices/{deviceId}"}:                                            OperationAuthzTable["getDevice"],
+	{method: "GET", path: "/api/v1/devices/{deviceId}/details"}:                                    OperationAuthzTable["getDeviceDetails"],
 	{method: "POST", path: "/api/v1/devices/{deviceId}/revoke"}:                                    OperationAuthzTable["revokeDevice"],
 	{method: "POST", path: "/api/v1/dms"}:                                                          OperationAuthzTable["openDirectMessage"],
 	{method: "GET", path: "/api/v1/dms/{dmId}"}:                                                    OperationAuthzTable["getDirectMessage"],
@@ -3067,6 +3147,8 @@ var operationAuthzByRoute = map[routeAuthzKey]OperationAuthz{
 	{method: "GET", path: "/api/v1/dms/{dmId}/messages"}:                                           OperationAuthzTable["listDirectMessageMessages"],
 	{method: "POST", path: "/api/v1/dms/{dmId}/messages"}:                                          OperationAuthzTable["sendDirectMessage"],
 	{method: "GET", path: "/api/v1/entitlements"}:                                                  OperationAuthzTable["getEntitlements"],
+	{method: "PUT", path: "/api/v1/entitlements/limits"}:                                           OperationAuthzTable["updateOrgLimits"],
+	{method: "GET", path: "/api/v1/entitlements/usage-trends"}:                                     OperationAuthzTable["getEntitlementUsageTrends"],
 	{method: "GET", path: "/api/v1/events"}:                                                        OperationAuthzTable["openEventStream"],
 	{method: "POST", path: "/api/v1/inference/chat/completions"}:                                   OperationAuthzTable["createChatCompletion"],
 	{method: "POST", path: "/api/v1/inference/embeddings"}:                                         OperationAuthzTable["createEmbedding"],
@@ -3144,6 +3226,7 @@ var operationAuthzByRoute = map[routeAuthzKey]OperationAuthz{
 	{method: "GET", path: "/api/v1/oidc-providers"}:                                                OperationAuthzTable["listOidcProviders"],
 	{method: "POST", path: "/api/v1/oidc-providers"}:                                               OperationAuthzTable["createOidcProvider"],
 	{method: "PATCH", path: "/api/v1/oidc-providers/{providerId}"}:                                 OperationAuthzTable["updateOidcProvider"],
+	{method: "POST", path: "/api/v1/oidc-providers/{providerId}/activate"}:                         OperationAuthzTable["activateOidcProvider"],
 	{method: "POST", path: "/api/v1/oidc-providers/{providerId}:test"}:                             OperationAuthzTable["testOidcProvider"],
 	{method: "GET", path: "/api/v1/openapi.json"}:                                                  OperationAuthzTable["getPrivateOpenAPIJSON"],
 	{method: "GET", path: "/api/v1/openapi.yaml"}:                                                  OperationAuthzTable["getPrivateOpenAPIYAML"],
@@ -3177,6 +3260,10 @@ var operationAuthzByRoute = map[routeAuthzKey]OperationAuthz{
 	{method: "POST", path: "/api/v1/platform/otel/restart"}:                                        OperationAuthzTable["restartPlatformOtel"],
 	{method: "GET", path: "/api/v1/platform/otel/status"}:                                          OperationAuthzTable["getPlatformOtelStatus"],
 	{method: "POST", path: "/api/v1/platform/otel/validate"}:                                       OperationAuthzTable["validatePlatformOtelConfig"],
+	{method: "GET", path: "/api/v1/platform/pipeline-prompts"}:                                     OperationAuthzTable["listPlatformPipelinePrompts"],
+	{method: "POST", path: "/api/v1/platform/pipeline-prompts/publish"}:                            OperationAuthzTable["publishPlatformPipelinePrompts"],
+	{method: "GET", path: "/api/v1/platform/pipeline-prompts/versions/{version}"}:                  OperationAuthzTable["getPlatformPipelinePromptVersion"],
+	{method: "POST", path: "/api/v1/platform/pipeline-prompts/versions/{version}/restore"}:         OperationAuthzTable["restorePlatformPipelinePromptVersion"],
 	{method: "GET", path: "/api/v1/platform/plans"}:                                                OperationAuthzTable["listPlatformPlans"],
 	{method: "POST", path: "/api/v1/platform/plans"}:                                               OperationAuthzTable["createPlatformPlan"],
 	{method: "PATCH", path: "/api/v1/platform/plans/{planId}"}:                                     OperationAuthzTable["updatePlatformPlan"],
@@ -3245,6 +3332,7 @@ var operationAuthzByRoute = map[routeAuthzKey]OperationAuthz{
 	{method: "GET", path: "/api/v1/runs/{runId}/transfers"}:                                        OperationAuthzTable["listRunTransfers"],
 	{method: "POST", path: "/api/v1/runs/{runId}/transfers"}:                                       OperationAuthzTable["createRunTransfer"],
 	{method: "GET", path: "/api/v1/runs/{runId}/usage"}:                                            OperationAuthzTable["getRunUsage"],
+	{method: "GET", path: "/api/v1/runtime/pipeline-prompts/latest"}:                               OperationAuthzTable["getLatestRuntimePipelinePrompts"],
 	{method: "GET", path: "/api/v1/showcase-templates"}:                                            OperationAuthzTable["listShowcaseTemplates"],
 	{method: "GET", path: "/api/v1/showcase-templates/{templateId}"}:                               OperationAuthzTable["getShowcaseTemplate"],
 	{method: "POST", path: "/api/v1/showcase-templates/{templateId}/plan"}:                         OperationAuthzTable["planShowcaseTemplate"],

@@ -597,4 +597,43 @@ describe('CR-033 S56 Platform Plans Screen', () => {
       );
     });
   });
+
+  it('CR-035 AC2: creates plan with monthly price (price_monthly_cents) and configurable per-member & aggregate team limits', async () => {
+    const user = userEvent.setup();
+    const { mockFetch, calls } = createMockPlansFetch(makeInitialPlans());
+
+    renderPlansPage({ permissions: PLAN_PERMS, customFetch: mockFetch });
+    await waitFor(() => {
+      expect(screen.getByTestId('platform-plans-create')).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByTestId('platform-plans-create'));
+    await user.type(screen.getByTestId('platform-plan-input-display-name'), 'Scale Team');
+    await user.type(screen.getByTestId('platform-plan-input-slug'), 'scale-team');
+
+    const monthlyInput = screen.getByTestId('platform-plan-input-monthly-price');
+    await user.clear(monthlyInput);
+    await user.type(monthlyInput, '199.00');
+
+    // Toggle per-member limits off and back on, and toggle aggregate team limits off.
+    const pmToggle = screen.getByTestId('platform-plan-per-member-enabled');
+    const tlToggle = screen.getByTestId('platform-plan-team-limits-enabled');
+    expect(pmToggle).toBeChecked();
+    expect(tlToggle).toBeChecked();
+    await user.click(tlToggle);
+    expect(tlToggle).not.toBeChecked();
+    expect(screen.getByTestId('platform-plan-team-tokens')).toBeDisabled();
+
+    await user.click(screen.getByTestId('platform-plan-form-submit'));
+    await waitFor(() => {
+      expect(calls.some((c) => c.method === 'POST')).toBe(true);
+    });
+    const postCall = calls.find((c) => c.method === 'POST');
+    expect(postCall?.body).toMatchObject({
+      slug: 'scale-team',
+      price_monthly_cents: 19900,
+      per_member_limits: { enabled: true },
+      aggregate_team_limits: { enabled: false },
+    });
+  });
 });

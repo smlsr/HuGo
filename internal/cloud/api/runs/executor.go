@@ -24,6 +24,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/agent/pipeline/assemble"
 	"github.com/hugo-ai/hugo/internal/agent/pipeline/hydrate"
 	"github.com/hugo-ai/hugo/internal/attachments"
+	"github.com/hugo-ai/hugo/internal/authz/enforcer"
 	"github.com/hugo-ai/hugo/internal/billing/meter"
 	"github.com/hugo-ai/hugo/internal/boards"
 	boardtools "github.com/hugo-ai/hugo/internal/boards/tools"
@@ -431,7 +432,11 @@ func (e *CloudExecutor) EnqueueRun(
 	}
 	e.pruneExpiredLocked()
 
-	cancelCtx, cancelRun := context.WithCancel(ports.WithAccount(e.baseCtx, run.AccountID))
+	baseRunCtx := ports.WithAccount(e.baseCtx, run.AccountID)
+	if principal, ok := enforcer.PrincipalFromContext(ctx); ok {
+		baseRunCtx = enforcer.WithPrincipal(baseRunCtx, principal)
+	}
+	cancelCtx, cancelRun := context.WithCancel(baseRunCtx)
 	runCtx, cancelTimeout := context.WithTimeoutCause(cancelCtx, e.runTimeout, errCloudRunTimeout)
 	live := &cloudLiveRun{
 		accountID: run.AccountID,
@@ -1878,6 +1883,21 @@ func (e *CloudExecutor) wrapMeteredDriverResolver(
 			return nil, resolved, err
 		}
 		hostedBy, credSource := e.classifyCloudHostedBy(resolved.Ref.Engine)
+		userID := ""
+		if p, ok := enforcer.PrincipalFromContext(ctx); ok {
+			userID = strings.TrimSpace(p.UserID)
+			if userID == "" && strings.HasPrefix(strings.TrimSpace(p.Subject), "user:") {
+				userID = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(p.Subject), "user:"))
+			}
+		}
+		if userID == "" && e.db != nil && e.db.Migrator().HasColumn("bots", "owner_user_id") {
+			var ownerID string
+			_ = e.db.WithContext(ctx).Table("bots").
+				Select("COALESCE(owner_user_id, '')").
+				Where("id = ? AND account_id = ?", bot.ID, run.AccountID).
+				Scan(&ownerID).Error
+			userID = strings.TrimSpace(ownerID)
+		}
 		return &cloudMeteredDriver{
 			inner:       drv,
 			meter:       e.usageMeter,
@@ -1886,6 +1906,7 @@ func (e *CloudExecutor) wrapMeteredDriverResolver(
 			logger:      e.logger,
 			accountID:   run.AccountID,
 			botID:       bot.ID,
+			userID:      userID,
 			convID:      conv.ID,
 			runID:       run.ID,
 			rootRunID:   rootRunID,
@@ -1929,6 +1950,10 @@ func (e *CloudExecutor) classifyCloudHostedBy(engineName string) (ports.HostedBy
 	return hostedBy, meter.ResolveCredentialSource(hostedBy)
 }
 
+type perUserBudgetChecker interface {
+	CheckPerUserBudget(ctx context.Context, userID string, estimatedCloudMicros int64, hostedBy ports.HostedBy) (meter.PerUserBudgetCheckResult, error)
+}
+
 type cloudMeteredDriver struct {
 	inner       ports.Driver
 	meter       ports.UsageMeter
@@ -1937,6 +1962,7 @@ type cloudMeteredDriver struct {
 	logger      *slog.Logger
 	accountID   string
 	botID       string
+	userID      string
 	convID      string
 	runID       string
 	rootRunID   string
@@ -2020,6 +2046,20 @@ func (d *cloudMeteredDriver) Stream(ctx context.Context, req ports.TurnRequest, 
 			}
 			return nil, fmt.Errorf("cloud executor: budget check failed: %w", bErr)
 		}
+		if d.userID != "" {
+			if pub, ok := d.meter.(perUserBudgetChecker); ok {
+				if _, pubErr := pub.CheckPerUserBudget(acctCtx, d.userID, reserveMicros, ports.HostedByHugoCloud); pubErr != nil {
+					if out != nil {
+						close(out)
+					}
+					if errors.Is(pubErr, meter.ErrPerUserBudgetExceeded) {
+						d.recordRejectedStep(acctCtx, stepIdx, idemKey, ports.UsageOutcomeBudgetExceeded)
+						return nil, meter.ErrPerUserBudgetExceeded
+					}
+					return nil, fmt.Errorf("cloud executor: per-user budget check failed: %w", pubErr)
+				}
+			}
+		}
 		if d.ledger == nil {
 			if out != nil {
 				close(out)
@@ -2074,6 +2114,7 @@ func (d *cloudMeteredDriver) recordRejectedStep(
 		ModelRef:       d.modelRef,
 		UnitKind:       ports.UsageUnitToken,
 		BotID:          d.botID,
+		UserID:         d.userID,
 		ConversationID: d.convID,
 		RunID:          d.runID,
 		RootRunID:      d.rootRunID,
@@ -2145,6 +2186,7 @@ func (d *cloudMeteredDriver) recordStep(
 		ModelRef:       d.modelRef,
 		UnitKind:       ports.UsageUnitToken,
 		BotID:          d.botID,
+		UserID:         d.userID,
 		ConversationID: d.convID,
 		RunID:          d.runID,
 		RootRunID:      d.rootRunID,

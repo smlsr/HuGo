@@ -52,6 +52,7 @@ import {
   type Invoice,
   type UsageRangePreset,
 } from './queries';
+import { PerUserBudgetSection } from './PerUserBudgetSection';
 
 export interface BillingRouteProps {
   /** Optional lifecycle override for deterministic state rendering tests. */
@@ -1252,6 +1253,12 @@ export function BillingRoute({
                 </CardContent>
               </Card>
             </div>
+
+            {/* Org-wide Per-User Monthly Budget (CR-035) */}
+            <PerUserBudgetSection
+              enabled={queriesEnabled}
+              onNotice={(n) => setNotice(n)}
+            />
 
             {priceList.length > 0 && (
               <Card>

@@ -458,3 +458,33 @@ Added to `config/casbin/policy.csv` and verified by `internal/authz/matrix` (`go
 | `user_byok` | `read` | allow | allow | allow | allow | allow | deny | listMyByokKeys, listMyByokModels, listMyAvailableModels |
 | `user_byok` | `write` | allow | allow | allow | allow | allow | deny | createMyByokKey, rotateMyByokKey, revokeMyByokKey, createMyByokModel, updateMyByokModel, deleteMyByokModel |
 
+## 15. Fleet Details, Per-User Budgets, Member/Team Limits, Single-Active SSO IdP & Versioned Pipeline Prompts (`CR-035`)
+
+### 15.1 Single-active IdP per Organization invariant
+
+- **At most one active OIDC IdP per Organization (`account_id`):** enforced at both the database layer (`uq_oidc_providers_one_active_per_account` partial unique index `ON oidc_providers (account_id) WHERE enabled = true`, with matching SQLite partial unique index) and inside `internal/auth/providers` transactions (`pg_advisory_xact_lock` on `hugo:oidc_providers:active_account:<account_id>`).
+- Enabling a second provider for an organization without `switch_active: true` returns HTTP `409 Conflict` (`code: "single_active_idp_conflict"`). Passing `switch_active: true` on `createOidcProvider` / `updateOidcProvider` or invoking `POST /api/v1/oidc-providers/{providerId}/activate` (`activateOidcProvider`, Casbin `oidc_provider:admin`) atomically deactivates any previously active IdP in that organization and activates the requested provider in a single transaction, writing a hash-chained audit row.
+
+### 15.2 Org Per-User Budgets & Per-Member / Aggregate Team Limits
+
+- **Org Per-User Budget (`GET`/`PUT /api/v1/billing/per-user-budget`, Casbin `billing:read` / `billing:admin`):** configured globally per Organization (`per_user_budget_enabled`, `per_user_soft_budget_cents`, `per_user_hard_budget_cents`). Crossing the soft threshold sends at most one budget alert email per `(account_id, user_id, period)` via `ports.Mail` (deduped atomically in `per_user_budget_alerts`) and records an audit event. Reaching or exceeding the hard threshold stops metered HuGo Cloud inference / bot execution for that user with HTTP `402 Payment Required` (`code: "per_user_budget_exceeded"`, detail `"per-user hard budget exceeded"`) without blocking other members below the per-user hard cap or blocking BYOK/local calls.
+- **Per-Member Limits & Aggregate Team Limits (`PUT /api/v1/entitlements/limits` via `billing:admin`; `GET /api/v1/entitlements/usage-trends` via `entitlement:read`):** plans (`plans.entitlements`) and org overrides (`account_entitlement_overrides`) support independently toggleable `per_member_limits` and `aggregate_team_limits`. Only enabled tiers are enforced; disabled tiers are bypassed cleanly.
+- **Org Fleet & Bot Server details (`GET /api/v1/devices/{deviceId}/details`, Casbin `device:read`):** resolves creator/runner display names and emails within the caller's tenant and returns `404 not_found` with a cross-tenant refusal audit row for any device belonging to another tenant.
+
+### 15.3 Platform Admin Versioned Pipeline & Prompts & Runtime Sync
+
+- **Platform Admin management (`platform_pipeline:read` / `platform_pipeline:write`, `role:operator` in `*` only):** lists, publishes, inspects, and restores immutable monotonically versioned multi-stage agent pipeline & prompt releases (`platform_pipeline_prompt_releases`, `version = 1, 2, ...`, SHA-256 content digest, hash-chained `platform_admin_audit` rows). Tenant roles (`owner`, `admin`, `member`, `viewer`, `approver`) are denied with `403`.
+- **Authenticated runtime sync (`GET /api/v1/runtime/pipeline-prompts/latest`, Casbin `self:read`):** readable by authenticated members, API keys, and paired `hugod` / companion device credentials. Supports `?since_version=<int>` and `If-None-Match` (`ETag` `"<sha256>"`) returning `304 Not Modified` when already current so nodes and companions stay synchronized without polling overhead.
+
+### 15.4 CR-035 Casbin matrix extensions
+
+Added to `config/casbin/policy.csv` and verified by `internal/authz/matrix` (`go generate ./internal/authz/matrix/...`) and `internal/authz/load`:
+
+| obj | act | owner | admin | member | viewer | approver | operator | operations |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `platform_pipeline` | `read` | deny | deny | deny | deny | deny | allow | listPlatformPipelinePrompts, getPlatformPipelinePromptVersion |
+| `platform_pipeline` | `write` | deny | deny | deny | deny | deny | allow | publishPlatformPipelinePrompts, restorePlatformPipelinePromptVersion |
+
+Reused existing Casbin pairs in `CR-035`: `device:read` (`getDeviceDetails`), `billing:read` (`getPerUserBudget`), `billing:admin` (`putPerUserBudget`, `updateOrgLimits`), `entitlement:read` (`getEntitlementUsageTrends`), `oidc_provider:admin` (`activateOidcProvider`), `self:read` (`getLatestRuntimePipelinePrompts`).
+
+

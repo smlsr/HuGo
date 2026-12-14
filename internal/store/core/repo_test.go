@@ -291,7 +291,7 @@ func runAllCoreConformance(t *testing.T, newStore func(t *testing.T) *Store) {
 						ClientID:     "client-" + id,
 						SecretRef:    &ref,
 						RedirectURIs: StringSliceJSON{"https://hugo.localtest.me/api/v1/auth/sso/callback"},
-						Enabled:      true,
+						Enabled:      false,
 					}
 				},
 				IDOf:         func(p OIDCProvider) string { return p.ID },

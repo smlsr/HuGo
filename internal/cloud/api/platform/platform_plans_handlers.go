@@ -754,6 +754,22 @@ func validateCreatePlatformPlanRequest(req gen.CreatePlatformPlanRequest, now ti
 		priceCents = *req.PriceCents
 	}
 
+	var priceMonthlyCents int64
+	if req.PriceMonthlyCents != nil {
+		if *req.PriceMonthlyCents < 0 {
+			return gen.PlatformPlan{}, "", &httpx.FieldError{
+				Field:   "/price_monthly_cents",
+				Message: "price_monthly_cents must be >= 0",
+			}
+		}
+		priceMonthlyCents = *req.PriceMonthlyCents
+		if req.PriceCents == nil {
+			priceCents = priceMonthlyCents
+		}
+	} else {
+		priceMonthlyCents = priceCents
+	}
+
 	currency := "USD"
 	if req.Currency != nil {
 		currency = strings.ToUpper(strings.TrimSpace(*req.Currency))
@@ -771,6 +787,9 @@ func validateCreatePlatformPlanRequest(req gen.CreatePlatformPlanRequest, now ti
 		if err != nil {
 			return gen.PlatformPlan{}, "", err
 		}
+	}
+	if req.PriceMonthlyCents == nil && interval == gen.Year && priceCents > 0 {
+		priceMonthlyCents = priceCents / 12
 	}
 
 	status := gen.PlatformPlanStatusActive
@@ -802,24 +821,37 @@ func validateCreatePlatformPlanRequest(req gen.CreatePlatformPlanRequest, now ti
 		return gen.PlatformPlan{}, "", err
 	}
 
+	perMember, err := validatePlatformPlanPerMemberLimits(req.PerMemberLimits, quotas)
+	if err != nil {
+		return gen.PlatformPlan{}, "", err
+	}
+	aggTeam, err := validatePlatformPlanAggregateTeamLimits(req.AggregateTeamLimits, quotas)
+	if err != nil {
+		return gen.PlatformPlan{}, "", err
+	}
+
 	ts := now.UTC()
+	pmc := priceMonthlyCents
 	return gen.PlatformPlan{
-		Id:              slug,
-		Slug:            slug,
-		DisplayName:     displayName,
-		Description:     description,
-		Kind:            kind,
-		Tier:            tier,
-		PriceCents:      priceCents,
-		Currency:        currency,
-		BillingInterval: interval,
-		Status:          status,
-		IsDefault:       isDefault,
-		IsPublic:        isPublic,
-		AccountCount:    0,
-		Quotas:          quotas,
-		CreatedAt:       &ts,
-		UpdatedAt:       &ts,
+		Id:                  slug,
+		Slug:                slug,
+		DisplayName:         displayName,
+		Description:         description,
+		Kind:                kind,
+		Tier:                tier,
+		PriceCents:          priceCents,
+		PriceMonthlyCents:   &pmc,
+		Currency:            currency,
+		BillingInterval:     interval,
+		Status:              status,
+		IsDefault:           isDefault,
+		IsPublic:            isPublic,
+		AccountCount:        0,
+		Quotas:              quotas,
+		PerMemberLimits:     perMember,
+		AggregateTeamLimits: aggTeam,
+		CreatedAt:           &ts,
+		UpdatedAt:           &ts,
 	}, reason, nil
 }
 
@@ -876,6 +908,14 @@ func mergeUpdatePlatformPlanRequest(current gen.PlatformPlan, req gen.UpdatePlat
 		next.Tier = tier
 	}
 
+	if req.BillingInterval != nil {
+		interval, err := validateBillingInterval(*req.BillingInterval)
+		if err != nil {
+			return gen.PlatformPlan{}, "", err
+		}
+		next.BillingInterval = interval
+	}
+
 	if req.PriceCents != nil {
 		if *req.PriceCents < 0 {
 			return gen.PlatformPlan{}, "", &httpx.FieldError{
@@ -884,6 +924,27 @@ func mergeUpdatePlatformPlanRequest(current gen.PlatformPlan, req gen.UpdatePlat
 			}
 		}
 		next.PriceCents = *req.PriceCents
+		if req.PriceMonthlyCents == nil {
+			pmc := *req.PriceCents
+			if next.BillingInterval == gen.Year && pmc > 0 {
+				pmc = pmc / 12
+			}
+			next.PriceMonthlyCents = &pmc
+		}
+	}
+
+	if req.PriceMonthlyCents != nil {
+		if *req.PriceMonthlyCents < 0 {
+			return gen.PlatformPlan{}, "", &httpx.FieldError{
+				Field:   "/price_monthly_cents",
+				Message: "price_monthly_cents must be >= 0",
+			}
+		}
+		pmc := *req.PriceMonthlyCents
+		next.PriceMonthlyCents = &pmc
+		if req.PriceCents == nil && next.BillingInterval != gen.Year {
+			next.PriceCents = pmc
+		}
 	}
 
 	if req.Currency != nil {
@@ -895,14 +956,6 @@ func mergeUpdatePlatformPlanRequest(current gen.PlatformPlan, req gen.UpdatePlat
 			}
 		}
 		next.Currency = currency
-	}
-
-	if req.BillingInterval != nil {
-		interval, err := validateBillingInterval(*req.BillingInterval)
-		if err != nil {
-			return gen.PlatformPlan{}, "", err
-		}
-		next.BillingInterval = interval
 	}
 
 	if req.Status != nil {
@@ -938,6 +991,21 @@ func mergeUpdatePlatformPlanRequest(current gen.PlatformPlan, req gen.UpdatePlat
 			return gen.PlatformPlan{}, "", err
 		}
 		next.Quotas = quotas
+	}
+
+	if req.PerMemberLimits != nil {
+		pm, err := validatePlatformPlanPerMemberLimits(req.PerMemberLimits, next.Quotas)
+		if err != nil {
+			return gen.PlatformPlan{}, "", err
+		}
+		next.PerMemberLimits = pm
+	}
+	if req.AggregateTeamLimits != nil {
+		at, err := validatePlatformPlanAggregateTeamLimits(req.AggregateTeamLimits, next.Quotas)
+		if err != nil {
+			return gen.PlatformPlan{}, "", err
+		}
+		next.AggregateTeamLimits = at
 	}
 
 	ts := now.UTC()
@@ -1094,11 +1162,23 @@ func platformPlanToComputerPlan(p gen.PlatformPlan, existing map[string]any) (co
 	ent["kind"] = string(p.Kind)
 	ent["tier"] = p.Tier
 	ent["price_cents"] = p.PriceCents
+	if p.PriceMonthlyCents != nil {
+		ent["price_monthly_cents"] = *p.PriceMonthlyCents
+	} else {
+		ent["price_monthly_cents"] = p.PriceCents
+	}
 	ent["currency"] = p.Currency
 	ent["billing_interval"] = string(p.BillingInterval)
 	ent["status"] = string(p.Status)
 	ent["is_default"] = p.IsDefault
 	ent["is_public"] = p.IsPublic
+
+	if p.PerMemberLimits != nil {
+		ent["per_member_limits"] = *p.PerMemberLimits
+	}
+	if p.AggregateTeamLimits != nil {
+		ent["aggregate_team_limits"] = *p.AggregateTeamLimits
+	}
 
 	// Preserve exact keys read by internal/cloud/entitlements.parsePlanEntitlements.
 	ent["max_bots"] = p.Quotas.MaxBots
@@ -1252,37 +1332,76 @@ func computerPlanToPlatformPlan(row computers.Plan, accountCount int, auditID st
 		}
 	}
 
+	priceMonthlyCents := entInt64(ent, "price_monthly_cents", -1)
+	if priceMonthlyCents < 0 {
+		if interval == gen.Year && priceCents > 0 {
+			priceMonthlyCents = priceCents / 12
+		} else {
+			priceMonthlyCents = priceCents
+		}
+	}
+
+	quotasVal := gen.PlatformPlanQuotas{
+		MaxBots:              maxInt(0, entInt(ent, "max_bots", 0)),
+		MaxSeats:             maxSeats,
+		MaxCompanions:        maxInt(0, entInt(ent, "max_companions", 0)),
+		MaxAlwaysOn:          maxInt(0, entInt(ent, "max_always_on", 0)),
+		ComputerHoursPerMo:   maxInt(0, entInt(ent, "computer_hours_per_mo", 0)),
+		MaxRoutinesPerBot:    maxInt(0, entInt(ent, "max_routines_per_bot", entitlements.DefaultMaxRoutinesPerBot)),
+		MonthlyTokenLimit:    maxInt64(0, entInt64(ent, "monthly_token_limit", 0)),
+		MonthlySpendLimitUsd: math.Max(0, monthlySpend),
+		InferenceCreditUsd:   math.Max(0, inferenceCredit),
+		StorageGb:            maxInt(0, entInt(ent, "storage_gb", 0)),
+		AllowedSizes:         sizes,
+		AllowedProviders:     providers,
+		HugoInferenceEnabled: entBool(ent, "hugo_inference_enabled", true),
+	}
+	pmParsed, atParsed := entitlements.ParsePlanLimitsCR035(row.Entitlements, entitlements.Entitlements{
+		MaxBots:            quotasVal.MaxBots,
+		MaxCompanions:      quotasVal.MaxCompanions,
+		MaxAlwaysOn:        quotasVal.MaxAlwaysOn,
+		ComputerHoursPerMo: quotasVal.ComputerHoursPerMo,
+		MaxRoutinesPerBot:  quotasVal.MaxRoutinesPerBot,
+		InferenceCreditUSD: quotasVal.InferenceCreditUsd,
+	})
+	pmOut := gen.PerMemberLimits{
+		Enabled:                pmParsed.Enabled,
+		MonthlyTokensLimit:     pmParsed.MonthlyTokensLimit,
+		MaxBotsPerMember:       pmParsed.MaxBotsPerMember,
+		MaxCompanionsPerMember: pmParsed.MaxCompanionsPerMember,
+		MonthlyRunsLimit:       pmParsed.MonthlyRunsLimit,
+		MonthlySpendCentsLimit: pmParsed.MonthlySpendCentsLimit,
+	}
+	atOut := gen.AggregateTeamLimits{
+		Enabled:                atParsed.Enabled,
+		MonthlyTokensLimit:     atParsed.MonthlyTokensLimit,
+		MaxSeats:               atParsed.MaxSeats,
+		MaxBots:                atParsed.MaxBots,
+		MaxCompanions:          atParsed.MaxCompanions,
+		MaxConcurrentRuns:      atParsed.MaxConcurrentRuns,
+		MonthlySpendCentsLimit: atParsed.MonthlySpendCentsLimit,
+	}
+
 	out := gen.PlatformPlan{
-		Id:              row.ID,
-		Slug:            row.ID,
-		DisplayName:     displayName,
-		Description:     description,
-		Kind:            kind,
-		Tier:            tier,
-		PriceCents:      priceCents,
-		Currency:        currency,
-		BillingInterval: interval,
-		Status:          status,
-		IsDefault:       isDefault,
-		IsPublic:        isPublic,
-		AccountCount:    accountCount,
-		Quotas: gen.PlatformPlanQuotas{
-			MaxBots:              maxInt(0, entInt(ent, "max_bots", 0)),
-			MaxSeats:             maxSeats,
-			MaxCompanions:        maxInt(0, entInt(ent, "max_companions", 0)),
-			MaxAlwaysOn:          maxInt(0, entInt(ent, "max_always_on", 0)),
-			ComputerHoursPerMo:   maxInt(0, entInt(ent, "computer_hours_per_mo", 0)),
-			MaxRoutinesPerBot:    maxInt(0, entInt(ent, "max_routines_per_bot", entitlements.DefaultMaxRoutinesPerBot)),
-			MonthlyTokenLimit:    maxInt64(0, entInt64(ent, "monthly_token_limit", 0)),
-			MonthlySpendLimitUsd: math.Max(0, monthlySpend),
-			InferenceCreditUsd:   math.Max(0, inferenceCredit),
-			StorageGb:            maxInt(0, entInt(ent, "storage_gb", 0)),
-			AllowedSizes:         sizes,
-			AllowedProviders:     providers,
-			HugoInferenceEnabled: entBool(ent, "hugo_inference_enabled", true),
-		},
-		CreatedAt: createdAt,
-		UpdatedAt: updatedAt,
+		Id:                  row.ID,
+		Slug:                row.ID,
+		DisplayName:         displayName,
+		Description:         description,
+		Kind:                kind,
+		Tier:                tier,
+		PriceCents:          priceCents,
+		PriceMonthlyCents:   &priceMonthlyCents,
+		Currency:            currency,
+		BillingInterval:     interval,
+		Status:              status,
+		IsDefault:           isDefault,
+		IsPublic:            isPublic,
+		AccountCount:        accountCount,
+		Quotas:              quotasVal,
+		PerMemberLimits:     &pmOut,
+		AggregateTeamLimits: &atOut,
+		CreatedAt:           createdAt,
+		UpdatedAt:           updatedAt,
 	}
 	if strings.TrimSpace(auditID) != "" {
 		idCopy := strings.TrimSpace(auditID)
@@ -1504,4 +1623,49 @@ func maxInt64(a, b int64) int64 {
 		return a
 	}
 	return b
+}
+
+func validatePlatformPlanPerMemberLimits(in *gen.PerMemberLimits, q gen.PlatformPlanQuotas) (*gen.PerMemberLimits, error) {
+	if in == nil {
+		out := gen.PerMemberLimits{
+			Enabled:                false,
+			MonthlyTokensLimit:     0,
+			MaxBotsPerMember:       q.MaxBots,
+			MaxCompanionsPerMember: q.MaxCompanions,
+			MonthlyRunsLimit:       0,
+			MonthlySpendCentsLimit: 0,
+		}
+		return &out, nil
+	}
+	if in.MonthlyTokensLimit < 0 || in.MaxBotsPerMember < 0 || in.MaxCompanionsPerMember < 0 || in.MonthlyRunsLimit < 0 || in.MonthlySpendCentsLimit < 0 {
+		return nil, &httpx.FieldError{
+			Field:   "/per_member_limits",
+			Message: "per_member_limits caps must be >= 0",
+		}
+	}
+	cp := *in
+	return &cp, nil
+}
+
+func validatePlatformPlanAggregateTeamLimits(in *gen.AggregateTeamLimits, q gen.PlatformPlanQuotas) (*gen.AggregateTeamLimits, error) {
+	if in == nil {
+		out := gen.AggregateTeamLimits{
+			Enabled:                true,
+			MonthlyTokensLimit:     q.MonthlyTokenLimit,
+			MaxSeats:               q.MaxSeats,
+			MaxBots:                q.MaxBots,
+			MaxCompanions:          q.MaxCompanions,
+			MaxConcurrentRuns:      q.MaxAlwaysOn,
+			MonthlySpendCentsLimit: int64(math.Round(q.MonthlySpendLimitUsd * 100)),
+		}
+		return &out, nil
+	}
+	if in.MonthlyTokensLimit < 0 || in.MaxSeats < 0 || in.MaxBots < 0 || in.MaxCompanions < 0 || in.MaxConcurrentRuns < 0 || in.MonthlySpendCentsLimit < 0 {
+		return nil, &httpx.FieldError{
+			Field:   "/aggregate_team_limits",
+			Message: "aggregate_team_limits caps must be >= 0",
+		}
+	}
+	cp := *in
+	return &cp, nil
 }

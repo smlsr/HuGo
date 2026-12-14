@@ -27,6 +27,8 @@ abstract class _$OidcProviderCreateRequestCWProxy {
 
   OidcProviderCreateRequest allowedDomains(List<String>? allowedDomains);
 
+  OidcProviderCreateRequest switchActive(bool? switchActive);
+
   /// This function **does support** nullification of nullable fields. All `null` values passed to `non-nullable` fields will be ignored. You can also use `OidcProviderCreateRequest(...).copyWith.fieldName(...)` to override fields one at a time with nullification support.
   ///
   /// Usage
@@ -44,6 +46,7 @@ abstract class _$OidcProviderCreateRequestCWProxy {
     bool? jitProvision,
     String? jitDefaultPlanId,
     List<String>? allowedDomains,
+    bool? switchActive,
   });
 }
 
@@ -93,6 +96,10 @@ class _$OidcProviderCreateRequestCWProxyImpl
       this(allowedDomains: allowedDomains);
 
   @override
+  OidcProviderCreateRequest switchActive(bool? switchActive) =>
+      this(switchActive: switchActive);
+
+  @override
   /// This function **does support** nullification of nullable fields. All `null` values passed to `non-nullable` fields will be ignored. You can also use `OidcProviderCreateRequest(...).copyWith.fieldName(...)` to override fields one at a time with nullification support.
   ///
   /// Usage
@@ -110,6 +117,7 @@ class _$OidcProviderCreateRequestCWProxyImpl
     Object? jitProvision = const $CopyWithPlaceholder(),
     Object? jitDefaultPlanId = const $CopyWithPlaceholder(),
     Object? allowedDomains = const $CopyWithPlaceholder(),
+    Object? switchActive = const $CopyWithPlaceholder(),
   }) {
     return OidcProviderCreateRequest(
       idp: idp == const $CopyWithPlaceholder()
@@ -152,6 +160,10 @@ class _$OidcProviderCreateRequestCWProxyImpl
           ? _value.allowedDomains
           // ignore: cast_nullable_to_non_nullable
           : allowedDomains as List<String>?,
+      switchActive: switchActive == const $CopyWithPlaceholder()
+          ? _value.switchActive
+          // ignore: cast_nullable_to_non_nullable
+          : switchActive as bool?,
     );
   }
 }
@@ -196,6 +208,7 @@ OidcProviderCreateRequest _$OidcProviderCreateRequestFromJson(
         'allowed_domains',
         (v) => (v as List<dynamic>?)?.map((e) => e as String).toList(),
       ),
+      switchActive: $checkedConvert('switch_active', (v) => v as bool?),
     );
     return val;
   },
@@ -207,6 +220,7 @@ OidcProviderCreateRequest _$OidcProviderCreateRequestFromJson(
     'jitProvision': 'jit_provision',
     'jitDefaultPlanId': 'jit_default_plan_id',
     'allowedDomains': 'allowed_domains',
+    'switchActive': 'switch_active',
   },
 );
 
@@ -223,6 +237,7 @@ Map<String, dynamic> _$OidcProviderCreateRequestToJson(
   'jit_provision': ?instance.jitProvision,
   'jit_default_plan_id': ?instance.jitDefaultPlanId,
   'allowed_domains': ?instance.allowedDomains,
+  'switch_active': ?instance.switchActive,
 };
 
 const _$OidcProviderPresetEnumMap = {

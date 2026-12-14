@@ -17,8 +17,10 @@ import 'package:hugo_api/src/model/checkout_session.dart';
 import 'package:hugo_api/src/model/list_invoices200_response.dart';
 import 'package:hugo_api/src/model/list_price_list200_response.dart';
 import 'package:hugo_api/src/model/list_usage200_response.dart';
+import 'package:hugo_api/src/model/per_user_budget_response.dart';
 import 'package:hugo_api/src/model/problem.dart';
 import 'package:hugo_api/src/model/put_billing_budget_request.dart';
+import 'package:hugo_api/src/model/put_per_user_budget_request.dart';
 import 'package:hugo_api/src/model/usage_budget.dart';
 import 'package:hugo_api/src/model/usage_export.dart';
 import 'package:hugo_api/src/model/usage_summary.dart';
@@ -418,6 +420,86 @@ _responseData = rawData == null ? null : deserialize<BillingBudgetResponse, Bill
     }
 
     return Response<BillingBudgetResponse>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
+  /// Get organization per-user budget and member spend status
+  /// Returns the organization&#39;s global per-user monthly budget configuration (soft alert email threshold and hard stop threshold in cents) alongside every org member&#39;s current billing period HUGO Cloud spend and budget enforcement status (&#x60;ok&#x60;, &#x60;soft_alert_sent&#x60;, &#x60;hard_stopped&#x60;) (CR-035).  - Enforced by Casbin (&#x60;x-authz: {obj: billing, act: read}&#x60;). 
+  ///
+  /// Parameters:
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [PerUserBudgetResponse] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<PerUserBudgetResponse>> getPerUserBudget({ 
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/billing/per-user-budget';
+    final _options = Options(
+      method: r'GET',
+      headers: <String, dynamic>{
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      validateStatus: validateStatus,
+    );
+
+    final _response = await _dio.request<Object>(
+      _path,
+      options: _options,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    PerUserBudgetResponse? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<PerUserBudgetResponse, PerUserBudgetResponse>(rawData, 'PerUserBudgetResponse', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<PerUserBudgetResponse>(
       data: _responseData,
       headers: _response.headers,
       isRedirect: _response.isRedirect,
@@ -954,6 +1036,110 @@ _responseData = rawData == null ? null : deserialize<UsageBudget, UsageBudget>(r
     }
 
     return Response<UsageBudget>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
+  /// Update organization per-user soft and hard monthly budget
+  /// Creates or updates the organization&#39;s global per-user monthly budget configuration (&#x60;enabled&#x60;, &#x60;soft_budget_cents&#x60;, &#x60;hard_budget_cents&#x60;) with optimistic concurrency (&#x60;base_version&#x60;). Crossing &#x60;soft_budget_cents&#x60; dispatches a once-per-period alert email to the member; crossing &#x60;hard_budget_cents&#x60; blocks further metered HUGO Cloud usage for that member until the next billing period or cap increase (CR-035).  - Enforced by Casbin (&#x60;x-authz: {obj: billing, act: admin}&#x60;). 
+  ///
+  /// Parameters:
+  /// * [putPerUserBudgetRequest] 
+  /// * [idempotencyKey] 
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [PerUserBudgetResponse] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<PerUserBudgetResponse>> putPerUserBudget({ 
+    required PutPerUserBudgetRequest putPerUserBudgetRequest,
+    String? idempotencyKey,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/billing/per-user-budget';
+    final _options = Options(
+      method: r'PUT',
+      headers: <String, dynamic>{
+        if (idempotencyKey != null) r'Idempotency-Key': idempotencyKey,
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      contentType: 'application/json',
+      validateStatus: validateStatus,
+    );
+
+    dynamic _bodyData;
+
+    try {
+      _bodyData = jsonEncode(putPerUserBudgetRequest);
+
+    } catch(error, stackTrace) {
+      throw DioException(
+         requestOptions: _options.compose(
+          _dio.options,
+          _path,
+        ),
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    final _response = await _dio.request<Object>(
+      _path,
+      data: _bodyData,
+      options: _options,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    PerUserBudgetResponse? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<PerUserBudgetResponse, PerUserBudgetResponse>(rawData, 'PerUserBudgetResponse', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<PerUserBudgetResponse>(
       data: _responseData,
       headers: _response.headers,
       isRedirect: _response.isRedirect,

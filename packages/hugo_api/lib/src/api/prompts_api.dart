@@ -9,6 +9,7 @@ import 'dart:convert';
 import 'package:hugo_api/src/deserialize.dart';
 import 'package:dio/dio.dart';
 
+import 'package:hugo_api/src/model/pipeline_prompt_release.dart';
 import 'package:hugo_api/src/model/problem.dart';
 import 'package:hugo_api/src/model/prompt_effective_slot.dart';
 import 'package:hugo_api/src/model/prompt_override.dart';
@@ -371,6 +372,96 @@ _responseData = rawData == null ? null : deserialize<PromptEffectiveSlot, Prompt
     }
 
     return Response<PromptEffectiveSlot>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
+  /// Fetch latest versioned platform pipeline &amp; prompts for member/node/companion sync
+  /// Authenticated sync endpoint polled by members, companions, and &#x60;hugod&#x60; bot server nodes to keep their cached execution pipeline configuration and multi-stage prompt templates up to date (CR-035).  - Supports conditional sync via &#x60;since_version&#x60; query parameter or   &#x60;If-None-Match&#x60; ETag header, returning &#x60;304 Not Modified&#x60; when the   caller already holds the latest version. - Emits &#x60;ETag&#x60; (&#x60;\&quot;v&lt;version&gt;-&lt;sha256[:16]&gt;\&quot;&#x60;) and &#x60;X-Hugo-Pipeline-Version&#x60;. - Enforced by Casbin (&#x60;x-authz: {obj: self, act: read}&#x60;). 
+  ///
+  /// Parameters:
+  /// * [sinceVersion] - Caller's currently cached release version; returns `304 Not Modified` when already at or ahead of the latest version.
+  /// * [ifNoneMatch] - Optional ETag from a prior response for conditional `304 Not Modified` checks.
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [PipelinePromptRelease] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<PipelinePromptRelease>> getLatestRuntimePipelinePrompts({ 
+    int? sinceVersion,
+    String? ifNoneMatch,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/runtime/pipeline-prompts/latest';
+    final _options = Options(
+      method: r'GET',
+      headers: <String, dynamic>{
+        if (ifNoneMatch != null) r'If-None-Match': ifNoneMatch,
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      validateStatus: validateStatus,
+    );
+
+    final _queryParameters = <String, dynamic>{
+      if (sinceVersion != null) r'since_version': sinceVersion,
+    };
+
+    final _response = await _dio.request<Object>(
+      _path,
+      options: _options,
+      queryParameters: _queryParameters,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    PipelinePromptRelease? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<PipelinePromptRelease, PipelinePromptRelease>(rawData, 'PipelinePromptRelease', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<PipelinePromptRelease>(
       data: _responseData,
       headers: _response.headers,
       isRedirect: _response.isRedirect,

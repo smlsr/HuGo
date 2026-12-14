@@ -133,6 +133,11 @@ table_exclusions:
     rationale: >-
       Billing-period invoices are generated asynchronously on checkout or
       billing webhook completion rather than statically seeded.
+  per_user_budget_alerts:
+    category: action_driven
+    rationale: >-
+      Per-user soft-budget email deduplication rows are inserted atomically at
+      runtime when a member crosses the org per-user soft budget threshold.
 
   # --- Planned CR-003 capability seed manifests (docs/spec/SEED.md, D-041..D-044) ---
   assignments:
@@ -343,6 +348,8 @@ screen_tables:
   S54: [team_inference_policies, team_byok_keys, price_list]
   S55: [user_byok_keys, user_byok_models, price_list]
   S56: [plans, accounts]
+  S57: [devices, usage_ledger, runs]
+  S58: [platform_pipeline_prompt_releases]
 
 # Explicit screen exclusions for stateless/live-probe/action-driven core screens
 # and planned CR screens whose backing manifests are listed in docs/spec/SEED.md.

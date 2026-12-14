@@ -167,7 +167,7 @@ func TestCR029_AC2_CloudSeedHygienePreservesBotTasksAndTranscripts(t *testing.T)
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO oidc_providers
 		(id, account_id, idp, issuer, client_id, redirect_uris, enabled)
-		VALUES ('01J000000000000000000FAKE2', '01J0000000000000000000ACME', 'fake', 'https://hugo-fakes:8080/fake/idp', 'hugo-web', '[]', 1)`); err != nil {
+		VALUES ('01J000000000000000000FAKE2', '01J0000000000000000000ACME', 'fake', 'https://hugo-fakes:8080/fake/idp', 'hugo-web', '[]', 0)`); err != nil {
 		t.Fatalf("insert fake oidc: %v", err)
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO conversations

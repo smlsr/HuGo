@@ -651,6 +651,7 @@ func setupHTTPHarness(t *testing.T) *httpHarness {
 		Routines:  usageQueries,
 		Usage:     usageQueries,
 		Tx:        compStore,
+		DB:        cStore.DB(),
 		Auditor:   entitlements.NewAuditChainAdapter(auditChain),
 		Clock:     fakes.NewFakeClock(fixedNow),
 		Logger:    logger,

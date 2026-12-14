@@ -132,3 +132,6 @@ manifests:
   - file: 295-inference-tiers.yaml
     owner: CR-031
     description: Three-tier inference fixtures with Acme org Team/Org Token + Team BYOK key metadata + Org enabled-models allowlist and Personal BYOK keys/models (zero plaintext secrets).
+  - file: 296-cr035-fleet-budgets-prompts.yaml
+    owner: CR-035
+    description: Acme org per-user soft/hard budget fixture ($15 soft / $50 hard) and versioned Platform Pipeline & Prompts releases (v1 baseline + v2 active).

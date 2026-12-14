@@ -411,3 +411,6 @@ p, role:admin, *, user_byok, write, allow
 p, role:member, *, user_byok, write, allow
 p, role:viewer, *, user_byok, write, allow
 p, role:approver, *, user_byok, write, allow
+# CR-035 platform versioned pipeline & prompts manager
+p, role:operator, *, platform_pipeline, read, allow
+p, role:operator, *, platform_pipeline, write, allow

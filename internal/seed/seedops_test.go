@@ -47,6 +47,7 @@ import (
 	mcpskillsstore "github.com/hugo-ai/hugo/internal/store/mcp-skills"
 	"github.com/hugo-ai/hugo/internal/store/migrate"
 	peerstore "github.com/hugo-ai/hugo/internal/store/peer"
+	"github.com/hugo-ai/hugo/internal/store/pipelineprompts"
 	"github.com/hugo-ai/hugo/pkg/ports"
 	"github.com/hugo-ai/hugo/pkg/ports/core/fakes"
 )
@@ -102,6 +103,7 @@ const (
 	seedOpsKVCalendarRecords           = 18
 	seedOpsAttachmentsTransfersRecords = 8
 	seedOpsInferenceTiersRecords       = 8
+	seedOpsCR035Records                = 3
 	// Verbatim parent-FK repeats / no-op column defaults across standalone-runnable
 	// manifests (270: 1, 280: 3, 281: 1, 283: 4, 291: 1 globex kind='personal') are
 	// idempotent no-ops on Run #1; partial column updates (185: 1 bot, 282: 4 users,
@@ -109,7 +111,7 @@ const (
 	// existing rows rather than adding net-new rows on --reset.
 	seedOpsVerbatimRepeatRecords = 10
 	seedOpsPartialUpdateRecords  = 12
-	seedOpsFullTotal             = seedCoreExpectedTotalRecords + seedOpsXAIRecords + seedBotsExpectedRecords + seedOpsExpectedRecords + seedOpsKnowledgeRecords + seedOpsStorageRecords + seedOpsVersionPolicyRecords + seedOpsResearchRecords + seedOpsModelProfileRecords + seedOpsPlatformAdminRecords + seedOpsPlatformSecretRecs + seedOpsPlatformOtelRecords + seedOpsTokenPolicyRecords + seedOpsGoogleOIDCRecords + seedOpsUserProfileRecords + seedOpsNotificationRecords + seedOpsPasswordCredentialRecords + seedOpsShowcaseRecords + seedOpsPromptOverrideRecords + seedOpsBoardsRecords + seedOpsDmsPeerRecords + seedOpsKVCalendarRecords + seedOpsAttachmentsTransfersRecords + seedOpsInferenceTiersRecords
+	seedOpsFullTotal             = seedCoreExpectedTotalRecords + seedOpsXAIRecords + seedBotsExpectedRecords + seedOpsExpectedRecords + seedOpsKnowledgeRecords + seedOpsStorageRecords + seedOpsVersionPolicyRecords + seedOpsResearchRecords + seedOpsModelProfileRecords + seedOpsPlatformAdminRecords + seedOpsPlatformSecretRecs + seedOpsPlatformOtelRecords + seedOpsTokenPolicyRecords + seedOpsGoogleOIDCRecords + seedOpsUserProfileRecords + seedOpsNotificationRecords + seedOpsPasswordCredentialRecords + seedOpsShowcaseRecords + seedOpsPromptOverrideRecords + seedOpsBoardsRecords + seedOpsDmsPeerRecords + seedOpsKVCalendarRecords + seedOpsAttachmentsTransfersRecords + seedOpsInferenceTiersRecords + seedOpsCR035Records
 	seedOpsFullChanged           = seedOpsFullTotal - seedOpsVerbatimRepeatRecords
 	seedOpsFullDistinctRows      = seedOpsFullChanged - seedOpsPartialUpdateRecords
 )
@@ -988,6 +990,8 @@ func openSeedOpsSQLite(t *testing.T) (*corestore.Store, *seedOpsSQLiteStore, *fa
 		{"bots", "default_selection", "text"},
 		{"devices", "endpoint_kind", "text"},
 		{"devices", "notifications_enabled", "integer NOT NULL DEFAULT 1"},
+		{"devices", "created_by_user_id", "text"},
+		{"devices", "run_by_user_id", "text"},
 		{"users", "avatar_url", "text"},
 		{"users", "locale", "text"},
 		{"users", "timezone", "text"},
@@ -1046,6 +1050,12 @@ func openSeedOpsSQLite(t *testing.T) (*corestore.Store, *seedOpsSQLiteStore, *fa
 	}
 	if err := tStore.EnsureSchema(ctx); err != nil {
 		t.Fatalf("tiersstore.EnsureSchema: %v", err)
+	}
+	if err := meter.ApplySQLiteSchema(ctx, store.DB()); err != nil {
+		t.Fatalf("meter.ApplySQLiteSchema: %v", err)
+	}
+	if err := pipelineprompts.New(store.DB(), clk).EnsureSchema(ctx); err != nil {
+		t.Fatalf("pipelineprompts.EnsureSchema: %v", err)
 	}
 
 	return store, newSeedOpsSQLiteStore(store.SQLDB()), clk, logger

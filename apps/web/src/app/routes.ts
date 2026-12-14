@@ -56,7 +56,9 @@ export type ScreenId =
   | 'S53'
   | 'S54'
   | 'S55'
-  | 'S56';
+  | 'S56'
+  | 'S57'
+  | 'S58';
 
 export type ShellTheme = 'dark' | 'light' | 'high-contrast';
 
@@ -764,5 +766,21 @@ export const WEB_SCREEN_ROUTES: readonly ScreenRouteDefinition[] = [
     description: 'List, create, edit, and archive global subscription plans, pricing, quotas, and HuGo Inference eligibility.',
     testId: 'screen-platform-plans',
     requiredPermissions: [{ obj: 'platform_plan', act: 'read' }],
+  },
+  {
+    id: 'S57',
+    path: '/devices/$deviceId',
+    title: 'Bot Server & Fleet Node Details',
+    description: 'Inspect attribution, current period cost, active tasks, daily usage graphs, and history for a bot server or fleet node.',
+    testId: 'screen-device-details',
+    requiredPermissions: [{ obj: 'device', act: 'read' }],
+  },
+  {
+    id: 'S58',
+    path: '/admin/platform/pipeline-prompts',
+    title: 'Platform Pipeline & Prompts',
+    description: 'Manage versioned platform-wide multi-stage agent pipeline configuration and prompt templates.',
+    testId: 'screen-platform-pipeline-prompts',
+    requiredPermissions: [{ obj: 'platform_pipeline', act: 'read' }],
   },
 ] as const;
