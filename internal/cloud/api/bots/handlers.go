@@ -32,6 +32,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/store/computers"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	"github.com/hugo-ai/hugo/internal/store/devices"
+	"github.com/hugo-ai/hugo/internal/store/inferencetiers"
 	"github.com/hugo-ai/hugo/pkg/ports"
 	"github.com/hugo-ai/hugo/pkg/ports/modelselect"
 )
@@ -691,6 +692,17 @@ func (s *Server) resolveModelProfiles() modelselect.ModelProfileRepo {
 		if raw, ok := s.cloudApp.Repos.Lookup("modelselect.profiles"); ok {
 			if mp, ok := raw.(modelselect.ModelProfileRepo); ok {
 				return mp
+			}
+		}
+	}
+	return nil
+}
+
+func (s *Server) resolveInferenceTiers() *inferencetiers.Store {
+	if s.cloudApp != nil && s.cloudApp.Repos != nil {
+		if raw, ok := s.cloudApp.Repos.Lookup("inferencetiers.store"); ok {
+			if st, ok := raw.(*inferencetiers.Store); ok {
+				return st
 			}
 		}
 	}
@@ -2247,6 +2259,105 @@ func (s *Server) enforceModelSelectionPolicy(
 				Message: "model profile is scoped to a different bot",
 			})
 			return false
+		}
+	}
+
+	if sel.Mode == modelselect.SelectionModeManual && sel.ModelRef != "" {
+		if tiers := s.resolveInferenceTiers(); tiers != nil {
+			if inferencetiers.IsPersonalByokModelRef(sel.ModelRef) {
+				principal, hasPrincipal := enforcer.PrincipalFromContext(ctx)
+				if !hasPrincipal || strings.TrimSpace(principal.UserID) == "" {
+					s.recordPolicyViolationAudit(ctx, accountID, "personal_byok_owner_required")
+					s.logOutcome(ctx, accountID, botID, "model_policy_violation")
+					httpx.ErrorContext(w, ctx, http.StatusForbidden, CodeModelPolicyViolation, &httpx.FieldError{
+						Field:   "/default_selection/model_ref",
+						Message: "personal BYOK model requires an authenticated user owner",
+					})
+					return false
+				}
+				m, err := tiers.GetUserByokModelByRef(ctx, accountID, principal.UserID, sel.ModelRef)
+				if err != nil {
+					if errors.Is(err, ports.ErrNotFound) {
+						s.recordPolicyViolationAudit(ctx, accountID, "personal_byok_model_not_found")
+						s.logOutcome(ctx, accountID, botID, "model_policy_violation")
+						httpx.ErrorContext(w, ctx, http.StatusForbidden, CodeModelPolicyViolation, &httpx.FieldError{
+							Field:   "/default_selection/model_ref",
+							Message: "personal BYOK model is not configured for this user",
+						})
+						return false
+					}
+					s.writeStoreError(w, r, accountID, botID, "get_user_byok_model", err)
+					return false
+				}
+				if !m.Enabled {
+					s.recordPolicyViolationAudit(ctx, accountID, "personal_byok_model_disabled")
+					s.logOutcome(ctx, accountID, botID, "model_policy_violation")
+					httpx.ErrorContext(w, ctx, http.StatusForbidden, CodeModelPolicyViolation, &httpx.FieldError{
+						Field:   "/default_selection/model_ref",
+						Message: "personal BYOK model is disabled",
+					})
+					return false
+				}
+				key, err := tiers.GetUserByokKey(ctx, accountID, principal.UserID, m.KeyID)
+				if err != nil {
+					if errors.Is(err, ports.ErrNotFound) {
+						s.recordPolicyViolationAudit(ctx, accountID, "personal_byok_key_missing")
+						s.logOutcome(ctx, accountID, botID, "model_policy_violation")
+						httpx.ErrorContext(w, ctx, http.StatusForbidden, CodeModelPolicyViolation, &httpx.FieldError{
+							Field:   "/default_selection/model_ref",
+							Message: "personal BYOK key is not available for this model",
+						})
+						return false
+					}
+					s.writeStoreError(w, r, accountID, botID, "get_user_byok_key", err)
+					return false
+				}
+				if key.Status != inferencetiers.StatusActive {
+					s.recordPolicyViolationAudit(ctx, accountID, "personal_byok_key_revoked")
+					s.logOutcome(ctx, accountID, botID, "model_policy_violation")
+					httpx.ErrorContext(w, ctx, http.StatusForbidden, CodeModelPolicyViolation, &httpx.FieldError{
+						Field:   "/default_selection/model_ref",
+						Message: "personal BYOK key backing this model has been revoked",
+					})
+					return false
+				}
+			} else if !strings.HasPrefix(strings.ToLower(sel.ModelRef), "local:") {
+				if err := tiers.EvaluateOrgInferenceAccess(ctx, accountID, sel.ModelRef, nil); err != nil {
+					switch {
+					case errors.Is(err, inferencetiers.ErrTeamTokenDisabled):
+						s.recordPolicyViolationAudit(ctx, accountID, "org_team_token_disabled")
+						s.logOutcome(ctx, accountID, botID, "model_policy_violation")
+						httpx.ErrorContext(w, ctx, http.StatusForbidden, CodeModelPolicyViolation, &httpx.FieldError{
+							Field:   "/default_selection/model_ref",
+							Message: "Team/Org Token inference access is unavailable or disabled by the Team/Org Admin",
+						})
+					case errors.Is(err, inferencetiers.ErrTeamByokDisabled):
+						s.recordPolicyViolationAudit(ctx, accountID, "org_team_byok_disabled")
+						s.logOutcome(ctx, accountID, botID, "model_policy_violation")
+						httpx.ErrorContext(w, ctx, http.StatusForbidden, CodeModelPolicyViolation, &httpx.FieldError{
+							Field:   "/default_selection/model_ref",
+							Message: "Team BYOK access is disabled by the Team/Org Admin",
+						})
+					case errors.Is(err, inferencetiers.ErrOrgRequired):
+						s.recordPolicyViolationAudit(ctx, accountID, "org_account_required")
+						s.logOutcome(ctx, accountID, botID, "model_policy_violation")
+						httpx.ErrorContext(w, ctx, http.StatusForbidden, CodeModelPolicyViolation, &httpx.FieldError{
+							Field:   "/default_selection/model_ref",
+							Message: "Team/Org models are only available to organization accounts",
+						})
+					case errors.Is(err, inferencetiers.ErrModelNotEnabledByOrgAdmin):
+						s.recordPolicyViolationAudit(ctx, accountID, "org_model_not_enabled")
+						s.logOutcome(ctx, accountID, botID, "model_policy_violation")
+						httpx.ErrorContext(w, ctx, http.StatusForbidden, CodeModelPolicyViolation, &httpx.FieldError{
+							Field:   "/default_selection/model_ref",
+							Message: "model is not enabled by the Team/Org Admin",
+						})
+					default:
+						s.writeStoreError(w, r, accountID, botID, "evaluate_org_inference_access", err)
+					}
+					return false
+				}
+			}
 		}
 	}
 

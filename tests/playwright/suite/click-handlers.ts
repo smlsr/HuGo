@@ -124,6 +124,38 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
     ]);
     await expect(page.getByTestId('screen-roster')).toBeVisible();
   },
+  'S01:s01-sso-checkbox': async ({ page }) => {
+    const cb = page.getByTestId('s01-sso-checkbox');
+    await expect(cb).toBeVisible();
+    await cb.check();
+    await expect(page.getByTestId('login-password-input')).toHaveCount(0);
+    await expect(page.getByTestId('login-identifier-input')).toHaveAttribute('type', 'email');
+    await cb.uncheck();
+    await expect(page.getByTestId('login-password-input')).toBeVisible();
+  },
+  'S01:s01-forgot-password-link': async ({ page }) => {
+    await clickVisible(page, 's01-forgot-password-link');
+    await expect(page.getByTestId('s01-reset-modal')).toBeVisible();
+  },
+  'S01:s01-reset-email-input': async ({ page }) => {
+    await clickVisible(page, 's01-forgot-password-link');
+    const emailInput = page.getByTestId('s01-reset-email-input');
+    await expect(emailInput).toBeVisible();
+    await emailInput.fill('owner@acme.test');
+    await expect(emailInput).toHaveValue('owner@acme.test');
+  },
+  'S01:s01-reset-submit-btn': async ({ page }) => {
+    await clickVisible(page, 's01-forgot-password-link');
+    await page.getByTestId('s01-reset-email-input').fill('owner@acme.test');
+    await clickVisible(page, 's01-reset-submit-btn');
+    await expect(page.getByTestId('s01-reset-confirmation')).toBeVisible();
+  },
+  'S01:s01-reset-cancel-btn': async ({ page }) => {
+    await clickVisible(page, 's01-forgot-password-link');
+    await expect(page.getByTestId('s01-reset-modal')).toBeVisible();
+    await clickVisible(page, 's01-reset-cancel-btn');
+    await expect(page.getByTestId('s01-reset-modal')).toHaveCount(0);
+  },
   'S01:login-sso': async ({ page }) => {
     await clickVisible(page, 'login-sso');
     await expect(page.getByTestId('fake-idp-redirect').or(page.getByTestId('screen-roster')).first()).toBeVisible();

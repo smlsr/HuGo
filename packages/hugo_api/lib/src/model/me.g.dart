@@ -29,6 +29,20 @@ abstract class _$MeCWProxy {
 
   Me sessionId(String? sessionId);
 
+  Me accountKind(MeAccountKindEnum? accountKind);
+
+  Me membershipType(MeMembershipTypeEnum? membershipType);
+
+  Me orgId(String? orgId);
+
+  Me orgName(String? orgName);
+
+  Me orgSlug(String? orgSlug);
+
+  Me orgRole(String? orgRole);
+
+  Me memberships(List<UserMembershipSummary>? memberships);
+
   /// This function **does support** nullification of nullable fields. All `null` values passed to `non-nullable` fields will be ignored. You can also use `Me(...).copyWith.fieldName(...)` to override fields one at a time with nullification support.
   ///
   /// Usage
@@ -47,6 +61,13 @@ abstract class _$MeCWProxy {
     String acct,
     String domain,
     String? sessionId,
+    MeAccountKindEnum? accountKind,
+    MeMembershipTypeEnum? membershipType,
+    String? orgId,
+    String? orgName,
+    String? orgSlug,
+    String? orgRole,
+    List<UserMembershipSummary>? memberships,
   });
 }
 
@@ -90,6 +111,30 @@ class _$MeCWProxyImpl implements _$MeCWProxy {
   Me sessionId(String? sessionId) => this(sessionId: sessionId);
 
   @override
+  Me accountKind(MeAccountKindEnum? accountKind) =>
+      this(accountKind: accountKind);
+
+  @override
+  Me membershipType(MeMembershipTypeEnum? membershipType) =>
+      this(membershipType: membershipType);
+
+  @override
+  Me orgId(String? orgId) => this(orgId: orgId);
+
+  @override
+  Me orgName(String? orgName) => this(orgName: orgName);
+
+  @override
+  Me orgSlug(String? orgSlug) => this(orgSlug: orgSlug);
+
+  @override
+  Me orgRole(String? orgRole) => this(orgRole: orgRole);
+
+  @override
+  Me memberships(List<UserMembershipSummary>? memberships) =>
+      this(memberships: memberships);
+
+  @override
   /// This function **does support** nullification of nullable fields. All `null` values passed to `non-nullable` fields will be ignored. You can also use `Me(...).copyWith.fieldName(...)` to override fields one at a time with nullification support.
   ///
   /// Usage
@@ -108,6 +153,13 @@ class _$MeCWProxyImpl implements _$MeCWProxy {
     Object? acct = const $CopyWithPlaceholder(),
     Object? domain = const $CopyWithPlaceholder(),
     Object? sessionId = const $CopyWithPlaceholder(),
+    Object? accountKind = const $CopyWithPlaceholder(),
+    Object? membershipType = const $CopyWithPlaceholder(),
+    Object? orgId = const $CopyWithPlaceholder(),
+    Object? orgName = const $CopyWithPlaceholder(),
+    Object? orgSlug = const $CopyWithPlaceholder(),
+    Object? orgRole = const $CopyWithPlaceholder(),
+    Object? memberships = const $CopyWithPlaceholder(),
   }) {
     return Me(
       id: id == const $CopyWithPlaceholder()
@@ -154,6 +206,34 @@ class _$MeCWProxyImpl implements _$MeCWProxy {
           ? _value.sessionId
           // ignore: cast_nullable_to_non_nullable
           : sessionId as String?,
+      accountKind: accountKind == const $CopyWithPlaceholder()
+          ? _value.accountKind
+          // ignore: cast_nullable_to_non_nullable
+          : accountKind as MeAccountKindEnum?,
+      membershipType: membershipType == const $CopyWithPlaceholder()
+          ? _value.membershipType
+          // ignore: cast_nullable_to_non_nullable
+          : membershipType as MeMembershipTypeEnum?,
+      orgId: orgId == const $CopyWithPlaceholder()
+          ? _value.orgId
+          // ignore: cast_nullable_to_non_nullable
+          : orgId as String?,
+      orgName: orgName == const $CopyWithPlaceholder()
+          ? _value.orgName
+          // ignore: cast_nullable_to_non_nullable
+          : orgName as String?,
+      orgSlug: orgSlug == const $CopyWithPlaceholder()
+          ? _value.orgSlug
+          // ignore: cast_nullable_to_non_nullable
+          : orgSlug as String?,
+      orgRole: orgRole == const $CopyWithPlaceholder()
+          ? _value.orgRole
+          // ignore: cast_nullable_to_non_nullable
+          : orgRole as String?,
+      memberships: memberships == const $CopyWithPlaceholder()
+          ? _value.memberships
+          // ignore: cast_nullable_to_non_nullable
+          : memberships as List<UserMembershipSummary>?,
     );
   }
 }
@@ -196,6 +276,26 @@ Me _$MeFromJson(Map<String, dynamic> json) => $checkedCreate(
       acct: $checkedConvert('acct', (v) => v as String),
       domain: $checkedConvert('domain', (v) => v as String),
       sessionId: $checkedConvert('session_id', (v) => v as String?),
+      accountKind: $checkedConvert(
+        'account_kind',
+        (v) => $enumDecodeNullable(_$MeAccountKindEnumEnumMap, v),
+      ),
+      membershipType: $checkedConvert(
+        'membership_type',
+        (v) => $enumDecodeNullable(_$MeMembershipTypeEnumEnumMap, v),
+      ),
+      orgId: $checkedConvert('org_id', (v) => v as String?),
+      orgName: $checkedConvert('org_name', (v) => v as String?),
+      orgSlug: $checkedConvert('org_slug', (v) => v as String?),
+      orgRole: $checkedConvert('org_role', (v) => v as String?),
+      memberships: $checkedConvert(
+        'memberships',
+        (v) => (v as List<dynamic>?)
+            ?.map(
+              (e) => UserMembershipSummary.fromJson(e as Map<String, dynamic>),
+            )
+            .toList(),
+      ),
     );
     return val;
   },
@@ -205,6 +305,12 @@ Me _$MeFromJson(Map<String, dynamic> json) => $checkedCreate(
     'accountId': 'account_id',
     'accountSlug': 'account_slug',
     'sessionId': 'session_id',
+    'accountKind': 'account_kind',
+    'membershipType': 'membership_type',
+    'orgId': 'org_id',
+    'orgName': 'org_name',
+    'orgSlug': 'org_slug',
+    'orgRole': 'org_role',
   },
 );
 
@@ -220,4 +326,21 @@ Map<String, dynamic> _$MeToJson(Me instance) => <String, dynamic>{
   'acct': instance.acct,
   'domain': instance.domain,
   'session_id': ?instance.sessionId,
+  'account_kind': ?_$MeAccountKindEnumEnumMap[instance.accountKind],
+  'membership_type': ?_$MeMembershipTypeEnumEnumMap[instance.membershipType],
+  'org_id': ?instance.orgId,
+  'org_name': ?instance.orgName,
+  'org_slug': ?instance.orgSlug,
+  'org_role': ?instance.orgRole,
+  'memberships': ?instance.memberships?.map((e) => e.toJson()).toList(),
+};
+
+const _$MeAccountKindEnumEnumMap = {
+  MeAccountKindEnum.personal: 'personal',
+  MeAccountKindEnum.org: 'org',
+};
+
+const _$MeMembershipTypeEnumEnumMap = {
+  MeMembershipTypeEnum.individual: 'individual',
+  MeMembershipTypeEnum.member: 'member',
 };

@@ -74,6 +74,7 @@ import {
 import { BillingRoute } from '../routes/billing';
 import { BotPanelRoute } from '../routes/bot-panel';
 import { BrowserBackendsPage } from '../routes/browser-backends';
+import { ByokModelsRoute } from '../routes/byok';
 import { ChannelRouterEntry } from '../routes/channels/route';
 import { ChatRoute } from '../routes/chat';
 import { CompanionsRoute } from '../routes/companions/route';
@@ -101,7 +102,9 @@ import {
   PlatformAdminsPage,
   PlatformBifrostPage,
   PlatformMaintenancePage,
+  PlatformOrgsPage,
   PlatformOtelPage,
+  PlatformPlansPage,
   PlatformSecretsPage,
 } from '../routes/platform-admin';
 import { PluginsRoute } from '../routes/plugins/route';
@@ -115,6 +118,7 @@ import { SettingsProfileScreen } from '../routes/settings-profile';
 import { SkillsRoute } from '../routes/skills/route';
 import { SsoProvidersRoute } from '../routes/sso-providers/route';
 import { StorageScreen } from '../routes/storage/route';
+import { TeamInferenceRoute } from '../routes/team-inference';
 import { TeachRoute } from '../routes/teach/route';
 import { TerminalFilesRoute } from '../routes/terminal-files/route';
 import { PromptPackInspector, PromptStudioScreen } from '../routes/prompts';
@@ -176,6 +180,9 @@ const DEDICATED_CAPABILITY_SCREEN_IDS = new Set<ScreenId>([
   'S41',
   'S42',
   'S43',
+  'S52',
+  'S53',
+  'S56',
 ]);
 
 const THEME_ORDER: readonly ShellTheme[] = ['dark', 'light', 'high-contrast'] as const;
@@ -562,6 +569,10 @@ function DefaultProtectedScreen({
       return <KvCalendarScreen botId={params.botId!} />;
     case 'S51':
       return <RunTransferAttachmentsScreen runId={params.runId!} />;
+    case 'S54':
+      return <TeamInferenceRoute />;
+    case 'S55':
+      return <ByokModelsRoute />;
     default:
       return <ShellScreenView definition={definition} />;
   }
@@ -1640,6 +1651,59 @@ export function createAppRouter({
     },
   });
 
+  const platformBifrostAliasRoute = createRoute({
+    getParentRoute: () => protectedLayoutRoute,
+    path: '/platform/bifrost',
+    component: () => {
+      const Custom = screens?.S43;
+      return Custom ? <Custom /> : <PlatformBifrostPage />;
+    },
+  });
+
+  const platformOrgsRoute = createRoute({
+    getParentRoute: () => protectedLayoutRoute,
+    path: '/admin/platform/orgs',
+    component: () => {
+      const Custom = screens?.S52;
+      return (
+        <ScreenGate def={screenDef('S52')}>
+          {Custom ? <Custom /> : <PlatformOrgsPage />}
+        </ScreenGate>
+      );
+    },
+  });
+
+  const platformAuditRoute = createRoute({
+    getParentRoute: () => protectedLayoutRoute,
+    path: '/admin/platform/audit',
+    component: () => {
+      const Custom = screens?.S53;
+      return (
+        <ScreenGate def={screenDef('S53')}>
+          {Custom ? <Custom /> : <AuditRoute initialScope="platform" />}
+        </ScreenGate>
+      );
+    },
+  });
+
+  const platformPlansRoute = createRoute({
+    getParentRoute: () => protectedLayoutRoute,
+    path: '/admin/platform/plans',
+    component: () => {
+      const Custom = screens?.S56;
+      return Custom ? <Custom /> : <PlatformPlansPage />;
+    },
+  });
+
+  const platformPlansAliasRoute = createRoute({
+    getParentRoute: () => protectedLayoutRoute,
+    path: '/platform/plans',
+    component: () => {
+      const Custom = screens?.S56;
+      return Custom ? <Custom /> : <PlatformPlansPage />;
+    },
+  });
+
   const routeTree = rootRoute.addChildren([
     loginRoute,
     healthRoute,
@@ -1662,6 +1726,11 @@ export function createAppRouter({
       platformSecretsAliasRoute,
       platformOtelRoute,
       platformBifrostRoute,
+      platformBifrostAliasRoute,
+      platformOrgsRoute,
+      platformAuditRoute,
+      platformPlansRoute,
+      platformPlansAliasRoute,
     ]),
   ]);
 

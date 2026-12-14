@@ -34,6 +34,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/auth/kit"
 	"github.com/hugo-ai/hugo/internal/buildinfo"
 	"github.com/hugo-ai/hugo/internal/httpx"
+	"github.com/hugo-ai/hugo/internal/store/approvals"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	"github.com/hugo-ai/hugo/pkg/ports"
 )
@@ -300,7 +301,32 @@ func (s *SessionService) IssueSession(ctx context.Context, ident AccountIdentity
 		return gen.Session{}, err
 	}
 
+	s.recordSessionIssuedAudit(ctx, ident, sid, now)
 	return buildSessionResponse(sid, accessJWT, rawRefresh, accessExp, s.accessTTL, ident), nil
+}
+
+func (s *SessionService) recordSessionIssuedAudit(ctx context.Context, ident AccountIdentity, sessionID string, at time.Time) {
+	if s == nil || s.db == nil || ident.AccountID == "" || ident.UserID == "" {
+		return
+	}
+	if !s.db.Migrator().HasTable("audit_events") {
+		return
+	}
+	appStore, err := approvals.OpenGORM(s.db, approvals.WithClock(s.clock), approvals.WithLogger(s.logger))
+	if err != nil {
+		return
+	}
+	kind := "auth"
+	target := "session:" + sessionID
+	_, _ = appStore.AuditChain().Append(ports.WithAccount(ctx, ident.AccountID), approvals.AuditEvent{
+		AccountID: ident.AccountID,
+		At:        at.UTC(),
+		Actor:     "user:" + ident.UserID,
+		Action:    "auth.session.issued",
+		Kind:      &kind,
+		Target:    &target,
+		Outcome:   "allow",
+	})
 }
 
 // RotateRefresh atomically validates and rotates a refresh token stored SHA-256

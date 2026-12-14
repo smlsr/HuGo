@@ -54,6 +54,9 @@ export const PLATFORM_ADMIN_ELIGIBILITY_PERMS: readonly PermissionCheck[] = [
   { obj: 'platform', act: 'admin' },
   { obj: 'platform_maintenance', act: 'read' },
   { obj: 'platform_admin', act: 'read' },
+  { obj: 'platform_org', act: 'read' },
+  { obj: 'platform_audit', act: 'read' },
+  { obj: 'platform_plan', act: 'read' },
   { obj: 'platform_secret', act: 'read' },
   { obj: 'platform_otel', act: 'read' },
   { obj: 'platform_bifrost', act: 'read' },
@@ -68,6 +71,7 @@ export const ORG_ADMIN_ELIGIBILITY_PERMS: readonly PermissionCheck[] = [
   { obj: 'policy', act: 'admin' },
   { obj: 'oidc_provider', act: 'admin' },
   { obj: 'token_policy', act: 'admin' },
+  { obj: 'team_inference', act: 'admin' },
   { obj: 'model_policy', act: 'admin' },
   { obj: 'knowledge', act: 'admin' },
   { obj: 'browser_backend', act: 'admin' },
@@ -98,6 +102,7 @@ export const USER_MODE_ELIGIBILITY_PERMS: readonly PermissionCheck[] = [
   { obj: 'storage', act: 'read' },
   { obj: 'integration_policy', act: 'read' },
   { obj: 'model_profile', act: 'read' },
+  { obj: 'user_byok', act: 'read' },
   { obj: 'prompt', act: 'read' },
   { obj: 'plugin', act: 'read' },
   { obj: 'mcp_server', act: 'read' },
@@ -169,6 +174,24 @@ export const MODE_NAV_ITEMS: Readonly<Record<WorkspaceMode, readonly ModeNavItem
       requiredPermissions: [{ obj: 'platform', act: 'read' }],
     },
     {
+      id: 'platform-orgs',
+      screenId: 'S52',
+      label: 'Organizations & Users',
+      to: '/admin/platform/orgs',
+      testId: 'nav-platform-orgs',
+      mode: 'platform-admin',
+      requiredPermissions: [{ obj: 'platform_org', act: 'read' }],
+    },
+    {
+      id: 'platform-plans',
+      screenId: 'S56',
+      label: 'Platform Plans',
+      to: '/admin/platform/plans',
+      testId: 'nav-platform-plans',
+      mode: 'platform-admin',
+      requiredPermissions: [{ obj: 'platform_plan', act: 'read' }],
+    },
+    {
       id: 'platform-health',
       screenId: 'S21',
       label: 'System Health',
@@ -227,14 +250,15 @@ export const MODE_NAV_ITEMS: Readonly<Record<WorkspaceMode, readonly ModeNavItem
     },
     {
       id: 'platform-audit',
-      screenId: 'S20',
+      screenId: 'S53',
       label: 'Platform Audit Logs',
-      to: '/audit',
-      fallbackTo: '/admin/platform/admins',
-      primaryPermissions: [{ obj: 'audit', act: 'read' }],
+      to: '/admin/platform/audit',
+      fallbackTo: '/audit',
+      primaryPermissions: [{ obj: 'platform_audit', act: 'read' }],
       testId: 'nav-platform-audit',
       mode: 'platform-admin',
       requiredPermissions: [
+        { obj: 'platform_audit', act: 'read' },
         { obj: 'audit', act: 'read' },
         { obj: 'platform_admin', act: 'read' },
       ],
@@ -312,6 +336,15 @@ export const MODE_NAV_ITEMS: Readonly<Record<WorkspaceMode, readonly ModeNavItem
       testId: 'nav-portal-token-policies',
       mode: 'org-admin',
       requiredPermissions: [{ obj: 'token_policy', act: 'read' }],
+    },
+    {
+      id: 'portal-team-inference',
+      screenId: 'S54',
+      label: 'Team Inference & BYOK',
+      to: '/portal/team-inference',
+      testId: 'nav-portal-team-inference',
+      mode: 'org-admin',
+      requiredPermissions: [{ obj: 'team_inference', act: 'read' }],
     },
     {
       id: 'S38-gov',
@@ -524,6 +557,15 @@ export const MODE_NAV_ITEMS: Readonly<Record<WorkspaceMode, readonly ModeNavItem
       ],
     },
     {
+      id: 'my-byok-models',
+      screenId: 'S55',
+      label: 'Personal BYOK & Models',
+      to: '/settings/models',
+      testId: 'nav-my-byok-models',
+      mode: 'user',
+      requiredPermissions: [{ obj: 'user_byok', act: 'read' }],
+    },
+    {
       id: 'S38',
       screenId: 'S38',
       label: 'Model Profiles',
@@ -609,7 +651,14 @@ export function getModeNavItems(
       item.primaryPermissions &&
       !hasAnyPermission(item.primaryPermissions)
     ) {
-      resolved.push({ ...item, to: item.fallbackTo });
+      let target = item.fallbackTo;
+      if (
+        item.id === 'platform-audit' &&
+        !hasAnyPermission([{ obj: 'audit', act: 'read' }])
+      ) {
+        target = '/admin/platform/admins';
+      }
+      resolved.push({ ...item, to: target });
     } else {
       resolved.push(item);
     }
@@ -665,6 +714,7 @@ export function inferModeForPath(
   if (
     clean === '/operator' ||
     clean.startsWith('/admin/platform/') ||
+    clean.startsWith('/platform/') ||
     clean === '/admin/system/health'
   ) {
     return eligibleModes.includes('platform-admin') ? 'platform-admin' : null;
@@ -823,7 +873,12 @@ export function deriveAccountContext(
   const rawMembership =
     (typeof accountRecord?.membership_status === 'string'
       ? accountRecord.membership_status
-      : undefined) ?? user?.membershipStatus;
+      : undefined) ??
+    (typeof accountRecord?.membership_type === 'string'
+      ? accountRecord.membership_type
+      : undefined) ??
+    user?.membershipStatus ??
+    user?.membershipType;
   const normalizedMembership = rawMembership?.trim().toLowerCase();
 
   const rawKind =
@@ -838,11 +893,15 @@ export function deriveAccountContext(
   const rawSlug =
     (typeof accountRecord?.slug === 'string' && accountRecord.slug.trim() !== ''
       ? accountRecord.slug.trim()
-      : undefined) ?? user?.accountSlug;
+      : undefined) ??
+    user?.accountSlug ??
+    user?.orgSlug;
   const rawName =
     (typeof accountRecord?.name === 'string' && accountRecord.name.trim() !== ''
       ? accountRecord.name.trim()
-      : undefined) ?? user?.accountName;
+      : undefined) ??
+    user?.accountName ??
+    user?.orgName;
 
   const personalSlugMatch = expectedPersonalWorkspaceSlug(
     user?.email,

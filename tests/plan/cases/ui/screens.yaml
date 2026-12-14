@@ -121,7 +121,7 @@ screens:
   ready: root test id visible and no error state
 - id: S25
   route: /portal/members
-  title: Members and roles
+  title: Team / Org Manager & Members
   clients: W
   ready: root test id visible and no error state
 - id: S26
@@ -211,7 +211,7 @@ screens:
   ready: root test id visible and no error state
 - id: S43
   route: /admin/platform/bifrost
-  title: Platform Bifrost
+  title: Platform Bifrost — HuGo Inference Service
   clients: W
   ready: root test id visible and no error state
 - id: S44
@@ -253,4 +253,29 @@ screens:
   route: /runs/:runId
   title: Run Transfer & Attachments
   clients: FW
+  ready: root test id visible and no error state
+- id: S52
+  route: /admin/platform/orgs
+  title: Platform Teams, Orgs & Users Manager
+  clients: W
+  ready: root test id visible and no error state
+- id: S53
+  route: /admin/platform/audit
+  title: Platform Audit Logs
+  clients: W
+  ready: root test id visible and no error state
+- id: S54
+  route: /portal/team-inference
+  title: Team / Org Inference & BYOK
+  clients: W
+  ready: root test id visible and no error state
+- id: S55
+  route: /settings/models
+  title: Personal BYOK & Models
+  clients: W
+  ready: root test id visible and no error state
+- id: S56
+  route: /admin/platform/plans
+  title: Platform Plans
+  clients: W
   ready: root test id visible and no error state

@@ -22,6 +22,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/cloud/inference/upstream"
 	"github.com/hugo-ai/hugo/internal/httpx"
 	storebilling "github.com/hugo-ai/hugo/internal/store/billing"
+	"github.com/hugo-ai/hugo/internal/store/inferencetiers"
 	"github.com/hugo-ai/hugo/pkg/ports"
 )
 
@@ -141,6 +142,19 @@ type catalogRow struct {
 // List returns one cursor-paginated page of enabled, currently-effective
 // inference catalog entries sorted deterministically by logical model ID.
 func (c *Catalog) List(ctx context.Context, cursorRaw string, limitRaw int, now time.Time) ([]gen.InferenceModel, string, error) {
+	return c.ListFiltered(ctx, cursorRaw, limitRaw, now, nil)
+}
+
+// ListFiltered returns one cursor-paginated page of enabled, currently-effective
+// inference catalog entries after applying an optional keep predicate BEFORE
+// cursor/limit slicing so pagination counts and next_cursor remain exact.
+func (c *Catalog) ListFiltered(
+	ctx context.Context,
+	cursorRaw string,
+	limitRaw int,
+	now time.Time,
+	keep func(modelID, upstreamModel string, aliases []string) bool,
+) ([]gen.InferenceModel, string, error) {
 	if now.IsZero() {
 		now = time.Now().UTC()
 	} else {
@@ -178,6 +192,9 @@ func (c *Catalog) List(ctx context.Context, cursorRaw string, limitRaw int, now 
 		if !isInferenceSKUKind(r.SKUKind) {
 			continue
 		}
+		if keep != nil && !keep(r.Model, r.UpstreamModel, parseAliases(r.AliasesRaw)) {
+			continue
+		}
 		if afterID != "" && r.Model <= afterID {
 			continue
 		}
@@ -208,14 +225,17 @@ func (c *Catalog) Resolve(ctx context.Context, requestedModel string, now time.T
 		return ResolvedModel{}, fmt.Errorf("%w: model is required", ports.ErrInvalidInput)
 	}
 	lower := strings.ToLower(raw)
-	if strings.HasPrefix(lower, "local:") {
+	if inferencetiers.IsBYOKModelRef(lower) {
 		return ResolvedModel{}, ErrBYOKNotAllowed
 	}
 	lookup := raw
-	if strings.HasPrefix(lower, "cloud:") {
-		lookup = strings.TrimSpace(raw[len("cloud:"):])
+	for strings.HasPrefix(strings.ToLower(lookup), "cloud:") {
+		lookup = strings.TrimSpace(lookup[len("cloud:"):])
 		if lookup == "" {
 			return ResolvedModel{}, fmt.Errorf("%w: model is required", ports.ErrInvalidInput)
+		}
+		if inferencetiers.IsBYOKModelRef(lookup) {
+			return ResolvedModel{}, ErrBYOKNotAllowed
 		}
 	}
 	if now.IsZero() {
@@ -235,6 +255,15 @@ func (c *Catalog) Resolve(ctx context.Context, requestedModel string, now time.T
 			continue
 		}
 		if strings.EqualFold(r.Model, lookup) {
+			return buildResolved(r), nil
+		}
+	}
+	// Pass 1b: canonical "<provider>/<model>" match for catalog rows whose logical model ID omits provider prefix.
+	for _, r := range rows {
+		if !isInferenceSKUKind(r.SKUKind) || strings.TrimSpace(r.Provider) == "" || strings.Contains(r.Model, "/") {
+			continue
+		}
+		if strings.EqualFold(r.Provider+"/"+r.Model, lookup) {
 			return buildResolved(r), nil
 		}
 	}
@@ -891,7 +920,7 @@ func inferCatalogProvider(r catalogRow) gen.InferenceModelProvider {
 			return p
 		}
 	}
-	return gen.Compat
+	return gen.InferenceModelProviderCompat
 }
 
 func inferUpstreamProvider(explicitProvider, upstreamModel, logicalModel string) string {

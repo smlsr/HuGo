@@ -533,6 +533,36 @@ export function ModelsRoute() {
           >
             Model profiles &amp; governance
           </Link>
+          <PermissionGate require={{ obj: 'team_inference', act: 'read' }}>
+            <Link
+              to="/portal/team-inference"
+              data-testid="models-team-inference-link"
+              className="hugo-focus-ring hugo-transition inline-flex items-center border px-3 py-1.5 text-sm font-medium"
+              style={{
+                borderColor: 'var(--hugo-fill-border-strong)',
+                backgroundColor: 'var(--hugo-fill-control)',
+                color: 'var(--hugo-ink-primary)',
+                borderRadius: 'var(--hugo-radius-md)',
+              }}
+            >
+              Team / Org Inference &amp; BYOK
+            </Link>
+          </PermissionGate>
+          <PermissionGate require={{ obj: 'user_byok', act: 'read' }}>
+            <Link
+              to="/settings/models"
+              data-testid="models-personal-byok-link"
+              className="hugo-focus-ring hugo-transition inline-flex items-center border px-3 py-1.5 text-sm font-medium"
+              style={{
+                borderColor: 'var(--hugo-fill-border-strong)',
+                backgroundColor: 'var(--hugo-fill-control)',
+                color: 'var(--hugo-ink-primary)',
+                borderRadius: 'var(--hugo-radius-md)',
+              }}
+            >
+              Personal BYOK &amp; Bot Models
+            </Link>
+          </PermissionGate>
         </div>
       </header>
 

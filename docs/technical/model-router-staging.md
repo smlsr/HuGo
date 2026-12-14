@@ -62,6 +62,14 @@ sequenceDiagram
 ## 3. Related Contracts & Seed Fixtures
 
 - **OpenAPI endpoints:** `GET /api/v1/inference/models`, `POST /api/v1/inference/chat/completions`, `POST /api/v1/inference/responses`, `POST /api/v1/inference/embeddings`, `POST /api/v1/conversations/{conversationId}/messages`, `GET /api/v1/runs/{runId}/usage` (all validated in `api/openapi/hugo.v1.yaml`; selection headers `X-Hugo-Selection`, `X-Hugo-Selection-Id`, `X-Hugo-Call-Kind`, `X-Hugo-Run`, `X-Hugo-Root-Run`, `X-Hugo-Bot`, `X-Hugo-Conversation`).
-- **Database migrations:** `db/migrations/0016_model_profiles_and_selection_policy.sql` (cloud Postgres) and `db/migrations/bot/0006_local_model_profiles.sql` (local `hugod` SQLite).
-- **Seed fixtures (`seed/manifests/185-model-profiles.yaml`):** Seeds `acme` curated governance + 3 profiles (`Adaptive NEON`, `Tiered Haiku / NEON / Opus`, `Atlas Deep Coding`) and `globex` `cloud_auto_only` Auto Lockdown.
+- **Database migrations:** `db/migrations/0016_model_profiles_and_selection_policy.sql` (cloud Postgres), `db/migrations/0030_three_tier_inference_byok.sql` (three-tier inference & BYOK), and `db/migrations/bot/0006_local_model_profiles.sql` (local `hugod` SQLite).
+- **Seed fixtures:** `seed/manifests/185-model-profiles.yaml` (`acme` curated governance + 3 profiles; `globex` Auto Lockdown) and `seed/manifests/295-inference-tiers.yaml` (`acme` & `globex` Org inference config, Team BYOK keys, and User personal BYOK keys/models).
 - **CLI inspection:** Use `hugo --cloud https://hugo.localtest.me chat atlas "Analyze this diff"` or inspect runs with `hugo runs show <run-id> --json`.
+
+## 4. Three-Tier Inference & Strict Cloud Bifrost Boundary (`CR-031`)
+
+| Tier | Model Ref Prefix | Credential Owner | Routing Plane | Enforced Guard |
+| --- | --- | --- | --- | --- |
+| Tier 1: HuGo Inference Service | `cloud:<provider>/<model>` or `hugo/*` | Platform (`platform_bifrost`) | `cloud_bifrost` (ONLY tier allowed on Cloud Bifrost) | `internal/cloud/inference/proxy` rejects BYOK prefixes, BYOK headers/body fields, and `direct_provider` with `422` (`0` Bifrost hits); enforces Org Admin `EvaluateOrgInferenceAccess` (`403` when disabled) |
+| Tier 2: Team / Org BYOK | `team_byok:<provider>/<model>` | Organization (`team_byok_keys`) | `direct_provider` (never Cloud Bifrost) | `accounts.kind == "org"` guard (`403 team_inference_org_required` for personal accounts); Casbin `team_inference:{read,admin}`; write-only KMS envelope vault |
+| Tier 3: User Personal BYOK | `personal_byok:<provider>/<model>` | User (`user_byok_keys`, `user_byok_models`) | `direct_provider` (never Cloud Bifrost) | Strict `(account_id, user_id)` isolation; Casbin `user_byok:{read,write}`; write-only KMS envelope vault; `internal/engine/byokdispatch` dispatches direct-to-provider via `ports.Driver` |

@@ -30,6 +30,7 @@ import 'package:hugo_api/src/model/reauth_request_poll_request.dart';
 import 'package:hugo_api/src/model/reauth_request_poll_response.dart';
 import 'package:hugo_api/src/model/refresh_session_request.dart';
 import 'package:hugo_api/src/model/session.dart';
+import 'package:hugo_api/src/model/signup_request.dart';
 
 class AuthApi {
 
@@ -1127,6 +1128,100 @@ _responseData = rawData == null ? null : deserialize<ReauthRequestPollResponse, 
 
     try {
       _bodyData = jsonEncode(refreshSessionRequest);
+
+    } catch(error, stackTrace) {
+      throw DioException(
+         requestOptions: _options.compose(
+          _dio.options,
+          _path,
+        ),
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    final _response = await _dio.request<Object>(
+      _path,
+      data: _bodyData,
+      options: _options,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    Session? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<Session, Session>(rawData, 'Session', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<Session>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
+  /// Secret-gated account sign-up
+  /// Registers a new first-party password-authenticated user and personal workspace (&#x60;CR-026&#x60;) when an active non-empty sign-up secret is configured in GCP Secret Manager (&#x60;hugo-signup-secret&#x60; / &#x60;HUGO_SIGNUP_SECRET&#x60;).  - **Fail-closed when unconfigured:** if no GCP Secret is set (missing   secret, zero enabled versions, or empty/whitespace-only value), every   request is rejected with &#x60;403 Forbidden&#x60; (&#x60;code: \&quot;signup_disabled\&quot;&#x60;). - **Constant-time verification:** compares &#x60;signupSecret&#x60; (or fallback   &#x60;X-Hugo-Signup-Secret&#x60; header) using &#x60;crypto/subtle.ConstantTimeCompare&#x60;   without ever logging secrets, passwords, usernames, or email addresses. - **Atomic provisioning:** hashes the password with Argon2id   (&#x60;m&#x3D;65536,t&#x3D;3,p&#x3D;4&#x60;), creates the &#x60;users&#x60;, personal &#x60;accounts&#x60;,   &#x60;memberships&#x60;, &#x60;grants&#x60; (&#x60;owner&#x60;, synced to Casbin),   &#x60;user_password_credentials&#x60;, and hash-chained &#x60;audit_events&#x60; rows in   one transaction, issues a 15-minute EdDSA access JWT + rotating   &#x60;HttpOnly&#x60; &#x60;hugo_refresh&#x60; cookie (&#x60;Cache-Control: no-store&#x60;), and   returns &#x60;201 Created&#x60;. 
+  ///
+  /// Parameters:
+  /// * [signupRequest] 
+  /// * [xHugoSignupSecret] - Optional fallback header carrying the sign-up secret when `signupSecret` is omitted from the JSON body.
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [Session] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<Session>> signUp({ 
+    required SignupRequest signupRequest,
+    String? xHugoSignupSecret,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/auth/signup';
+    final _options = Options(
+      method: r'POST',
+      headers: <String, dynamic>{
+        if (xHugoSignupSecret != null) r'X-Hugo-Signup-Secret': xHugoSignupSecret,
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[],
+        ...?extra,
+      },
+      contentType: 'application/json',
+      validateStatus: validateStatus,
+    );
+
+    dynamic _bodyData;
+
+    try {
+      _bodyData = jsonEncode(signupRequest);
 
     } catch(error, stackTrace) {
       throw DioException(

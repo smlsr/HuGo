@@ -308,6 +308,8 @@ p, role:operator, *, platform_maintenance, write, allow
 p, role:operator, *, platform_otel, admin, allow
 p, role:operator, *, platform_otel, read, allow
 p, role:operator, *, platform_otel, write, allow
+p, role:operator, *, platform_plan, read, allow
+p, role:operator, *, platform_plan, write, allow
 p, role:operator, *, platform_secret, admin, allow
 p, role:operator, *, platform_secret, read, allow
 p, role:operator, *, platform_secret, write, allow
@@ -387,3 +389,25 @@ p, role:approver, *, dm, read, allow
 p, role:owner, *, dm, write, allow
 p, role:admin, *, dm, write, allow
 p, role:member, *, dm, write, allow
+# CR-030 platform org/user manager and platform audit logs
+p, role:operator, *, platform_audit, read, allow
+p, role:operator, *, platform_org, admin, allow
+p, role:operator, *, platform_org, read, allow
+p, role:operator, *, platform_org, write, allow
+# CR-031 three-tier inference, team BYOK, and user personal BYOK
+p, role:owner, *, team_inference, read, allow
+p, role:admin, *, team_inference, read, allow
+p, role:member, *, team_inference, read, allow
+p, role:viewer, *, team_inference, read, allow
+p, role:owner, *, team_inference, admin, allow
+p, role:admin, *, team_inference, admin, allow
+p, role:owner, *, user_byok, read, allow
+p, role:admin, *, user_byok, read, allow
+p, role:member, *, user_byok, read, allow
+p, role:viewer, *, user_byok, read, allow
+p, role:approver, *, user_byok, read, allow
+p, role:owner, *, user_byok, write, allow
+p, role:admin, *, user_byok, write, allow
+p, role:member, *, user_byok, write, allow
+p, role:viewer, *, user_byok, write, allow
+p, role:approver, *, user_byok, write, allow

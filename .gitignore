@@ -76,6 +76,10 @@ deploy/terraform/envs/*/*.auto.tfvars
 deploy/terraform/envs/*/zz_adopt_cloudbuild_import.tf
 deploy/terraform/envs/*/zz_adopt_data_secrets_import.tf
 
+# Python bytecode caches
+__pycache__/
+*.py[cod]
+
 # Editor/IDE
 # .idea/
 # .vscode/
