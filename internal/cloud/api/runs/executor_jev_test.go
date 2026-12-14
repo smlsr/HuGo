@@ -203,4 +203,28 @@ func TestCR045_CloudExecutor_ResolveCloudModels_VertexNormalizationAndRemap(t *t
 			t.Fatalf("explicit driver should preserve anthropic, got %+v", got.Main)
 		}
 	})
+
+	t.Run("BYOK_And_Local_Refs_NeverRemapToUnbilledVertexAI", func(t *testing.T) {
+		t.Setenv("XAI_API_KEY", "")
+		exec := &CloudExecutor{
+			env:             "dev",
+			vertexProjectID: "hugo-517401",
+			vertexRegion:    "us-central1",
+		}
+		for _, tc := range []struct {
+			pin        string
+			wantEngine string
+			wantModel  string
+		}{
+			{"team_byok:openai/gpt-4.1-mini", "openai", "gpt-4.1-mini"},
+			{"org_byok:anthropic/claude-4.6-sonnet", "anthropic", "claude-4.6-sonnet"},
+			{"personal_byok:openai/gpt-4.1", "openai", "gpt-4.1"},
+			{"local:ollama/llama3", "ollama", "llama3"},
+		} {
+			got := exec.resolveCloudModels(bots.Bot{}, tc.pin)
+			if got.Main.Engine != tc.wantEngine || got.Main.Model != tc.wantModel {
+				t.Fatalf("resolveCloudModels(%q).Main = {%s %s}, want {%s %s} (must never remap BYOK/local to unbilled Vertex AI)", tc.pin, got.Main.Engine, got.Main.Model, tc.wantEngine, tc.wantModel)
+			}
+		}
+	})
 }

@@ -1252,7 +1252,7 @@ func (e *CloudExecutor) resolveCloudModels(bot bots.Bot, resolvedModel string) e
 		defaultRef := engregistry.ModelRef{Engine: "google", Model: DefaultCloudGeminiModel}
 		if roles.Main.Engine == "" || strings.EqualFold(roles.Main.Engine, "fake") {
 			roles.Main = defaultRef
-		} else if !e.hasExplicitDriver && !isCloudDriverConfigured(roles.Main.Engine) {
+		} else if !e.hasExplicitDriver && !isBYOKOrLocalModelRef(resolvedModel) && !isCloudDriverConfigured(roles.Main.Engine) {
 			roles.Main = remapUnconfiguredCloudModel(roles.Main)
 		}
 		if roles.Upkeep != nil && strings.EqualFold(roles.Upkeep.Engine, "fake") {
@@ -1292,6 +1292,23 @@ func (e *CloudExecutor) resolveCloudModels(bot bots.Bot, resolvedModel string) e
 	}
 
 	return roles
+}
+
+func isBYOKOrLocalModelRef(raw string) bool {
+	low := strings.ToLower(strings.TrimSpace(raw))
+	switch {
+	case strings.HasPrefix(low, "team_byok:"),
+		strings.HasPrefix(low, "org_byok:"),
+		strings.HasPrefix(low, "team-byok:"),
+		strings.HasPrefix(low, "personal_byok:"),
+		strings.HasPrefix(low, "user_byok:"),
+		strings.HasPrefix(low, "personal-byok:"),
+		strings.HasPrefix(low, "byok:"),
+		strings.HasPrefix(low, "local:"):
+		return true
+	default:
+		return false
+	}
 }
 
 func isCloudDriverConfigured(engine string) bool {

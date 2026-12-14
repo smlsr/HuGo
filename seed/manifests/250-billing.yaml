@@ -93,7 +93,7 @@ sections:
         audio_out_per_min_micros: 0
         cache_read_per_mtok_micros: 37500
         cache_write_per_mtok_micros: 187500
-        cost_tier: fast
+        cost_tier: economy
         effective_from: "2025-01-01T00:00:00Z"
         effective_to: null
         embedding_per_mtok_micros: 0

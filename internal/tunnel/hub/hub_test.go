@@ -2630,6 +2630,77 @@ func TestCR045_TouchLastSeen_ConnectHeartbeatAndCleanLogs(t *testing.T) {
 		}
 		_ = canceledCalls.Load()
 	})
+
+	t.Run("DisconnectCancelsInFlightHeartbeatImmediatelyWithZeroWarnings", func(t *testing.T) {
+		lookup := newMemoryDeviceLookup()
+		const (
+			accountID = "01J00000000000000000000047"
+			deviceID  = "01J00000000000000000000D47"
+		)
+		dev := newTestDevice(t, lookup, accountID, deviceID, nil)
+
+		var callNum atomic.Int32
+		hbStarted := make(chan struct{})
+		hbCanceled := make(chan struct{})
+		toucher := deviceToucherFunc(func(ctx context.Context, _ string, _ time.Time, _ *string) error {
+			n := callNum.Add(1)
+			if n == 1 {
+				return nil
+			}
+			if n == 2 {
+				close(hbStarted)
+				<-ctx.Done()
+				close(hbCanceled)
+				return ctx.Err()
+			}
+			return nil
+		})
+		warnCap := &warnCaptureHandler{}
+		h := tunnelhub.New(tunnelhub.Config{
+			Verifier:              authdevices.NewVerifier(lookup, nil),
+			DeviceToucher:         toucher,
+			TouchLastSeenInterval: 25 * time.Millisecond,
+			ServerName:            "hugo.localtest.me",
+			Logger:                slog.New(warnCap),
+			CloseGrace:            100 * time.Millisecond,
+		})
+		mux := http.NewServeMux()
+		mux.Handle("/api/v1/tunnel", h)
+		srv := httptest.NewServer(mux)
+		defer srv.Close()
+		defer func() { _ = h.Close() }()
+
+		client := dialTunnelDevice(t, srv.URL, dev, nil)
+		select {
+		case <-hbStarted:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for periodic heartbeat TouchLastSeen to start")
+		}
+
+		// Peer disconnects while TouchLastSeen is blocked; serveSession must cancel
+		// hbCtx immediately (well under the 3s touchLastSeenTimeout) with 0 WARN logs.
+		discStart := time.Now()
+		client.close()
+		select {
+		case <-hbCanceled:
+		case <-time.After(1 * time.Second):
+			t.Fatal("peer disconnect did not cancel in-flight heartbeat TouchLastSeen context promptly")
+		}
+		if elapsed := time.Since(discStart); elapsed > 1*time.Second {
+			t.Fatalf("disconnect teardown took %v, expected immediate cancellation", elapsed)
+		}
+		// Wait for session removal to finish before asserting log count.
+		deadline := time.Now().Add(1 * time.Second)
+		for time.Now().Before(deadline) {
+			if _, err := h.Sessions().GetForAccount(accountID, deviceID); err != nil {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if n := warnCap.count(); n != 0 {
+			t.Fatalf("expected 0 WARN/ERROR logs on disconnect during in-flight heartbeat, got %d", n)
+		}
+	})
 }
 
 type deviceToucherFunc func(ctx context.Context, id string, at time.Time, version *string) error

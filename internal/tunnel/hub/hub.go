@@ -570,6 +570,12 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	h.recordSessionGauge(ctx)
 
+	// Stamp devices.last_seen_at (and version) BEFORE writing ReadyFrame so
+	// clients or API callers polling GET /api/v1/devices immediately after ready
+	// never observe a stale or NULL last_seen_at. Uses the request ctx so
+	// connect-time cancellation aborts the DB write cleanly.
+	h.touchDeviceLastSeen(ctx, sess, true)
+
 	ready := ReadyFrame{
 		Type:             "ready",
 		SessionID:        sessionID,
@@ -619,10 +625,6 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-
-	// Stamp devices.last_seen_at (and version) synchronously before announcing
-	// online so immediate GET /api/v1/devices polls observe the live companion.
-	h.touchDeviceLastSeen(connCtx, sess, true)
 
 	if !h.announceOnline(ctx, sess) {
 		removed := h.sessions.RemoveIfMatch(sess.DeviceID(), sess.ID())
@@ -770,6 +772,7 @@ func (h *Hub) serveSession(connCtx, reqCtx context.Context, sess *Session) {
 	}
 	// Cancel session cleanly if the underlying HTTP request context is canceled.
 	stopReqWatch := make(chan struct{})
+	hbCtx, cancelHB := context.WithCancel(connCtx)
 	var bgWG sync.WaitGroup
 	bgWG.Add(1)
 	go func() {
@@ -791,13 +794,13 @@ func (h *Hub) serveSession(connCtx, reqCtx context.Context, sess *Session) {
 			for {
 				select {
 				case <-ticker.C:
-					if ymx.IsClosed() || sess.closed.Load() || h.isClosed() || connCtx.Err() != nil || reqCtx.Err() != nil {
+					if ymx.IsClosed() || sess.closed.Load() || h.isClosed() || hbCtx.Err() != nil || reqCtx.Err() != nil {
 						return
 					}
-					h.touchDeviceLastSeen(connCtx, sess, false)
+					h.touchDeviceLastSeen(hbCtx, sess, false)
 				case <-reqCtx.Done():
 					return
-				case <-connCtx.Done():
+				case <-hbCtx.Done():
 					return
 				case <-ymx.CloseChan():
 					return
@@ -809,6 +812,7 @@ func (h *Hub) serveSession(connCtx, reqCtx context.Context, sess *Session) {
 	}
 
 	defer func() {
+		cancelHB()
 		close(stopReqWatch)
 		bgWG.Wait()
 	}()
@@ -1202,10 +1206,15 @@ func (h *Hub) touchDeviceLastSeen(ctx context.Context, sess *Session, force bool
 	if ctx.Err() != nil {
 		return
 	}
-	now := h.clock.Now().UTC()
+	// Preserve monotonic clock reading on RealClock by keeping rawNow for
+	// elapsed-interval comparisons while passing UTC to TouchLastSeen.
+	rawNow := h.clock.Now()
 	if !force && h.touchLastSeenInterval > 0 {
-		if prev := sess.lastTouchedUnixNano.Load(); prev > 0 {
-			if now.UnixNano()-prev < h.touchLastSeenInterval.Nanoseconds() {
+		if prev := sess.lastTouched.Load(); prev != nil {
+			delta := rawNow.Sub(*prev)
+			// Allow 50% slack so monotonic ticker jitter never drops a
+			// scheduled heartbeat, and never stall if wall clock steps backward.
+			if delta >= 0 && delta < h.touchLastSeenInterval/2 {
 				return
 			}
 		}
@@ -1221,9 +1230,10 @@ func (h *Hub) touchDeviceLastSeen(ctx context.Context, sess *Session, force bool
 	if v := strings.TrimSpace(sess.Version()); v != "" {
 		verPtr = &v
 	}
-	err := toucher.TouchLastSeen(touchCtx, sess.DeviceID(), now, verPtr)
+	err := toucher.TouchLastSeen(touchCtx, sess.DeviceID(), rawNow.UTC(), verPtr)
 	if err == nil {
-		sess.lastTouchedUnixNano.Store(now.UnixNano())
+		stamped := rawNow
+		sess.lastTouched.Store(&stamped)
 		return
 	}
 	// Never emit spurious WARN/ERROR logs on normal disconnect, shutdown, or

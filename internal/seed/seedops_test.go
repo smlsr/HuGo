@@ -1380,6 +1380,12 @@ func TestSEEDOPS_AC1_EmptyDBDevicesComputersApprovalsAuditBillingRegistry(t *tes
 	} else if gFlash.Provider != "google" || gFlash.InputPerMTokMicros != 150_000 || gFlash.OutputPerMTokMicros != 600_000 {
 		t.Errorf("gemini-2.5-flash price = %+v, want google $0.15/$0.60", gFlash)
 	}
+	var flashCostTier string
+	if err := store.DB().Raw("SELECT cost_tier FROM price_list WHERE model = ?", "gemini-2.5-flash").Scan(&flashCostTier).Error; err != nil {
+		t.Errorf("query gemini-2.5-flash cost_tier: %v", err)
+	} else if flashCostTier != "economy" {
+		t.Errorf("gemini-2.5-flash cost_tier = %q, want economy", flashCostTier)
+	}
 
 	// Funded acme balance vs zero globex balance (402 insufficient_credit path).
 	acmeBal, err := bilStore.BalanceLedger().GetBalance(acmeCtx)

@@ -137,12 +137,12 @@ type Session struct {
 	evicted       atomic.Bool
 	closeOnce     sync.Once
 
-	eventMu             sync.Mutex
-	announcedOnline     bool
-	announcedOffline    bool
-	metricActive        atomic.Bool
-	lastTouchedUnixNano atomic.Int64
-	predecessor         atomic.Pointer[Session]
+	eventMu          sync.Mutex
+	announcedOnline  bool
+	announcedOffline bool
+	metricActive     atomic.Bool
+	lastTouched      atomic.Pointer[time.Time]
+	predecessor      atomic.Pointer[Session]
 }
 
 type sessionParams struct {
