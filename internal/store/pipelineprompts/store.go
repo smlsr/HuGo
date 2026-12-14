@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/hugo-ai/hugo/pkg/ports"
 )
@@ -96,8 +97,9 @@ type Store struct {
 	db    *gorm.DB
 	clock ports.Clock
 
-	mu  sync.Mutex
-	mem []Release
+	mu     sync.Mutex
+	mem    []Release
+	seeded bool
 }
 
 // New constructs a Store backed by db (PostgreSQL or SQLite), or an in-memory
@@ -350,6 +352,12 @@ func (s *Store) EnsureDefaultReleases(ctx context.Context) error {
 	if s == nil {
 		return nil
 	}
+	s.mu.Lock()
+	alreadySeeded := s.seeded
+	s.mu.Unlock()
+	if alreadySeeded {
+		return nil
+	}
 	if err := s.EnsureSchema(ctx); err != nil {
 		return err
 	}
@@ -358,6 +366,9 @@ func (s *Store) EnsureDefaultReleases(ctx context.Context) error {
 		return err
 	}
 	if len(existing) > 0 {
+		s.mu.Lock()
+		s.seeded = true
+		s.mu.Unlock()
 		return nil
 	}
 
@@ -383,7 +394,7 @@ func (s *Store) EnsureDefaultReleases(ctx context.Context) error {
 	}); err != nil {
 		return err
 	}
-	return s.SeedRelease(ctx, Release{
+	if err := s.SeedRelease(ctx, Release{
 		Version:          2,
 		PipelineConfig:   v2Cfg,
 		Stages:           v2Stages,
@@ -392,7 +403,13 @@ func (s *Store) EnsureDefaultReleases(ctx context.Context) error {
 		PublishedByEmail: "operator@hugo.test",
 		PublishedByName:  "Platform Operator",
 		PublishedAt:      baseAt.Add(72 * time.Hour),
-	})
+	}); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.seeded = true
+	s.mu.Unlock()
+	return nil
 }
 
 // SeedRelease idempotently inserts a release at an explicit version number if
@@ -441,14 +458,10 @@ func (s *Store) SeedRelease(ctx context.Context, rel Release) error {
 	if err != nil {
 		return err
 	}
-	var count int64
-	if err := s.db.WithContext(ctx).Model(&releaseRow{}).Where("version = ?", rel.Version).Count(&count).Error; err != nil {
-		return err
-	}
-	if count > 0 {
-		return nil
-	}
-	return s.db.WithContext(ctx).Create(&row).Error
+	return s.db.WithContext(ctx).Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "version"}},
+		DoNothing: true,
+	}).Create(&row).Error
 }
 
 // List returns the latest release and all immutable releases ordered newest first.
@@ -562,11 +575,18 @@ func (s *Store) Publish(ctx context.Context, in PublishInput) (Release, error) {
 		return rel, nil
 	}
 
+	// Serialize version allocation cleanly on SQLite (and in-process) where
+	// default DEFERRED transactions would otherwise race on MAX(version)+1.
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	var created Release
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if tx.Dialector != nil && tx.Dialector.Name() == "postgres" {
-			// Serialize version allocation cleanly across concurrent publishes.
-			_ = tx.Exec(`SELECT pg_advisory_xact_lock(hashtext('hugo:platform_pipeline_prompt_releases'))`).Error
+			// Serialize version allocation cleanly across concurrent publishes in Postgres.
+			if lockErr := tx.Exec(`SELECT pg_advisory_xact_lock(hashtext('hugo:platform_pipeline_prompt_releases'))`).Error; lockErr != nil {
+				return lockErr
+			}
 		}
 		var maxV int64
 		if err := tx.Model(&releaseRow{}).Select("COALESCE(MAX(version), 0)").Scan(&maxV).Error; err != nil {

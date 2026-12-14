@@ -95,8 +95,16 @@ export function PerUserBudgetSection({ enabled, onNotice }: PerUserBudgetSection
 
   const saveMutation = useMutation({
     mutationFn: async (): Promise<PerUserBudgetResponse> => {
-      const softVal = Number(softDollars.trim());
-      const hardVal = Number(hardDollars.trim());
+      const softTrim = softDollars.trim();
+      const hardTrim = hardDollars.trim();
+      if (softTrim === '') {
+        throw new Error('Soft alert budget is required (enter 0 to disable soft alerts).');
+      }
+      if (hardTrim === '') {
+        throw new Error('Hard stop budget is required (enter 0 to disable hard stops).');
+      }
+      const softVal = Number(softTrim);
+      const hardVal = Number(hardTrim);
       if (!Number.isFinite(softVal) || softVal < 0) {
         throw new Error('Soft alert budget must be a non-negative USD amount.');
       }
@@ -134,6 +142,13 @@ export function PerUserBudgetSection({ enabled, onNotice }: PerUserBudgetSection
     onError: (err) => {
       const msg = err instanceof Error ? err.message : 'Unable to save per-user budget.';
       setFormError(msg);
+      if (msg.toLowerCase().includes('updated by another admin') || msg.toLowerCase().includes('conflict')) {
+        void query.refetch().then((res) => {
+          if (res.data) {
+            setVersion(res.data.config.version);
+          }
+        });
+      }
       onNotice?.({
         tone: 'error',
         label: 'Per-user budget failed',
@@ -142,7 +157,36 @@ export function PerUserBudgetSection({ enabled, onNotice }: PerUserBudgetSection
     },
   });
 
-  if (query.isError || (query.isSuccess && data === null)) {
+  if (query.isError) {
+    return (
+      <Card data-testid="per-user-budget-card">
+        <CardHeader>
+          <CardTitle>Organization Per-User Monthly Budget</CardTitle>
+          <CardDescription>
+            Unable to load organization per-user budget settings.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+            <span style={{ color: 'var(--hugo-status-danger)' }}>
+              {query.error instanceof Error ? query.error.message : 'Failed to load per-user budget.'}
+            </span>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              data-testid="per-user-budget-retry"
+              onClick={() => void query.refetch()}
+            >
+              Retry
+            </Button>
+          </div>
+        </CardContent>
+      </Card>
+    );
+  }
+
+  if (query.isSuccess && data === null) {
     return null;
   }
 

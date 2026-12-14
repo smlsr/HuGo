@@ -89,9 +89,33 @@ func (h *Handler) enrichGenDevices(ctx context.Context, accountID string, items 
 	}
 
 	users := loadDeviceUsers(ctx, h.db, userIDSet)
-	// Fallback: resolve the org owner when a legacy device has no created_by_user_id stamped yet.
+	// Fallback: resolve the org owner whenever any device lacks a resolved
+	// creator or runner user (legacy rows or deleted/missing user IDs).
+	needsFallback := false
+	for i := range items {
+		cid := ""
+		if items[i].CreatedByUserId != nil {
+			cid = strings.TrimSpace(*items[i].CreatedByUserId)
+		}
+		rid := ""
+		if items[i].RunByUserId != nil {
+			rid = strings.TrimSpace(*items[i].RunByUserId)
+		}
+		if cid == "" || rid == "" {
+			needsFallback = true
+			break
+		}
+		if _, ok := users[cid]; !ok {
+			needsFallback = true
+			break
+		}
+		if _, ok := users[rid]; !ok {
+			needsFallback = true
+			break
+		}
+	}
 	var fallbackOwner *deviceUserInfo
-	if len(userIDSet) < len(items) {
+	if needsFallback {
 		fallbackOwner = loadOrgOwnerFallback(ctx, h.db, accountID)
 	}
 
@@ -430,9 +454,14 @@ func buildDeviceUsageQuery(db *gorm.DB, accountID, deviceID string, botIDs, comp
 		args = append(args, compIDs)
 	}
 	if deviceID != "" {
-		// Match explicit device_id tags on usage_ledger rows when present.
-		conds = append(conds, "CAST(tags AS TEXT) LIKE ?")
-		args = append(args, fmt.Sprintf(`%%"device_id":"%s"%%`, deviceID))
+		// Match explicit device_id tags on usage_ledger rows using dialect-native JSON extraction
+		// (PostgreSQL CAST(jsonb AS TEXT) inserts whitespace after ':', so LIKE misses on Postgres).
+		if db != nil && db.Dialector != nil && db.Dialector.Name() == "postgres" {
+			conds = append(conds, "(tags->>'device_id') = ?")
+		} else {
+			conds = append(conds, "json_extract(tags, '$.device_id') = ?")
+		}
+		args = append(args, deviceID)
 	}
 	if len(conds) == 0 {
 		return nil
@@ -695,9 +724,12 @@ func loadDeviceDailySeries(
 			_ = q.Where("at >= ? AND at < ?", windowStart, windowEnd).Count(&cnt).Error
 			if cnt == 0 {
 				if qMax := buildDeviceUsageQuery(db.WithContext(ctx), accountID, deviceID, botIDs, compIDs); qMax != nil {
-					var maxAt *time.Time
-					_ = qMax.Select("MAX(at)").Scan(&maxAt).Error
-					if maxAt != nil && !maxAt.IsZero() {
+					var latestRows []struct {
+						At time.Time `gorm:"column:at"`
+					}
+					_ = qMax.Select("at").Order("at DESC").Limit(1).Scan(&latestRows).Error
+					if len(latestRows) > 0 && !latestRows[0].At.IsZero() {
+						maxAt := latestRows[0].At
 						anchorDay := time.Date(maxAt.UTC().Year(), maxAt.UTC().Month(), maxAt.UTC().Day(), 0, 0, 0, 0, time.UTC)
 						series = makeEmptyDeviceDailySeries(anchorDay, days)
 						windowStart = anchorDay.AddDate(0, 0, -(days - 1))

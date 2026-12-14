@@ -307,10 +307,12 @@ export function DeviceDetailsRoute({ deviceId }: DeviceDetailsRouteProps) {
   const status = device ? deviceStatusMeta(device) : null;
 
   let lifecycle: ScreenLifecycleState = 'ready';
-  if (!permissionsLoaded || (detailsQuery.isPending && !data)) {
+  if (!permissionsLoaded) {
     lifecycle = 'loading';
   } else if (!online && !data) {
     lifecycle = 'offline';
+  } else if (detailsQuery.isLoading && !data) {
+    lifecycle = 'loading';
   } else if (detailsQuery.isError && !data) {
     lifecycle = 'error';
   } else if (!data || !device) {

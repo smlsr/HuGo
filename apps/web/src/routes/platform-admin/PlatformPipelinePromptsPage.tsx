@@ -119,7 +119,9 @@ export function PlatformPipelinePromptsPage() {
 
   useEffect(() => {
     if (!latest) return;
+    if (hydratedVersion !== null && latest.version < hydratedVersion) return;
     if (isDirty && hydratedVersion === latest.version) return;
+    if (hydratedVersion === latest.version) return;
     setDraftConfig({ ...latest.pipeline_config });
     const stages = cloneStages(latest.stages);
     setDraftStages(stages);
@@ -149,6 +151,13 @@ export function PlatformPipelinePromptsPage() {
       setHydratedVersion(published.version);
       setDraftConfig({ ...published.pipeline_config });
       setDraftStages(cloneStages(published.stages));
+      queryClient.setQueryData<PipelinePromptReleaseListResponse>(PIPELINE_PROMPTS_QUERY_KEY, (prev) => {
+        const rest = (prev?.versions ?? []).filter((v) => v.version !== published.version);
+        return {
+          latest: published,
+          versions: [published, ...rest],
+        };
+      });
       setBanner({
         tone: 'ok',
         statusLabel: `Published v${published.version}`,
@@ -190,6 +199,13 @@ export function PlatformPipelinePromptsPage() {
       setHydratedVersion(restored.version);
       setDraftConfig({ ...restored.pipeline_config });
       setDraftStages(cloneStages(restored.stages));
+      queryClient.setQueryData<PipelinePromptReleaseListResponse>(PIPELINE_PROMPTS_QUERY_KEY, (prev) => {
+        const rest = (prev?.versions ?? []).filter((v) => v.version !== restored.version);
+        return {
+          latest: restored,
+          versions: [restored, ...rest],
+        };
+      });
       setBanner({
         tone: 'ok',
         statusLabel: `Restored as v${restored.version}`,
@@ -279,10 +295,12 @@ export function PlatformPipelinePromptsPage() {
   }
 
   let lifecycle: ScreenLifecycleState = 'ready';
-  if (!permissionsLoaded || (listQuery.isPending && !listQuery.data)) {
+  if (!permissionsLoaded) {
     lifecycle = 'loading';
   } else if (!online && !listQuery.data) {
     lifecycle = 'offline';
+  } else if (listQuery.isLoading && !listQuery.data) {
+    lifecycle = 'loading';
   } else if (listQuery.isError && !listQuery.data) {
     lifecycle = 'error';
   } else if (!latest) {
@@ -470,7 +488,8 @@ export function PlatformPipelinePromptsPage() {
                     <span>Sync Interval (seconds)</span>
                     <Input
                       type="number"
-                      min={10}
+                      min={15}
+                      max={3600}
                       data-testid="pipeline-config-sync-interval"
                       disabled={!canWrite}
                       value={String(draftConfig.sync_interval_seconds)}

@@ -908,6 +908,14 @@ func mergeUpdatePlatformPlanRequest(current gen.PlatformPlan, req gen.UpdatePlat
 		next.Tier = tier
 	}
 
+	if req.BillingInterval != nil {
+		interval, err := validateBillingInterval(*req.BillingInterval)
+		if err != nil {
+			return gen.PlatformPlan{}, "", err
+		}
+		next.BillingInterval = interval
+	}
+
 	if req.PriceCents != nil {
 		if *req.PriceCents < 0 {
 			return gen.PlatformPlan{}, "", &httpx.FieldError{
@@ -948,14 +956,6 @@ func mergeUpdatePlatformPlanRequest(current gen.PlatformPlan, req gen.UpdatePlat
 			}
 		}
 		next.Currency = currency
-	}
-
-	if req.BillingInterval != nil {
-		interval, err := validateBillingInterval(*req.BillingInterval)
-		if err != nil {
-			return gen.PlatformPlan{}, "", err
-		}
-		next.BillingInterval = interval
 	}
 
 	if req.Status != nil {

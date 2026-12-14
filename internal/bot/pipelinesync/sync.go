@@ -194,6 +194,11 @@ func (c *Client) SyncOnce(ctx context.Context) (pipelineprompts.Release, bool, e
 	}
 
 	c.mu.Lock()
+	if c.current != nil && rel.Version < c.current.Version {
+		cur := *c.current
+		c.mu.Unlock()
+		return cur, false, nil
+	}
 	c.current = &rel
 	c.etag = newETag
 	c.mu.Unlock()
@@ -211,10 +216,12 @@ func (c *Client) Start(ctx context.Context) {
 	}
 	go func() {
 		interval := DefaultPollInterval
-		if rel, ok, err := c.SyncOnce(ctx); err == nil {
-			if ok && rel.PipelineConfig.SyncIntervalSeconds >= int(minPollInterval.Seconds()) {
+		if rel, _, err := c.SyncOnce(ctx); err == nil {
+			if rel.Version > 0 && rel.PipelineConfig.SyncIntervalSeconds >= int(minPollInterval.Seconds()) {
 				interval = time.Duration(rel.PipelineConfig.SyncIntervalSeconds) * time.Second
 			}
+		} else if cur, ok := c.Current(); ok && cur.PipelineConfig.SyncIntervalSeconds >= int(minPollInterval.Seconds()) {
+			interval = time.Duration(cur.PipelineConfig.SyncIntervalSeconds) * time.Second
 		}
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
@@ -227,7 +234,7 @@ func (c *Client) Start(ctx context.Context) {
 				if err != nil {
 					continue
 				}
-				if updated && rel.PipelineConfig.SyncIntervalSeconds >= int(minPollInterval.Seconds()) {
+				if (updated || rel.Version > 0) && rel.PipelineConfig.SyncIntervalSeconds >= int(minPollInterval.Seconds()) {
 					next := time.Duration(rel.PipelineConfig.SyncIntervalSeconds) * time.Second
 					if next != interval {
 						interval = next
@@ -263,22 +270,62 @@ func (c *Client) loadFromDisk() {
 	c.etag = pipelineprompts.ETag(rel)
 }
 
+var (
+	defaultClientMu sync.RWMutex
+	defaultClient   *Client
+)
+
+// DefaultClient returns the active hugod Pipeline & Prompts sync client
+// registered by Wire, or nil when running offline without cloud sync.
+func DefaultClient() *Client {
+	defaultClientMu.RLock()
+	defer defaultClientMu.RUnlock()
+	return defaultClient
+}
+
+// SetDefaultClient installs or clears the process-wide hugod sync client.
+func SetDefaultClient(c *Client) {
+	defaultClientMu.Lock()
+	defaultClient = c
+	defaultClientMu.Unlock()
+}
+
 func (c *Client) persistToDisk(rel pipelineprompts.Release) error {
 	if c.cachePath == "" {
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(c.cachePath), 0o700); err != nil {
+	dir := filepath.Dir(c.cachePath)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
 	raw, err := json.MarshalIndent(rel, "", "  ")
 	if err != nil {
 		return err
 	}
-	tmp := c.cachePath + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+	f, err := os.CreateTemp(dir, ".pipeline-prompts-*.tmp")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, c.cachePath)
+	tmpPath := f.Name()
+	if err := f.Chmod(0o600); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if _, err := f.Write(raw); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Rename(tmpPath, c.cachePath); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
 }
 
 // Wire registers the versioned Pipeline & Prompts auto-sync client onto hugod
@@ -287,7 +334,10 @@ func Wire(a *app.App) error {
 	if a == nil {
 		return nil
 	}
-	baseURL := strings.TrimSpace(os.Getenv("HUGO_CLOUD_API_URL"))
+	baseURL := strings.TrimSpace(os.Getenv("HUGO_CLOUD_URL"))
+	if baseURL == "" {
+		baseURL = strings.TrimSpace(os.Getenv("HUGO_CLOUD_API_URL"))
+	}
 	if baseURL == "" {
 		baseURL = strings.TrimSpace(os.Getenv("HUGO_API_BASE_URL"))
 	}
@@ -304,10 +354,16 @@ func Wire(a *app.App) error {
 		DataDir: a.Config.DataDir,
 		Logger:  a.Logger,
 	})
+	SetDefaultClient(client)
 	ctx, cancel := context.WithCancel(context.Background())
 	client.Start(ctx)
 	a.AddCloseHook(func(context.Context) error {
 		cancel()
+		defaultClientMu.Lock()
+		if defaultClient == client {
+			defaultClient = nil
+		}
+		defaultClientMu.Unlock()
 		return nil
 	})
 	return nil

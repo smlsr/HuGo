@@ -3,6 +3,7 @@ package billing
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 
@@ -68,12 +69,12 @@ func (h *Handler) handlePutPerUserBudget(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
-	if reqBody.SoftBudgetCents < 0 {
-		httpx.FromError(w, r, &httpx.FieldError{Field: "/soft_budget_cents", Message: "soft_budget_cents must be >= 0"})
+	if reqBody.SoftBudgetCents < 0 || reqBody.SoftBudgetCents > meter.MaxPerUserBudgetCents {
+		httpx.FromError(w, r, &httpx.FieldError{Field: "/soft_budget_cents", Message: fmt.Sprintf("soft_budget_cents must be between 0 and %d", meter.MaxPerUserBudgetCents)})
 		return
 	}
-	if reqBody.HardBudgetCents < 0 {
-		httpx.FromError(w, r, &httpx.FieldError{Field: "/hard_budget_cents", Message: "hard_budget_cents must be >= 0"})
+	if reqBody.HardBudgetCents < 0 || reqBody.HardBudgetCents > meter.MaxPerUserBudgetCents {
+		httpx.FromError(w, r, &httpx.FieldError{Field: "/hard_budget_cents", Message: fmt.Sprintf("hard_budget_cents must be between 0 and %d", meter.MaxPerUserBudgetCents)})
 		return
 	}
 	if reqBody.SoftBudgetCents > 0 && reqBody.HardBudgetCents > 0 && reqBody.SoftBudgetCents > reqBody.HardBudgetCents {

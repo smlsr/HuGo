@@ -443,10 +443,12 @@ func (s *Store) ReconcileCloudGoogleProvider(
 			// subsequent secret_ref or client_id rotations.
 			if unactivatedSeedRow && canEnable && !row.Enabled && enabledCount == 0 {
 				var otherActiveCount int64
-				_ = s.db.WithContext(ctx).
+				if countErr := s.db.WithContext(ctx).
 					Table("oidc_providers").
 					Where("account_id = ? AND enabled = ? AND id <> ?", row.AccountID, true, row.ID).
-					Count(&otherActiveCount).Error
+					Count(&otherActiveCount).Error; countErr != nil {
+					return changed, fmt.Errorf("googlejit: check active sibling providers: %w", countErr)
+				}
 				if otherActiveCount == 0 {
 					updates["enabled"] = true
 					enabledCount++

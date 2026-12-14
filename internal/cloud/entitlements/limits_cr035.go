@@ -305,6 +305,16 @@ func fromGenAggregateTeamLimits(in gen.AggregateTeamLimits) AggregateTeamLimits 
 	}
 }
 
+// CheckProxyMeteredLimits satisfies proxy.MeteredLimitChecker so the cloud
+// inference proxy enforces enabled CR-035 per-member and aggregate team limits.
+func (s *Service) CheckProxyMeteredLimits(ctx context.Context, accountID, userID string, projectedTokens, projectedSpendCents int64) error {
+	return s.CheckMeteredUsageLimits(ctx, accountID, CheckMeteredUsageRequest{
+		MemberUserID:        userID,
+		EstimatedTokens:     projectedTokens,
+		EstimatedSpendCents: projectedSpendCents,
+	})
+}
+
 // CheckMeteredUsageLimits enforces enabled Per-Member Limits and enabled
 // Aggregate Team Limits before metered inference or bot execution (CR-035).
 // Disabled limit groups are bypassed cleanly.
@@ -324,7 +334,7 @@ func (s *Service) CheckMeteredUsageLimits(ctx context.Context, accountID string,
 
 	if pm.Enabled && uid != "" {
 		memTokens, memRuns, memSpendCents := s.lookupMemberMonthlyUsage(ctx, resolved.AccountID, uid, start, end, req)
-		if pm.MonthlyTokensLimit > 0 && memTokens+max(int64(0), req.EstimatedTokens) > pm.MonthlyTokensLimit {
+		if pm.MonthlyTokensLimit > 0 && (memTokens >= pm.MonthlyTokensLimit || memTokens+max(int64(0), req.EstimatedTokens) > pm.MonthlyTokensLimit) {
 			s.log(ctx, resolved.AccountID, "", "", CodePerMemberTokenLimit)
 			return &LimitError{
 				Code:    CodePerMemberTokenLimit,
@@ -346,7 +356,7 @@ func (s *Service) CheckMeteredUsageLimits(ctx context.Context, accountID string,
 				Detail:  fmt.Sprintf("per-member monthly runs limit reached (%d/%d)", memRuns, pm.MonthlyRunsLimit),
 			}
 		}
-		if pm.MonthlySpendCentsLimit > 0 && memSpendCents+max(int64(0), req.EstimatedSpendCents) > pm.MonthlySpendCentsLimit {
+		if pm.MonthlySpendCentsLimit > 0 && (memSpendCents >= pm.MonthlySpendCentsLimit || memSpendCents+max(int64(0), req.EstimatedSpendCents) > pm.MonthlySpendCentsLimit) {
 			s.log(ctx, resolved.AccountID, "", "", CodePerMemberSpendLimit)
 			return &LimitError{
 				Code:    CodePerMemberSpendLimit,
@@ -361,7 +371,7 @@ func (s *Service) CheckMeteredUsageLimits(ctx context.Context, accountID string,
 
 	if at.Enabled {
 		teamTokens, teamSpendCents, teamConcurrent := s.lookupTeamMonthlyUsage(ctx, resolved.AccountID, start, end, req)
-		if at.MonthlyTokensLimit > 0 && teamTokens+max(int64(0), req.EstimatedTokens) > at.MonthlyTokensLimit {
+		if at.MonthlyTokensLimit > 0 && (teamTokens >= at.MonthlyTokensLimit || teamTokens+max(int64(0), req.EstimatedTokens) > at.MonthlyTokensLimit) {
 			s.log(ctx, resolved.AccountID, "", "", CodeAggregateTeamTokenLimit)
 			return &LimitError{
 				Code:    CodeAggregateTeamTokenLimit,
@@ -372,7 +382,7 @@ func (s *Service) CheckMeteredUsageLimits(ctx context.Context, accountID string,
 				Detail:  fmt.Sprintf("aggregate team monthly token limit reached (%d/%d)", teamTokens, at.MonthlyTokensLimit),
 			}
 		}
-		if at.MonthlySpendCentsLimit > 0 && teamSpendCents+max(int64(0), req.EstimatedSpendCents) > at.MonthlySpendCentsLimit {
+		if at.MonthlySpendCentsLimit > 0 && (teamSpendCents >= at.MonthlySpendCentsLimit || teamSpendCents+max(int64(0), req.EstimatedSpendCents) > at.MonthlySpendCentsLimit) {
 			s.log(ctx, resolved.AccountID, "", "", CodeAggregateTeamSpendLimit)
 			return &LimitError{
 				Code:    CodeAggregateTeamSpendLimit,
@@ -574,18 +584,23 @@ func (s *Service) GetUsageTrends(ctx context.Context, accountID string, windowDa
 			Where("account_id = ? AND at >= ? AND at < ?", resolved.AccountID, curStart, curEnd).
 			Count(&trailingCnt).Error
 		if trailingCnt == 0 {
-			var maxAt *time.Time
+			var latestRows []struct {
+				At time.Time `gorm:"column:at"`
+			}
 			_ = s.db.WithContext(ctx).
 				Table("usage_ledger").
-				Select("MAX(at)").
+				Select("at").
 				Where("account_id = ?", resolved.AccountID).
-				Scan(&maxAt).Error
-			if maxAt != nil && !maxAt.IsZero() {
+				Order("at DESC").
+				Limit(1).
+				Scan(&latestRows).Error
+			if len(latestRows) > 0 && !latestRows[0].At.IsZero() {
+				maxAt := latestRows[0].At
 				anchorDay := time.Date(maxAt.UTC().Year(), maxAt.UTC().Month(), maxAt.UTC().Day(), 0, 0, 0, 0, time.UTC)
 				curEnd = anchorDay.AddDate(0, 0, 1)
 				curStart = curEnd.AddDate(0, 0, -windowDays)
 				prevStart = curStart.AddDate(0, 0, -windowDays)
-				periodStart, periodEnd = currentBillingPeriod(*maxAt)
+				periodStart, periodEnd = currentBillingPeriod(maxAt)
 				dailyMap = make(map[string]*gen.EntitlementUsageTrendPoint, windowDays)
 				dailyActiveMembers = make(map[string]map[string]struct{}, windowDays)
 				dailyDates = make([]string, 0, windowDays)
@@ -620,6 +635,7 @@ func (s *Service) GetUsageTrends(ctx context.Context, accountID string, windowDa
 		curRunSeen := make(map[string]struct{})
 		prevRunSeen := make(map[string]struct{})
 		dayRunSeen := make(map[string]map[string]struct{})
+		dayMicros := make(map[string]int64, windowDays)
 		memRunSeen := make(map[string]map[string]struct{})
 
 		for idx, lr := range lRows {
@@ -638,7 +654,7 @@ func (s *Service) GetUsageTrends(ctx context.Context, accountID string, windowDa
 				dKey := at.Format("2006-01-02")
 				if pt, ok := dailyMap[dKey]; ok {
 					pt.Tokens += lr.Tokens
-					pt.CostCents += lr.Micros / 10_000
+					dayMicros[dKey] += lr.Micros
 					if dayRunSeen[dKey] == nil {
 						dayRunSeen[dKey] = make(map[string]struct{})
 					}
@@ -671,6 +687,7 @@ func (s *Service) GetUsageTrends(ctx context.Context, accountID string, windowDa
 		curRuns = len(curRunSeen)
 		prevRuns = len(prevRunSeen)
 		for dKey, pt := range dailyMap {
+			pt.CostCents = (dayMicros[dKey] + 5_000) / 10_000
 			pt.Runs = len(dayRunSeen[dKey])
 			pt.ActiveMembers = len(dailyActiveMembers[dKey])
 		}
@@ -761,11 +778,11 @@ func (s *Service) GetUsageTrends(ctx context.Context, accountID string, windowDa
 		return members[i].DisplayName < members[j].DisplayName
 	})
 
-	curCostCents := curMicros / 10_000
-	prevCostCents := prevMicros / 10_000
+	curCostCents := (curMicros + 5_000) / 10_000
+	prevCostCents := (prevMicros + 5_000) / 10_000
 	return gen.EntitlementUsageTrendsResponse{
 		AccountId:         resolved.AccountID,
-		Period:            now.Format("2006-01"),
+		Period:            periodStart.Format("2006-01"),
 		WindowDays:        windowDays,
 		CurrentTokens:     curTokens,
 		PreviousTokens:    prevTokens,
@@ -914,16 +931,34 @@ func (h *Handler) UpdateOrgLimits(w http.ResponseWriter, r *http.Request, params
 		return
 	}
 
-	allowed, err := h.enforcer.Enforce(ctx, principal.Subject, principal.Domain(), authzObjBilling, authzActAdmin)
-	if err != nil {
-		httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("authorization error"))
-		return
-	}
-	if !allowed {
+	targetAccountID := principal.AccountID
+	crossTenantPlatform := false
+	if targetRaw, hasTarget := explicitTargetAccount(r); hasTarget && !h.isSameTenant(ctx, principal, targetRaw) {
 		platformAllowed, pErr := h.enforcer.Enforce(ctx, principal.Subject, enforcer.PlatformDomain, authzObjBilling, authzActAdmin)
-		if pErr != nil || !platformAllowed {
-			httpx.ErrorContext(w, ctx, http.StatusForbidden, httpx.CodeForbidden, errors.New("forbidden"))
+		if pErr != nil {
+			httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("authorization error"))
 			return
+		}
+		if !platformAllowed {
+			enforcer.RejectCrossTenant(w, r, principal, authzObjBilling, authzActAdmin, h.auditor, h.enforcer, h.logger)
+			return
+		}
+		targetAccountID = targetRaw
+		crossTenantPlatform = true
+	}
+
+	if !crossTenantPlatform {
+		allowed, err := h.enforcer.Enforce(ctx, principal.Subject, principal.Domain(), authzObjBilling, authzActAdmin)
+		if err != nil {
+			httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("authorization error"))
+			return
+		}
+		if !allowed {
+			platformAllowed, pErr := h.enforcer.Enforce(ctx, principal.Subject, enforcer.PlatformDomain, authzObjBilling, authzActAdmin)
+			if pErr != nil || !platformAllowed {
+				httpx.ErrorContext(w, ctx, http.StatusForbidden, httpx.CodeForbidden, errors.New("forbidden"))
+				return
+			}
 		}
 	}
 
@@ -954,9 +989,9 @@ func (h *Handler) UpdateOrgLimits(w http.ResponseWriter, r *http.Request, params
 		return
 	}
 
-	payload, err := h.service.UpdateOrgLimits(ctx, principal.AccountID, principal.Subject, req)
+	payload, err := h.service.UpdateOrgLimits(ctx, targetAccountID, principal.Subject, req)
 	if err != nil {
-		h.writeServiceError(w, r, principal.AccountID, "update_org_limits", err)
+		h.writeServiceError(w, r, targetAccountID, "update_org_limits", err)
 		return
 	}
 
@@ -984,6 +1019,8 @@ func (h *Handler) GetEntitlementUsageTrends(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	targetAccountID := principal.AccountID
+	crossTenantPlatform := false
 	if targetRaw, hasTarget := explicitTargetAccount(r); hasTarget && !h.isSameTenant(ctx, principal, targetRaw) {
 		platformAllowed, err := h.enforcer.Enforce(ctx, principal.Subject, enforcer.PlatformDomain, authzObjEntitlement, authzActRead)
 		if err != nil {
@@ -994,16 +1031,23 @@ func (h *Handler) GetEntitlementUsageTrends(w http.ResponseWriter, r *http.Reque
 			enforcer.RejectCrossTenant(w, r, principal, authzObjEntitlement, authzActRead, h.auditor, h.enforcer, h.logger)
 			return
 		}
+		targetAccountID = targetRaw
+		crossTenantPlatform = true
 	}
 
-	allowed, err := h.enforcer.Enforce(ctx, principal.Subject, principal.Domain(), authzObjEntitlement, authzActRead)
-	if err != nil {
-		httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("authorization error"))
-		return
-	}
-	if !allowed {
-		httpx.ErrorContext(w, ctx, http.StatusForbidden, httpx.CodeForbidden, errors.New("forbidden"))
-		return
+	if !crossTenantPlatform {
+		allowed, err := h.enforcer.Enforce(ctx, principal.Subject, principal.Domain(), authzObjEntitlement, authzActRead)
+		if err != nil {
+			httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("authorization error"))
+			return
+		}
+		if !allowed {
+			platformAllowed, pErr := h.enforcer.Enforce(ctx, principal.Subject, enforcer.PlatformDomain, authzObjEntitlement, authzActRead)
+			if pErr != nil || !platformAllowed {
+				httpx.ErrorContext(w, ctx, http.StatusForbidden, httpx.CodeForbidden, errors.New("forbidden"))
+				return
+			}
+		}
 	}
 
 	days := 14
@@ -1018,9 +1062,9 @@ func (h *Handler) GetEntitlementUsageTrends(w http.ResponseWriter, r *http.Reque
 		days = *params.Days
 	}
 
-	payload, err := h.service.GetUsageTrends(ctx, principal.AccountID, days)
+	payload, err := h.service.GetUsageTrends(ctx, targetAccountID, days)
 	if err != nil {
-		h.writeServiceError(w, r, principal.AccountID, "get_usage_trends", err)
+		h.writeServiceError(w, r, targetAccountID, "get_usage_trends", err)
 		return
 	}
 	h.logHTTP(ctx, payload.AccountId, "get_usage_trends_ok")

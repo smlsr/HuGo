@@ -1323,12 +1323,17 @@ export function PlatformPlansPage() {
                     <select
                       data-testid="platform-plan-select-interval"
                       value={formState.billingInterval}
-                      onChange={(e) =>
+                      onChange={(e) => {
+                        const nextInterval = e.target.value as PlatformPlanBillingInterval;
                         setFormState((prev) => ({
                           ...prev,
-                          billingInterval: e.target.value as PlatformPlanBillingInterval,
-                        }))
-                      }
+                          billingInterval: nextInterval,
+                          priceDollars:
+                            nextInterval === 'month' && prev.priceMonthlyDollars.trim() !== ''
+                              ? prev.priceMonthlyDollars
+                              : prev.priceDollars,
+                        }));
+                      }}
                       className="hugo-focus-ring border"
                       style={SELECT_STYLE}
                     >

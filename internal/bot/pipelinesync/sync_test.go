@@ -197,6 +197,17 @@ func TestCR035_AC6_PipelineSyncPullsLatest304VerifiesDigestAndRendersCleanVariab
 		t.Fatalf("expected clean fallback 'Atlas' when BotDisplayName was a raw ULID, got %q", fallback)
 	}
 
+	// Regression: complex/malformed template expressions like pipes or empty braces never leak raw {{...}}.
+	complexRendered := pipelineprompts.RenderPrompt("Hi {{bot_display_name}} {{ .bot_display_name | title }} {{}} {{ unknown var }}.", pipelineprompts.RenderVars{
+		BotDisplayName: "Atlas",
+	})
+	if strings.Contains(complexRendered, "{{") || strings.Contains(complexRendered, "}}") || strings.Contains(complexRendered, "<no value>") {
+		t.Fatalf("RenderPrompt leaked malformed template tokens: %q", complexRendered)
+	}
+	if !strings.Contains(complexRendered, "Atlas") {
+		t.Fatalf("RenderPrompt dropped valid bot_display_name alongside malformed tokens: %q", complexRendered)
+	}
+
 	// 6. Fresh client reloads cached v2 from disk without hitting the server.
 	reloaded := pipelinesync.NewClient(pipelinesync.Config{
 		BaseURL: srv.URL,

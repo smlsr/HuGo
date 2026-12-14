@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"sort"
 	"strings"
 	"time"
@@ -19,6 +20,9 @@ import (
 const (
 	// microsPerCent converts integer USD cents into ledger micro-dollars (1 USD = 1_000_000 micros = 100 cents).
 	microsPerCent int64 = 10_000
+
+	// MaxPerUserBudgetCents caps per-user budget thresholds so cents * microsPerCent never overflows int64.
+	MaxPerUserBudgetCents int64 = math.MaxInt64 / microsPerCent
 
 	// DefaultBudgetAlertSender is the default From address for soft per-user budget alert emails.
 	DefaultBudgetAlertSender = "billing-alerts@hugo.localtest.me"
@@ -143,14 +147,14 @@ func (s *PerUserBudgetStore) GetConfig(ctx context.Context, accountID string) (P
 		return PerUserBudgetConfig{}, ports.ErrInvalidInput
 	}
 	if !sqlTableExists(ctx, s.db, "org_per_user_budgets") {
-		return PerUserBudgetConfig{Version: 1}, nil
+		return PerUserBudgetConfig{Version: 0}, nil
 	}
 	var row OrgPerUserBudgetRow
 	err := s.db.WithContext(ctx).
 		Where("account_id = ?", accountID).
 		Take(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return PerUserBudgetConfig{Version: 1}, nil
+		return PerUserBudgetConfig{Version: 0}, nil
 	}
 	if err != nil {
 		return PerUserBudgetConfig{}, mapGormErr(err)
@@ -167,7 +171,8 @@ func (s *PerUserBudgetStore) GetConfig(ctx context.Context, accountID string) (P
 }
 
 // PutConfig creates or updates the org-wide per-user budget configuration.
-// When baseVersion > 0, optimistic concurrency is enforced against version.
+// When baseVersion is provided, optimistic concurrency is enforced against version
+// (0 for an unconfigured org, or the current stored version >= 1 for updates).
 func (s *PerUserBudgetStore) PutConfig(
 	ctx context.Context,
 	accountID string,
@@ -185,6 +190,9 @@ func (s *PerUserBudgetStore) PutConfig(
 	if cfg.SoftBudgetCents < 0 || cfg.HardBudgetCents < 0 {
 		return PerUserBudgetConfig{}, fmt.Errorf("%w: budget cents must be >= 0", ports.ErrInvalidInput)
 	}
+	if cfg.SoftBudgetCents > MaxPerUserBudgetCents || cfg.HardBudgetCents > MaxPerUserBudgetCents {
+		return PerUserBudgetConfig{}, fmt.Errorf("%w: budget cents must be <= %d", ports.ErrInvalidInput, MaxPerUserBudgetCents)
+	}
 	if cfg.SoftBudgetCents > 0 && cfg.HardBudgetCents > 0 && cfg.SoftBudgetCents > cfg.HardBudgetCents {
 		return PerUserBudgetConfig{}, fmt.Errorf("%w: soft_budget_cents must be <= hard_budget_cents", ports.ErrInvalidInput)
 	}
@@ -198,7 +206,7 @@ func (s *PerUserBudgetStore) PutConfig(
 		var existing OrgPerUserBudgetRow
 		qErr := tx.Where("account_id = ?", accountID).Take(&existing).Error
 		if errors.Is(qErr, gorm.ErrRecordNotFound) {
-			if baseVersion != nil && *baseVersion > 1 {
+			if baseVersion != nil && *baseVersion != 0 {
 				return ports.ErrConflict
 			}
 			row := OrgPerUserBudgetRow{
@@ -227,7 +235,7 @@ func (s *PerUserBudgetStore) PutConfig(
 		if qErr != nil {
 			return mapGormErr(qErr)
 		}
-		if baseVersion != nil && *baseVersion > 0 && existing.Version != *baseVersion {
+		if baseVersion != nil && existing.Version != *baseVersion {
 			return ports.ErrConflict
 		}
 		nextVer := existing.Version + 1
@@ -499,7 +507,21 @@ func (s *PerUserBudgetStore) recordAndSendSoftAlert(
 	if !sqlTableExists(ctx, s.db, "per_user_budget_alerts") {
 		return false, nil
 	}
+	if s.mail == nil {
+		s.logger.WarnContext(ctx, "billing.per_user_budget.mail_provider_unconfigured",
+			slog.String("account_id", accountID),
+			slog.String("period", period),
+		)
+		return false, nil
+	}
 	email, displayName := s.lookupUserContact(ctx, userID)
+	if email == "" {
+		s.logger.WarnContext(ctx, "billing.per_user_budget.recipient_email_missing",
+			slog.String("account_id", accountID),
+			slog.String("period", period),
+		)
+		return false, nil
+	}
 
 	won := false
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -529,33 +551,40 @@ func (s *PerUserBudgetStore) recordAndSendSoftAlert(
 		return false, err
 	}
 
-	if s.mail != nil && email != "" {
-		if displayName == "" {
-			displayName = email
-		}
-		subject := fmt.Sprintf("[HuGo] Monthly soft budget threshold reached (%s)", period)
-		body := fmt.Sprintf(
-			"Hello %s,\n\nYour HUGO Cloud inference spend for billing period %s has reached $%.2f, crossing your organization's per-user soft budget threshold of $%.2f.\n\nThis is a once-per-period notice. Metered HUGO Cloud usage continues until your organization's per-user hard cap is reached.\n",
-			displayName,
-			period,
-			float64(spendCents)/100.0,
-			float64(softBudgetCents)/100.0,
-		)
-		_, mailErr := s.mail.Send(ctx, ports.MailMessage{
-			AccountID:      accountID,
-			From:           s.sender,
-			To:             []string{email},
-			Subject:        subject,
-			TextBody:       body,
-			IdempotencyKey: fmt.Sprintf("per-user-budget-soft:%s:%s:%s", accountID, userID, period),
+	if displayName == "" {
+		displayName = email
+	}
+	subject := fmt.Sprintf("[HuGo] Monthly soft budget threshold reached (%s)", period)
+	body := fmt.Sprintf(
+		"Hello %s,\n\nYour HUGO Cloud inference spend for billing period %s has reached $%.2f, crossing your organization's per-user soft budget threshold of $%.2f.\n\nThis is a once-per-period notice. Metered HUGO Cloud usage continues until your organization's per-user hard cap is reached.\n",
+		displayName,
+		period,
+		float64(spendCents)/100.0,
+		float64(softBudgetCents)/100.0,
+	)
+	_, mailErr := s.mail.Send(ctx, ports.MailMessage{
+		AccountID:      accountID,
+		From:           s.sender,
+		To:             []string{email},
+		Subject:        subject,
+		TextBody:       body,
+		IdempotencyKey: fmt.Sprintf("per-user-budget-soft:%s:%s:%s", accountID, userID, period),
+	})
+	if mailErr != nil {
+		// Release the dedup slot on delivery failure so transient mail errors can retry.
+		_ = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			if err := setPostgresAccountConfig(ctx, s.dialect, tx, accountID); err != nil {
+				return err
+			}
+			return tx.Where("account_id = ? AND user_id = ? AND period = ?", accountID, userID, period).
+				Delete(&PerUserBudgetAlertRow{}).Error
 		})
-		if mailErr != nil {
-			s.logger.WarnContext(ctx, "billing.per_user_budget.mail_send_failed",
-				slog.String("account_id", accountID),
-				slog.String("period", period),
-				slog.String("error", mailErr.Error()),
-			)
-		}
+		s.logger.WarnContext(ctx, "billing.per_user_budget.mail_send_failed",
+			slog.String("account_id", accountID),
+			slog.String("period", period),
+			slog.String("error", mailErr.Error()),
+		)
+		return false, mailErr
 	}
 	return true, nil
 }
@@ -648,6 +677,21 @@ func (s *PerUserBudgetStore) lookupUserContact(ctx context.Context, userID strin
 	return email, displayName
 }
 
+func safeBudgetPct(spendMicros, budgetCents int64) int {
+	if budgetCents <= 0 || spendMicros <= 0 {
+		return 0
+	}
+	denom := float64(budgetCents) * float64(microsPerCent)
+	if denom <= 0 {
+		return 0
+	}
+	pct := math.Floor((float64(spendMicros) * 100.0) / denom)
+	if pct >= float64(math.MaxInt32) {
+		return math.MaxInt32
+	}
+	return int(pct)
+}
+
 func buildMemberStatus(
 	userID, email, displayName, role string,
 	spendMicros int64,
@@ -655,14 +699,8 @@ func buildMemberStatus(
 	cfg PerUserBudgetConfig,
 ) PerUserBudgetMember {
 	spendCents := (spendMicros + microsPerCent/2) / microsPerCent
-	softPct := 0
-	if cfg.SoftBudgetCents > 0 {
-		softPct = int((spendMicros * 100) / (cfg.SoftBudgetCents * microsPerCent))
-	}
-	hardPct := 0
-	if cfg.HardBudgetCents > 0 {
-		hardPct = int((spendMicros * 100) / (cfg.HardBudgetCents * microsPerCent))
-	}
+	softPct := safeBudgetPct(spendMicros, cfg.SoftBudgetCents)
+	hardPct := safeBudgetPct(spendMicros, cfg.HardBudgetCents)
 	status := "ok"
 	var alertPtr *time.Time
 	if !alertSentAt.IsZero() {
@@ -670,9 +708,9 @@ func buildMemberStatus(
 		alertPtr = &t
 	}
 	if cfg.Enabled {
-		if cfg.HardBudgetCents > 0 && spendMicros >= cfg.HardBudgetCents*microsPerCent {
+		if cfg.HardBudgetCents > 0 && cfg.HardBudgetCents <= MaxPerUserBudgetCents && spendMicros >= cfg.HardBudgetCents*microsPerCent {
 			status = "hard_stopped"
-		} else if cfg.SoftBudgetCents > 0 && (alertPtr != nil || spendMicros >= cfg.SoftBudgetCents*microsPerCent) {
+		} else if cfg.SoftBudgetCents > 0 && cfg.SoftBudgetCents <= MaxPerUserBudgetCents && (alertPtr != nil || spendMicros >= cfg.SoftBudgetCents*microsPerCent) {
 			status = "soft_alert_sent"
 		}
 	}

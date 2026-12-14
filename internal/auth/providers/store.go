@@ -875,6 +875,12 @@ func (s *Store) ReconcileGoogleOIDC(ctx context.Context, opts GoogleOIDCReconcil
 					}
 				}
 				if wantReenable {
+					if acctID != "" {
+						orgLockKey := "hugo:oidc_providers:active_org:" + acctID
+						if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext(?))", orgLockKey).Error; err != nil {
+							return mapDBError(err)
+						}
+					}
 					lockKey := "hugo:oidc_providers:enabled_idp:google"
 					if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext(?))", lockKey).Error; err != nil {
 						return mapDBError(err)
@@ -1425,10 +1431,14 @@ func mapDBError(err error) error {
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return ErrNotFound
 	}
+	msg := strings.ToLower(err.Error())
+	if strings.Contains(msg, "uq_oidc_providers_one_active_per_account") ||
+		strings.Contains(msg, "unique constraint failed: oidc_providers.account_id") {
+		return ErrSingleActiveIDPConflict
+	}
 	if errors.Is(err, gorm.ErrDuplicatedKey) {
 		return ports.ErrConflict
 	}
-	msg := strings.ToLower(err.Error())
 	switch {
 	case strings.Contains(msg, "unique constraint"),
 		strings.Contains(msg, "duplicate key"),

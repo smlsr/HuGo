@@ -167,4 +167,13 @@ func TestCR035_AC3_PerUserSoftEmailOnceAndHardStopEnforcement(t *testing.T) {
 	if byID[userB].Status != "ok" || byID[userB].SpendCents != 50 {
 		t.Fatalf("User B status = %+v, want ok with 50 cents hosted spend", byID[userB])
 	}
+
+	// Regression: reject budget cents exceeding MaxPerUserBudgetCents (prevents int64 overflow / divide-by-zero).
+	if _, err := m.PerUserBudgets().PutConfig(ctx, acctID, meter.PerUserBudgetConfig{
+		Enabled:         true,
+		SoftBudgetCents: 1 << 60,
+		HardBudgetCents: 1 << 60,
+	}, nil, userA); !errors.Is(err, ports.ErrInvalidInput) {
+		t.Fatalf("overflow budget PutConfig err = %v, want ErrInvalidInput", err)
+	}
 }

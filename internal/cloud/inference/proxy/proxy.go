@@ -122,7 +122,15 @@ type OrgAccessEvaluator interface {
 // MeteredLimitChecker enforces CR-035 enabled per-member and aggregate team
 // monthly token/spend limits on Cloud Bifrost HUGO Inference requests.
 type MeteredLimitChecker interface {
-	CheckMeteredUsageLimits(ctx context.Context, accountID, userID string, projectedTokens, projectedSpendCents int64) error
+	CheckProxyMeteredLimits(ctx context.Context, accountID, userID string, projectedTokens, projectedSpendCents int64) error
+}
+
+func principalCallerUserID(p enforcer.Principal) string {
+	uid := strings.TrimSpace(p.UserID)
+	if uid == "" && strings.HasPrefix(strings.TrimSpace(p.Subject), "user:") {
+		uid = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(p.Subject), "user:"))
+	}
+	return uid
 }
 
 type perUserBudgetChecker interface {
@@ -932,10 +940,7 @@ func (h *Handler) proxyEndpoint(w http.ResponseWriter, r *http.Request, spec end
 			httpx.FromError(w, r, err)
 			return
 		}
-		callerUID := strings.TrimSpace(principal.UserID)
-		if callerUID == "" && strings.HasPrefix(strings.TrimSpace(principal.Subject), "user:") {
-			callerUID = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(principal.Subject), "user:"))
-		}
+		callerUID := principalCallerUserID(principal)
 		if pub, ok := h.meter.(perUserBudgetChecker); ok && callerUID != "" {
 			if _, pubErr := pub.CheckPerUserBudget(acctCtx, callerUID, reserveMicros, ports.HostedByHugoCloud); pubErr != nil {
 				if errors.Is(pubErr, meter.ErrPerUserBudgetExceeded) {
@@ -949,7 +954,7 @@ func (h *Handler) proxyEndpoint(w http.ResponseWriter, r *http.Request, spec end
 		}
 		if lim := h.resolveLimitChecker(); lim != nil {
 			reserveCents := (reserveMicros + 9999) / 10000
-			if limErr := lim.CheckMeteredUsageLimits(acctCtx, acctID, callerUID, 0, reserveCents); limErr != nil {
+			if limErr := lim.CheckProxyMeteredLimits(acctCtx, acctID, callerUID, 0, reserveCents); limErr != nil {
 				h.logEvent(acctCtx, slog.LevelWarn, acctID, attr.botID, attr.runID, attr.selectionID, resolved.LogicalModel, "", "plan_limit_exceeded", 0)
 				httpx.ErrorContext(w, acctCtx, http.StatusPaymentRequired, "plan_limit_exceeded", limErr)
 				return
@@ -1734,7 +1739,7 @@ func (h *Handler) settleAndRecordTelemetry(
 		ModelRef:       "cloud:" + resolved.UpstreamModel,
 		SKU:            resolved.LogicalModel,
 		BotID:          attr.botID,
-		UserID:         principal.UserID,
+		UserID:         principalCallerUserID(principal),
 		ConversationID: attr.conversationID,
 		RunID:          attr.runID,
 		RootRunID:      attr.rootRunID,

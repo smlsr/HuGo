@@ -19,8 +19,9 @@ type RenderVars struct {
 }
 
 var (
-	placeholderTokenRe = regexp.MustCompile(`\{\{\s*\.?\s*([A-Za-z0-9_.-]+)\s*\}\}`)
-	ulidLikeRe         = regexp.MustCompile(`^01[0-9A-HJKMNP-TV-Z]{24}$`)
+	placeholderTokenRe    = regexp.MustCompile(`\{\{\s*\.?\s*([A-Za-z0-9_.-]+)\s*\}\}`)
+	anyBracePlaceholderRe = regexp.MustCompile(`\{\{[^}]*\}\}`)
+	ulidLikeRe            = regexp.MustCompile(`^01[0-9A-HJKMNP-TV-Z]{24}$`)
 )
 
 func looksLikeRawID(s string) bool {
@@ -91,6 +92,7 @@ func RenderPrompt(tmpl string, vars RenderVars) string {
 		}
 		return ""
 	})
+	rendered = anyBracePlaceholderRe.ReplaceAllString(rendered, "")
 	rendered = strings.ReplaceAll(rendered, "<no value>", "")
 	// Collapse accidental double spaces left by omitted optional placeholders.
 	for strings.Contains(rendered, "  ") {
