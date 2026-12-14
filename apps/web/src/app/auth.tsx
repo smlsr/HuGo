@@ -27,6 +27,10 @@ export interface AuthUser {
   readonly email?: string;
   readonly name?: string;
   readonly accountId?: string;
+  readonly accountSlug?: string;
+  readonly accountName?: string;
+  readonly accountKind?: 'personal' | 'org';
+  readonly membershipStatus?: 'individual' | 'member';
 }
 
 export interface AuthState {
@@ -91,6 +95,25 @@ export function parseAuthUser(me: components['schemas']['Me'] | undefined): Auth
   const email = readStringField(record, ['email']);
   const name = readStringField(record, ['name', 'display_name', 'displayName']);
   const accountId = readStringField(record, ['account_id', 'accountId', 'acct', 'account']);
+  const accountSlug = readStringField(record, ['account_slug', 'accountSlug']);
+  const accountName = readStringField(record, ['account_name', 'accountName', 'org_name', 'orgName']);
+  const rawKind = readStringField(record, ['account_kind', 'accountKind', 'kind'])?.toLowerCase();
+  const accountKind =
+    rawKind === 'personal' || rawKind === 'org' ? rawKind : undefined;
+  const rawMembership = readStringField(record, [
+    'membership_status',
+    'membershipStatus',
+    'user_status',
+    'userStatus',
+  ])?.toLowerCase();
+  const membershipStatus =
+    rawMembership === 'individual' || rawMembership === 'member'
+      ? rawMembership
+      : accountKind === 'personal'
+        ? 'individual'
+        : accountKind === 'org'
+          ? 'member'
+          : undefined;
 
   if (!id && !email) {
     return null;
@@ -100,6 +123,10 @@ export function parseAuthUser(me: components['schemas']['Me'] | undefined): Auth
     email,
     name,
     accountId,
+    accountSlug,
+    accountName,
+    accountKind,
+    membershipStatus,
   };
 }
 

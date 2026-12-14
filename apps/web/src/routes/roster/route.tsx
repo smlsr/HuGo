@@ -23,6 +23,7 @@ import {
   type AttentionStreamEvent,
 } from '../../lib/attention';
 import { PermissionGate, useOnlineStatus, usePermissions } from '../../app/auth';
+import { setEventStreamState, useRuntimeConnectivity } from '../../shell/runtimeStatus';
 import {
   useOpenBotConversationMutation,
   useRosterApprovalsQuery,
@@ -112,6 +113,7 @@ export const ROSTER_POLLING_FALLBACK_MS = 15_000;
 export interface EventStreamConnectOptions {
   wsFactory?: (url: string, protocols?: string | string[]) => WebSocket;
   since?: number | string;
+  onConnected?: () => void;
   onFallbackToPolling?: () => void;
   onSlowConsumerCursor?: (cursor: number | string) => void;
 }
@@ -127,7 +129,7 @@ export function connectDefaultEventStream(
   onEvent: (event: AttentionStreamEvent) => void,
   options: EventStreamConnectOptions = {},
 ): () => void {
-  const { wsFactory, since, onFallbackToPolling, onSlowConsumerCursor } = options;
+  const { wsFactory, since, onConnected, onFallbackToPolling, onSlowConsumerCursor } = options;
   if (
     !wsFactory &&
     (typeof window === 'undefined' || typeof WebSocket === 'undefined')
@@ -151,6 +153,7 @@ export function connectDefaultEventStream(
       ? wsFactory(url, ['hugo.events.v1'])
       : new WebSocket(url, ['hugo.events.v1']);
     ws.onopen = () => {
+      onConnected?.();
       try {
         const subscribeFrame: Record<string, unknown> = { type: 'subscribe' };
         if (since !== undefined) {
@@ -250,6 +253,7 @@ export function RosterRoute({
   const canWriteConversations = permissionsLoaded && hasPermission('conversation', 'write');
 
   const [pollingFallback, setPollingFallback] = useState(false);
+  const runtimeSummary = useRuntimeConnectivity();
 
   const pollInterval: number | false =
     pollingFallback && canReadEvents && online ? ROSTER_POLLING_FALLBACK_MS : false;
@@ -277,7 +281,8 @@ export function RosterRoute({
   // Subscribe to live HugoEvent stream to fold run/approval/presence updates into per-bot attention rims.
   // Automatically falls back to 15s REST polling (`listBots` + `listApprovals`) when WebSocket fails (G-048).
   useEffect(() => {
-    if (!canReadEvents || !online) {
+    if (!online || !canReadEvents) {
+      setEventStreamState('polling');
       return;
     }
     const handleEvent = (event: AttentionStreamEvent) => {
@@ -319,14 +324,28 @@ export function RosterRoute({
     };
 
     if (subscribeEvents) {
-      return subscribeEvents(handleEvent);
+      setEventStreamState('live');
+      const unsubscribe = subscribeEvents(handleEvent);
+      return () => {
+        unsubscribe();
+        setEventStreamState('polling');
+      };
     }
     if (disableWebSocket) {
+      setEventStreamState('polling');
       return;
     }
-    return connectDefaultEventStream(handleEvent, {
-      onFallbackToPolling: () => setPollingFallback(true),
+    const disconnect = connectDefaultEventStream(handleEvent, {
+      onConnected: () => setEventStreamState('live'),
+      onFallbackToPolling: () => {
+        setPollingFallback(true);
+        setEventStreamState('polling');
+      },
     });
+    return () => {
+      disconnect();
+      setEventStreamState('polling');
+    };
   }, [canReadEvents, subscribeEvents, disableWebSocket, online]);
 
   const bots = useMemo(() => botsQuery.data ?? [], [botsQuery.data]);
@@ -519,12 +538,14 @@ export function RosterRoute({
             onChange={(e) =>
               setStatusFilter(e.target.value as 'all' | AttentionState)
             }
-            className="hugo-focus-ring border px-2.5 py-1.5 text-sm"
+            className="hugo-focus-ring border text-sm"
             style={{
               backgroundColor: 'var(--hugo-fill-control)',
               borderColor: 'var(--hugo-fill-border-strong)',
               color: 'var(--hugo-ink-primary)',
               borderRadius: 'var(--hugo-radius-md)',
+              paddingInline: '14px',
+              paddingBlock: '6px',
             }}
           >
             <option value="all">All statuses</option>
@@ -656,11 +677,13 @@ export function RosterRoute({
 
                   <div className="flex shrink-0 items-center gap-2">
                     <span
-                      className="px-2 py-0.5 font-mono text-xs"
+                      className="font-mono text-xs"
                       style={{
                         backgroundColor: 'var(--hugo-fill-muted)',
                         color: 'var(--hugo-ink-secondary)',
-                        borderRadius: 'var(--hugo-radius-xs)',
+                        borderRadius: 'var(--hugo-radius-pill)',
+                        paddingInline: '12px',
+                        paddingBlock: '3px',
                       }}
                     >
                       {placementText}
@@ -747,7 +770,7 @@ export function RosterRoute({
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <StatusPill
             data-testid="roster-status-pill"
             tone={
@@ -755,7 +778,15 @@ export function RosterRoute({
                 ? 'warn'
                 : forbiddenBots || botsQuery.isError
                   ? 'error'
-                  : 'ok'
+                  : !permissionsLoaded ||
+                      (canReadBots && botsQuery.isPending) ||
+                      runtimeSummary.isLoading
+                    ? 'info'
+                    : runtimeSummary.connectedBotServers > 0
+                      ? 'ok'
+                      : runtimeSummary.isError
+                        ? 'error'
+                        : 'warn'
             }
             label={
               !online
@@ -766,23 +797,94 @@ export function RosterRoute({
                     ? 'Forbidden'
                     : botsQuery.isError
                       ? 'Error'
-                      : 'Connected'
+                      : runtimeSummary.isLoading
+                        ? 'Checking Bot Servers…'
+                        : runtimeSummary.connectedBotServers > 0
+                          ? 'Bot Server Online'
+                          : runtimeSummary.isError
+                            ? 'Status Unavailable'
+                            : 'No Bot Server'
             }
           />
           <PermissionGate require={{ obj: 'bot', act: 'write' }}>
-            <Link
-              to="/bots/new"
-              data-testid="roster-new-bot"
-              className="hugo-focus-ring hugo-transition inline-flex items-center border px-3 py-1.5 text-sm font-medium"
-              style={{
-                borderColor: 'var(--hugo-identity-teal)',
-                backgroundColor: 'var(--hugo-identity-teal)',
-                color: 'var(--hugo-ink-inverse)',
-                borderRadius: 'var(--hugo-radius-md)',
-              }}
-            >
-              New bot
-            </Link>
+            {runtimeSummary.connectedBotServers > 0 ? (
+              <Link
+                to="/bots/new"
+                data-testid="roster-new-bot"
+                className="hugo-focus-ring hugo-transition inline-flex items-center border text-sm font-medium"
+                style={{
+                  borderColor: 'var(--hugo-identity-teal)',
+                  backgroundColor: 'var(--hugo-identity-teal)',
+                  color: 'var(--hugo-ink-inverse)',
+                  borderRadius: 'var(--hugo-radius-md)',
+                  paddingInline: '16px',
+                  paddingBlock: '6px',
+                }}
+              >
+                New bot
+              </Link>
+            ) : runtimeSummary.isLoading ? (
+              <div className="inline-flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled
+                  aria-disabled="true"
+                  data-runtime-loading="true"
+                  data-testid="roster-new-bot"
+                  className="inline-flex cursor-wait items-center border text-sm font-medium opacity-60"
+                  style={{
+                    borderColor: 'var(--hugo-fill-border-strong)',
+                    backgroundColor: 'var(--hugo-fill-muted)',
+                    color: 'var(--hugo-ink-muted)',
+                    borderRadius: 'var(--hugo-radius-md)',
+                    paddingInline: '16px',
+                    paddingBlock: '6px',
+                  }}
+                >
+                  New bot
+                </button>
+              </div>
+            ) : (
+              <div className="inline-flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled
+                  aria-disabled="true"
+                  aria-describedby="roster-new-bot-gate-reason"
+                  data-testid="roster-new-bot"
+                  title={
+                    runtimeSummary.isError
+                      ? 'Unable to verify Bot Server connectivity — refresh to retry'
+                      : 'Connect a Bot Server first to create a new bot'
+                  }
+                  className="inline-flex cursor-not-allowed items-center border text-sm font-medium opacity-50"
+                  style={{
+                    borderColor: 'var(--hugo-fill-border-strong)',
+                    backgroundColor: 'var(--hugo-fill-muted)',
+                    color: 'var(--hugo-ink-muted)',
+                    borderRadius: 'var(--hugo-radius-md)',
+                    paddingInline: '16px',
+                    paddingBlock: '6px',
+                  }}
+                >
+                  New bot
+                </button>
+                <span
+                  id="roster-new-bot-gate-reason"
+                  data-testid="roster-new-bot-gate-reason"
+                  className="text-xs"
+                  style={{
+                    color: runtimeSummary.isError
+                      ? 'var(--hugo-status-error)'
+                      : 'var(--hugo-status-warn)',
+                  }}
+                >
+                  {runtimeSummary.isError
+                    ? 'Unable to verify Bot Server connectivity — refresh to retry'
+                    : 'Connect a Bot Server first to create a new bot'}
+                </span>
+              </div>
+            )}
           </PermissionGate>
         </div>
       </header>

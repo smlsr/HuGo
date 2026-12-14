@@ -114,6 +114,7 @@ function makeQueryClient() {
 function makeRosterFetch(opts?: {
   bots?: unknown[];
   channels?: unknown[];
+  devices?: unknown[];
   botsStatus?: number;
   permissions?: readonly PermissionCheck[];
 }) {
@@ -121,6 +122,12 @@ function makeRosterFetch(opts?: {
     const url = new URL(input.url, 'http://localhost');
     if (url.pathname === '/api/v1/healthz') {
       return jsonResponse({ status: 'ok', version: STUB_BUILD_INFO.version, allUp: true });
+    }
+    if (url.pathname === '/api/v1/devices') {
+      return jsonResponse({ items: opts?.devices ?? [] });
+    }
+    if (url.pathname === '/api/v1/computers') {
+      return jsonResponse({ items: [] });
     }
     if (url.pathname === '/api/v1/me') {
       return jsonResponse({
@@ -277,12 +284,12 @@ describe('WEB-ROSTER (S02 Roster + CR-009 Attention Rim)', () => {
     );
   });
 
-  it('AC3: Hides roster-new-bot for viewer without bot:write and opens /bots/new when bot:write is permitted', async () => {
+  it('AC3: Hides roster-new-bot for viewer without bot:write, disables when no Bot Server is connected, and opens /bots/new when a Bot Server is online', async () => {
     const user = userEvent.setup();
 
     // Viewer lacks bot:write -> roster-new-bot hidden
     const viewerHistory = createMemoryHistory({ initialEntries: ['/'] });
-    const { unmount } = render(
+    const viewerRender = render(
       <WebAppShell
         buildInfo={STUB_BUILD_INFO}
         history={viewerHistory}
@@ -294,21 +301,64 @@ describe('WEB-ROSTER (S02 Roster + CR-009 Attention Rim)', () => {
 
     await screen.findAllByTestId('roster-row');
     expect(screen.queryByTestId('roster-new-bot')).not.toBeInTheDocument();
-    unmount();
+    viewerRender.unmount();
 
-    // Owner has bot:write -> clicking roster-new-bot opens /bots/new
+    // Owner has bot:write but 0 connected Bot Servers -> disabled with visible gate reason
+    const offlineHistory = createMemoryHistory({ initialEntries: ['/'] });
+    const offlineRender = render(
+      <WebAppShell
+        buildInfo={STUB_BUILD_INFO}
+        history={offlineHistory}
+        queryClient={makeQueryClient()}
+        apiOptions={{
+          fetch: makeRosterFetch({
+            permissions: [...OWNER_PERMS, { obj: 'device', act: 'read' }],
+            devices: [],
+          }),
+        }}
+        screens={{ S02: () => <RosterRoute disableWebSocket /> }}
+      />,
+    );
+
+    await screen.findAllByTestId('roster-row');
+    expect(screen.getByTestId('roster-new-bot')).toBeDisabled();
+    expect(screen.getByTestId('roster-new-bot-gate-reason')).toHaveTextContent(
+      'Connect a Bot Server first to create a new bot',
+    );
+    expect(screen.getByTestId('roster-status-pill')).toHaveTextContent('No Bot Server');
+    offlineRender.unmount();
+
+    // Owner has bot:write + live connected Local Bot Server -> enabled and opens /bots/new
     const ownerHistory = createMemoryHistory({ initialEntries: ['/'] });
     render(
       <WebAppShell
         buildInfo={STUB_BUILD_INFO}
         history={ownerHistory}
         queryClient={makeQueryClient()}
-        apiOptions={{ fetch: makeRosterFetch({ permissions: OWNER_PERMS }) }}
+        apiOptions={{
+          fetch: makeRosterFetch({
+            permissions: [...OWNER_PERMS, { obj: 'device', act: 'read' }],
+            devices: [
+              {
+                id: 'dev_hugod_1',
+                name: 'acme-studio-hugod',
+                kind: 'hugod',
+                status: 'online',
+                version: '0.1.0',
+                last_seen_at: new Date().toISOString(),
+              },
+            ],
+          }),
+        }}
         screens={{ S02: () => <RosterRoute disableWebSocket /> }}
       />,
     );
 
     await screen.findAllByTestId('roster-row');
+    await waitFor(() => {
+      expect(screen.getByTestId('roster-new-bot').tagName).toBe('A');
+    });
+    expect(screen.getByTestId('roster-status-pill')).toHaveTextContent('Bot Server Online');
     await user.click(screen.getByTestId('roster-new-bot'));
     expect(await screen.findByTestId('screen-create-bot')).toBeInTheDocument();
   });

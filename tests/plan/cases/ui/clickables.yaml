@@ -82,7 +82,7 @@ clickables:
 - screen: S02
   route: /
   testid: roster-new-bot
-  expect: opens the create-bot flow
+  expect: opens the create-bot flow when at least one Bot Server is connected; disabled with `"Connect a Bot Server first to create a new bot"` when `connectedBotServers === 0` (`CR-028`)
   persona: owner@acme.test
 - screen: S02
   route: /
@@ -98,6 +98,21 @@ clickables:
   route: /
   testid: cmdk-open
   expect: opens the command palette
+  persona: owner@acme.test
+- screen: S02
+  route: /
+  testid: runtime-status-trigger
+  expect: opens the upper-right Bot Server & Companion Status popover listing connected local `hugod` Bot Servers (with named bots), connected Companions, pairing shortcuts, and secondary Platform Event Stream state (`CR-028`)
+  persona: owner@acme.test
+- screen: S02
+  route: /
+  testid: mode-switcher-trigger
+  expect: opens the upward-positioned bottom-left workspace mode selector (`Platform Admin`, `Team / Org Admin`, `User`) when the user is eligible for 2+ modes (`CR-028`)
+  persona: owner@acme.test
+- screen: S02
+  route: /
+  testid: user-settings-gear
+  expect: opens the lower-left User Mode Settings panel (Profile, Notifications, Personal BYOK Keys, Companions & Devices, Preferences) when in User Mode (`CR-028`)
   persona: owner@acme.test
 - screen: S03
   route: /bots/:botId/c/:conversationId

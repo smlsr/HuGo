@@ -207,6 +207,17 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
     await expect(page.getByTestId('screen-channel')).toBeVisible();
   },
   'S02:roster-new-bot': async ({ page }) => {
+    const newBotControl = page.getByTestId('roster-new-bot');
+    await expect(newBotControl).toBeVisible();
+    await expect(newBotControl).not.toHaveAttribute('data-runtime-loading', 'true');
+    const isDisabled = await newBotControl.isDisabled();
+    if (isDisabled) {
+      await expect(page.getByTestId('roster-new-bot-gate-reason')).toBeVisible();
+      await expect(page.getByTestId('roster-new-bot-gate-reason')).toContainText(
+        /connect a bot server/i,
+      );
+      return;
+    }
     await clickVisible(page, 'roster-new-bot');
     await expect(page.getByTestId('screen-create-bot')).toBeVisible();
   },
@@ -221,6 +232,29 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
   'S02:cmdk-open': async ({ page }) => {
     await clickVisible(page, 'cmdk-open');
     await expect(page.getByRole('dialog')).toBeVisible();
+  },
+  'S02:runtime-status-trigger': async ({ page }) => {
+    await clickVisible(page, 'runtime-status-trigger');
+    await expect(page.getByTestId('runtime-status-popover')).toBeVisible();
+    await expect(page.getByTestId('runtime-bot-servers-section')).toBeVisible();
+    await expect(page.getByTestId('runtime-companions-section')).toBeVisible();
+  },
+  'S02:mode-switcher-trigger': async ({ page }) => {
+    const trigger = page.getByTestId('mode-switcher-trigger');
+    if ((await trigger.count()) === 0) {
+      await expect(page.getByTestId('shell-mode-static')).toBeVisible();
+      return;
+    }
+    await clickVisible(page, 'mode-switcher-trigger');
+    await expect(page.getByTestId('mode-switcher-menu')).toBeVisible();
+    await expect(page.getByTestId('mode-switcher-menu')).toHaveAttribute(
+      'data-direction',
+      'up',
+    );
+  },
+  'S02:user-settings-gear': async ({ page }) => {
+    await clickVisible(page, 'user-settings-gear');
+    await expect(page.getByTestId('user-settings-panel')).toBeVisible();
   },
 
   // === S03 Chat ===

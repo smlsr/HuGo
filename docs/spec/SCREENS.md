@@ -4,7 +4,7 @@ Every screen of the Flutter app (F) and the React web app and portal (W). Design
 
 UX rules: five states on every screen (loading, empty, error, ready, offline); every clickable below has the `data-testid` (web) or widget `Key` (Flutter) shown and a user-event test asserting the stated result; actions the caller lacks in `getMyPermissions` are hidden or disabled; status is never shown by colour alone; the version footer `ui-version` is on every screen.
 
-Shell navigation: Roster · Approvals · Assignments · Routines · Skills · Knowledge · Credentials · Plugins · MCP · Browser · Companions · Devices · Models · Audit · Settings; portal adds Billing · Plan · Members · SSO · Policies · Knowledge Admin · Browser Backends · Publisher; platform operators add Operator and Platform.
+Shell navigation (`CR-028` three-mode shell): users choose between their Casbin-eligible workspace modes via the bottom-left identity bar and upward mode switcher (`mode-switcher-trigger` / `mode-switcher-menu`, shown when eligible for 2+ modes), which displays the user's name, `Individual` vs `<Org Name> · Member` account status, active mode badge, and (in User Mode only) the lower-left User Settings gear button (`user-settings-gear` opening `user-settings-panel`, including **Personal BYOK & Models** linking to `/model-profiles`). Each mode changes the sidebar exclusively to that mode's items and applies distinct visual framing (`data-workspace-mode`): **Platform Admin Mode** (`platform-admin`: System Health, Teams / Orgs Manager, Platform Admins, Secrets Vault, **HuGo Inference & Bifrost Router**, OTel Collector, Maintenance, Platform Audit Logs); **Team / Org Admin Mode** (`org-admin`, member org admins only — never `individual` accounts: Team / Org Manager, Audit Logs, Policies & Rules, Fleet & Bot Servers, Org Billing & Budgets, Plan & Limits, SSO, Token Policies, **Team BYOK & Enabled Models** at `/model-profiles`, Model/Knowledge/Browser/Connectors Governance); and **User Mode** (`user`: Bots & Roster, Approvals Inbox, Message Boards, Routines & Calendar, Assignments, Knowledge, Research, Companions, Devices, Skills, Plugins, MCP, Integrations, Browser Backends, Credentials, Models & BYOK, Model Profiles, Prompts, Storage, Settings). The upper-right header renders the live **Bot Server & Companion Status** control (`runtime-status-trigger` / `runtime-status-popover`, showing explicit counts such as `No Bot Server · 0 Companions` or `1 Local Bot Server · 2 Companions`, connected vs offline `hugod` Bot Servers with named bots, connected Companions, pairing shortcuts, and secondary `Platform Event Stream: Live / Polling` status).
 
 ## Brand assets (`CR-006`, updated `CR-011`)
 
@@ -48,19 +48,22 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 
 ## S02 Roster
 
-- Route: `/` · Clients: FW · Tickets: FL-ROSTER, WEB-ROSTER
-- Job: See every named bot and channel with live status, unread count and device badge.
-- Binds to: `listBots`, `listChannels`, `listApprovals`, `listConversations`, `createConversation`, `getRun`, `openEventStream`, `createBot`
+- Route: `/` · Clients: FW · Tickets: FL-ROSTER, WEB-ROSTER, CR-028
+- Job: See every named bot and channel with live status, unread count, device badge, live Bot Server & Companion connectivity indicator, and Bot-Server-gated `New bot` creation.
+- Binds to: `listBots`, `listChannels`, `listApprovals`, `listConversations`, `createConversation`, `getRun`, `openEventStream`, `createBot`, `listDevices`, `listComputers`, `getFleetHealth`
 - States: loading, empty, error, ready, offline
 
 | Clickable (test id) | Result |
 | --- | --- |
 | `roster-row` | opens the bot chat |
 | `roster-channel` | opens the channel conversation |
-| `roster-new-bot` | opens the create-bot flow |
+| `roster-new-bot` | opens the create-bot flow when at least one Bot Server is connected; disabled with `"Connect a Bot Server first to create a new bot"` when `connectedBotServers === 0` (`CR-028`) |
 | `roster-filter` | filters by status |
 | `roster-search` | filters bots and channels by search query |
 | `cmdk-open` | opens the command palette |
+| `runtime-status-trigger` | opens the upper-right Bot Server & Companion Status popover listing connected local `hugod` Bot Servers (with named bots), connected Companions, pairing shortcuts, and secondary Platform Event Stream state (`CR-028`) |
+| `mode-switcher-trigger` | opens the upward-positioned bottom-left workspace mode selector (`Platform Admin`, `Team / Org Admin`, `User`) when the user is eligible for 2+ modes (`CR-028`) |
+| `user-settings-gear` | opens the lower-left User Mode Settings panel (Profile, Notifications, Personal BYOK Keys, Companions & Devices, Preferences) when in User Mode (`CR-028`) |
 
 ## S03 Chat
 
