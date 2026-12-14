@@ -188,11 +188,24 @@ func TestHandler_CloudOIDCHygieneAndGoogleActivation(t *testing.T) {
 		t.Fatalf("create account: %v", err)
 	}
 
+	// Seed a second org for the fake IdP so each organization obeys CR-035's
+	// single-active-IdP-per-organization constraint (uq_oidc_providers_one_active_per_account)
+	// while both enabled providers appear in GET /api/v1/auth/providers in local/test envs.
+	if err := cs.DB().Create(&corestore.Account{
+		ID:        "01J0000000000000000000DEMO",
+		Name:      "Demo Fake IdP Org",
+		Slug:      "demo-fake-idp",
+		PlanID:    "free",
+		CreatedAt: now,
+	}).Error; err != nil {
+		t.Fatalf("create demo account: %v", err)
+	}
+
 	envSecretRef := "env:HUGO_GOOGLE_OIDC_CLIENT_SECRET"
-	// Seed fake provider + placeholder google provider (mimics local manifests).
+	// Seed fake provider + placeholder google provider (one active IdP per org).
 	if err := cs.DB().Create(&corestore.OIDCProvider{
 		ID:           "01J00000000000000000000050",
-		AccountID:    "01J0000000000000000000ACME",
+		AccountID:    "01J0000000000000000000DEMO",
 		IDP:          "fake",
 		Issuer:       "https://hugo.localtest.me/fake/idp",
 		ClientID:     "hugo-web",
