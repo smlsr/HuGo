@@ -146,24 +146,25 @@ async function resolveBearerToken(request: APIRequestContext): Promise<string> {
   ).toBe(true);
   const body = (await resp.json()) as {
     access_token?: string;
-    accounts?: Array<{ id?: string; kind?: string }>;
+    chooser_ticket?: string;
+    accounts?: Array<{ account_id?: string; id?: string; kind?: string }>;
   };
   if (body.access_token) {
     accessToken = body.access_token;
     return accessToken;
   }
-  // Handle 202 account chooser by selecting the personal/individual account.
+  // Handle 202 account chooser via POST /api/v1/auth/choose-account.
   const personal =
     body.accounts?.find((a) => a.kind === 'personal') ?? body.accounts?.[0];
-  if (personal?.id) {
-    const pick = await request.post(`${BASE_URL}/api/v1/auth/password/login`, {
+  const chosenAccountId = personal?.account_id || personal?.id;
+  if (chosenAccountId && body.chooser_ticket) {
+    const pick = await request.post(`${BASE_URL}/api/v1/auth/choose-account`, {
       data: {
-        identifier: USER_EMAIL,
-        password: USER_PASSWORD,
-        account_id: personal.id,
+        chooser_ticket: body.chooser_ticket,
+        account_id: chosenAccountId,
       },
     });
-    expect(pick.ok(), `account pick failed: HTTP ${pick.status()}`).toBe(true);
+    expect(pick.ok(), `choose-account failed: HTTP ${pick.status()}`).toBe(true);
     const picked = (await pick.json()) as { access_token?: string };
     if (picked.access_token) {
       accessToken = picked.access_token;
@@ -295,24 +296,26 @@ async function selectAutoModel(
   const payloadVariants: Array<Record<string, unknown>> = [
     {
       conversation_id: conversationId,
+      task_excerpt: promptText.slice(0, 500),
       selection: {
         selection_mode: 'auto',
         mode: 'cloud',
         reasoning_effort: 'auto',
       },
       prompt_payload: {
-        text: promptText,
+        blocks: [{ kind: 'text', text: promptText }],
       },
       stage_prompt: false,
     },
     {
       conversation_id: conversationId,
+      task_excerpt: promptText.slice(0, 500),
       selection: {
         mode: 'cloud',
         reasoning_effort: 'auto',
       },
       prompt_payload: {
-        text: promptText,
+        blocks: [{ kind: 'text', text: promptText }],
       },
       stage_prompt: false,
     },
@@ -366,7 +369,7 @@ async function sendTaskAndWaitForReply(
     {
       headers: authHeaders(token, { 'Idempotency-Key': idempKey }),
       data: {
-        blocks: [{ type: 'text', text: promptText }],
+        blocks: [{ kind: 'text', text: promptText }],
         selection: {
           mode: 'cloud',
           reasoning_effort: 'auto',
@@ -392,7 +395,7 @@ async function sendTaskAndWaitForReply(
         data: {
           selection: { mode: 'cloud', reasoning_effort: 'auto' },
           prompt_payload: {
-            blocks: [{ type: 'text', text: promptText }],
+            blocks: [{ kind: 'text', text: promptText }],
           },
         },
       },
@@ -567,19 +570,23 @@ test.describe.serial('0- LIVE E2E: Individual Companion + HuGo Inference AUTO Mo
 
     if (existing) {
       evidence.bot_id = existing.id;
-      await request.patch(
+      const patchResp = await request.patch(
         `${BASE_URL}/api/v1/bots/${encodeURIComponent(existing.id)}`,
         {
           headers: authHeaders(token),
           data: {
             instructions,
-            placement: 'host_with_failover',
+            placement: 'companion',
             approval_mode: 'auto',
             memory_on: true,
             default_selection: { mode: 'cloud', reasoning_effort: 'auto' },
           },
         },
       );
+      expect(
+        patchResp.ok(),
+        `PATCH /api/v1/bots/${existing.id} failed: HTTP ${patchResp.status()}: ${await patchResp.text()}`,
+      ).toBe(true);
     } else {
       const createResp = await request.post(`${BASE_URL}/api/v1/bots`, {
         headers: authHeaders(token, {
@@ -588,7 +595,7 @@ test.describe.serial('0- LIVE E2E: Individual Companion + HuGo Inference AUTO Mo
         data: {
           name: BOT_NAME,
           instructions,
-          placement: 'host_with_failover',
+          placement: 'companion',
           approval_mode: 'auto',
           memory_on: true,
           default_selection: { mode: 'cloud', reasoning_effort: 'auto' },

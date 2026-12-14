@@ -989,6 +989,23 @@ func NormalizeTemplateAliases(slot catalog.Slot, tmplStr string) string {
 		declaredLower[strings.ToLower(norm)] = norm
 	}
 
+	resolveExplicitAlias := func(token string) (string, bool) {
+		t := strings.TrimSpace(token)
+		if t == "" || strings.ContainsAny(t, " \t\n\r|()\"'`$") {
+			return "", false
+		}
+		for _, cand := range interpolate.LookupAliasCandidatePaths(t) {
+			dotCand := "." + strings.TrimPrefix(cand, ".")
+			if declared[dotCand] {
+				return dotCand, true
+			}
+			if canon, ok := declaredLower[strings.ToLower(dotCand)]; ok {
+				return canon, true
+			}
+		}
+		return "", false
+	}
+
 	resolveForSlot := func(token string) (string, bool) {
 		t := strings.TrimSpace(token)
 		if t == "" || strings.ContainsAny(t, " \t\n\r|()\"'`$") {
@@ -1005,35 +1022,68 @@ func NormalizeTemplateAliases(slot catalog.Slot, tmplStr string) string {
 		if canon, ok := declaredLower[strings.ToLower(withDot)]; ok {
 			return canon, true
 		}
-		for _, cand := range interpolate.LookupAliasCandidatePaths(t) {
-			dotCand := "." + strings.TrimPrefix(cand, ".")
-			if declared[dotCand] {
-				return dotCand, true
-			}
-			if canon, ok := declaredLower[strings.ToLower(dotCand)]; ok {
-				return canon, true
-			}
-		}
-		return "", false
+		return resolveExplicitAlias(t)
 	}
 
-	out := aliasDoubleBraceRe.ReplaceAllStringFunc(tmplStr, func(match string) string {
-		sub := aliasDoubleBraceRe.FindStringSubmatch(match)
-		if len(sub) < 2 {
-			return match
+	// Track block nesting (`with`/`range` change dot `.` scope; `if`/`define`/`block` do not)
+	// so relative field accesses inside `with`/`range` are never rewritten to root paths.
+	var blockStack []bool // true => changes dot scope (`with`/`range`)
+	scopedDepth := 0
+	var outBuf strings.Builder
+	outBuf.Grow(len(tmplStr))
+	lastIdx := 0
+	for _, loc := range aliasDoubleBraceRe.FindAllStringSubmatchIndex(tmplStr, -1) {
+		outBuf.WriteString(tmplStr[lastIdx:loc[0]])
+		match := tmplStr[loc[0]:loc[1]]
+		inner := tmplStr[loc[2]:loc[3]]
+		expr := strings.TrimSpace(inner)
+		// Strip optional trim markers `{{-` / `-}}` only for keyword classification.
+		trimExpr := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(expr, "-"), "-"))
+		kw := firstTemplateKeyword(trimExpr)
+		switch kw {
+		case "range", "with":
+			blockStack = append(blockStack, true)
+			scopedDepth++
+			outBuf.WriteString(match)
+		case "if", "define", "block":
+			blockStack = append(blockStack, false)
+			outBuf.WriteString(match)
+		case "end":
+			if n := len(blockStack); n > 0 {
+				if blockStack[n-1] {
+					scopedDepth--
+				}
+				blockStack = blockStack[:n-1]
+			}
+			outBuf.WriteString(match)
+		default:
+			if strings.HasPrefix(expr, "/*") || strings.HasPrefix(expr, "-") || strings.HasSuffix(expr, "-") {
+				outBuf.WriteString(match)
+			} else if scopedDepth > 0 {
+				// Inside `with`/`range`, never rewrite dot-prefixed relative accesses (`.Name`);
+				// rewrite bare mustache aliases (`{{bot_name}}`) using root `$` (`{{$.Bot.DisplayName}}`).
+				if !strings.HasPrefix(expr, ".") {
+					if canon, ok := resolveExplicitAlias(expr); ok {
+						outBuf.WriteString("{{$" + canon + "}}")
+					} else {
+						outBuf.WriteString(match)
+					}
+				} else {
+					outBuf.WriteString(match)
+				}
+			} else if canon, ok := resolveForSlot(expr); ok {
+				outBuf.WriteString("{{" + canon + "}}")
+			} else {
+				outBuf.WriteString(match)
+			}
 		}
-		expr := strings.TrimSpace(sub[1])
-		if strings.HasPrefix(expr, "/*") || strings.HasPrefix(expr, "-") || strings.HasSuffix(expr, "-") {
-			return match
-		}
-		if canon, ok := resolveForSlot(expr); ok {
-			return "{{" + canon + "}}"
-		}
-		return match
-	})
+		lastIdx = loc[1]
+	}
+	outBuf.WriteString(tmplStr[lastIdx:])
+	out := outBuf.String()
 
-	// Replace known single-brace tokens such as {bot_name} when declared on slot,
-	// leaving double-brace expressions and arbitrary JSON objects intact.
+	// Replace ONLY explicit known single-brace aliases (e.g. `{bot_name}`, `{org_name}`,
+	// `{current_time}`) when declared on slot, never arbitrary single words or JSON objects.
 	if strings.Contains(out, "{") {
 		for {
 			next := aliasSingleBraceRe.ReplaceAllStringFunc(out, func(match string) string {
@@ -1042,7 +1092,7 @@ func NormalizeTemplateAliases(slot catalog.Slot, tmplStr string) string {
 					return match
 				}
 				prefix, token, suffix := sub[1], sub[2], sub[3]
-				if canon, ok := resolveForSlot(token); ok {
+				if canon, ok := resolveExplicitAlias(token); ok {
 					return prefix + "{{" + canon + "}}" + suffix
 				}
 				return match
@@ -1054,6 +1104,14 @@ func NormalizeTemplateAliases(slot catalog.Slot, tmplStr string) string {
 		}
 	}
 	return out
+}
+
+func firstTemplateKeyword(expr string) string {
+	fields := strings.Fields(expr)
+	if len(fields) == 0 {
+		return ""
+	}
+	return fields[0]
 }
 
 func isNilAtPath(root map[string]any, dotted string) bool {

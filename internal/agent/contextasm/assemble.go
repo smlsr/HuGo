@@ -462,6 +462,9 @@ func buildSystemBlocks(
 	blocks = append(blocks, ports.TextBlock(safety.String()))
 
 	// 1b. Structured bot identity block (when runtime Identity is supplied, CR-039).
+	// Interpolate ONLY trusted SOUL.md prose before any appended <runtime_context>
+	// block so untrusted runtime metadata (KV values, calendar titles, attachment
+	// filenames) is never evaluated as template syntax.
 	var soulRaw = in.Soul
 	if in.Identity != nil {
 		normID := in.Identity.Normalized()
@@ -469,7 +472,12 @@ func buildSystemBlocks(
 			blocks = append(blocks, ports.TextBlock(idBlock))
 		}
 		if soulRaw != "" {
-			soulRaw = interpolate.RenderText(soulRaw, normID.ToTemplateVars())
+			if idx := strings.Index(soulRaw, "<runtime_context>"); idx >= 0 {
+				trusted := interpolate.RenderText(soulRaw[:idx], normID.ToTemplateVars())
+				soulRaw = trusted + soulRaw[idx:]
+			} else {
+				soulRaw = interpolate.RenderText(soulRaw, normID.ToTemplateVars())
+			}
 		}
 	}
 

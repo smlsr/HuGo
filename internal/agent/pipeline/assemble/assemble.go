@@ -14,6 +14,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"reflect"
 	"sort"
 	"strings"
 	"time"
@@ -603,12 +604,59 @@ func normalizeAssemblyVars(vars map[string]any, sc Scenario) {
 }
 
 func ensureSubMap(root map[string]any, key string) map[string]any {
-	if existing, ok := root[key].(map[string]any); ok && existing != nil {
-		return existing
+	if existing, ok := root[key]; ok && existing != nil {
+		if m, ok := existing.(map[string]any); ok {
+			return m
+		}
+		if converted, ok := convertToStringAnyMap(existing); ok {
+			root[key] = converted
+			return converted
+		}
 	}
 	m := make(map[string]any)
 	root[key] = m
 	return m
+}
+
+// convertToStringAnyMap preserves Go struct, *struct, and typed string-keyed map
+// values supplied by callers in Request.Vars so normalization never discards
+// caller-provided Bot/Platform fields.
+func convertToStringAnyMap(v any) (map[string]any, bool) {
+	if v == nil {
+		return nil, false
+	}
+	rv := reflect.ValueOf(v)
+	for rv.Kind() == reflect.Pointer {
+		if rv.IsNil() {
+			return nil, false
+		}
+		rv = rv.Elem()
+	}
+	switch rv.Kind() {
+	case reflect.Map:
+		if rv.Type().Key().Kind() != reflect.String {
+			return nil, false
+		}
+		out := make(map[string]any, rv.Len())
+		iter := rv.MapRange()
+		for iter.Next() {
+			out[iter.Key().String()] = iter.Value().Interface()
+		}
+		return out, true
+	case reflect.Struct:
+		rt := rv.Type()
+		out := make(map[string]any, rt.NumField())
+		for i := 0; i < rt.NumField(); i++ {
+			sf := rt.Field(i)
+			if !sf.IsExported() {
+				continue
+			}
+			out[sf.Name] = rv.Field(i).Interface()
+		}
+		return out, true
+	default:
+		return nil, false
+	}
 }
 
 func stringField(m map[string]any, key string) string {

@@ -249,6 +249,7 @@ if status in (200, 201) and body.get("access_token"):
     sys.exit(0)
 if status == 202 and body.get("accounts"):
     accounts = body["accounts"]
+    chooser_ticket = body.get("chooser_ticket") or ""
     chosen = None
     if prefer_kind:
         for a in accounts:
@@ -257,15 +258,15 @@ if status == 202 and body.get("accounts"):
                 break
     if chosen is None:
         chosen = accounts[0]
-    acct_id = chosen.get("id") or chosen.get("account_id")
-    status2, body2 = post_json(f"{base_url}/api/v1/auth/password/login", {
-        "identifier": identifier,
-        "password": password,
-        "account_id": acct_id,
-    })
-    if status2 in (200, 201) and body2.get("access_token"):
-        print(body2["access_token"])
-        sys.exit(0)
+    acct_id = chosen.get("account_id") or chosen.get("id")
+    if chooser_ticket and acct_id:
+        status2, body2 = post_json(f"{base_url}/api/v1/auth/choose-account", {
+            "chooser_ticket": chooser_ticket,
+            "account_id": acct_id,
+        })
+        if status2 in (200, 201) and body2.get("access_token"):
+            print(body2["access_token"])
+            sys.exit(0)
 sys.exit(1)
 PYEOF
 }
@@ -303,22 +304,28 @@ if not user_token and user_pw:
     if st in (200, 201) and body.get("access_token"):
         user_token = body["access_token"]
     elif st == 202 and body.get("accounts"):
-        personal = next((a for a in body["accounts"] if str(a.get("kind", "")).lower() == "personal"), body["accounts"][0])
-        st2, body2 = req_json("POST", "/api/v1/auth/password/login", payload={
-            "identifier": user_email,
-            "password": user_pw,
-            "account_id": personal.get("id") or personal.get("account_id"),
-        })
-        if st2 in (200, 201) and body2.get("access_token"):
-            user_token = body2["access_token"]
+        chooser_ticket = body.get("chooser_ticket") or ""
+        personal = next(
+            (a for a in body["accounts"] if str(a.get("kind", "")).lower() == "personal"),
+            body["accounts"][0],
+        )
+        acct_choice = personal.get("account_id") or personal.get("id")
+        if chooser_ticket and acct_choice:
+            st2, body2 = req_json("POST", "/api/v1/auth/choose-account", payload={
+                "chooser_ticket": chooser_ticket,
+                "account_id": acct_choice,
+            })
+            if st2 in (200, 201) and body2.get("access_token"):
+                user_token = body2["access_token"]
 
 # 2. If user does not exist yet and signup secret is available, sign up cleanly.
+#    Note: gen.SignupRequest uses camelCase fields (displayName, signupSecret) with DisallowUnknownFields.
 if not user_token and signup_secret and user_pw:
     st, body = req_json("POST", "/api/v1/auth/signup", payload={
         "email": user_email,
         "password": user_pw,
-        "display_name": "Live Companion E2E",
-        "signup_secret": signup_secret,
+        "displayName": "Live Companion E2E",
+        "signupSecret": signup_secret,
     })
     if st in (200, 201) and body.get("access_token"):
         user_token = body["access_token"]
@@ -345,17 +352,23 @@ if membership_type != "individual" and account_kind != "personal":
     )
     sys.exit(1)
 
-# 4. When Platform Admin token is available, ensure the account is on a plan with
-#    HuGo Cloud Inference enabled and >= 1 companion allowed.
+# 4. When Platform Admin token is available, ensure the account is on an active personal plan
+#    with HuGo Cloud Inference enabled and >= 1 companion allowed (gen.PlatformPlan.quotas).
 plan_assigned = ""
 if admin_token and account_id:
     st_plans, plans_body = req_json("GET", "/api/v1/platform/plans", token=admin_token)
     plans = plans_body if isinstance(plans_body, list) else plans_body.get("items") or plans_body.get("plans") or []
     chosen_plan = None
     for p in plans:
-        ent = p.get("entitlements") or {}
-        if ent.get("cloud_inference", True) and int(ent.get("max_companions", 1)) >= 1:
-            if str(p.get("slug", "")).lower() in ("pro", "individual-pro", "personal-pro", "team"):
+        status = str(p.get("status", "active")).lower()
+        kind = str(p.get("kind", "")).lower()
+        if status != "active":
+            continue
+        if kind and kind not in ("personal", "individual"):
+            continue
+        quotas = p.get("quotas") or {}
+        if quotas.get("hugo_inference_enabled") is True and int(quotas.get("max_companions") or 0) >= 1:
+            if str(p.get("slug", "")).lower() in ("pro", "individual-pro", "personal-pro", "plus"):
                 chosen_plan = p
                 break
             if chosen_plan is None:
@@ -648,7 +661,14 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path.startswith("/api/v1/me"):
             self._send(200, {"account_id": acct_id, "account_kind": "personal", "membership_type": "individual", "email": user_email})
         elif self.path.startswith("/api/v1/platform/plans"):
-            self._send(200, {"items": [{"id": "pro", "slug": "pro", "entitlements": {"cloud_inference": True, "max_companions": 5}}]})
+            self._send(200, {
+                "items": [
+                    {"id": "free-no-infer", "slug": "free", "kind": "personal", "status": "active", "quotas": {"hugo_inference_enabled": False, "max_companions": 0}},
+                    {"id": "org-team", "slug": "team", "kind": "org", "status": "active", "quotas": {"hugo_inference_enabled": True, "max_companions": 10}},
+                    {"id": "archived-pro", "slug": "pro", "kind": "personal", "status": "archived", "quotas": {"hugo_inference_enabled": True, "max_companions": 5}},
+                    {"id": "pro-personal", "slug": "pro", "kind": "personal", "status": "active", "quotas": {"hugo_inference_enabled": True, "max_companions": 5}},
+                ]
+            })
         elif self.path.startswith("/api/v1/devices"):
             items = [{"id": dev_id, "name": comp_name, "kind": "companion", "revoked_at": None, "last_seen_at": "2026-12-14T16:00:00Z"}] if state["linked"] else []
             self._send(200, {"items": items})

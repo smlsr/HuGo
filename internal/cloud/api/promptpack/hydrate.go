@@ -251,23 +251,26 @@ func lookupExecutionNode(tx *gorm.DB, accountID, computerID, placement string) (
 			return strings.TrimSpace(cName.String), strings.TrimSpace(cProvider.String)
 		}
 	}
+	normPlacement := strings.ToLower(strings.TrimSpace(placement))
+	switch normPlacement {
+	case "cloud":
+		return "HuGo Cloud", "cloud"
+	case "local", "host":
+		return "Local Bot Server", "host"
+	}
 	var devName, devKind sql.NullString
 	if err := tx.Raw(
 		`SELECT name, kind FROM devices
 		 WHERE account_id = ? AND revoked_at IS NULL AND kind = 'companion'
-		 ORDER BY last_seen_at DESC
+		 ORDER BY CASE WHEN last_seen_at IS NULL THEN 1 ELSE 0 END ASC, last_seen_at DESC
 		 LIMIT 1`,
 		accountID,
 	).Row().Scan(&devName, &devKind); err == nil && strings.TrimSpace(devName.String) != "" {
 		return strings.TrimSpace(devName.String), strings.TrimSpace(devKind.String)
 	}
-	switch strings.ToLower(strings.TrimSpace(placement)) {
-	case "cloud":
-		return "HuGo Cloud", "cloud"
+	switch normPlacement {
 	case "companion", "host_with_failover":
 		return "Companion", "companion"
-	case "local", "host":
-		return "Local Bot Server", "host"
 	default:
 		return "", ""
 	}

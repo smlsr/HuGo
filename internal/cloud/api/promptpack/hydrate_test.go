@@ -265,3 +265,57 @@ func TestAC3_PromptPreviewCrossTenantBotNeverLeaks(t *testing.T) {
 		t.Fatalf("raw foreign bot ULID should never be displayed as bot display name: %s", body)
 	}
 }
+
+func TestAC4_SampleVarsBotNameOverrideAndCloudPlacementAndNullLastSeen(t *testing.T) {
+	router, cStore := setupHydratedPromptPackTest(t)
+	db := cStore.DB()
+
+	// 1. Overriding only Bot.Name in sample_vars must override hydrated DisplayName.
+	rr := doReq(t, router, http.MethodPost, "/api/v1/prompt-preview", ownerAcme, acctAcme, map[string]any{
+		"bot_id":   botAtlas,
+		"scenario": "chat",
+		"sample_vars": map[string]any{
+			"Bot": map[string]any{
+				"Name": "Name-Only Preview Override",
+			},
+		},
+	})
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", rr.Code, rr.Body.String())
+	}
+	if !strings.Contains(rr.Body.String(), "You are Name-Only Preview Override") {
+		t.Fatalf("expected sample_vars Bot.Name override to win over hydrated DisplayName, got: %s", rr.Body.String())
+	}
+
+	// 2. Cloud-placed bot without computer_id must resolve to HuGo Cloud (not an unrelated companion device).
+	if err := db.Exec(`INSERT INTO bots (id, account_id, name, handle, instructions, approval_mode, placement)
+		VALUES ('01J0SEED0000000000000B0T02', ?, 'Cloud Only Bot', 'cloud-only', 'Running on {{companion_name}}', 'auto', 'cloud')`, acctAcme).Error; err != nil {
+		t.Fatalf("insert cloud bot: %v", err)
+	}
+	rrCloud := doReq(t, router, http.MethodPost, "/api/v1/prompt-preview", ownerAcme, acctAcme, map[string]any{
+		"bot_id":   "01J0SEED0000000000000B0T02",
+		"scenario": "chat",
+	})
+	if rrCloud.Code != http.StatusOK {
+		t.Fatalf("cloud bot preview status = %d, want 200; body=%s", rrCloud.Code, rrCloud.Body.String())
+	}
+	if !strings.Contains(rrCloud.Body.String(), "HuGo Cloud") || strings.Contains(rrCloud.Body.String(), "Live VM Companion") {
+		t.Fatalf("cloud-placed bot should attribute HuGo Cloud rather than companion device: %s", rrCloud.Body.String())
+	}
+
+	// 3. Companion device with NULL last_seen_at must NOT sort ahead of connected companion device.
+	if err := db.Exec(`INSERT INTO devices (id, account_id, name, kind, last_seen_at)
+		VALUES ('01J0SEED0000000000000DEV02', ?, 'Never Connected Companion', 'companion', NULL)`, acctAcme).Error; err != nil {
+		t.Fatalf("insert null-last-seen device: %v", err)
+	}
+	rrComp := doReq(t, router, http.MethodPost, "/api/v1/prompt-preview", ownerAcme, acctAcme, map[string]any{
+		"bot_id":   botAtlas,
+		"scenario": "chat",
+	})
+	if rrComp.Code != http.StatusOK {
+		t.Fatalf("companion preview status = %d, want 200", rrComp.Code)
+	}
+	if !strings.Contains(rrComp.Body.String(), "Live VM Companion") {
+		t.Fatalf("connected companion with non-NULL last_seen_at should win over NULL last_seen_at device: %s", rrComp.Body.String())
+	}
+}

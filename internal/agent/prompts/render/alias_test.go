@@ -116,3 +116,40 @@ func TestAC3_StrictValidatorStillRejectsUnknownAndUnfencedVariables(t *testing.T
 		t.Fatalf("expected ErrUntrustedUnfenced for unfenced untrusted var, got: %v", err)
 	}
 }
+
+func TestAC4_NormalizeTemplateAliasesPreservesScopedDotAndProseSingleBrace(t *testing.T) {
+	t.Parallel()
+
+	slot := catalog.Slot{
+		ID: "test.scoped",
+		Vars: []catalog.SlotVar{
+			{Name: ".Bot.DisplayName", Type: catalog.VarString, Trust: catalog.TrustTrusted},
+			{Name: ".Items", Type: catalog.VarList, Trust: catalog.TrustTrusted},
+			{Name: ".Payload", Type: catalog.VarString, Trust: catalog.TrustUntrusted},
+		},
+	}
+
+	// Relative dot access inside range/with must remain untouched; bare mustache alias inside range becomes root $.
+	scopedTmpl := "{{range .Items}}{{.Name}} by {{bot_name}}\n{{end}}{{with .Bot}}{{.Name}}{{end}}"
+	norm := render.NormalizeTemplateAliases(slot, scopedTmpl)
+	if !strings.Contains(norm, "{{range .Items}}{{.Name}} by {{$.Bot.DisplayName}}\n{{end}}") {
+		t.Fatalf("scoped range rewrite corrupted relative dot or root alias: %q", norm)
+	}
+	if !strings.Contains(norm, "{{with .Bot}}{{.Name}}{{end}}") {
+		t.Fatalf("scoped with rewrite corrupted relative dot: %q", norm)
+	}
+
+	// Arbitrary single-brace prose tokens like {Payload} must NOT be turned into unfenced template actions,
+	// whereas explicit known alias {bot_name} normalizes cleanly.
+	prose := "Use JSON literal {Payload} and greet {bot_name}."
+	normProse := render.NormalizeTemplateAliases(slot, prose)
+	if !strings.Contains(normProse, "{Payload}") {
+		t.Fatalf("arbitrary single-brace prose token {Payload} was erroneously rewritten: %q", normProse)
+	}
+	if !strings.Contains(normProse, "{{.Bot.DisplayName}}") {
+		t.Fatalf("explicit single-brace alias {bot_name} was not normalized: %q", normProse)
+	}
+	if err := render.ValidateTemplate(slot, prose); err != nil {
+		t.Fatalf("prose with literal {Payload} should remain valid, got: %v", err)
+	}
+}

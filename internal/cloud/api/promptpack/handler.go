@@ -134,6 +134,17 @@ func (h *Handler) PreviewPromptAssembly(w http.ResponseWriter, r *http.Request) 
 		sampleVars = *req.SampleVars
 	}
 	mergedVars := deepMergeVars(hydrated.vars, sampleVars)
+	// When caller overrides Bot.Name in sample_vars without overriding Bot.DisplayName,
+	// ensure hydrated Bot.DisplayName does not silently shadow the explicit preview override.
+	if sampleBot, ok := sampleVars["Bot"].(map[string]any); ok {
+		if rawName, hasName := sampleBot["Name"].(string); hasName && strings.TrimSpace(rawName) != "" {
+			if rawDisp, hasDisp := sampleBot["DisplayName"].(string); !hasDisp || strings.TrimSpace(rawDisp) == "" {
+				if mergedBot, ok := mergedVars["Bot"].(map[string]any); ok {
+					mergedBot["DisplayName"] = strings.TrimSpace(rawName)
+				}
+			}
+		}
+	}
 	var drafts []string
 	if req.DraftOverrideIds != nil {
 		drafts = *req.DraftOverrideIds

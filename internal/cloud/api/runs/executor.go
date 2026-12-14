@@ -2782,6 +2782,8 @@ func applyCloudRuntimeContext(run *loop.Run, snap hydrate.FrozenSnapshot, clk po
 	tz := ""
 	if snap.LocalClock != nil && strings.TrimSpace(snap.LocalClock.Timezone) != "" {
 		tz = strings.TrimSpace(snap.LocalClock.Timezone)
+	} else if run.Identity != nil && strings.TrimSpace(run.Identity.Timezone) != "" {
+		tz = strings.TrimSpace(run.Identity.Timezone)
 	}
 	resolved, _ := assemble.ResolveClock(assemble.ClockInput{
 		Now:         now,
