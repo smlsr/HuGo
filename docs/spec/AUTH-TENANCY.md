@@ -429,3 +429,32 @@ Added to `config/casbin/policy.csv` and verified by `internal/authz/matrix` (`go
   - **Local (`make up && make seed`):** `284-password-credentials.yaml` seeds deterministic Argon2id credentials for local personas (`HUGO_SEED_PASSWORD` local/test override, default `HugoLocalDev!2026`); `make creds` (`scripts/stack/creds.sh`) prints the login URL and credentials.
   - **Cloud (`make cloud-up` / `hugo-cloud-api` startup / `make cloud-seed`):** `scripts/deploy/data_secrets.sh` auto-mints a strong random 24+-character bootstrap password in memory when `HUGO_BOOTSTRAP_ADMIN_PASSWORD` is unset so `scripts/secrets/bootstrap.sh` stores version 1 in GSM `hugo-bootstrap-admin-password` only when no enabled version exists (never overwriting live secrets and never printing secret values). `hugo-cloud-api` startup and `hugo-cloud seed` idempotently upsert the bootstrap admin (`HUGO_BOOTSTRAP_ADMIN_EMAIL`, default `admin@hugoai.smldev.net`, username `admin`, `role:operator` + `acme` owner grant) from `HUGO_BOOTSTRAP_ADMIN_PASSWORD` or GSM (`hugo-bootstrap-admin-password` / `hugo-admin-password`). Operators retrieve cloud credentials on demand via `make cloud-creds ENV=<env>` (`scripts/cloud/creds.sh`).
 
+## 14. Three-Tier Inference, BYOK & Strict Cloud Bifrost Boundary (`CR-031`)
+
+### 14.1 Strict Cloud Bifrost boundary
+
+- **Cloud Bifrost serves ONLY HuGo Inference (`platform_managed` / `cloud:*`):** every request to `hugo-cloud`'s `/api/v1/inference/*` proxy and every Platform Admin Bifrost configuration (`/api/v1/platform/bifrost/*`) strictly rejects BYOK credentials, BYOK routing headers/fields (`X-Hugo-Team-Byok-Key`, `X-Hugo-User-Byok-Key`, `X-Hugo-Byok-Key-Id`, `team_byok_key`, `org_byok_key`, `user_byok_key`, `personal_byok_key`, `byok_key_id`, `routing_plane: direct_provider`), and BYOK model references (`local:*`, `team_byok:*`, `org_byok:*`, `user_byok:*`, `personal_byok:*`, `byok:*`) with HTTP `422` (`ErrBYOKNotAllowed`).
+- **Direct-to-provider execution for Team BYOK & Personal BYOK:** `team_byok:*` and `personal_byok:*` / `user_byok:*` / `local:*` model calls authenticate with the Team's or User's vaulted BYOK provider key directly from the bot runtime (`hugod` via `internal/engine/byokdispatch`) to the upstream provider API (`openai`, `anthropic`, `google`, `xai`, `compat`), with zero Cloud Bifrost proxy hop and zero mixing with `platform_secrets`.
+
+### 14.2 Tenancy, account kind & user ownership rules
+
+- **Tier 1 (Platform Admin — HuGo Inference Service):** `platform_bifrost:read|write|admin` (canonical `role:operator` in `*` only). Exposes `GET /api/v1/platform/bifrost/overview` summarizing the Cloud Bifrost Router, platform upstream provider pools, offered HuGo Inference models, health, and metering.
+- **Tier 2 (Team / Org Admin — Team BYOK, Team/Org Token & Enabled Models):**
+  - Scoped strictly to `accounts.kind == 'org'` (`D-089`). Calling `/api/v1/team/inference/**` under a standalone `personal` (`individual`) account fails closed with `403 team_inference_org_required` (and cross-tenant resource IDs return `404`).
+  - Only `owner` and `admin` (`team_inference:admin`) may update Team/Org Token availability, monthly budget allowance, the explicit `enabled_models` allowlist, or add/rotate/revoke Team BYOK provider keys. `member` and `viewer` (`team_inference:read`) may inspect enabled models and non-secret metadata.
+  - When a caller in an `org` account invokes `/api/v1/inference/*`, lists `/api/v1/inference/models` or `/api/v1/me/available-models`, or assigns a bot's `default_selection`, the backend enforces Team/Org Token availability (`team_token_enabled`) and the Org Admin's explicit `enabled_models` allowlist: requesting a model disabled by the Team/Org Admin under Org credentials fails closed with `403 model_not_enabled_by_org_admin`.
+- **Tier 3 (User Mode — Personal BYOK Keys & Personal Models):**
+  - Any authenticated tenant user (`owner`, `admin`, `member`, `viewer`, `approver`) holds `user_byok:read` and `user_byok:write` for their own `(account_id, user_id)` rows in `user_byok_keys` and `user_byok_models`. Cross-user or cross-tenant access returns `404`. `role:operator` is denied `user_byok:*` to maintain strict plane separation.
+  - All BYOK API keys are write-only, sealed at rest with AES-256-GCM envelope encryption (`ciphertext` / `dek_wrapped`), scrubbed on revoke, and never echoed in API responses, transcripts, or logs (only metadata and SHA-256 fingerprints are returned).
+
+### 14.3 CR-031 Casbin matrix extensions
+
+Added to `config/casbin/policy.csv` and verified by `internal/authz/matrix` (`go generate ./internal/authz/matrix/...`) and `internal/authz/load`:
+
+| obj | act | owner | admin | member | viewer | approver | operator | operations |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `team_inference` | `read` | allow | allow | allow | allow | deny | deny | getTeamInferenceConfig, listTeamByokKeys |
+| `team_inference` | `admin` | allow | allow | deny | deny | deny | deny | putTeamInferenceConfig, createTeamByokKey, rotateTeamByokKey, revokeTeamByokKey |
+| `user_byok` | `read` | allow | allow | allow | allow | allow | deny | listMyByokKeys, listMyByokModels, listMyAvailableModels |
+| `user_byok` | `write` | allow | allow | allow | allow | allow | deny | createMyByokKey, rotateMyByokKey, revokeMyByokKey, createMyByokModel, updateMyByokModel, deleteMyByokModel |
+

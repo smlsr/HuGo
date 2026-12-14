@@ -12,6 +12,7 @@ import {
   StatusPill,
 } from '../components/ui';
 import type { UiBuildInfo } from '../lib/buildinfo';
+import { PersonalByokModelsPanel } from '../routes/byok';
 import {
   formatAccountMembershipLabel,
   formatUserDisplayName,
@@ -87,6 +88,7 @@ export function UserSettingsDrawer({
   const canReadSelf = hasPermission('self', 'read');
   const canReadNotifications = hasPermission('notification', 'read');
   const canReadApiKeys = hasPermission('api_key', 'admin');
+  const canReadUserByok = hasPermission('user_byok', 'read');
   const canOpenModelProfiles =
     hasPermission('model_profile', 'read') || hasPermission('model_policy', 'read');
   const canOpenModels =
@@ -363,7 +365,7 @@ export function UserSettingsDrawer({
                     : `${(apiKeysQuery.data ?? []).filter((k) => !k.revoked_at).length} active workspace API keys`}
                 </div>
               )}
-              {canOpenModelProfiles || canOpenModels ? (
+              {canOpenModelProfiles || canOpenModels || canReadUserByok ? (
                 <div className="flex flex-wrap gap-2">
                   {canOpenModelProfiles && (
                     <Button
@@ -376,11 +378,22 @@ export function UserSettingsDrawer({
                       Personal BYOK &amp; Models
                     </Button>
                   )}
-                  {canOpenModels && (
+                  {canReadUserByok && (
                     <Button
                       type="button"
                       size="sm"
                       variant={canOpenModelProfiles ? 'outline' : 'primary'}
+                      data-testid="user-settings-open-personal-byok"
+                      onClick={() => navigateAndClose('/settings/models')}
+                    >
+                      Open Personal BYOK Settings
+                    </Button>
+                  )}
+                  {canOpenModels && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={canOpenModelProfiles || canReadUserByok ? 'outline' : 'primary'}
                       data-testid="user-settings-open-models"
                       onClick={() => navigateAndClose('/models')}
                     >
@@ -390,8 +403,13 @@ export function UserSettingsDrawer({
                 </div>
               ) : (
                 <p className="m-0 text-xs" style={{ color: 'var(--hugo-ink-muted)' }}>
-                  Personal BYOK and model profile management requires model_profile:read, model_policy:read, or inference:use permissions.
+                  Personal BYOK and model profile management requires user_byok:read, model_profile:read, model_policy:read, or inference:use permissions.
                 </p>
+              )}
+              {canReadUserByok && (
+                <div className="border-t pt-3" style={{ borderColor: 'var(--hugo-fill-border)' }}>
+                  <PersonalByokModelsPanel compact />
+                </div>
               )}
             </div>
           )}

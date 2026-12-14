@@ -45,4 +45,12 @@ Workspace `owner` and `admin` users (holding `model_policy:admin`) configure gov
 
 **Precedence (strictest wins):** Account / role / bot `account_model_policies` ceiling → per-prompt composer selection → conversation active selection → bot default selection (`S05` `bot-selection-default`) → `mode: cloud`.
 
+## Three-Tier Inference & BYOK (`CR-031`)
+
+HUGO separates inference into three explicit tiers with a strict routing boundary:
+
+1. **Tier 1 — Platform (HuGo Inference Service, `/admin/platform/bifrost` & `/platform/bifrost`):** Managed by Platform Admins. **Only HuGo Inference routes through Cloud Bifrost**, using platform-owned upstream provider credentials (including Vertex AI ADC vs. Google AI Studio mode) and metered against usage credits.
+2. **Tier 2 — Team / Organization (`/portal/team-inference`, `S54`):** Available exclusively to Organization accounts (`accounts.kind = "org"`). Org Admins control whether Team/Org Token credits are enabled, set monthly budgets, vault write-only **Team BYOK** provider keys, and toggle which HuGo Inference and Team BYOK models Org members may use. Team BYOK routes **directly to the upstream provider** and never enters Cloud Bifrost.
+3. **Tier 3 — User Personal BYOK & Models (`/settings/models`, `S55`):** Every authenticated user can vault write-only personal provider keys (isolated per `(account_id, user_id)`), register custom personal models (`personal_byok:<provider>/<model>`), and browse all three tiers of selectable models (`GET /api/v1/me/available-models`). Personal BYOK routes **directly to the upstream provider** and never enters Cloud Bifrost.
+
 For architecture and staging implementation details, see [Model Router & Two-Step Staged Execution](../technical/model-router-staging.md).

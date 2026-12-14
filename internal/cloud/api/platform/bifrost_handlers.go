@@ -1,6 +1,7 @@
 package platform
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -8,10 +9,132 @@ import (
 
 	"github.com/hugo-ai/hugo/api/gen"
 	"github.com/hugo-ai/hugo/internal/buildinfo"
+	"github.com/hugo-ai/hugo/internal/cloud/inference/proxy"
 	"github.com/hugo-ai/hugo/internal/httpx"
 	platformbifrost "github.com/hugo-ai/hugo/internal/platform/bifrost"
+	storebilling "github.com/hugo-ai/hugo/internal/store/billing"
 	"github.com/hugo-ai/hugo/pkg/ports"
 )
+
+// GetPlatformBifrostOverview handles GET /api/v1/platform/bifrost/overview
+// (operationId getPlatformBifrostOverview, x-authz: {obj: platform_bifrost, act: read}).
+// Returns the consolidated Tier-1 HuGo Inference Service control-plane overview,
+// explicitly documenting the strict Cloud Bifrost boundary (CR-031).
+func (h *Handler) GetPlatformBifrostOverview(w http.ResponseWriter, r *http.Request) {
+	buildinfo.WriteHealthHeader(w)
+	w.Header().Set("Cache-Control", "no-store")
+
+	if _, ok := h.authorizeProtected(w, r, "platform_bifrost", "read"); !ok {
+		return
+	}
+	if h == nil || h.platformBifrost == nil {
+		h.logOutcome(r.Context(), "platform_bifrost_unavailable")
+		httpx.ErrorContext(w, r.Context(), http.StatusServiceUnavailable, httpx.CodeUnavailable, errors.New("platform bifrost service unavailable"))
+		return
+	}
+
+	st, err := h.platformBifrost.Status(r.Context())
+	if err != nil {
+		h.writePlatformBifrostError(w, r, err)
+		return
+	}
+	pools, err := h.platformBifrost.ListProviders(r.Context())
+	if err != nil {
+		h.writePlatformBifrostError(w, r, err)
+		return
+	}
+
+	providersOut := make([]gen.PlatformBifrostProvider, 0, len(pools))
+	activePools := make([]string, 0, len(st.ActiveProviderPools)+len(pools))
+	activePools = append(activePools, st.ActiveProviderPools...)
+	seenPool := make(map[string]bool, len(activePools))
+	for _, p := range activePools {
+		seenPool[p] = true
+	}
+	for _, p := range pools {
+		providersOut = append(providersOut, bifrostProviderToGen(p))
+		isHealthy := strings.EqualFold(p.Health, "healthy") || strings.EqualFold(p.Health, "ok") || strings.EqualFold(p.Health, "ready")
+		if !seenPool[p.ProviderID] && p.RevokedAt == nil && isHealthy {
+			if strings.TrimSpace(p.Fingerprint) != "" || strings.EqualFold(p.AuthMode, "adc") {
+				activePools = append(activePools, p.ProviderID)
+				seenPool[p.ProviderID] = true
+			}
+		}
+	}
+
+	offered := h.buildOfferedHugoInferenceModels(r.Context())
+	metering := h.queryPlatformInferenceMeteringSummary(r.Context())
+
+	routerHealth := strings.TrimSpace(st.Health)
+	if routerHealth == "" {
+		routerHealth = "degraded"
+	}
+	googleMode := strings.TrimSpace(st.GoogleBackendMode)
+	if googleMode == "" {
+		googleMode = "google_vertex"
+	}
+
+	resp := gen.PlatformBifrostOverview{
+		ServiceName:         "HuGo Inference Service (Cloud Bifrost Router)",
+		RoutingPlane:        gen.CloudBifrost,
+		BoundaryPolicy:      "Cloud Bifrost exclusively executes platform-managed HuGo Inference requests using platform upstream keys. Team BYOK and Personal BYOK keys are strictly prohibited on Cloud Bifrost and execute directly from the bot runtime to the configured upstream provider.",
+		RouterHealth:        routerHealth,
+		GoogleBackendMode:   googleMode,
+		ActiveProviderPools: activePools,
+		UpstreamProviders:   providersOut,
+		OfferedModels:       offered,
+		Metering:            metering,
+	}
+	h.logOutcome(r.Context(), "ok")
+	_ = httpx.WriteJSON(w, http.StatusOK, resp)
+}
+
+func (h *Handler) buildOfferedHugoInferenceModels(ctx context.Context) []gen.InferenceModel {
+	dialect := storebilling.DialectPostgres
+	if h != nil && h.db != nil && h.db.Dialector != nil && strings.Contains(strings.ToLower(h.db.Dialector.Name()), "sqlite") {
+		dialect = storebilling.DialectSQLite
+	}
+	cat := proxy.NewCatalog(h.db, dialect, h.prices)
+	items, _, err := cat.List(ctx, "", 200, h.clock.Now().UTC())
+	if err != nil || items == nil {
+		return []gen.InferenceModel{}
+	}
+	return items
+}
+
+func (h *Handler) queryPlatformInferenceMeteringSummary(ctx context.Context) gen.PlatformInferenceMeteringSummary {
+	summary := gen.PlatformInferenceMeteringSummary{
+		PeriodDays: 30,
+	}
+	if h == nil || h.db == nil {
+		return summary
+	}
+	since := h.clock.Now().UTC().AddDate(0, 0, -30)
+	var agg struct {
+		TotalRequests     int64
+		TotalInputTokens  int64
+		TotalOutputTokens int64
+		TotalCostMicros   int64
+	}
+	if err := h.db.WithContext(ctx).
+		Table("usage_ledger").
+		Select("COUNT(*) AS total_requests, COALESCE(SUM(input_tokens), 0) AS total_input_tokens, COALESCE(SUM(output_tokens), 0) AS total_output_tokens, COALESCE(SUM(billed_cost_micros), 0) AS total_cost_micros").
+		Where("at >= ? AND hosted_by = ?", since, "hugo_cloud").
+		Scan(&agg).Error; err == nil {
+		summary.TotalRequests = agg.TotalRequests
+		summary.TotalInputTokens = agg.TotalInputTokens
+		summary.TotalOutputTokens = agg.TotalOutputTokens
+		summary.TotalCostMicros = agg.TotalCostMicros
+	}
+	var orgCount int64
+	if err := h.db.WithContext(ctx).
+		Table("accounts").
+		Where("kind = ?", "org").
+		Count(&orgCount).Error; err == nil {
+		summary.ActiveOrgAccounts = int32(orgCount)
+	}
+	return summary
+}
 
 // GetPlatformBifrostStatus handles GET /api/v1/platform/bifrost/status
 // (operationId getPlatformBifrostStatus, x-authz: {obj: platform_bifrost, act: read}).

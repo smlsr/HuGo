@@ -279,15 +279,9 @@ echo "Current build version: $(make version)"
 
 ### S43 Platform Bifrost
 
-- **Route:** `/admin/platform/bifrost` · **Clients:** Web (`W`, Platform Admins)
+- **Route:** `/admin/platform/bifrost` (alias `/platform/bifrost`) · **Clients:** Web (`W`, Platform Admins)
 - **Screenshot (current build):** `verification/screenshots/s43-platform-bifrost-<hash>.png` (indexed in `verification/report.html`)
-- **What you can do:** Inspect live Bifrost router health and provider pools (`bifrost-provider-filter`), switch platform Gemini backend mode (`bifrost-google-mode-pick`: `google_vertex` vs. `google_ai_studio`), rotate platform upstream provider secrets (`bifrost-provider-secret-rotate`), probe upstream providers (`bifrost-provider-test`), validate config (`bifrost-config-validate`), and reload or restart Bifrost (`bifrost-reload`, `bifrost-restart`).
-
-### S52 Platform Plans
-
-- **Route:** `/admin/platform/plans` (alias `/platform/plans`) · **Clients:** Web (`W`, Platform Admins)
-- **Screenshot (current build):** `verification/screenshots/s52-platform-plans-<hash>.png` (indexed in `verification/report.html`)
-- **What you can do:** Inspect all active and archived subscription plans with human-readable display names, assigned account counts, pricing, quotas (bots, seats, companions, always-on, computer hours, routines/bot, monthly token and spend limits, storage, HuGo Inference eligibility), and status pills (`Active`, `Default`, `Archived`); create new plans (`platform-plans-create`, `platform-plan-form-submit`), edit existing plan pricing/quotas/default flags (`platform-plan-edit-<id>`), and archive or reactivate plans without deleting referenced plans (`platform-plan-toggle-status-<id>`).
+- **What you can do:** Manage the **HuGo Inference Service** and Cloud Bifrost Router, inspect live Bifrost router health, offered models, metering, and provider pools (`bifrost-provider-filter`), switch platform Gemini backend mode (`bifrost-google-mode-pick`: `google_vertex` vs. `google_ai_studio`), rotate platform upstream provider secrets (`bifrost-provider-secret-rotate`), probe upstream providers (`bifrost-provider-test`), validate config (`bifrost-config-validate`), and reload or restart Bifrost (`bifrost-reload`, `bifrost-restart`).
 
 ### S44 User Profile, Linked Auth & Active Tokens
 
@@ -348,6 +342,24 @@ echo "Current build version: $(make version)"
 - **Route:** `/admin/platform/audit` · **Clients:** Web (`W`, Platform Admins)
 - **Screenshot (current build):** `verification/screenshots/s53-platform-audit-<hash>.png` (indexed in `verification/report.html`)
 - **What you can do:** Inspect cross-tenant platform and organization audit trails (`audit-scope-platform`, `audit-scope-org`, `audit-platform-subscope`), search and filter by actor, action, resource type, outcome, and time window (`audit-filter-search`, `audit-filter-resource-type`, `audit-filter`), open the event detail drawer for metadata JSON, request ID, IP, and hash-chain verification (`audit-detail-drawer`), and export logs as CSV, JSON, or NDJSON (`audit-export-csv`, `audit-export-json`, `audit-export-ndjson`).
+
+### S54 Team / Org Inference & BYOK Governance (`CR-031`)
+
+- **Route:** `/portal/team-inference` · **Clients:** Web Portal (`W`)
+- **Screenshot (current build):** `verification/screenshots/s54-team-inference-<hash>.png` (indexed in `verification/report.html`)
+- **What you can do:** Available to Organization accounts (`accounts.kind = "org"`, gated by Casbin `team_inference:read` / `team_inference:admin`). Toggle Team/Org Token availability (`team-token-toggle`) and Team BYOK usage (`team-byok-toggle`), set a monthly Org Token budget (`team-budget-input`), choose which HuGo Inference and Team BYOK models Org members may run (`team-model-toggle-*`, `team-inference-save`), and vault, rotate, or revoke write-only Team BYOK provider keys (`team-byok-key-provider`, `team-byok-key-label`, `team-byok-key-secret`, `team-byok-key-submit`, `team-byok-key-revoke-*`). Team BYOK traffic routes directly to the upstream provider and never enters Cloud Bifrost.
+
+### S55 Personal BYOK & Bot Models (`CR-031`)
+
+- **Route:** `/settings/models` · **Clients:** Web (`W`)
+- **Screenshot (current build):** `verification/screenshots/s55-personal-byok-models-<hash>.png` (indexed in `verification/report.html`)
+- **What you can do:** Browse all three tiers of models available to your bots (`available-tier-hugo`, `available-tier-team`, `available-tier-personal`), vault write-only personal BYOK provider keys isolated to your `(account_id, user_id)` (`my-byok-key-provider`, `my-byok-key-label`, `my-byok-key-secret`, `my-byok-key-submit`, `my-byok-key-revoke-*`), and register, enable/disable, or delete custom personal models (`my-byok-model-key`, `my-byok-model-name`, `my-byok-model-display`, `my-byok-model-submit`, `my-byok-model-toggle-*`, `my-byok-model-delete-*`). Personal BYOK traffic routes directly to the upstream provider and never enters Cloud Bifrost.
+
+### S56 Platform Plans (`CR-033`)
+
+- **Route:** `/admin/platform/plans` (alias `/platform/plans`) · **Clients:** Web (`W`, Platform Admins)
+- **Screenshot (current build):** `verification/screenshots/s56-platform-plans-<hash>.png` (indexed in `verification/report.html`)
+- **What you can do:** Inspect all active and archived subscription plans with human-readable display names, assigned account counts, pricing, quotas (bots, seats, companions, always-on, computer hours, routines/bot, monthly token and spend limits, storage, HuGo Inference eligibility), and status pills (`Active`, `Default`, `Archived`); create new plans (`platform-plans-create`, `platform-plan-form-submit`), edit existing plan pricing/quotas/default flags (`platform-plan-edit-<id>`), and archive or reactivate plans without deleting referenced plans (`platform-plan-toggle-status-<id>`).
 
 ### Global Version Footer & About Surface
 

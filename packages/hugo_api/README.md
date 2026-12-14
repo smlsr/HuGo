@@ -235,8 +235,14 @@ Class | Method | HTTP request | Description
 [*InferenceApi*](doc/InferenceApi.md) | [**createChatCompletion**](doc/InferenceApi.md#createchatcompletion) | **POST** /api/v1/inference/chat/completions | Create chat completion
 [*InferenceApi*](doc/InferenceApi.md) | [**createEmbedding**](doc/InferenceApi.md#createembedding) | **POST** /api/v1/inference/embeddings | Create embedding
 [*InferenceApi*](doc/InferenceApi.md) | [**createResponse**](doc/InferenceApi.md#createresponse) | **POST** /api/v1/inference/responses | Create response
+[*InferenceApi*](doc/InferenceApi.md) | [**createTeamByokKey**](doc/InferenceApi.md#createteambyokkey) | **POST** /api/v1/team/inference/byok-keys | Add a Team/Org BYOK provider key
 [*InferenceApi*](doc/InferenceApi.md) | [**evictStagedSelection**](doc/InferenceApi.md#evictstagedselection) | **DELETE** /api/v1/inference/selections/{selectionId} | Immediately evict a staged prompt for a selection receipt
+[*InferenceApi*](doc/InferenceApi.md) | [**getTeamInferenceConfig**](doc/InferenceApi.md#getteaminferenceconfig) | **GET** /api/v1/team/inference | Get Team/Org inference policy, token status, enabled models, and Team BYOK keys
 [*InferenceApi*](doc/InferenceApi.md) | [**listInferenceModels**](doc/InferenceApi.md#listinferencemodels) | **GET** /api/v1/inference/models | List inference models
+[*InferenceApi*](doc/InferenceApi.md) | [**listTeamByokKeys**](doc/InferenceApi.md#listteambyokkeys) | **GET** /api/v1/team/inference/byok-keys | List Team/Org BYOK provider keys (metadata only)
+[*InferenceApi*](doc/InferenceApi.md) | [**putTeamInferenceConfig**](doc/InferenceApi.md#putteaminferenceconfig) | **PUT** /api/v1/team/inference | Update Team/Org inference token, BYOK toggle, budget, and enabled models allowlist
+[*InferenceApi*](doc/InferenceApi.md) | [**revokeTeamByokKey**](doc/InferenceApi.md#revoketeambyokkey) | **DELETE** /api/v1/team/inference/byok-keys/{keyId} | Revoke a Team/Org BYOK provider key
+[*InferenceApi*](doc/InferenceApi.md) | [**rotateTeamByokKey**](doc/InferenceApi.md#rotateteambyokkey) | **POST** /api/v1/team/inference/byok-keys/{keyId}/rotate | Rotate a Team/Org BYOK provider key
 [*InferenceApi*](doc/InferenceApi.md) | [**selectInferenceModel**](doc/InferenceApi.md#selectinferencemodel) | **POST** /api/v1/inference/select | Pre-flight model selection and staging for inference clients (F22 Step 1)
 [*KnowledgeApi*](doc/KnowledgeApi.md) | [**approveKnowledgeProposal**](doc/KnowledgeApi.md#approveknowledgeproposal) | **POST** /api/v1/knowledge/{entryId}/approve | Approve a proposed knowledge entry
 [*KnowledgeApi*](doc/KnowledgeApi.md) | [**deleteKnowledgeEntry**](doc/KnowledgeApi.md#deleteknowledgeentry) | **DELETE** /api/v1/knowledge/{entryId} | Delete a knowledge entry
@@ -290,17 +296,26 @@ Class | Method | HTTP request | Description
 [*MemoryApi*](doc/MemoryApi.md) | [**writeMemoryFile**](doc/MemoryApi.md#writememoryfile) | **PUT** /api/v1/bots/{botId}/memory/file | Write memory file
 [*ModelsApi*](doc/ModelsApi.md) | [**createConversationRun**](doc/ModelsApi.md#createconversationrun) | **POST** /api/v1/bots/{botId}/conversations/{conversationId}/runs | Create a conversation run from a staged selection or inline prompt (F22 Step 2A)
 [*ModelsApi*](doc/ModelsApi.md) | [**createModelProfile**](doc/ModelsApi.md#createmodelprofile) | **POST** /api/v1/model-profiles | Create a model profile
+[*ModelsApi*](doc/ModelsApi.md) | [**createMyByokKey**](doc/ModelsApi.md#createmybyokkey) | **POST** /api/v1/me/byok/keys | Add a Personal BYOK provider key
+[*ModelsApi*](doc/ModelsApi.md) | [**createMyByokModel**](doc/ModelsApi.md#createmybyokmodel) | **POST** /api/v1/me/byok/models | Define a Personal BYOK model for the caller&#39;s bots
 [*ModelsApi*](doc/ModelsApi.md) | [**deleteAccountModelPolicyOverride**](doc/ModelsApi.md#deleteaccountmodelpolicyoverride) | **DELETE** /api/v1/model-policy/overrides/{overrideId} | Delete a scoped model policy override
 [*ModelsApi*](doc/ModelsApi.md) | [**deleteModelProfile**](doc/ModelsApi.md#deletemodelprofile) | **DELETE** /api/v1/model-profiles/{profileId} | Delete a model profile
+[*ModelsApi*](doc/ModelsApi.md) | [**deleteMyByokModel**](doc/ModelsApi.md#deletemybyokmodel) | **DELETE** /api/v1/me/byok/models/{modelId} | Delete a Personal BYOK model
 [*ModelsApi*](doc/ModelsApi.md) | [**getAccountModelPolicy**](doc/ModelsApi.md#getaccountmodelpolicy) | **GET** /api/v1/model-policy | Get account model governance policy and overrides
 [*ModelsApi*](doc/ModelsApi.md) | [**getEffectiveModelPolicy**](doc/ModelsApi.md#geteffectivemodelpolicy) | **GET** /api/v1/model-policy/effective | Resolve effective model governance policy
 [*ModelsApi*](doc/ModelsApi.md) | [**getModelProfile**](doc/ModelsApi.md#getmodelprofile) | **GET** /api/v1/model-profiles/{profileId} | Get a model profile
 [*ModelsApi*](doc/ModelsApi.md) | [**listModelProfiles**](doc/ModelsApi.md#listmodelprofiles) | **GET** /api/v1/model-profiles | List visible model profiles
+[*ModelsApi*](doc/ModelsApi.md) | [**listMyAvailableModels**](doc/ModelsApi.md#listmyavailablemodels) | **GET** /api/v1/me/available-models | List caller&#39;s bot-selectable models grouped by inference tier
+[*ModelsApi*](doc/ModelsApi.md) | [**listMyByokKeys**](doc/ModelsApi.md#listmybyokkeys) | **GET** /api/v1/me/byok/keys | List caller&#39;s Personal BYOK provider keys (metadata only)
+[*ModelsApi*](doc/ModelsApi.md) | [**listMyByokModels**](doc/ModelsApi.md#listmybyokmodels) | **GET** /api/v1/me/byok/models | List caller&#39;s Personal BYOK models
 [*ModelsApi*](doc/ModelsApi.md) | [**listSelectableModels**](doc/ModelsApi.md#listselectablemodels) | **GET** /api/v1/models/catalog | List permitted cloud and local selectable models
 [*ModelsApi*](doc/ModelsApi.md) | [**putAccountModelPolicy**](doc/ModelsApi.md#putaccountmodelpolicy) | **PUT** /api/v1/model-policy | Upsert account model governance policy or override
+[*ModelsApi*](doc/ModelsApi.md) | [**revokeMyByokKey**](doc/ModelsApi.md#revokemybyokkey) | **DELETE** /api/v1/me/byok/keys/{keyId} | Revoke a Personal BYOK provider key
+[*ModelsApi*](doc/ModelsApi.md) | [**rotateMyByokKey**](doc/ModelsApi.md#rotatemybyokkey) | **POST** /api/v1/me/byok/keys/{keyId}/rotate | Rotate a Personal BYOK provider key
 [*ModelsApi*](doc/ModelsApi.md) | [**selectRunModel**](doc/ModelsApi.md#selectrunmodel) | **POST** /api/v1/bots/{botId}/runs/select | Pre-flight model selection and prompt staging for a bot run (F22 Step 1)
 [*ModelsApi*](doc/ModelsApi.md) | [**testModelProfile**](doc/ModelsApi.md#testmodelprofile) | **POST** /api/v1/model-profiles:test | Dry-run a model profile against a sample prompt
 [*ModelsApi*](doc/ModelsApi.md) | [**updateModelProfile**](doc/ModelsApi.md#updatemodelprofile) | **PATCH** /api/v1/model-profiles/{profileId} | Update a model profile
+[*ModelsApi*](doc/ModelsApi.md) | [**updateMyByokModel**](doc/ModelsApi.md#updatemybyokmodel) | **PATCH** /api/v1/me/byok/models/{modelId} | Update or toggle a Personal BYOK model
 [*NotificationsApi*](doc/NotificationsApi.md) | [**getNotification**](doc/NotificationsApi.md#getnotification) | **GET** /api/v1/notifications/{notificationId} | Get notification and per-endpoint delivery status
 [*NotificationsApi*](doc/NotificationsApi.md) | [**listNotificationEndpoints**](doc/NotificationsApi.md#listnotificationendpoints) | **GET** /api/v1/notifications/endpoints | List notification-eligible human endpoints
 [*NotificationsApi*](doc/NotificationsApi.md) | [**listNotifications**](doc/NotificationsApi.md#listnotifications) | **GET** /api/v1/notifications | List notifications for caller in active account
@@ -313,11 +328,13 @@ Class | Method | HTTP request | Description
 [*PlatformApi*](doc/PlatformApi.md) | [**assignPlatformUserMembership**](doc/PlatformApi.md#assignplatformusermembership) | **PUT** /api/v1/platform/users/{userId}/membership | Assign user to a Team/Org or revert to standalone Individual (Platform Admin)
 [*PlatformApi*](doc/PlatformApi.md) | [**createPlatformAdmin**](doc/PlatformApi.md#createplatformadmin) | **POST** /api/v1/platform/admins | Create or promote a Platform Admin
 [*PlatformApi*](doc/PlatformApi.md) | [**createPlatformOrg**](doc/PlatformApi.md#createplatformorg) | **POST** /api/v1/platform/orgs | Create a Team/Org (Platform Admin)
+[*PlatformApi*](doc/PlatformApi.md) | [**createPlatformPlan**](doc/PlatformApi.md#createplatformplan) | **POST** /api/v1/platform/plans | Create a Platform subscription plan
 [*PlatformApi*](doc/PlatformApi.md) | [**createPlatformSecret**](doc/PlatformApi.md#createplatformsecret) | **POST** /api/v1/platform/secrets | Create or replace a Platform secret ref
 [*PlatformApi*](doc/PlatformApi.md) | [**exportPlatformAuditEvents**](doc/PlatformApi.md#exportplatformauditevents) | **GET** /api/v1/platform/audit/export | Export Platform / System and Cross-Org Audit Events (Platform Admin)
 [*PlatformApi*](doc/PlatformApi.md) | [**getClientVersionPolicy**](doc/PlatformApi.md#getclientversionpolicy) | **GET** /api/v1/client/version-policy | Get client version policy
 [*PlatformApi*](doc/PlatformApi.md) | [**getFleetDetail**](doc/PlatformApi.md#getfleetdetail) | **GET** /api/v1/admin/fleet | Get fleet detail
 [*PlatformApi*](doc/PlatformApi.md) | [**getPlatformBifrostConfig**](doc/PlatformApi.md#getplatformbifrostconfig) | **GET** /api/v1/platform/bifrost/config | Get Platform Bifrost config
+[*PlatformApi*](doc/PlatformApi.md) | [**getPlatformBifrostOverview**](doc/PlatformApi.md#getplatformbifrostoverview) | **GET** /api/v1/platform/bifrost/overview | Get HuGo Inference Service (Platform Bifrost) overview
 [*PlatformApi*](doc/PlatformApi.md) | [**getPlatformBifrostStatus**](doc/PlatformApi.md#getplatformbifroststatus) | **GET** /api/v1/platform/bifrost/status | Get Platform Bifrost router status
 [*PlatformApi*](doc/PlatformApi.md) | [**getPlatformMaintenance**](doc/PlatformApi.md#getplatformmaintenance) | **GET** /api/v1/platform/maintenance | Get Platform maintenance state
 [*PlatformApi*](doc/PlatformApi.md) | [**getPlatformOtelConfig**](doc/PlatformApi.md#getplatformotelconfig) | **GET** /api/v1/platform/otel/config | Get Platform OTel Collector config
@@ -329,6 +346,7 @@ Class | Method | HTTP request | Description
 [*PlatformApi*](doc/PlatformApi.md) | [**listPlatformAuditEvents**](doc/PlatformApi.md#listplatformauditevents) | **GET** /api/v1/platform/audit/events | List Platform / System and Cross-Org Audit Events (Platform Admin)
 [*PlatformApi*](doc/PlatformApi.md) | [**listPlatformBifrostProviders**](doc/PlatformApi.md#listplatformbifrostproviders) | **GET** /api/v1/platform/bifrost/providers | List Platform Bifrost provider pools
 [*PlatformApi*](doc/PlatformApi.md) | [**listPlatformOrgs**](doc/PlatformApi.md#listplatformorgs) | **GET** /api/v1/platform/orgs | List Teams/Orgs and Personal Workspaces (Platform Admin)
+[*PlatformApi*](doc/PlatformApi.md) | [**listPlatformPlans**](doc/PlatformApi.md#listplatformplans) | **GET** /api/v1/platform/plans | List Platform subscription plans
 [*PlatformApi*](doc/PlatformApi.md) | [**listPlatformPromptOverrides**](doc/PlatformApi.md#listplatformpromptoverrides) | **GET** /api/v1/platform/prompt-overrides | List platform prompt overrides
 [*PlatformApi*](doc/PlatformApi.md) | [**listPlatformSecrets**](doc/PlatformApi.md#listplatformsecrets) | **GET** /api/v1/platform/secrets | List Platform secret metadata
 [*PlatformApi*](doc/PlatformApi.md) | [**listPlatformTokenPolicies**](doc/PlatformApi.md#listplatformtokenpolicies) | **GET** /api/v1/platform/token-policies | List platform token TTL defaults and hard bounds
@@ -354,6 +372,7 @@ Class | Method | HTTP request | Description
 [*PlatformApi*](doc/PlatformApi.md) | [**testPlatformBifrostProvider**](doc/PlatformApi.md#testplatformbifrostprovider) | **POST** /api/v1/platform/bifrost/providers/{providerId}/test | Test Platform Bifrost provider connectivity
 [*PlatformApi*](doc/PlatformApi.md) | [**updatePlatformAdmin**](doc/PlatformApi.md#updateplatformadmin) | **PATCH** /api/v1/platform/admins/{adminId} | Update Platform Admin metadata
 [*PlatformApi*](doc/PlatformApi.md) | [**updatePlatformOrg**](doc/PlatformApi.md#updateplatformorg) | **PATCH** /api/v1/platform/orgs/{accountId} | Update a Team/Org (Platform Admin)
+[*PlatformApi*](doc/PlatformApi.md) | [**updatePlatformPlan**](doc/PlatformApi.md#updateplatformplan) | **PATCH** /api/v1/platform/plans/{planId} | Update a Platform subscription plan
 [*PlatformApi*](doc/PlatformApi.md) | [**validatePlatformBifrostConfig**](doc/PlatformApi.md#validateplatformbifrostconfig) | **POST** /api/v1/platform/bifrost/validate | Validate Platform Bifrost config
 [*PlatformApi*](doc/PlatformApi.md) | [**validatePlatformOtelConfig**](doc/PlatformApi.md#validateplatformotelconfig) | **POST** /api/v1/platform/otel/validate | Validate Platform OTel Collector config
 [*PluginsApi*](doc/PluginsApi.md) | [**getInstalledPlugin**](doc/PluginsApi.md#getinstalledplugin) | **GET** /api/v1/plugins/{name} | Get installed plugin
@@ -502,6 +521,7 @@ Class | Method | HTTP request | Description
  - [AttachmentSource](doc/AttachmentSource.md)
  - [AuditEvent](doc/AuditEvent.md)
  - [AuditEventExport](doc/AuditEventExport.md)
+ - [AvailableModelsResponse](doc/AvailableModelsResponse.md)
  - [Balance](doc/Balance.md)
  - [BillingBudgetResponse](doc/BillingBudgetResponse.md)
  - [BillingWebhookResult](doc/BillingWebhookResult.md)
@@ -565,6 +585,8 @@ Class | Method | HTTP request | Description
  - [BrowserRunsOn](doc/BrowserRunsOn.md)
  - [BrowserScreenshotMode](doc/BrowserScreenshotMode.md)
  - [BrowserTier](doc/BrowserTier.md)
+ - [ByokKeyStatus](doc/ByokKeyStatus.md)
+ - [ByokProvider](doc/ByokProvider.md)
  - [CalendarCancelRequest](doc/CalendarCancelRequest.md)
  - [CalendarEvent](doc/CalendarEvent.md)
  - [CalendarEventCreateRequest](doc/CalendarEventCreateRequest.md)
@@ -600,13 +622,16 @@ Class | Method | HTTP request | Description
  - [CreateApiKeyRequest](doc/CreateApiKeyRequest.md)
  - [CreateAssignmentRequest](doc/CreateAssignmentRequest.md)
  - [CreateBrowserBackendRequest](doc/CreateBrowserBackendRequest.md)
+ - [CreateByokKeyRequest](doc/CreateByokKeyRequest.md)
  - [CreateConversationRunRequest](doc/CreateConversationRunRequest.md)
  - [CreateCredentialRequest](doc/CreateCredentialRequest.md)
  - [CreateModelProfileRequest](doc/CreateModelProfileRequest.md)
  - [CreatePlatformAdminRequest](doc/CreatePlatformAdminRequest.md)
+ - [CreatePlatformPlanRequest](doc/CreatePlatformPlanRequest.md)
  - [CreatePlatformSecretRequest](doc/CreatePlatformSecretRequest.md)
  - [CreateResearchBundleRequest](doc/CreateResearchBundleRequest.md)
  - [CreateRunTransferRequest](doc/CreateRunTransferRequest.md)
+ - [CreateUserByokModelRequest](doc/CreateUserByokModelRequest.md)
  - [Credential](doc/Credential.md)
  - [CredentialKind](doc/CredentialKind.md)
  - [CredentialList](doc/CredentialList.md)
@@ -646,6 +671,8 @@ Class | Method | HTTP request | Description
  - [GathererSource](doc/GathererSource.md)
  - [HealthInfo](doc/HealthInfo.md)
  - [InferenceModel](doc/InferenceModel.md)
+ - [InferenceRoutingPlane](doc/InferenceRoutingPlane.md)
+ - [InferenceTierKind](doc/InferenceTierKind.md)
  - [IntegrationDecisionRequest](doc/IntegrationDecisionRequest.md)
  - [IntegrationDecisionResponse](doc/IntegrationDecisionResponse.md)
  - [IntegrationDiscoverRequest](doc/IntegrationDiscoverRequest.md)
@@ -774,11 +801,13 @@ Class | Method | HTTP request | Description
  - [PlatformAuditEventList](doc/PlatformAuditEventList.md)
  - [PlatformBifrostCircuitBreaker](doc/PlatformBifrostCircuitBreaker.md)
  - [PlatformBifrostConfig](doc/PlatformBifrostConfig.md)
+ - [PlatformBifrostOverview](doc/PlatformBifrostOverview.md)
  - [PlatformBifrostProvider](doc/PlatformBifrostProvider.md)
  - [PlatformBifrostProviderListResponse](doc/PlatformBifrostProviderListResponse.md)
  - [PlatformBifrostRoutingPolicy](doc/PlatformBifrostRoutingPolicy.md)
  - [PlatformBifrostStatus](doc/PlatformBifrostStatus.md)
  - [PlatformConfigValidationResult](doc/PlatformConfigValidationResult.md)
+ - [PlatformInferenceMeteringSummary](doc/PlatformInferenceMeteringSummary.md)
  - [PlatformMaintenanceState](doc/PlatformMaintenanceState.md)
  - [PlatformOrg](doc/PlatformOrg.md)
  - [PlatformOrgCreateRequest](doc/PlatformOrgCreateRequest.md)
@@ -788,6 +817,12 @@ Class | Method | HTTP request | Description
  - [PlatformOtelRevisionSummary](doc/PlatformOtelRevisionSummary.md)
  - [PlatformOtelStatus](doc/PlatformOtelStatus.md)
  - [PlatformOtelValidationError](doc/PlatformOtelValidationError.md)
+ - [PlatformPlan](doc/PlatformPlan.md)
+ - [PlatformPlanBillingInterval](doc/PlatformPlanBillingInterval.md)
+ - [PlatformPlanKind](doc/PlatformPlanKind.md)
+ - [PlatformPlanListResponse](doc/PlatformPlanListResponse.md)
+ - [PlatformPlanQuotas](doc/PlatformPlanQuotas.md)
+ - [PlatformPlanStatus](doc/PlatformPlanStatus.md)
  - [PlatformSecretExternalStatus](doc/PlatformSecretExternalStatus.md)
  - [PlatformSecretListResponse](doc/PlatformSecretListResponse.md)
  - [PlatformSecretMetadata](doc/PlatformSecretMetadata.md)
@@ -868,6 +903,7 @@ Class | Method | HTTP request | Description
  - [PutPriceListEntryRequest](doc/PutPriceListEntryRequest.md)
  - [PutRoutineAttachmentsRequest](doc/PutRoutineAttachmentsRequest.md)
  - [PutStoragePolicyRequest](doc/PutStoragePolicyRequest.md)
+ - [PutTeamInferenceConfigRequest](doc/PutTeamInferenceConfigRequest.md)
  - [ReauthDecision](doc/ReauthDecision.md)
  - [ReauthRequest](doc/ReauthRequest.md)
  - [ReauthRequestApproveRequest](doc/ReauthRequestApproveRequest.md)
@@ -895,6 +931,7 @@ Class | Method | HTTP request | Description
  - [ResearchStatus](doc/ResearchStatus.md)
  - [RestartComputerBrowserRequest](doc/RestartComputerBrowserRequest.md)
  - [RevokePlatformSecretRequest](doc/RevokePlatformSecretRequest.md)
+ - [RotateByokKeyRequest](doc/RotateByokKeyRequest.md)
  - [RotateCredentialRequest](doc/RotateCredentialRequest.md)
  - [RotatePlatformSecretRequest](doc/RotatePlatformSecretRequest.md)
  - [Routine](doc/Routine.md)
@@ -992,7 +1029,12 @@ Class | Method | HTTP request | Description
  - [StorageTier](doc/StorageTier.md)
  - [TeachDraft](doc/TeachDraft.md)
  - [TeachSession](doc/TeachSession.md)
+ - [TeamByokKey](doc/TeamByokKey.md)
+ - [TeamByokKeyList](doc/TeamByokKeyList.md)
+ - [TeamInferenceCatalogModel](doc/TeamInferenceCatalogModel.md)
+ - [TeamInferenceConfig](doc/TeamInferenceConfig.md)
  - [TestModelProfileRequest](doc/TestModelProfileRequest.md)
+ - [TieredSelectableModel](doc/TieredSelectableModel.md)
  - [TokenClass](doc/TokenClass.md)
  - [TokenPolicy](doc/TokenPolicy.md)
  - [TokenPolicyList](doc/TokenPolicyList.md)
@@ -1004,11 +1046,17 @@ Class | Method | HTTP request | Description
  - [UpdateCredentialRequest](doc/UpdateCredentialRequest.md)
  - [UpdateModelProfileRequest](doc/UpdateModelProfileRequest.md)
  - [UpdatePlatformAdminRequest](doc/UpdatePlatformAdminRequest.md)
+ - [UpdatePlatformPlanRequest](doc/UpdatePlatformPlanRequest.md)
+ - [UpdateUserByokModelRequest](doc/UpdateUserByokModelRequest.md)
  - [UsageBudget](doc/UsageBudget.md)
  - [UsageExport](doc/UsageExport.md)
  - [UsageSummary](doc/UsageSummary.md)
  - [UsageSummaryGroup](doc/UsageSummaryGroup.md)
  - [UsageTokenCounts](doc/UsageTokenCounts.md)
+ - [UserByokKey](doc/UserByokKey.md)
+ - [UserByokKeyList](doc/UserByokKeyList.md)
+ - [UserByokModel](doc/UserByokModel.md)
+ - [UserByokModelList](doc/UserByokModelList.md)
  - [UserMembershipSummary](doc/UserMembershipSummary.md)
  - [UserProfile](doc/UserProfile.md)
  - [UserProfileUpdateRequest](doc/UserProfileUpdateRequest.md)

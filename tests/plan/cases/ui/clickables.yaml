@@ -702,12 +702,27 @@ clickables:
 - screen: S20
   route: /audit
   testid: audit-filter
-  expect: rows filtered
+  expect: rows filtered by search, actor, action, resource kind, outcome, bot, or date range
   persona: owner@acme.test
 - screen: S20
   route: /audit
   testid: audit-export
-  expect: CSV downloads
+  expect: CSV or JSON downloads with active filters
+  persona: owner@acme.test
+- screen: S20
+  route: /audit
+  testid: audit-scope-org
+  expect: switches between Team/Org and Platform audit logs (Platform tab shown only with `platform_audit:read`)
+  persona: owner@acme.test
+- screen: S20
+  route: /audit
+  testid: audit-scope-platform
+  expect: switches between Team/Org and Platform audit logs (Platform tab shown only with `platform_audit:read`)
+  persona: owner@acme.test
+- screen: S20
+  route: /audit
+  testid: audit-row-<id>
+  expect: opens `audit-detail-drawer` displaying full metadata, actor, request/IP context, timestamp, and chain hashes
   persona: owner@acme.test
 - screen: S21
   route: /health
@@ -803,6 +818,11 @@ clickables:
   route: /portal/plan
   testid: plan-upgrade
   expect: opens checkout
+  persona: owner@acme.test
+- screen: S25
+  route: /portal/members
+  testid: org-details-save
+  expect: updates Org name/slug via `updateAccount`
   persona: owner@acme.test
 - screen: S25
   route: /portal/members
@@ -1804,6 +1824,146 @@ clickables:
   testid: routine-attachments-save
   expect: merges uploaded files with existing standing files (max 20) and saves via `putRoutineAttachments` (gated on `attachment:write`)
   persona: owner@acme.test
+- screen: S52
+  route: /admin/platform/orgs
+  testid: platform-org-create-open
+  expect: reveals create Team/Org form (`platform-org-create-submit` creates Org via `createPlatformOrg`)
+  persona: operator@hugo.test
+- screen: S52
+  route: /admin/platform/orgs
+  testid: platform-org-edit-<id>
+  expect: opens inline edit form and updates Org details via `updatePlatformOrg`
+  persona: operator@hugo.test
+- screen: S52
+  route: /admin/platform/orgs
+  testid: platform-users-filter-<kind>
+  expect: filters users by `all`, `individual`, or `member`
+  persona: operator@hugo.test
+- screen: S52
+  route: /admin/platform/orgs
+  testid: platform-user-assign-save-<id>
+  expect: assigns user to an Org + role or reverts to standalone `individual` via `assignPlatformUserMembership`
+  persona: operator@hugo.test
+- screen: S53
+  route: /admin/platform/audit
+  testid: audit-filter
+  expect: filters Platform/System audit rows by search, actor, action, resource type, or outcome
+  persona: operator@hugo.test
+- screen: S53
+  route: /admin/platform/audit
+  testid: audit-export
+  expect: exports filtered Platform audit rows as CSV or JSON
+  persona: operator@hugo.test
+- screen: S53
+  route: /admin/platform/audit
+  testid: audit-row-<id>
+  expect: opens `audit-detail-drawer` with metadata, actor, request/IP context, and hashes
+  persona: operator@hugo.test
+- screen: S54
+  route: /portal/team-inference
+  testid: team-token-toggle
+  expect: enables or disables Org member access to the Team/Org HuGo Inference Token (`team_inference:admin`)
+  persona: owner@acme.test
+- screen: S54
+  route: /portal/team-inference
+  testid: team-byok-toggle
+  expect: enables or disables Org member access to Team BYOK provider keys (`team_inference:admin`)
+  persona: owner@acme.test
+- screen: S54
+  route: /portal/team-inference
+  testid: team-model-toggle-<model>
+  expect: toggles whether a specific HuGo Inference or Team BYOK model is ENABLED for Org members (`team_inference:admin`)
+  persona: owner@acme.test
+- screen: S54
+  route: /portal/team-inference
+  testid: team-inference-save
+  expect: saves Team/Org Token settings, budget allowance, and enabled-models allowlist via `putTeamInferenceConfig`
+  persona: owner@acme.test
+- screen: S54
+  route: /portal/team-inference
+  testid: team-byok-key-add
+  expect: adds a write-only Team BYOK provider key via `createTeamByokKey` (never displays plaintext; routes direct-to-provider)
+  persona: owner@acme.test
+- screen: S54
+  route: /portal/team-inference
+  testid: team-byok-key-rotate-<keyId>
+  expect: rotates an active Team BYOK provider key via `rotateTeamByokKey`
+  persona: owner@acme.test
+- screen: S54
+  route: /portal/team-inference
+  testid: team-byok-key-revoke-<keyId>
+  expect: revokes a Team BYOK provider key via `revokeTeamByokKey` and scrubs ciphertext
+  persona: owner@acme.test
+- screen: S55
+  route: /settings/models
+  testid: my-byok-key-add
+  expect: adds a write-only Personal BYOK provider key via `createMyByokKey`
+  persona: owner@acme.test
+- screen: S55
+  route: /settings/models
+  testid: my-byok-key-rotate-<keyId>
+  expect: rotates a Personal BYOK provider key via `rotateMyByokKey`
+  persona: owner@acme.test
+- screen: S55
+  route: /settings/models
+  testid: my-byok-key-revoke-<keyId>
+  expect: revokes a Personal BYOK provider key via `revokeMyByokKey`
+  persona: owner@acme.test
+- screen: S55
+  route: /settings/models
+  testid: my-byok-model-add
+  expect: defines a new Personal BYOK model bound to an active personal key via `createMyByokModel`
+  persona: owner@acme.test
+- screen: S55
+  route: /settings/models
+  testid: my-byok-model-toggle-<modelId>
+  expect: enables or disables a Personal BYOK model via `updateMyByokModel`
+  persona: owner@acme.test
+- screen: S55
+  route: /settings/models
+  testid: my-byok-model-delete-<modelId>
+  expect: deletes a Personal BYOK model via `deleteMyByokModel`
+  persona: owner@acme.test
+- screen: S56
+  route: /admin/platform/plans
+  testid: platform-plans-create
+  expect: opens the Create Plan form modal with slug, display name, description, tier/kind, pricing, quotas, HuGo Inference toggle, and default/public flags (hidden without `platform_plan:write`)
+  persona: operator@hugo.test
+- screen: S56
+  route: /admin/platform/plans
+  testid: platform-plans-filter
+  expect: filters plans by display name, slug/code, tier, or description
+  persona: operator@hugo.test
+- screen: S56
+  route: /admin/platform/plans
+  testid: platform-plans-status-filter
+  expect: filters plans by lifecycle status (`all`, `active`, `archived`)
+  persona: operator@hugo.test
+- screen: S56
+  route: /admin/platform/plans
+  testid: platform-plan-edit-<id>
+  expect: opens the Edit Plan form pre-filled with the selected plan's display name, pricing, quotas, and status/default flags (hidden without `platform_plan:write`)
+  persona: operator@hugo.test
+- screen: S56
+  route: /admin/platform/plans
+  testid: platform-plan-toggle-status-<id>
+  expect: archives or activates the selected plan via `updatePlatformPlan` without deleting plans referenced by accounts and updates its visible status pill (hidden without `platform_plan:write`)
+  persona: operator@hugo.test
+- screen: S56
+  route: /admin/platform/plans
+  testid: platform-plan-id-toggle-<id>
+  expect: 'toggles and pins the monospace `ID: <id>` readout next to the plan''s display name (reverts on second click, Escape, or outside click)'
+  persona: operator@hugo.test
+- screen: S56
+  route: /admin/platform/plans
+  testid: platform-plan-form-submit
+  expect: validates and saves the Create or Edit Plan form via `createPlatformPlan` or `updatePlatformPlan` and refreshes the plan catalog
+  persona: operator@hugo.test
+- screen: S56
+  route: /admin/platform/plans
+  testid: platform-plan-form-cancel
+  expect: closes the Create or Edit Plan form without saving changes
+  persona: operator@hugo.test
 - screen: S05
   route: /bots/:botId/panel
   testid: bot-handle-edit

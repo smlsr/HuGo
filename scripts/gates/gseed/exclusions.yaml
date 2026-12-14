@@ -340,6 +340,8 @@ screen_tables:
   S29: [plans, price_list, accounts]
   S52: [accounts, users, memberships, grants, bots]
   S53: [platform_admin_audit, audit_events]
+  S54: [team_inference_policies, team_byok_keys, price_list]
+  S55: [user_byok_keys, user_byok_models, price_list]
   S56: [plans, accounts]
 
 # Explicit screen exclusions for stateless/live-probe/action-driven core screens

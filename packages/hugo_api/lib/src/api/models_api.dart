@@ -11,8 +11,11 @@ import 'package:dio/dio.dart';
 
 import 'package:hugo_api/src/model/account_model_policy.dart';
 import 'package:hugo_api/src/model/account_model_policy_bundle.dart';
+import 'package:hugo_api/src/model/available_models_response.dart';
+import 'package:hugo_api/src/model/create_byok_key_request.dart';
 import 'package:hugo_api/src/model/create_conversation_run_request.dart';
 import 'package:hugo_api/src/model/create_model_profile_request.dart';
+import 'package:hugo_api/src/model/create_user_byok_model_request.dart';
 import 'package:hugo_api/src/model/effective_model_policy.dart';
 import 'package:hugo_api/src/model/model_profile.dart';
 import 'package:hugo_api/src/model/model_profile_list.dart';
@@ -20,12 +23,18 @@ import 'package:hugo_api/src/model/model_profile_scope.dart';
 import 'package:hugo_api/src/model/model_provider_scope.dart';
 import 'package:hugo_api/src/model/problem.dart';
 import 'package:hugo_api/src/model/put_account_model_policy_request.dart';
+import 'package:hugo_api/src/model/rotate_byok_key_request.dart';
 import 'package:hugo_api/src/model/run.dart';
 import 'package:hugo_api/src/model/select_decision.dart';
 import 'package:hugo_api/src/model/select_run_model_request.dart';
 import 'package:hugo_api/src/model/selectable_model_catalog.dart';
 import 'package:hugo_api/src/model/test_model_profile_request.dart';
 import 'package:hugo_api/src/model/update_model_profile_request.dart';
+import 'package:hugo_api/src/model/update_user_byok_model_request.dart';
+import 'package:hugo_api/src/model/user_byok_key.dart';
+import 'package:hugo_api/src/model/user_byok_key_list.dart';
+import 'package:hugo_api/src/model/user_byok_model.dart';
+import 'package:hugo_api/src/model/user_byok_model_list.dart';
 
 class ModelsApi {
 
@@ -245,6 +254,214 @@ _responseData = rawData == null ? null : deserialize<ModelProfile, ModelProfile>
     );
   }
 
+  /// Add a Personal BYOK provider key
+  /// Seals a write-only Personal BYOK provider key owned by the authenticated caller for their personal bots. Direct-to-provider only (bypasses Cloud Bifrost).  - Enforced by Casbin (&#x60;x-authz: {obj: user_byok, act: write}&#x60;). 
+  ///
+  /// Parameters:
+  /// * [createByokKeyRequest] 
+  /// * [idempotencyKey] 
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [UserByokKey] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<UserByokKey>> createMyByokKey({ 
+    required CreateByokKeyRequest createByokKeyRequest,
+    String? idempotencyKey,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/me/byok/keys';
+    final _options = Options(
+      method: r'POST',
+      headers: <String, dynamic>{
+        if (idempotencyKey != null) r'Idempotency-Key': idempotencyKey,
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      contentType: 'application/json',
+      validateStatus: validateStatus,
+    );
+
+    dynamic _bodyData;
+
+    try {
+      _bodyData = jsonEncode(createByokKeyRequest);
+
+    } catch(error, stackTrace) {
+      throw DioException(
+         requestOptions: _options.compose(
+          _dio.options,
+          _path,
+        ),
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    final _response = await _dio.request<Object>(
+      _path,
+      data: _bodyData,
+      options: _options,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    UserByokKey? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<UserByokKey, UserByokKey>(rawData, 'UserByokKey', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<UserByokKey>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
+  /// Define a Personal BYOK model for the caller&#39;s bots
+  /// Registers a personal model entry bound to one of the caller&#39;s active Personal BYOK keys (&#x60;personal_byok:&lt;provider&gt;/&lt;model_id&gt;&#x60;). Executed directly from the bot runtime to the upstream provider without Cloud Bifrost.  - Enforced by Casbin (&#x60;x-authz: {obj: user_byok, act: write}&#x60;). 
+  ///
+  /// Parameters:
+  /// * [createUserByokModelRequest] 
+  /// * [idempotencyKey] 
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [UserByokModel] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<UserByokModel>> createMyByokModel({ 
+    required CreateUserByokModelRequest createUserByokModelRequest,
+    String? idempotencyKey,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/me/byok/models';
+    final _options = Options(
+      method: r'POST',
+      headers: <String, dynamic>{
+        if (idempotencyKey != null) r'Idempotency-Key': idempotencyKey,
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      contentType: 'application/json',
+      validateStatus: validateStatus,
+    );
+
+    dynamic _bodyData;
+
+    try {
+      _bodyData = jsonEncode(createUserByokModelRequest);
+
+    } catch(error, stackTrace) {
+      throw DioException(
+         requestOptions: _options.compose(
+          _dio.options,
+          _path,
+        ),
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    final _response = await _dio.request<Object>(
+      _path,
+      data: _bodyData,
+      options: _options,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    UserByokModel? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<UserByokModel, UserByokModel>(rawData, 'UserByokModel', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<UserByokModel>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
   /// Delete a scoped model policy override
   /// Deletes a non-default per-bot or per-role &#x60;account_model_policies&#x60; override by ULID. Refuses deletion of the account default policy with &#x60;422 validation_failed&#x60;. Cross-tenant overrides return &#x60;404 not_found&#x60;. Blocked when tainted (&#x60;403 taint_hard_block&#x60;). Emits &#x60;model.policy.changed&#x60;. Enforced by Casbin (&#x60;x-authz: {obj: model_policy, act: admin}&#x60;). 
   ///
@@ -326,6 +543,63 @@ _responseData = rawData == null ? null : deserialize<ModelProfile, ModelProfile>
     ProgressCallback? onReceiveProgress,
   }) async {
     final _path = r'/api/v1/model-profiles/{profileId}'.replaceAll('{' r'profileId' '}', Uri.encodeComponent(profileId.toString()),);
+    final _options = Options(
+      method: r'DELETE',
+      headers: <String, dynamic>{
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      validateStatus: validateStatus,
+    );
+
+    final _response = await _dio.request<Object>(
+      _path,
+      options: _options,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    return _response;
+  }
+
+  /// Delete a Personal BYOK model
+  /// Deletes a caller-owned Personal BYOK model entry. Returns &#x60;404&#x60; for models owned by another user or account.  - Enforced by Casbin (&#x60;x-authz: {obj: user_byok, act: write}&#x60;). 
+  ///
+  /// Parameters:
+  /// * [modelId] - ULID of the Personal BYOK model.
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future]
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<void>> deleteMyByokModel({ 
+    required String modelId,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/me/byok/models/{modelId}'.replaceAll('{' r'modelId' '}', Uri.encodeComponent(modelId.toString()),);
     final _options = Options(
       method: r'DELETE',
       headers: <String, dynamic>{
@@ -707,6 +981,246 @@ _responseData = rawData == null ? null : deserialize<ModelProfileList, ModelProf
     );
   }
 
+  /// List caller&#39;s bot-selectable models grouped by inference tier
+  /// Returns all bot-selectable models available to the authenticated caller, grouped cleanly into: 1. **HuGo Inference** (&#x60;routing_plane: \&quot;cloud_bifrost\&quot;&#x60; — Cloud Bifrost Router) 2. **Team / Org Models** (populated only when caller belongs to an &#x60;org&#x60;    account with active Team/Org Token or Team BYOK, strictly filtered to    models ENABLED by the Team/Org Admin; empty for standalone &#x60;personal&#x60; accounts) 3. **Personal BYOK Models** (&#x60;routing_plane: \&quot;direct_provider\&quot;&#x60; — user&#39;s own    enabled personal BYOK models bypassing Cloud Bifrost)  - Enforced by Casbin (&#x60;x-authz: {obj: user_byok, act: read}&#x60;). 
+  ///
+  /// Parameters:
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [AvailableModelsResponse] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<AvailableModelsResponse>> listMyAvailableModels({ 
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/me/available-models';
+    final _options = Options(
+      method: r'GET',
+      headers: <String, dynamic>{
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      validateStatus: validateStatus,
+    );
+
+    final _response = await _dio.request<Object>(
+      _path,
+      options: _options,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    AvailableModelsResponse? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<AvailableModelsResponse, AvailableModelsResponse>(rawData, 'AvailableModelsResponse', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<AvailableModelsResponse>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
+  /// List caller&#39;s Personal BYOK provider keys (metadata only)
+  /// Lists write-only Personal BYOK provider keys owned by the authenticated caller in the active account. Personal BYOK keys route directly from the bot runtime to the upstream provider and never traverse the Cloud Bifrost Router.  - Enforced by Casbin (&#x60;x-authz: {obj: user_byok, act: read}&#x60;). 
+  ///
+  /// Parameters:
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [UserByokKeyList] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<UserByokKeyList>> listMyByokKeys({ 
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/me/byok/keys';
+    final _options = Options(
+      method: r'GET',
+      headers: <String, dynamic>{
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      validateStatus: validateStatus,
+    );
+
+    final _response = await _dio.request<Object>(
+      _path,
+      options: _options,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    UserByokKeyList? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<UserByokKeyList, UserByokKeyList>(rawData, 'UserByokKeyList', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<UserByokKeyList>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
+  /// List caller&#39;s Personal BYOK models
+  /// Lists personal models configured by the authenticated caller against their Personal BYOK keys for use on their bots.  - Enforced by Casbin (&#x60;x-authz: {obj: user_byok, act: read}&#x60;). 
+  ///
+  /// Parameters:
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [UserByokModelList] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<UserByokModelList>> listMyByokModels({ 
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/me/byok/models';
+    final _options = Options(
+      method: r'GET',
+      headers: <String, dynamic>{
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      validateStatus: validateStatus,
+    );
+
+    final _response = await _dio.request<Object>(
+      _path,
+      options: _options,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    UserByokModelList? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<UserByokModelList, UserByokModelList>(rawData, 'UserByokModelList', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<UserByokModelList>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
   /// List permitted cloud and local selectable models
   /// Returns the unified selectable model catalog (&#x60;cloud:&lt;provider&gt;/&lt;model&gt;&#x60; plus any eligible &#x60;local:&#x60; candidates) filtered by the caller&#39;s resolved &#x60;EffectiveModelPolicy&#x60;, alongside that &#x60;effective_policy&#x60; object so Web, Mobile, Desktop, and CLI pickers render the active governance banner and permitted models in one request. Under &#x60;cloud_auto_only&#x60;, returns the managed policy banner and managed auto targets without exposing disallowed manual picks. 
   ///
@@ -896,6 +1410,197 @@ _responseData = rawData == null ? null : deserialize<AccountModelPolicy, Account
     }
 
     return Response<AccountModelPolicy>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
+  /// Revoke a Personal BYOK provider key
+  /// Revokes a Personal BYOK provider key owned by the caller and scrubs its sealed ciphertext.  - Enforced by Casbin (&#x60;x-authz: {obj: user_byok, act: write}&#x60;). 
+  ///
+  /// Parameters:
+  /// * [keyId] - ULID of the Personal BYOK key.
+  /// * [idempotencyKey] 
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [UserByokKey] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<UserByokKey>> revokeMyByokKey({ 
+    required String keyId,
+    String? idempotencyKey,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/me/byok/keys/{keyId}'.replaceAll('{' r'keyId' '}', Uri.encodeComponent(keyId.toString()),);
+    final _options = Options(
+      method: r'DELETE',
+      headers: <String, dynamic>{
+        if (idempotencyKey != null) r'Idempotency-Key': idempotencyKey,
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      validateStatus: validateStatus,
+    );
+
+    final _response = await _dio.request<Object>(
+      _path,
+      options: _options,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    UserByokKey? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<UserByokKey, UserByokKey>(rawData, 'UserByokKey', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<UserByokKey>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
+  /// Rotate a Personal BYOK provider key
+  /// Re-seals an active Personal BYOK provider key owned by the authenticated caller. Returns &#x60;404&#x60; for keys owned by another user or account.  - Enforced by Casbin (&#x60;x-authz: {obj: user_byok, act: write}&#x60;). 
+  ///
+  /// Parameters:
+  /// * [keyId] - ULID of the Personal BYOK key.
+  /// * [rotateByokKeyRequest] 
+  /// * [idempotencyKey] 
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [UserByokKey] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<UserByokKey>> rotateMyByokKey({ 
+    required String keyId,
+    required RotateByokKeyRequest rotateByokKeyRequest,
+    String? idempotencyKey,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/me/byok/keys/{keyId}/rotate'.replaceAll('{' r'keyId' '}', Uri.encodeComponent(keyId.toString()),);
+    final _options = Options(
+      method: r'POST',
+      headers: <String, dynamic>{
+        if (idempotencyKey != null) r'Idempotency-Key': idempotencyKey,
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      contentType: 'application/json',
+      validateStatus: validateStatus,
+    );
+
+    dynamic _bodyData;
+
+    try {
+      _bodyData = jsonEncode(rotateByokKeyRequest);
+
+    } catch(error, stackTrace) {
+      throw DioException(
+         requestOptions: _options.compose(
+          _dio.options,
+          _path,
+        ),
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    final _response = await _dio.request<Object>(
+      _path,
+      data: _bodyData,
+      options: _options,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    UserByokKey? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<UserByokKey, UserByokKey>(rawData, 'UserByokKey', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<UserByokKey>(
       data: _responseData,
       headers: _response.headers,
       isRedirect: _response.isRedirect,
@@ -1209,6 +1914,109 @@ _responseData = rawData == null ? null : deserialize<ModelProfile, ModelProfile>
     }
 
     return Response<ModelProfile>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
+  /// Update or toggle a Personal BYOK model
+  /// Updates display metadata, capability flags, or enabled state of a caller&#39;s Personal BYOK model. Returns &#x60;404&#x60; for models owned by another user or account.  - Enforced by Casbin (&#x60;x-authz: {obj: user_byok, act: write}&#x60;). 
+  ///
+  /// Parameters:
+  /// * [modelId] - ULID of the Personal BYOK model.
+  /// * [updateUserByokModelRequest] 
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [UserByokModel] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<UserByokModel>> updateMyByokModel({ 
+    required String modelId,
+    required UpdateUserByokModelRequest updateUserByokModelRequest,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/me/byok/models/{modelId}'.replaceAll('{' r'modelId' '}', Uri.encodeComponent(modelId.toString()),);
+    final _options = Options(
+      method: r'PATCH',
+      headers: <String, dynamic>{
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      contentType: 'application/json',
+      validateStatus: validateStatus,
+    );
+
+    dynamic _bodyData;
+
+    try {
+      _bodyData = jsonEncode(updateUserByokModelRequest);
+
+    } catch(error, stackTrace) {
+      throw DioException(
+         requestOptions: _options.compose(
+          _dio.options,
+          _path,
+        ),
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    final _response = await _dio.request<Object>(
+      _path,
+      data: _bodyData,
+      options: _options,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    UserByokModel? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<UserByokModel, UserByokModel>(rawData, 'UserByokModel', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<UserByokModel>(
       data: _responseData,
       headers: _response.headers,
       isRedirect: _response.isRedirect,

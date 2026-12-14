@@ -39,15 +39,21 @@ var (
 
 	// Forbidden cross-plane keys rejected on every platform Bifrost config or provider-secret payload.
 	forbiddenCrossPlaneKeys = map[string]bool{
-		"account_id":       true,
-		"tenant_id":        true,
-		"credential_id":    true,
-		"user_byok":        true,
-		"byok":             true,
-		"byok_key":         true,
-		"byok_secret":      true,
-		"tenant_byok":      true,
-		"tenant_secret_id": true,
+		"account_id":        true,
+		"tenant_id":         true,
+		"credential_id":     true,
+		"user_byok":         true,
+		"personal_byok":     true,
+		"team_byok":         true,
+		"org_byok":          true,
+		"byok":              true,
+		"byok_key":          true,
+		"byok_secret":       true,
+		"team_byok_key":     true,
+		"user_byok_key":     true,
+		"personal_byok_key": true,
+		"tenant_byok":       true,
+		"tenant_secret_id":  true,
 	}
 
 	// Sensitive scalar fields in parsed Bifrost config_text that must hold secret references, never inline values.
@@ -70,9 +76,13 @@ var (
 	// Forbidden cross-plane tokens rejected inside platform Bifrost config_text.
 	forbiddenConfigTextTokens = []string{
 		"tenant_byok",
+		"team_byok",
+		"org_byok",
 		"user_byok",
+		"personal_byok",
 		"byok_key",
 		"byok_secret",
+		"direct_provider",
 		"credential_id",
 		"tenant_credential",
 	}
@@ -130,7 +140,17 @@ func walkCrossPlane(source, pointer string, v any, depth int) error {
 	switch typed := v.(type) {
 	case string:
 		lower := strings.ToLower(strings.TrimSpace(typed))
-		if lower == CredentialSourceTenantBYOK || lower == "user_byok" || strings.HasPrefix(lower, "tenant_byok:") {
+		if lower == CredentialSourceTenantBYOK ||
+			lower == "user_byok" ||
+			lower == "personal_byok" ||
+			lower == "team_byok" ||
+			lower == "org_byok" ||
+			lower == "direct_provider" ||
+			strings.HasPrefix(lower, "tenant_byok:") ||
+			strings.HasPrefix(lower, "team_byok:") ||
+			strings.HasPrefix(lower, "org_byok:") ||
+			strings.HasPrefix(lower, "user_byok:") ||
+			strings.HasPrefix(lower, "personal_byok:") {
 			return fmt.Errorf("%w: %s field %s contains forbidden cross-plane value", ErrCrossPlaneForbidden, source, pointer)
 		}
 	case map[string]any:

@@ -460,3 +460,35 @@ func TestBifrostHandlers_AC4_ReloadFallbackSupervisedRestartAndFailClosedHealthz
 		t.Fatalf("VerifyChain: %v", err)
 	}
 }
+
+func TestBifrostHandlers_AC2_PlatformBifrostOverview(t *testing.T) {
+	env := setupBifrostHandlerTestEnv(t)
+
+	// 1. Platform Admin receives consolidated Tier-1 HuGo Inference Service overview
+	// with strict Cloud Bifrost routing_plane and boundary policy.
+	req, rec := env.do(http.MethodGet, "/api/v1/platform/bifrost/overview", "platform-admin@hugo.test", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET bifrost/overview = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	env.assertOpenAPIResponse(req, rec)
+
+	var ov gen.PlatformBifrostOverview
+	if err := json.Unmarshal(rec.Body.Bytes(), &ov); err != nil {
+		t.Fatalf("decode overview: %v", err)
+	}
+	if ov.RoutingPlane != gen.CloudBifrost {
+		t.Fatalf("routing_plane=%q want %q", ov.RoutingPlane, gen.CloudBifrost)
+	}
+	if !strings.Contains(ov.ServiceName, "HuGo Inference Service") {
+		t.Fatalf("unexpected service_name=%q", ov.ServiceName)
+	}
+	if !strings.Contains(ov.BoundaryPolicy, "Team BYOK") || !strings.Contains(ov.BoundaryPolicy, "Personal BYOK") {
+		t.Fatalf("boundary_policy missing explicit BYOK exclusion: %q", ov.BoundaryPolicy)
+	}
+
+	// 2. Non-platform tenant owner is denied 403.
+	_, denyRec := env.do(http.MethodGet, "/api/v1/platform/bifrost/overview", "owner@acme.test", nil, nil)
+	if denyRec.Code != http.StatusForbidden {
+		t.Fatalf("tenant owner GET bifrost/overview = %d, want 403; body=%s", denyRec.Code, denyRec.Body.String())
+	}
+}

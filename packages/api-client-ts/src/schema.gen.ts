@@ -7964,6 +7964,315 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/platform/bifrost/overview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get HuGo Inference Service (Platform Bifrost) overview
+         * @description Returns the Platform Admin control-plane overview for the **HuGo Inference
+         *     Service** — the Cloud Bifrost Router, platform-owned upstream LLM provider
+         *     pools, offered HuGo Inference catalog models, router health, and metering
+         *     summary. Explicitly declares that only HuGo Inference traverses the Cloud
+         *     Bifrost Router while Team BYOK and Personal BYOK connect directly to
+         *     upstream providers.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: platform_bifrost, act: read}`).
+         *     - Never exposes plaintext provider keys or tenant BYOK credentials.
+         */
+        get: operations["getPlatformBifrostOverview"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/team/inference": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Team/Org inference policy, token status, enabled models, and Team BYOK keys
+         * @description Returns the Team/Org Admin inference configuration for an organization
+         *     account (`accounts.kind == 'org'`): Team/Org HuGo Inference Token
+         *     availability, Team BYOK enablement, monthly allowance, explicit allowlist
+         *     of models ENABLED by the Team/Org Admin for Org members, and write-only
+         *     Team BYOK provider key metadata (never plaintext secrets).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: team_inference, act: read}`).
+         *     - Standalone `personal` accounts fail closed with `403 team_inference_org_required`.
+         */
+        get: operations["getTeamInferenceConfig"];
+        /**
+         * Update Team/Org inference token, BYOK toggle, budget, and enabled models allowlist
+         * @description Updates an organization's Team/Org Token availability, Team BYOK toggle,
+         *     monthly budget allowance, and the explicit list of models ENABLED by the
+         *     Team/Org Admin for Org members.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: team_inference, act: admin}`).
+         *     - Standalone `personal` accounts fail closed with `403 team_inference_org_required`.
+         */
+        put: operations["putTeamInferenceConfig"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/team/inference/byok-keys": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Team/Org BYOK provider keys (metadata only)
+         * @description Lists write-only Team/Org BYOK provider key metadata and fingerprints for
+         *     an organization account. Team BYOK keys authenticate directly from the bot
+         *     runtime to the upstream provider and never traverse the Cloud Bifrost Router.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: team_inference, act: read}`).
+         */
+        get: operations["listTeamByokKeys"];
+        put?: never;
+        /**
+         * Add a Team/Org BYOK provider key
+         * @description Seals a write-only Team/Org BYOK provider key with AES-256-GCM envelope
+         *     encryption and returns metadata and fingerprint only. Never mixes with
+         *     Platform Bifrost upstream keys.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: team_inference, act: admin}`).
+         */
+        post: operations["createTeamByokKey"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/team/inference/byok-keys/{keyId}/rotate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Rotate a Team/Org BYOK provider key
+         * @description Re-seals an active Team/Org BYOK provider key with a new write-only API
+         *     key, increments its version, and returns updated metadata without plaintext.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: team_inference, act: admin}`).
+         */
+        post: operations["rotateTeamByokKey"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/team/inference/byok-keys/{keyId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Revoke a Team/Org BYOK provider key
+         * @description Revokes a Team/Org BYOK provider key, scrubs its sealed ciphertext at rest,
+         *     and records an audit event.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: team_inference, act: admin}`).
+         */
+        delete: operations["revokeTeamByokKey"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/me/byok/keys": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List caller's Personal BYOK provider keys (metadata only)
+         * @description Lists write-only Personal BYOK provider keys owned by the authenticated
+         *     caller in the active account. Personal BYOK keys route directly from the
+         *     bot runtime to the upstream provider and never traverse the Cloud Bifrost Router.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: user_byok, act: read}`).
+         */
+        get: operations["listMyByokKeys"];
+        put?: never;
+        /**
+         * Add a Personal BYOK provider key
+         * @description Seals a write-only Personal BYOK provider key owned by the authenticated
+         *     caller for their personal bots. Direct-to-provider only (bypasses Cloud Bifrost).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: user_byok, act: write}`).
+         */
+        post: operations["createMyByokKey"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/me/byok/keys/{keyId}/rotate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Rotate a Personal BYOK provider key
+         * @description Re-seals an active Personal BYOK provider key owned by the authenticated
+         *     caller. Returns `404` for keys owned by another user or account.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: user_byok, act: write}`).
+         */
+        post: operations["rotateMyByokKey"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/me/byok/keys/{keyId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Revoke a Personal BYOK provider key
+         * @description Revokes a Personal BYOK provider key owned by the caller and scrubs its
+         *     sealed ciphertext.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: user_byok, act: write}`).
+         */
+        delete: operations["revokeMyByokKey"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/me/byok/models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List caller's Personal BYOK models
+         * @description Lists personal models configured by the authenticated caller against their
+         *     Personal BYOK keys for use on their bots.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: user_byok, act: read}`).
+         */
+        get: operations["listMyByokModels"];
+        put?: never;
+        /**
+         * Define a Personal BYOK model for the caller's bots
+         * @description Registers a personal model entry bound to one of the caller's active
+         *     Personal BYOK keys (`personal_byok:<provider>/<model_id>`). Executed
+         *     directly from the bot runtime to the upstream provider without Cloud Bifrost.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: user_byok, act: write}`).
+         */
+        post: operations["createMyByokModel"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/me/byok/models/{modelId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete a Personal BYOK model
+         * @description Deletes a caller-owned Personal BYOK model entry. Returns `404` for models
+         *     owned by another user or account.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: user_byok, act: write}`).
+         */
+        delete: operations["deleteMyByokModel"];
+        options?: never;
+        head?: never;
+        /**
+         * Update or toggle a Personal BYOK model
+         * @description Updates display metadata, capability flags, or enabled state of a caller's
+         *     Personal BYOK model. Returns `404` for models owned by another user or account.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: user_byok, act: write}`).
+         */
+        patch: operations["updateMyByokModel"];
+        trace?: never;
+    };
+    "/api/v1/me/available-models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List caller's bot-selectable models grouped by inference tier
+         * @description Returns all bot-selectable models available to the authenticated caller,
+         *     grouped cleanly into:
+         *     1. **HuGo Inference** (`routing_plane: "cloud_bifrost"` — Cloud Bifrost Router)
+         *     2. **Team / Org Models** (populated only when caller belongs to an `org`
+         *        account with active Team/Org Token or Team BYOK, strictly filtered to
+         *        models ENABLED by the Team/Org Admin; empty for standalone `personal` accounts)
+         *     3. **Personal BYOK Models** (`routing_plane: "direct_provider"` — user's own
+         *        enabled personal BYOK models bypassing Cloud Bifrost)
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: user_byok, act: read}`).
+         */
+        get: operations["listMyAvailableModels"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -15156,6 +15465,241 @@ export interface components {
             exported_at: string;
             chain_valid: boolean;
             next_cursor?: string;
+        };
+        /**
+         * @description Supported direct-to-provider BYOK upstream provider.
+         * @enum {string}
+         */
+        ByokProvider: "openai" | "anthropic" | "google" | "xai" | "compat";
+        /**
+         * @description Strict execution plane — cloud_bifrost is exclusively for HuGo Inference; direct_provider is for Team BYOK and Personal BYOK bypassing Cloud Bifrost.
+         * @enum {string}
+         */
+        InferenceRoutingPlane: "cloud_bifrost" | "direct_provider";
+        /**
+         * @description Lifecycle status of a vaulted BYOK provider key.
+         * @enum {string}
+         */
+        ByokKeyStatus: "active" | "revoked";
+        /**
+         * @description Three-tier model source grouping for bot selection.
+         * @enum {string}
+         */
+        InferenceTierKind: "hugo_inference" | "team_org" | "personal_byok";
+        /** @description Aggregated metering summary for HuGo Inference requests routed through Cloud Bifrost. */
+        PlatformInferenceMeteringSummary: {
+            /** Format: int32 */
+            period_days: number;
+            /** Format: int64 */
+            total_requests: number;
+            /** Format: int64 */
+            total_input_tokens: number;
+            /** Format: int64 */
+            total_output_tokens: number;
+            /** Format: int64 */
+            total_cost_micros: number;
+            /** Format: int32 */
+            active_org_accounts: number;
+        };
+        /** @description Platform Admin HuGo Inference Service overview covering Cloud Bifrost Router, platform upstream provider pools, offered models, health, and metering. */
+        PlatformBifrostOverview: {
+            service_name: string;
+            routing_plane: components["schemas"]["InferenceRoutingPlane"];
+            boundary_policy: string;
+            router_health: string;
+            google_backend_mode: string;
+            active_provider_pools: string[];
+            upstream_providers: components["schemas"]["PlatformBifrostProvider"][];
+            offered_models: components["schemas"]["InferenceModel"][];
+            metering: components["schemas"]["PlatformInferenceMeteringSummary"];
+        };
+        /** @description Write-only request to seal a Team BYOK or Personal BYOK provider API key. */
+        CreateByokKeyRequest: {
+            provider: components["schemas"]["ByokProvider"];
+            label: string;
+            api_key: string;
+            base_url?: string;
+        };
+        /** @description Write-only request to rotate an active Team BYOK or Personal BYOK provider API key. */
+        RotateByokKeyRequest: {
+            api_key: string;
+            label?: string;
+            base_url?: string;
+        };
+        /** @description Metadata-only Team/Org BYOK provider key (secret is write-only and never returned). */
+        TeamByokKey: {
+            id: string;
+            account_id: string;
+            provider: components["schemas"]["ByokProvider"];
+            provider_display_name: string;
+            label: string;
+            base_url?: string;
+            routing_plane: components["schemas"]["InferenceRoutingPlane"];
+            fingerprint: string;
+            status: components["schemas"]["ByokKeyStatus"];
+            /** Format: int64 */
+            version: number;
+            created_by?: string;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            rotated_at?: string;
+            /** Format: date-time */
+            revoked_at?: string;
+        };
+        /** @description List of Team/Org BYOK provider keys. */
+        TeamByokKeyList: {
+            items: components["schemas"]["TeamByokKey"][];
+        };
+        /** @description Toggleable model entry managed by a Team/Org Admin for Org members. */
+        TeamInferenceCatalogModel: {
+            model_ref: string;
+            display_name: string;
+            provider: string;
+            provider_display_name: string;
+            /** @enum {string} */
+            source: "hugo_inference" | "team_byok";
+            routing_plane: components["schemas"]["InferenceRoutingPlane"];
+            enabled: boolean;
+            key_id?: string;
+            key_label?: string;
+        };
+        /** @description Team/Org inference governance configuration, Team/Org Token availability, enabled models allowlist, and Team BYOK keys. */
+        TeamInferenceConfig: {
+            account_id: string;
+            account_name: string;
+            /** @enum {string} */
+            account_kind: "org" | "personal";
+            team_token_enabled: boolean;
+            team_token_available: boolean;
+            team_byok_enabled: boolean;
+            /** Format: int64 */
+            monthly_budget_micros: number;
+            /** Format: int64 */
+            remaining_budget_micros: number;
+            enabled_models: string[];
+            available_catalog_models: components["schemas"]["TeamInferenceCatalogModel"][];
+            byok_keys: components["schemas"]["TeamByokKey"][];
+            /** Format: int64 */
+            version: number;
+            updated_by?: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        /** @description Update request for Team/Org inference token, BYOK toggle, monthly budget, and enabled models allowlist. */
+        PutTeamInferenceConfigRequest: {
+            team_token_enabled: boolean;
+            team_byok_enabled: boolean;
+            /** Format: int64 */
+            monthly_budget_micros: number;
+            enabled_models: string[];
+            /** Format: int64 */
+            expected_version?: number;
+        };
+        /** @description Metadata-only Personal BYOK provider key owned by the caller. */
+        UserByokKey: {
+            id: string;
+            account_id: string;
+            user_id: string;
+            provider: components["schemas"]["ByokProvider"];
+            provider_display_name: string;
+            label: string;
+            base_url?: string;
+            routing_plane: components["schemas"]["InferenceRoutingPlane"];
+            fingerprint: string;
+            status: components["schemas"]["ByokKeyStatus"];
+            /** Format: int64 */
+            version: number;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            rotated_at?: string;
+            /** Format: date-time */
+            revoked_at?: string;
+        };
+        /** @description List of caller-owned Personal BYOK provider keys. */
+        UserByokKeyList: {
+            items: components["schemas"]["UserByokKey"][];
+        };
+        /** @description Caller-defined Personal BYOK model bound to an active Personal BYOK key. */
+        UserByokModel: {
+            id: string;
+            account_id: string;
+            user_id: string;
+            key_id: string;
+            key_label: string;
+            provider: components["schemas"]["ByokProvider"];
+            provider_display_name: string;
+            model_id: string;
+            display_name: string;
+            model_ref: string;
+            routing_plane: components["schemas"]["InferenceRoutingPlane"];
+            enabled: boolean;
+            supports_tools: boolean;
+            supports_vision: boolean;
+            /** Format: int32 */
+            context_window: number;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        /** @description List of caller-defined Personal BYOK models. */
+        UserByokModelList: {
+            items: components["schemas"]["UserByokModel"][];
+        };
+        /** @description Request to register a Personal BYOK model bound to one of the caller's active Personal BYOK keys. */
+        CreateUserByokModelRequest: {
+            key_id: string;
+            model_id: string;
+            display_name: string;
+            enabled?: boolean;
+            supports_tools?: boolean;
+            supports_vision?: boolean;
+            /** Format: int32 */
+            context_window?: number;
+        };
+        /** @description Partial update for a caller-owned Personal BYOK model. */
+        UpdateUserByokModelRequest: {
+            display_name?: string;
+            enabled?: boolean;
+            supports_tools?: boolean;
+            supports_vision?: boolean;
+            /** Format: int32 */
+            context_window?: number;
+        };
+        /** @description Bot-selectable model annotated with its inference tier, routing plane, and credential owner. */
+        TieredSelectableModel: {
+            model_ref: string;
+            display_name: string;
+            provider: string;
+            provider_display_name: string;
+            tier: components["schemas"]["InferenceTierKind"];
+            routing_plane: components["schemas"]["InferenceRoutingPlane"];
+            /** @enum {string} */
+            credential_owner: "platform" | "org_token" | "team_byok" | "user_byok";
+            key_id?: string;
+            key_label?: string;
+            enabled: boolean;
+            supports_tools: boolean;
+            supports_vision: boolean;
+            /** Format: int32 */
+            context_window: number;
+        };
+        /** @description Grouped bot-selectable models across HuGo Inference (Cloud Bifrost), Team/Org Models (Org Admin enabled), and Personal BYOK Models (direct to provider). */
+        AvailableModelsResponse: {
+            account_id: string;
+            account_name: string;
+            /** @enum {string} */
+            account_kind: "org" | "personal";
+            user_id: string;
+            user_display_name: string;
+            team_token_available: boolean;
+            team_byok_available: boolean;
+            bifrost_boundary_note: string;
+            hugo_inference: components["schemas"]["TieredSelectableModel"][];
+            team_org: components["schemas"]["TieredSelectableModel"][];
+            personal_byok: components["schemas"]["TieredSelectableModel"][];
         };
     };
     responses: {
@@ -37804,6 +38348,978 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BoardMember"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getPlatformBifrostOverview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "service_name": "HuGo Inference Service",
+                     *       "routing_plane": "cloud_bifrost",
+                     *       "boundary_policy": "Only HuGo Inference traverses the Cloud Bifrost Router; Team BYOK and User Personal BYOK connect directly to upstream providers.",
+                     *       "router_health": "ok",
+                     *       "google_backend_mode": "google_vertex",
+                     *       "active_provider_pools": [
+                     *         "google_vertex",
+                     *         "anthropic",
+                     *         "openai"
+                     *       ],
+                     *       "upstream_providers": [],
+                     *       "offered_models": [],
+                     *       "metering": {
+                     *         "period_days": 30,
+                     *         "total_requests": 120,
+                     *         "total_input_tokens": 450000,
+                     *         "total_output_tokens": 180000,
+                     *         "total_cost_micros": 12500000,
+                     *         "active_org_accounts": 2
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformBifrostOverview"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getTeamInferenceConfig: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "account_id": "01J0000000000000000000ACME",
+                     *       "account_name": "Acme Robotics",
+                     *       "account_kind": "org",
+                     *       "team_token_enabled": true,
+                     *       "team_token_available": true,
+                     *       "team_byok_enabled": true,
+                     *       "monthly_budget_micros": 250000000,
+                     *       "remaining_budget_micros": 250000000,
+                     *       "enabled_models": [
+                     *         "hugo/fast",
+                     *         "hugo/smart",
+                     *         "anthropic/claude-sonnet-4-5",
+                     *         "team_byok:openai/gpt-4.1-mini"
+                     *       ],
+                     *       "available_catalog_models": [],
+                     *       "byok_keys": [],
+                     *       "version": 1,
+                     *       "updated_by": "01J00000000000000000ACME01",
+                     *       "updated_at": "2026-12-13T12:00:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["TeamInferenceConfig"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    putTeamInferenceConfig: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "team_token_enabled": true,
+                 *       "team_byok_enabled": true,
+                 *       "monthly_budget_micros": 250000000,
+                 *       "enabled_models": [
+                 *         "hugo/fast",
+                 *         "anthropic/claude-sonnet-4-5",
+                 *         "team_byok:openai/gpt-4.1-mini"
+                 *       ],
+                 *       "expected_version": 1
+                 *     }
+                 */
+                "application/json": components["schemas"]["PutTeamInferenceConfigRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "account_id": "01J0000000000000000000ACME",
+                     *       "account_name": "Acme Robotics",
+                     *       "account_kind": "org",
+                     *       "team_token_enabled": true,
+                     *       "team_token_available": true,
+                     *       "team_byok_enabled": true,
+                     *       "monthly_budget_micros": 250000000,
+                     *       "remaining_budget_micros": 250000000,
+                     *       "enabled_models": [
+                     *         "hugo/fast",
+                     *         "anthropic/claude-sonnet-4-5",
+                     *         "team_byok:openai/gpt-4.1-mini"
+                     *       ],
+                     *       "available_catalog_models": [],
+                     *       "byok_keys": [],
+                     *       "version": 2,
+                     *       "updated_by": "01J00000000000000000ACME01",
+                     *       "updated_at": "2026-12-13T12:05:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["TeamInferenceConfig"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listTeamByokKeys: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "items": [
+                     *         {
+                     *           "id": "01J0000000000000000TBK0001",
+                     *           "account_id": "01J0000000000000000000ACME",
+                     *           "provider": "openai",
+                     *           "provider_display_name": "OpenAI",
+                     *           "label": "Acme Production OpenAI Key",
+                     *           "routing_plane": "direct_provider",
+                     *           "fingerprint": "sha256:acme-team-openai-demo-v1",
+                     *           "status": "active",
+                     *           "version": 1,
+                     *           "created_at": "2026-12-13T12:00:00Z"
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": components["schemas"]["TeamByokKeyList"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    createTeamByokKey: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "provider": "openai",
+                 *       "label": "Acme Production OpenAI Key",
+                 *       "api_key": "sk-fixture-team-openai-key-value"
+                 *     }
+                 */
+                "application/json": components["schemas"]["CreateByokKeyRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J0000000000000000TBK0001",
+                     *       "account_id": "01J0000000000000000000ACME",
+                     *       "provider": "openai",
+                     *       "provider_display_name": "OpenAI",
+                     *       "label": "Acme Production OpenAI Key",
+                     *       "routing_plane": "direct_provider",
+                     *       "fingerprint": "sha256:9f86d081884c7d65",
+                     *       "status": "active",
+                     *       "version": 1,
+                     *       "created_at": "2026-12-13T12:00:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["TeamByokKey"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    rotateTeamByokKey: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description ULID of the Team BYOK key.
+                 * @example 01J0000000000000000TBK0001
+                 */
+                keyId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "api_key": "sk-fixture-team-openai-key-rotated",
+                 *       "label": "Acme Production OpenAI Key (Rotated)"
+                 *     }
+                 */
+                "application/json": components["schemas"]["RotateByokKeyRequest"];
+            };
+        };
+        responses: {
+            /** @description Rotated */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J0000000000000000TBK0001",
+                     *       "account_id": "01J0000000000000000000ACME",
+                     *       "provider": "openai",
+                     *       "provider_display_name": "OpenAI",
+                     *       "label": "Acme Production OpenAI Key (Rotated)",
+                     *       "routing_plane": "direct_provider",
+                     *       "fingerprint": "sha256:abcdef1234567890",
+                     *       "status": "active",
+                     *       "version": 2,
+                     *       "created_at": "2026-12-13T12:00:00Z",
+                     *       "rotated_at": "2026-12-13T12:10:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["TeamByokKey"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    revokeTeamByokKey: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description ULID of the Team BYOK key.
+                 * @example 01J0000000000000000TBK0001
+                 */
+                keyId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Revoked */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J0000000000000000TBK0001",
+                     *       "account_id": "01J0000000000000000000ACME",
+                     *       "provider": "openai",
+                     *       "provider_display_name": "OpenAI",
+                     *       "label": "Acme Production OpenAI Key",
+                     *       "routing_plane": "direct_provider",
+                     *       "fingerprint": "sha256:acme-team-openai-demo-v1",
+                     *       "status": "revoked",
+                     *       "version": 2,
+                     *       "created_at": "2026-12-13T12:00:00Z",
+                     *       "revoked_at": "2026-12-13T12:15:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["TeamByokKey"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listMyByokKeys: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "items": [
+                     *         {
+                     *           "id": "01J0000000000000000PBK0001",
+                     *           "account_id": "01J0000000000000000000ACME",
+                     *           "user_id": "01J00000000000000000ACME01",
+                     *           "provider": "anthropic",
+                     *           "provider_display_name": "Anthropic",
+                     *           "label": "My Personal Anthropic Key",
+                     *           "routing_plane": "direct_provider",
+                     *           "fingerprint": "sha256:owner-personal-anthropic-v1",
+                     *           "status": "active",
+                     *           "version": 1,
+                     *           "created_at": "2026-12-13T12:00:00Z"
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": components["schemas"]["UserByokKeyList"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    createMyByokKey: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "provider": "anthropic",
+                 *       "label": "My Personal Anthropic Key",
+                 *       "api_key": "sk-ant-fixture-personal-key"
+                 *     }
+                 */
+                "application/json": components["schemas"]["CreateByokKeyRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J0000000000000000PBK0001",
+                     *       "account_id": "01J0000000000000000000ACME",
+                     *       "user_id": "01J00000000000000000ACME01",
+                     *       "provider": "anthropic",
+                     *       "provider_display_name": "Anthropic",
+                     *       "label": "My Personal Anthropic Key",
+                     *       "routing_plane": "direct_provider",
+                     *       "fingerprint": "sha256:1234567890abcdef",
+                     *       "status": "active",
+                     *       "version": 1,
+                     *       "created_at": "2026-12-13T12:00:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["UserByokKey"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    rotateMyByokKey: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description ULID of the Personal BYOK key.
+                 * @example 01J0000000000000000PBK0001
+                 */
+                keyId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "api_key": "sk-ant-fixture-personal-key-v2"
+                 *     }
+                 */
+                "application/json": components["schemas"]["RotateByokKeyRequest"];
+            };
+        };
+        responses: {
+            /** @description Rotated */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J0000000000000000PBK0001",
+                     *       "account_id": "01J0000000000000000000ACME",
+                     *       "user_id": "01J00000000000000000ACME01",
+                     *       "provider": "anthropic",
+                     *       "provider_display_name": "Anthropic",
+                     *       "label": "My Personal Anthropic Key",
+                     *       "routing_plane": "direct_provider",
+                     *       "fingerprint": "sha256:fedcba0987654321",
+                     *       "status": "active",
+                     *       "version": 2,
+                     *       "created_at": "2026-12-13T12:00:00Z",
+                     *       "rotated_at": "2026-12-13T12:10:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["UserByokKey"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    revokeMyByokKey: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description ULID of the Personal BYOK key.
+                 * @example 01J0000000000000000PBK0001
+                 */
+                keyId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Revoked */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J0000000000000000PBK0001",
+                     *       "account_id": "01J0000000000000000000ACME",
+                     *       "user_id": "01J00000000000000000ACME01",
+                     *       "provider": "anthropic",
+                     *       "provider_display_name": "Anthropic",
+                     *       "label": "My Personal Anthropic Key",
+                     *       "routing_plane": "direct_provider",
+                     *       "fingerprint": "sha256:owner-personal-anthropic-v1",
+                     *       "status": "revoked",
+                     *       "version": 2,
+                     *       "created_at": "2026-12-13T12:00:00Z",
+                     *       "revoked_at": "2026-12-13T12:15:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["UserByokKey"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listMyByokModels: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "items": [
+                     *         {
+                     *           "id": "01J0000000000000000PBM0001",
+                     *           "account_id": "01J0000000000000000000ACME",
+                     *           "user_id": "01J00000000000000000ACME01",
+                     *           "key_id": "01J0000000000000000PBK0001",
+                     *           "key_label": "My Personal Anthropic Key",
+                     *           "provider": "anthropic",
+                     *           "provider_display_name": "Anthropic",
+                     *           "model_id": "claude-sonnet-4-5",
+                     *           "display_name": "Claude Sonnet 4.5 (Personal)",
+                     *           "model_ref": "personal_byok:anthropic/claude-sonnet-4-5",
+                     *           "routing_plane": "direct_provider",
+                     *           "enabled": true,
+                     *           "supports_tools": true,
+                     *           "supports_vision": true,
+                     *           "context_window": 200000,
+                     *           "created_at": "2026-12-13T12:00:00Z",
+                     *           "updated_at": "2026-12-13T12:00:00Z"
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": components["schemas"]["UserByokModelList"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    createMyByokModel: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "key_id": "01J0000000000000000PBK0001",
+                 *       "model_id": "claude-sonnet-4-5",
+                 *       "display_name": "Claude Sonnet 4.5 (Personal)",
+                 *       "enabled": true,
+                 *       "supports_tools": true,
+                 *       "supports_vision": true,
+                 *       "context_window": 200000
+                 *     }
+                 */
+                "application/json": components["schemas"]["CreateUserByokModelRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J0000000000000000PBM0001",
+                     *       "account_id": "01J0000000000000000000ACME",
+                     *       "user_id": "01J00000000000000000ACME01",
+                     *       "key_id": "01J0000000000000000PBK0001",
+                     *       "key_label": "My Personal Anthropic Key",
+                     *       "provider": "anthropic",
+                     *       "provider_display_name": "Anthropic",
+                     *       "model_id": "claude-sonnet-4-5",
+                     *       "display_name": "Claude Sonnet 4.5 (Personal)",
+                     *       "model_ref": "personal_byok:anthropic/claude-sonnet-4-5",
+                     *       "routing_plane": "direct_provider",
+                     *       "enabled": true,
+                     *       "supports_tools": true,
+                     *       "supports_vision": true,
+                     *       "context_window": 200000,
+                     *       "created_at": "2026-12-13T12:00:00Z",
+                     *       "updated_at": "2026-12-13T12:00:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["UserByokModel"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    deleteMyByokModel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /**
+                 * @description ULID of the Personal BYOK model.
+                 * @example 01J0000000000000000PBM0001
+                 */
+                modelId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            204: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    updateMyByokModel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /**
+                 * @description ULID of the Personal BYOK model.
+                 * @example 01J0000000000000000PBM0001
+                 */
+                modelId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "display_name": "Claude Sonnet 4.5 (Personal)",
+                 *       "enabled": false
+                 *     }
+                 */
+                "application/json": components["schemas"]["UpdateUserByokModelRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J0000000000000000PBM0001",
+                     *       "account_id": "01J0000000000000000000ACME",
+                     *       "user_id": "01J00000000000000000ACME01",
+                     *       "key_id": "01J0000000000000000PBK0001",
+                     *       "key_label": "My Personal Anthropic Key",
+                     *       "provider": "anthropic",
+                     *       "provider_display_name": "Anthropic",
+                     *       "model_id": "claude-sonnet-4-5",
+                     *       "display_name": "Claude Sonnet 4.5 (Personal)",
+                     *       "model_ref": "personal_byok:anthropic/claude-sonnet-4-5",
+                     *       "routing_plane": "direct_provider",
+                     *       "enabled": false,
+                     *       "supports_tools": true,
+                     *       "supports_vision": true,
+                     *       "context_window": 200000,
+                     *       "created_at": "2026-12-13T12:00:00Z",
+                     *       "updated_at": "2026-12-13T12:05:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["UserByokModel"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listMyAvailableModels: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "account_id": "01J0000000000000000000ACME",
+                     *       "account_name": "Acme Robotics",
+                     *       "account_kind": "org",
+                     *       "user_id": "01J00000000000000000ACME03",
+                     *       "user_display_name": "Acme Member",
+                     *       "team_token_available": true,
+                     *       "team_byok_available": true,
+                     *       "bifrost_boundary_note": "Only HuGo Inference routes through the Cloud Bifrost Router; Team BYOK and Personal BYOK connect directly to upstream providers.",
+                     *       "hugo_inference": [
+                     *         {
+                     *           "model_ref": "cloud:hugo/fast",
+                     *           "display_name": "HUGO Fast",
+                     *           "provider": "hugo",
+                     *           "provider_display_name": "HuGo Inference",
+                     *           "tier": "hugo_inference",
+                     *           "routing_plane": "cloud_bifrost",
+                     *           "credential_owner": "platform",
+                     *           "enabled": true,
+                     *           "supports_tools": true,
+                     *           "supports_vision": true,
+                     *           "context_window": 128000
+                     *         }
+                     *       ],
+                     *       "team_org": [
+                     *         {
+                     *           "model_ref": "team_byok:openai/gpt-4.1-mini",
+                     *           "display_name": "GPT-4.1 Mini (Team BYOK)",
+                     *           "provider": "openai",
+                     *           "provider_display_name": "OpenAI",
+                     *           "tier": "team_org",
+                     *           "routing_plane": "direct_provider",
+                     *           "credential_owner": "team_byok",
+                     *           "enabled": true,
+                     *           "supports_tools": true,
+                     *           "supports_vision": true,
+                     *           "context_window": 128000
+                     *         }
+                     *       ],
+                     *       "personal_byok": [
+                     *         {
+                     *           "model_ref": "personal_byok:openai/gpt-4.1",
+                     *           "display_name": "GPT-4.1 (Personal)",
+                     *           "provider": "openai",
+                     *           "provider_display_name": "OpenAI",
+                     *           "tier": "personal_byok",
+                     *           "routing_plane": "direct_provider",
+                     *           "credential_owner": "user_byok",
+                     *           "enabled": true,
+                     *           "supports_tools": true,
+                     *           "supports_vision": true,
+                     *           "context_window": 128000
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": components["schemas"]["AvailableModelsResponse"];
                 };
             };
             400: components["responses"]["BadRequest"];

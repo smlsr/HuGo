@@ -4,7 +4,7 @@ Every screen of the Flutter app (F) and the React web app and portal (W). Design
 
 UX rules: five states on every screen (loading, empty, error, ready, offline); every clickable below has the `data-testid` (web) or widget `Key` (Flutter) shown and a user-event test asserting the stated result; actions the caller lacks in `getMyPermissions` are hidden or disabled; status is never shown by colour alone; the version footer `ui-version` is on every screen.
 
-Shell navigation (`CR-028` three-mode shell): users choose between their Casbin-eligible workspace modes via the bottom-left identity bar and upward mode switcher (`mode-switcher-trigger` / `mode-switcher-menu`, shown when eligible for 2+ modes), which displays the user's name, `Individual` vs `<Org Name> · Member` account status, active mode badge, and (in User Mode only) the lower-left User Settings gear button (`user-settings-gear` opening `user-settings-panel`, including **Personal BYOK & Models** linking to `/model-profiles`). Each mode changes the sidebar exclusively to that mode's items and applies distinct visual framing (`data-workspace-mode`): **Platform Admin Mode** (`platform-admin`: System Health, Teams / Orgs Manager, Platform Admins, Secrets Vault, **HuGo Inference & Bifrost Router**, OTel Collector, Maintenance, Platform Audit Logs); **Team / Org Admin Mode** (`org-admin`, member org admins only — never `individual` accounts: Team / Org Manager, Audit Logs, Policies & Rules, Fleet & Bot Servers, Org Billing & Budgets, Plan & Limits, SSO, Token Policies, **Team BYOK & Enabled Models** at `/model-profiles`, Model/Knowledge/Browser/Connectors Governance); and **User Mode** (`user`: Bots & Roster, Approvals Inbox, Message Boards, Routines & Calendar, Assignments, Knowledge, Research, Companions, Devices, Skills, Plugins, MCP, Integrations, Browser Backends, Credentials, Models & BYOK, Model Profiles, Prompts, Storage, Settings). The upper-right header renders the live **Bot Server & Companion Status** control (`runtime-status-trigger` / `runtime-status-popover`, showing explicit counts such as `No Bot Server · 0 Companions` or `1 Local Bot Server · 2 Companions`, connected vs offline `hugod` Bot Servers with named bots, connected Companions, pairing shortcuts, and secondary `Platform Event Stream: Live / Polling` status).
+Shell navigation (`CR-028` three-mode shell): users choose between their Casbin-eligible workspace modes via the bottom-left identity bar and upward mode switcher (`mode-switcher-trigger` / `mode-switcher-menu`, shown when eligible for 2+ modes), which displays the user's name, `Individual` vs `<Org Name> · Member` account status, active mode badge, and (in User Mode only) the lower-left User Settings gear button (`user-settings-gear` opening `user-settings-panel`, including **Personal BYOK & Models** linking to `/model-profiles` and `/settings/models` plus embedded `<PersonalByokModelsPanel compact />` when `user_byok:read` is allowed). Each mode changes the sidebar exclusively to that mode's items and applies distinct visual framing (`data-workspace-mode`): **Platform Admin Mode** (`platform-admin`: System Health, Teams / Orgs Manager, Organizations & Users at `/admin/platform/orgs`, Platform Plans at `/admin/platform/plans`, Platform Admins, Secrets Vault, **HuGo Inference & Bifrost Router**, OTel Collector, Maintenance, Platform Audit Logs at `/admin/platform/audit`); **Team / Org Admin Mode** (`org-admin`, member org admins only — never `individual` accounts: Team / Org Manager, Audit Logs, Policies & Rules, Fleet & Bot Servers, Org Billing & Budgets, Plan & Limits, SSO, Token Policies, **Team Inference & BYOK** at `/portal/team-inference`, **Team BYOK & Enabled Models** at `/model-profiles`, Model/Knowledge/Browser/Connectors Governance); and **User Mode** (`user`: Bots & Roster, Approvals Inbox, Message Boards, Routines & Calendar, Assignments, Knowledge, Research, Companions, Devices, Skills, Plugins, MCP, Integrations, Browser Backends, Credentials, Models & BYOK, **Personal BYOK & Models** at `/settings/models`, Model Profiles, Prompts, Storage, Settings). The upper-right header renders the live **Bot Server & Companion Status** control (`runtime-status-trigger` / `runtime-status-popover`, showing explicit counts such as `No Bot Server · 0 Companions` or `1 Local Bot Server · 2 Companions`, connected vs offline `hugod` Bot Servers with named bots, connected Companions, pairing shortcuts, and secondary `Platform Event Stream: Live / Polling` status).
 
 ## Brand assets (`CR-006`, updated `CR-011`)
 
@@ -702,11 +702,11 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | `otel-reload` | requests hot reload / `SIGHUP` and reports post-reload health |
 | `otel-restart` | performs supervised restart when hot reload is unavailable and reports post-restart health |
 
-## S43 Platform Bifrost (`CR-014`, `D-076`)
+## S43 Platform Bifrost — HuGo Inference Service (`CR-014`, `D-076`, `CR-031`)
 
-- Route: `/admin/platform/bifrost` · Clients: W · Tickets: CAP-PLAT-ADMIN-WEB
-- Job: Inspect live Bifrost router health, provider pools, routing / fallback / circuit-breaker state, manage platform-owned upstream provider keys, and choose the platform Gemini backend mode (`google_vertex` vs `google_ai_studio`).
-- Binds to: `getPlatformBifrostStatus`, `getPlatformBifrostConfig`, `putPlatformBifrostConfig`, `validatePlatformBifrostConfig`, `reloadPlatformBifrostConfig`, `restartPlatformBifrost`, `listPlatformBifrostProviders`, `putPlatformBifrostProviderSecret`, `revokePlatformBifrostProviderSecret`, `testPlatformBifrostProvider`
+- Route: `/admin/platform/bifrost` (and `/platform/bifrost` alias) · Clients: W · Tickets: CAP-PLAT-ADMIN-WEB, CR-031
+- Job: Manage the **HuGo Inference Service** (Cloud Bifrost Router, platform-owned upstream provider keys, platform-offered HuGo Inference models, routing / fallback / circuit-breaker state, Gemini backend mode `google_vertex` vs `google_ai_studio`, health, and metering). Enforces and clearly communicates that ONLY HuGo Inference traverses the Cloud Bifrost Router while Team BYOK and Personal BYOK connect directly to upstream providers.
+- Binds to: `getPlatformBifrostOverview`, `getPlatformBifrostStatus`, `getPlatformBifrostConfig`, `putPlatformBifrostConfig`, `validatePlatformBifrostConfig`, `reloadPlatformBifrostConfig`, `restartPlatformBifrost`, `listPlatformBifrostProviders`, `putPlatformBifrostProviderSecret`, `revokePlatformBifrostProviderSecret`, `testPlatformBifrostProvider`
 - States: loading, empty, error, ready, offline
 
 | Clickable (test id) | Result |
@@ -927,6 +927,39 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | `audit-filter` | filters Platform/System audit rows by search, actor, action, resource type, or outcome |
 | `audit-export` | exports filtered Platform audit rows as CSV or JSON |
 | `audit-row-<id>` | opens `audit-detail-drawer` with metadata, actor, request/IP context, and hashes |
+
+## S54 Team / Org Inference & BYOK (`CR-031`)
+
+- Route: `/portal/team-inference` · Clients: W · Tickets: CR-031
+- Job: Configure Org-level inference access for Team/Org Admins (`accounts.kind == 'org'`): toggle Team/Org Token availability and monthly allowance, add/rotate/revoke write-only Team BYOK provider keys (direct-to-provider, bypassing Cloud Bifrost), and explicitly toggle which models are ENABLED by the Team/Org Admin for Org members. Displays human-readable display names with click/hover ID reveal.
+- Binds to: `getTeamInferenceConfig`, `putTeamInferenceConfig`, `listTeamByokKeys`, `createTeamByokKey`, `rotateTeamByokKey`, `revokeTeamByokKey`, `getMyPermissions`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `team-token-toggle` | enables or disables Org member access to the Team/Org HuGo Inference Token (`team_inference:admin`) |
+| `team-byok-toggle` | enables or disables Org member access to Team BYOK provider keys (`team_inference:admin`) |
+| `team-model-toggle-<model>` | toggles whether a specific HuGo Inference or Team BYOK model is ENABLED for Org members (`team_inference:admin`) |
+| `team-inference-save` | saves Team/Org Token settings, budget allowance, and enabled-models allowlist via `putTeamInferenceConfig` |
+| `team-byok-key-add` | adds a write-only Team BYOK provider key via `createTeamByokKey` (never displays plaintext; routes direct-to-provider) |
+| `team-byok-key-rotate-<keyId>` | rotates an active Team BYOK provider key via `rotateTeamByokKey` |
+| `team-byok-key-revoke-<keyId>` | revokes a Team BYOK provider key via `revokeTeamByokKey` and scrubs ciphertext |
+
+## S55 Personal BYOK & Models (`CR-031`)
+
+- Route: `/settings/models` (also exported as reusable `<PersonalByokModelsPanel />` and linked from `S17` `/models` and `S38` `/models/profiles`) · Clients: W · Tickets: CR-031
+- Job: Allow any authenticated user (standalone `personal` or Org `member`) to manage their own write-only Personal BYOK provider keys and custom Personal Models for their bots (direct-to-provider, bypassing Cloud Bifrost), and inspect all bot-selectable models grouped cleanly into **HuGo Inference (Cloud Bifrost)**, **Team / Org Models (Org Admin Enabled)**, and **Personal BYOK Models (Direct to Provider)**. Displays human-readable display names with click/hover ID reveal.
+- Binds to: `listMyByokKeys`, `createMyByokKey`, `rotateMyByokKey`, `revokeMyByokKey`, `listMyByokModels`, `createMyByokModel`, `updateMyByokModel`, `deleteMyByokModel`, `listMyAvailableModels`, `getMyPermissions`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `my-byok-key-add` | adds a write-only Personal BYOK provider key via `createMyByokKey` |
+| `my-byok-key-rotate-<keyId>` | rotates a Personal BYOK provider key via `rotateMyByokKey` |
+| `my-byok-key-revoke-<keyId>` | revokes a Personal BYOK provider key via `revokeMyByokKey` |
+| `my-byok-model-add` | defines a new Personal BYOK model bound to an active personal key via `createMyByokModel` |
+| `my-byok-model-toggle-<modelId>` | enables or disables a Personal BYOK model via `updateMyByokModel` |
+| `my-byok-model-delete-<modelId>` | deletes a Personal BYOK model via `deleteMyByokModel` |
 
 ## S56 Platform Plans (`CR-033`)
 

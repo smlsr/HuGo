@@ -1035,6 +1035,96 @@ describe('CAP-PLAT-ADMIN-WEB S39-S43 Platform Admin Screens', () => {
     bfLiveNoRevView.unmount();
   });
 
+  it('CR-031 AC2: PlatformBifrostPage renders HuGo Inference Service overview, strict Cloud Bifrost boundary banner, and click-to-toggle model IDs', async () => {
+    const user = userEvent.setup();
+    renderWithAuth({
+      permissions: ALL_PLATFORM_PERMS,
+      customFetch: async (input) => {
+        const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+        if (url.includes('/bifrost/status')) {
+          return new Response(
+            JSON.stringify({
+              service: 'hugo-bifrost',
+              health: 'ok',
+              google_backend_mode: 'google_vertex',
+              active_provider_pools: ['google'],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url.includes('/bifrost/config')) {
+          return new Response(
+            JSON.stringify({
+              revision: 'rev-1',
+              google_backend_mode: 'google_vertex',
+              config_text: '{}',
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url.includes('/bifrost/providers')) {
+          return new Response(
+            JSON.stringify({
+              items: [
+                {
+                  provider_id: 'google',
+                  provider: 'google',
+                  credential_source: 'platform_managed',
+                  health: 'ok',
+                  fingerprint: 'adc',
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url.includes('/bifrost/overview')) {
+          return new Response(
+            JSON.stringify({
+              service_name: 'HuGo Inference Service (Cloud Bifrost Router)',
+              routing_plane: 'cloud_bifrost',
+              boundary_policy:
+                'Cloud Bifrost exclusively executes platform-managed HuGo Inference requests. Team BYOK and Personal BYOK never route through Cloud Bifrost.',
+              router_health: 'ok',
+              google_backend_mode: 'google_vertex',
+              active_provider_pools: ['google'],
+              upstream_providers: [],
+              offered_models: [
+                {
+                  id: 'hugo/fast',
+                  display_name: 'HuGo Fast',
+                  provider: 'hugo',
+                },
+              ],
+              metering: {
+                period_days: 30,
+                total_requests: 120,
+                total_input_tokens: 50000,
+                total_output_tokens: 25000,
+                total_cost_micros: 1500000,
+                active_org_accounts: 2,
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response('{}', { status: 404 });
+      },
+      children: <PlatformBifrostPage />,
+    });
+
+    expect(await screen.findByTestId('bifrost-boundary-banner')).toHaveTextContent(
+      'Team BYOK and Personal BYOK',
+    );
+    expect(await screen.findByTestId('bifrost-overview-card')).toHaveTextContent('120 requests');
+    const modelLabel = screen.getByTestId('bifrost-model-label-hugo/fast');
+    expect(modelLabel).toHaveTextContent('HuGo Fast');
+    await user.click(modelLabel);
+    expect(modelLabel).toHaveTextContent('ID: hugo/fast');
+    await user.click(modelLabel);
+    expect(modelLabel).toHaveTextContent('HuGo Fast');
+  });
+
   it('CR-023: renders grouped Known Platform Secrets Catalog with accessible (i) popovers, external status pills, filtering, and one-click Set pre-fill', async () => {
     const user = userEvent.setup();
     const GOOGLE_SECRET_PLAINTEXT = 'GOCSPX-NeverShowInDom-CR023-Secret';

@@ -74,6 +74,7 @@ import {
 import { BillingRoute } from '../routes/billing';
 import { BotPanelRoute } from '../routes/bot-panel';
 import { BrowserBackendsPage } from '../routes/browser-backends';
+import { ByokModelsRoute } from '../routes/byok';
 import { ChannelRouterEntry } from '../routes/channels/route';
 import { ChatRoute } from '../routes/chat';
 import { CompanionsRoute } from '../routes/companions/route';
@@ -117,6 +118,7 @@ import { SettingsProfileScreen } from '../routes/settings-profile';
 import { SkillsRoute } from '../routes/skills/route';
 import { SsoProvidersRoute } from '../routes/sso-providers/route';
 import { StorageScreen } from '../routes/storage/route';
+import { TeamInferenceRoute } from '../routes/team-inference';
 import { TeachRoute } from '../routes/teach/route';
 import { TerminalFilesRoute } from '../routes/terminal-files/route';
 import { PromptPackInspector, PromptStudioScreen } from '../routes/prompts';
@@ -567,6 +569,10 @@ function DefaultProtectedScreen({
       return <KvCalendarScreen botId={params.botId!} />;
     case 'S51':
       return <RunTransferAttachmentsScreen runId={params.runId!} />;
+    case 'S54':
+      return <TeamInferenceRoute />;
+    case 'S55':
+      return <ByokModelsRoute />;
     default:
       return <ShellScreenView definition={definition} />;
   }
@@ -1645,6 +1651,15 @@ export function createAppRouter({
     },
   });
 
+  const platformBifrostAliasRoute = createRoute({
+    getParentRoute: () => protectedLayoutRoute,
+    path: '/platform/bifrost',
+    component: () => {
+      const Custom = screens?.S43;
+      return Custom ? <Custom /> : <PlatformBifrostPage />;
+    },
+  });
+
   const platformOrgsRoute = createRoute({
     getParentRoute: () => protectedLayoutRoute,
     path: '/admin/platform/orgs',
@@ -1711,6 +1726,7 @@ export function createAppRouter({
       platformSecretsAliasRoute,
       platformOtelRoute,
       platformBifrostRoute,
+      platformBifrostAliasRoute,
       platformOrgsRoute,
       platformAuditRoute,
       platformPlansRoute,

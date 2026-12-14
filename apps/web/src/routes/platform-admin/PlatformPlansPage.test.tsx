@@ -299,7 +299,7 @@ afterEach(() => {
   });
 });
 
-describe('CR-033 S52 Platform Plans Screen', () => {
+describe('CR-033 S56 Platform Plans Screen', () => {
   it('AC1: RBAC hides Platform Plans nav and mutations for non-platform or read-only users and allows Platform Admins via both /admin/platform/plans and /platform/plans', async () => {
     const nonPlatformFetch: typeof fetch = async (input) => {
       const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);

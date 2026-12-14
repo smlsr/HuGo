@@ -177,6 +177,7 @@ type Config struct {
 	PlatformAdmin       *platformsvc.Service
 	PlatformBifrost     *platformbifrost.Service
 	PlatformOtel        *platformotel.Service
+	DB                  *gorm.DB
 	Auditor             AuditAppender
 	Tx                  ports.Tx
 	Commands            ports.Commands
@@ -205,6 +206,7 @@ type Handler struct {
 	platformAdmin       *platformsvc.Service
 	platformBifrost     *platformbifrost.Service
 	platformOtel        *platformotel.Service
+	db                  *gorm.DB
 	auditor             AuditAppender
 	commands            ports.Commands
 	forwarder           ports.Forwarder
@@ -258,6 +260,7 @@ func NewHandler(cfg Config) *Handler {
 		platformAdmin:       cfg.PlatformAdmin,
 		platformBifrost:     cfg.PlatformBifrost,
 		platformOtel:        cfg.PlatformOtel,
+		db:                  cfg.DB,
 		auditor:             cfg.Auditor,
 		commands:            cfg.Commands,
 		forwarder:           cfg.Forwarder,
@@ -3131,6 +3134,10 @@ func (s *platformServer) ExportPlatformAuditEvents(w http.ResponseWriter, r *htt
 	s.handler.ExportPlatformAuditEvents(w, r, params)
 }
 
+func (s *platformServer) GetPlatformBifrostOverview(w http.ResponseWriter, r *http.Request) {
+	s.handler.GetPlatformBifrostOverview(w, r)
+}
+
 func (s *platformServer) GetPlatformBifrostStatus(w http.ResponseWriter, r *http.Request) {
 	s.handler.GetPlatformBifrostStatus(w, r)
 }
@@ -3267,6 +3274,7 @@ func WireApp(a *app.App) {
 			if cfg.CoreStore == nil {
 				cfg.CoreStore = cs
 			}
+			cfg.DB = cs.DB()
 			if cfg.Auditor == nil {
 				if appStore, err := approvals.OpenGORM(cs.DB(), approvals.WithLogger(a.Logger), approvals.WithClock(a.Clock)); err == nil {
 					cfg.Auditor = appStore.AuditChain()
