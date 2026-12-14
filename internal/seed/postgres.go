@@ -496,6 +496,22 @@ func (s *PostgresStore) InTx(ctx context.Context, fn func(ctx context.Context) e
 		tx:          tx,
 		resetTables: make(map[string]bool),
 	})
+	// Acquire seed/audit advisory locks upfront before any manifest section
+	// takes row-level locks on accounts/platform_admins/etc., matching the
+	// canonical lock order in UpsertBootstrapAdminTx (`hugo:bootstrap_admin` ->
+	// `hugo:platform_admin:audit` -> `hugo:audit_chain:<platform>`).
+	for _, lockKey := range []string{
+		bootstrapAdminAdvisoryLockKey,
+		platformAdminAuditAdvisoryLockKey,
+		"hugo:audit_chain:" + seedPlatformAccountID,
+	} {
+		if _, err := tx.ExecContext(txCtx,
+			"SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+			lockKey,
+		); err != nil {
+			return fmt.Errorf("acquire seed advisory lock %s: %w", lockKey, classifyConnError(err))
+		}
+	}
 	if err := fn(txCtx); err != nil {
 		return err
 	}
@@ -646,24 +662,6 @@ func (s *PostgresStore) Upsert(ctx context.Context, section Section, record Reco
 		}
 		whereClauses = append(whereClauses, fmt.Sprintf("%s IS NOT DISTINCT FROM %s", quoteIdent(nk), pgPlaceholder(i+1, meta.typeName)))
 		whereArgs = append(whereArgs, val)
-	}
-
-	if section.Entity == "platform_admin_audit" {
-		// Serialize against concurrent EnsureBootstrapAdminOnStartup and
-		// PlatformAdminAuditRepo.Append using the canonical lock order
-		// (`hugo:bootstrap_admin` -> `hugo:platform_admin:audit`).
-		if _, err := s.querier(ctx).ExecContext(ctx,
-			"SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
-			bootstrapAdminAdvisoryLockKey,
-		); err != nil {
-			return false, fmt.Errorf("lock bootstrap admin for platform_admin_audit: %w", classifyConnError(err))
-		}
-		if _, err := s.querier(ctx).ExecContext(ctx,
-			"SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
-			platformAdminAuditAdvisoryLockKey,
-		); err != nil {
-			return false, fmt.Errorf("lock platform_admin_audit chain: %w", classifyConnError(err))
-		}
 	}
 
 	existsQuery := fmt.Sprintf("SELECT EXISTS (SELECT 1 FROM %s WHERE %s)", quoteIdent(section.Entity), strings.Join(whereClauses, " AND "))

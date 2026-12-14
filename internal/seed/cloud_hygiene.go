@@ -499,14 +499,22 @@ func UpsertBootstrapAdminTx(ctx context.Context, tx *sql.Tx, isPostgres bool, op
 		return false, nil
 	}
 
-	// Serialize concurrent replica startups and `cloud-seed` runs on PostgreSQL
-	// so multi-replica rollouts never race on users/accounts/credentials/casbin_rule.
+	// Serialize concurrent replica startups, `cloud-seed` runs, and audit appends
+	// on PostgreSQL BEFORE acquiring any row locks, using the same canonical order
+	// as PostgresStore.InTx (`hugo:bootstrap_admin` -> `hugo:platform_admin:audit`
+	// -> `hugo:audit_chain:<platform>`).
 	if isPostgres {
-		if _, err := tx.ExecContext(ctx,
-			"SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+		for _, lockKey := range []string{
 			bootstrapAdminAdvisoryLockKey,
-		); err != nil {
-			return false, fmt.Errorf("seed: bootstrap admin advisory lock: %w", err)
+			platformAdminAuditAdvisoryLockKey,
+			"hugo:audit_chain:" + seedPlatformAccountID,
+		} {
+			if _, err := tx.ExecContext(ctx,
+				"SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+				lockKey,
+			); err != nil {
+				return false, fmt.Errorf("seed: acquire advisory lock %s: %w", lockKey, err)
+			}
 		}
 	}
 
@@ -964,18 +972,6 @@ func ensureBootstrapAuditRowsTx(ctx context.Context, tx *sql.Tx, isPostgres bool
 		return false, err
 	}
 	if hasPAAudit {
-		// Serialize against concurrent PlatformAdminAuditRepo.Append and
-		// PostgresStore.Upsert (`hugo:bootstrap_admin` -> `hugo:platform_admin:audit`)
-		// so two genesis rows can never commit concurrently.
-		if isPostgres {
-			if _, err := tx.ExecContext(ctx,
-				"SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
-				platformAdminAuditAdvisoryLockKey,
-			); err != nil {
-				return false, fmt.Errorf("lock platform_admin_audit chain: %w", err)
-			}
-		}
-
 		// Self-heal an out-of-order BootstrapPlatformAuditID row written when
 		// pre-existing rows already owned the genesis slot: if BootstrapPlatformAuditID
 		// sorts first yet its hash_prev is not AuditGenesisHash (and no row chains off
@@ -1040,15 +1036,6 @@ func ensureBootstrapAuditRowsTx(ctx context.Context, tx *sql.Tx, isPostgres bool
 		return false, err
 	}
 	if hasAuditEvents {
-		// Serialize against concurrent AuditChain.Append for the `platform` account.
-		if isPostgres {
-			if _, err := tx.ExecContext(ctx,
-				"SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
-				"hugo:audit_chain:"+seedPlatformAccountID,
-			); err != nil {
-				return false, fmt.Errorf("lock platform audit_events chain: %w", err)
-			}
-		}
 		var platRows int
 		if err := tx.QueryRowContext(ctx,
 			rebindSQL("SELECT COUNT(*) FROM audit_events WHERE account_id = ?", isPostgres),
