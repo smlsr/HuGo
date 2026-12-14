@@ -21,6 +21,18 @@ abstract class _$TeamInferenceConfigCWProxy {
 
   TeamInferenceConfig teamByokEnabled(bool teamByokEnabled);
 
+  TeamInferenceConfig cloudInferenceEnabled(bool? cloudInferenceEnabled);
+
+  TeamInferenceConfig allowPersonalByok(bool? allowPersonalByok);
+
+  TeamInferenceConfig planCloudInferenceEnabled(
+    bool? planCloudInferenceEnabled,
+  );
+
+  TeamInferenceConfig planCloudInferenceModels(
+    List<String>? planCloudInferenceModels,
+  );
+
   TeamInferenceConfig monthlyBudgetMicros(int monthlyBudgetMicros);
 
   TeamInferenceConfig remainingBudgetMicros(int remainingBudgetMicros);
@@ -52,6 +64,10 @@ abstract class _$TeamInferenceConfigCWProxy {
     bool teamTokenEnabled,
     bool teamTokenAvailable,
     bool teamByokEnabled,
+    bool? cloudInferenceEnabled,
+    bool? allowPersonalByok,
+    bool? planCloudInferenceEnabled,
+    List<String>? planCloudInferenceModels,
     int monthlyBudgetMicros,
     int remainingBudgetMicros,
     List<String> enabledModels,
@@ -92,6 +108,24 @@ class _$TeamInferenceConfigCWProxyImpl implements _$TeamInferenceConfigCWProxy {
   @override
   TeamInferenceConfig teamByokEnabled(bool teamByokEnabled) =>
       this(teamByokEnabled: teamByokEnabled);
+
+  @override
+  TeamInferenceConfig cloudInferenceEnabled(bool? cloudInferenceEnabled) =>
+      this(cloudInferenceEnabled: cloudInferenceEnabled);
+
+  @override
+  TeamInferenceConfig allowPersonalByok(bool? allowPersonalByok) =>
+      this(allowPersonalByok: allowPersonalByok);
+
+  @override
+  TeamInferenceConfig planCloudInferenceEnabled(
+    bool? planCloudInferenceEnabled,
+  ) => this(planCloudInferenceEnabled: planCloudInferenceEnabled);
+
+  @override
+  TeamInferenceConfig planCloudInferenceModels(
+    List<String>? planCloudInferenceModels,
+  ) => this(planCloudInferenceModels: planCloudInferenceModels);
 
   @override
   TeamInferenceConfig monthlyBudgetMicros(int monthlyBudgetMicros) =>
@@ -139,6 +173,10 @@ class _$TeamInferenceConfigCWProxyImpl implements _$TeamInferenceConfigCWProxy {
     Object? teamTokenEnabled = const $CopyWithPlaceholder(),
     Object? teamTokenAvailable = const $CopyWithPlaceholder(),
     Object? teamByokEnabled = const $CopyWithPlaceholder(),
+    Object? cloudInferenceEnabled = const $CopyWithPlaceholder(),
+    Object? allowPersonalByok = const $CopyWithPlaceholder(),
+    Object? planCloudInferenceEnabled = const $CopyWithPlaceholder(),
+    Object? planCloudInferenceModels = const $CopyWithPlaceholder(),
     Object? monthlyBudgetMicros = const $CopyWithPlaceholder(),
     Object? remainingBudgetMicros = const $CopyWithPlaceholder(),
     Object? enabledModels = const $CopyWithPlaceholder(),
@@ -173,6 +211,25 @@ class _$TeamInferenceConfigCWProxyImpl implements _$TeamInferenceConfigCWProxy {
           ? _value.teamByokEnabled
           // ignore: cast_nullable_to_non_nullable
           : teamByokEnabled as bool,
+      cloudInferenceEnabled:
+          cloudInferenceEnabled == const $CopyWithPlaceholder()
+          ? _value.cloudInferenceEnabled
+          // ignore: cast_nullable_to_non_nullable
+          : cloudInferenceEnabled as bool?,
+      allowPersonalByok: allowPersonalByok == const $CopyWithPlaceholder()
+          ? _value.allowPersonalByok
+          // ignore: cast_nullable_to_non_nullable
+          : allowPersonalByok as bool?,
+      planCloudInferenceEnabled:
+          planCloudInferenceEnabled == const $CopyWithPlaceholder()
+          ? _value.planCloudInferenceEnabled
+          // ignore: cast_nullable_to_non_nullable
+          : planCloudInferenceEnabled as bool?,
+      planCloudInferenceModels:
+          planCloudInferenceModels == const $CopyWithPlaceholder()
+          ? _value.planCloudInferenceModels
+          // ignore: cast_nullable_to_non_nullable
+          : planCloudInferenceModels as List<String>?,
       monthlyBudgetMicros: monthlyBudgetMicros == const $CopyWithPlaceholder()
           ? _value.monthlyBudgetMicros
           // ignore: cast_nullable_to_non_nullable
@@ -259,6 +316,22 @@ TeamInferenceConfig _$TeamInferenceConfigFromJson(
         (v) => v as bool,
       ),
       teamByokEnabled: $checkedConvert('team_byok_enabled', (v) => v as bool),
+      cloudInferenceEnabled: $checkedConvert(
+        'cloud_inference_enabled',
+        (v) => v as bool?,
+      ),
+      allowPersonalByok: $checkedConvert(
+        'allow_personal_byok',
+        (v) => v as bool?,
+      ),
+      planCloudInferenceEnabled: $checkedConvert(
+        'plan_cloud_inference_enabled',
+        (v) => v as bool?,
+      ),
+      planCloudInferenceModels: $checkedConvert(
+        'plan_cloud_inference_models',
+        (v) => (v as List<dynamic>?)?.map((e) => e as String).toList(),
+      ),
       monthlyBudgetMicros: $checkedConvert(
         'monthly_budget_micros',
         (v) => (v as num).toInt(),
@@ -302,6 +375,10 @@ TeamInferenceConfig _$TeamInferenceConfigFromJson(
     'teamTokenEnabled': 'team_token_enabled',
     'teamTokenAvailable': 'team_token_available',
     'teamByokEnabled': 'team_byok_enabled',
+    'cloudInferenceEnabled': 'cloud_inference_enabled',
+    'allowPersonalByok': 'allow_personal_byok',
+    'planCloudInferenceEnabled': 'plan_cloud_inference_enabled',
+    'planCloudInferenceModels': 'plan_cloud_inference_models',
     'monthlyBudgetMicros': 'monthly_budget_micros',
     'remainingBudgetMicros': 'remaining_budget_micros',
     'enabledModels': 'enabled_models',
@@ -322,6 +399,10 @@ Map<String, dynamic> _$TeamInferenceConfigToJson(
   'team_token_enabled': instance.teamTokenEnabled,
   'team_token_available': instance.teamTokenAvailable,
   'team_byok_enabled': instance.teamByokEnabled,
+  'cloud_inference_enabled': ?instance.cloudInferenceEnabled,
+  'allow_personal_byok': ?instance.allowPersonalByok,
+  'plan_cloud_inference_enabled': ?instance.planCloudInferenceEnabled,
+  'plan_cloud_inference_models': ?instance.planCloudInferenceModels,
   'monthly_budget_micros': instance.monthlyBudgetMicros,
   'remaining_budget_micros': instance.remainingBudgetMicros,
   'enabled_models': instance.enabledModels,

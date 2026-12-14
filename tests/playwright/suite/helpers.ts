@@ -120,9 +120,16 @@ export const SCREEN_ROOT_TESTIDS: Readonly<Record<string, string>> = {
   S49: 'screen-agent-dms',
   S50: 'screen-kv-calendar',
   S51: 'screen-run-transfer',
+  S52: 'screen-platform-orgs',
+  S53: 'screen-platform-audit',
+  S54: 'screen-team-inference',
+  S55: 'screen-my-byok-models',
+  S56: 'screen-platform-plans',
+  S57: 'screen-platform-users',
+  S58: 'screen-platform-models',
 };
 
-const OPERATOR_SCREENS = new Set(['S29', 'S39', 'S40', 'S41', 'S42', 'S43']);
+const OPERATOR_SCREENS = new Set(['S29', 'S39', 'S40', 'S41', 'S42', 'S43', 'S52', 'S53', 'S56', 'S57', 'S58']);
 
 export function loadScreensCatalog(
   filePath: string = SCREENS_CATALOG_PATH,

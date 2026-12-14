@@ -17,6 +17,8 @@ sections:
       - account_id: 01J0000000000000000000ACME
         team_token_enabled: true
         team_byok_enabled: true
+        cloud_inference_enabled: true
+        allow_personal_byok: true
         monthly_budget_micros: 250000000
         enabled_models:
           - hugo/fast

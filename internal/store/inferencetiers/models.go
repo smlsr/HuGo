@@ -43,6 +43,16 @@ var (
 	ErrTeamTokenDisabled = errors.New("Team/Org Token inference access is disabled by the Team/Org Admin")
 	// ErrTeamByokDisabled is returned when an Org Admin has disabled Team BYOK access.
 	ErrTeamByokDisabled = errors.New("Team BYOK access is disabled by the Team/Org Admin")
+	// ErrOrgCloudInferenceDisabled is returned when HuGo Cloud Inference (Bifrost) is disabled at the Org level (CR-034).
+	ErrOrgCloudInferenceDisabled = errors.New("HuGo Cloud Inference is disabled by Organization policy")
+	// ErrPlanCloudInferenceDisabled is returned when the account's subscription plan disables HuGo Cloud Inference (CR-034).
+	ErrPlanCloudInferenceDisabled = errors.New("HuGo Cloud Inference is disabled on the account subscription plan")
+	// ErrModelNotEnabledInBifrost is returned when a cloud model is disabled on the Cloud Bifrost Router (CR-034).
+	ErrModelNotEnabledInBifrost = errors.New("model is not enabled on the Cloud Bifrost Router")
+	// ErrModelNotEnabledInPlan is returned when a cloud model is not permitted by the account's subscription plan (CR-034).
+	ErrModelNotEnabledInPlan = errors.New("model is not enabled on the account subscription plan")
+	// ErrPersonalByokDisabledByOrg is returned when an Organization disables Personal BYOK tokens for its members (CR-034).
+	ErrPersonalByokDisabledByOrg = errors.New("personal BYOK tokens are disabled by Organization policy")
 	// ErrModelNotEnabledByOrgAdmin is returned when a model is not in the Org Admin's enabled allowlist.
 	ErrModelNotEnabledByOrgAdmin = errors.New("model is not enabled by the Team/Org Admin")
 	// ErrKeyRevoked is returned when mutating or binding a revoked BYOK key.
@@ -249,10 +259,11 @@ func FingerprintSecret(plaintext string) string {
 
 // AccountInfo holds non-secret account metadata needed for tier scoping and UI display.
 type AccountInfo struct {
-	ID   string
-	Slug string
-	Name string
-	Kind string
+	ID     string
+	Slug   string
+	Name   string
+	Kind   string
+	PlanID string
 }
 
 // UserInfo holds non-secret user metadata for UI display.
@@ -263,16 +274,69 @@ type UserInfo struct {
 }
 
 // TeamInferencePolicy mirrors team_inference_policies.
+// Pointer booleans CloudInferenceEnabled and AllowPersonalByok default to true
+// when nil (preserving backwards compatibility for partial struct literals and
+// existing DB values during PutTeamPolicy updates).
 type TeamInferencePolicy struct {
-	AccountID           string
-	TeamTokenEnabled    bool
-	TeamByokEnabled     bool
-	MonthlyBudgetMicros int64
-	EnabledModels       []string
-	Version             int64
-	UpdatedBy           string
-	CreatedAt           time.Time
-	UpdatedAt           time.Time
+	AccountID               string
+	TeamTokenEnabled        bool
+	TeamByokEnabled         bool
+	CloudInferenceEnabled   *bool
+	AllowPersonalByok       *bool
+	EnabledModelsRestricted *bool
+	MonthlyBudgetMicros     int64
+	EnabledModels           []string
+	Version                 int64
+	UpdatedBy               string
+	CreatedAt               time.Time
+	UpdatedAt               time.Time
+}
+
+// IsCloudInferenceEnabled returns whether Org-level Cloud Inference is enabled (default true).
+func (p TeamInferencePolicy) IsCloudInferenceEnabled() bool {
+	if p.CloudInferenceEnabled == nil {
+		return true
+	}
+	return *p.CloudInferenceEnabled
+}
+
+// IsPersonalByokAllowed returns whether Org members may use Personal BYOK tokens (default true).
+func (p TeamInferencePolicy) IsPersonalByokAllowed() bool {
+	if p.AllowPersonalByok == nil {
+		return true
+	}
+	return *p.AllowPersonalByok
+}
+
+// IsEnabledModelsRestricted reports whether EnabledModels acts as an explicit
+// allowlist (true by default for Org Admin saved policies; false when a row was
+// created solely by Platform Admin Org governance defaults before an Org Admin
+// configured an explicit allowlist).
+func (p TeamInferencePolicy) IsEnabledModelsRestricted() bool {
+	if p.EnabledModelsRestricted == nil {
+		return true
+	}
+	return *p.EnabledModelsRestricted
+}
+
+// BoolPtr returns a pointer to v.
+func BoolPtr(v bool) *bool { return &v }
+
+// CloudInferenceGovernance captures the resolved 4-layer Cloud Inference and
+// Personal BYOK governance state for an account (Bifrost Router -> Plan -> Org Policy).
+type CloudInferenceGovernance struct {
+	Account                  AccountInfo
+	BifrostModelsConfigured  bool
+	BifrostEnabledModels     []string
+	PlanHugoInferenceEnabled bool
+	PlanModelsConfigured     bool
+	PlanCloudInferenceModels []string
+	OrgPolicyFound           bool
+	OrgPolicy                TeamInferencePolicy
+	OrgCloudInferenceEnabled bool
+	AllowPersonalByok        bool
+	CloudInferenceEnabled    bool
+	PersonalTokensAllowed    bool
 }
 
 // TeamByokKey mirrors team_byok_keys. Ciphertext and DEKWrapped are never serialized or logged.

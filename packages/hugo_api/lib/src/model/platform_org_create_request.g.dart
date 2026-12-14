@@ -19,6 +19,10 @@ abstract class _$PlatformOrgCreateRequestCWProxy {
 
   PlatformOrgCreateRequest ownerUserId(String? ownerUserId);
 
+  PlatformOrgCreateRequest cloudInferenceEnabled(bool? cloudInferenceEnabled);
+
+  PlatformOrgCreateRequest allowPersonalByok(bool? allowPersonalByok);
+
   /// This function **does support** nullification of nullable fields. All `null` values passed to `non-nullable` fields will be ignored. You can also use `PlatformOrgCreateRequest(...).copyWith.fieldName(...)` to override fields one at a time with nullification support.
   ///
   /// Usage
@@ -32,6 +36,8 @@ abstract class _$PlatformOrgCreateRequestCWProxy {
     PlatformOrgCreateRequestKindEnum? kind,
     String? ownerEmail,
     String? ownerUserId,
+    bool? cloudInferenceEnabled,
+    bool? allowPersonalByok,
   });
 }
 
@@ -64,6 +70,14 @@ class _$PlatformOrgCreateRequestCWProxyImpl
       this(ownerUserId: ownerUserId);
 
   @override
+  PlatformOrgCreateRequest cloudInferenceEnabled(bool? cloudInferenceEnabled) =>
+      this(cloudInferenceEnabled: cloudInferenceEnabled);
+
+  @override
+  PlatformOrgCreateRequest allowPersonalByok(bool? allowPersonalByok) =>
+      this(allowPersonalByok: allowPersonalByok);
+
+  @override
   /// This function **does support** nullification of nullable fields. All `null` values passed to `non-nullable` fields will be ignored. You can also use `PlatformOrgCreateRequest(...).copyWith.fieldName(...)` to override fields one at a time with nullification support.
   ///
   /// Usage
@@ -77,6 +91,8 @@ class _$PlatformOrgCreateRequestCWProxyImpl
     Object? kind = const $CopyWithPlaceholder(),
     Object? ownerEmail = const $CopyWithPlaceholder(),
     Object? ownerUserId = const $CopyWithPlaceholder(),
+    Object? cloudInferenceEnabled = const $CopyWithPlaceholder(),
+    Object? allowPersonalByok = const $CopyWithPlaceholder(),
   }) {
     return PlatformOrgCreateRequest(
       name: name == const $CopyWithPlaceholder()
@@ -103,6 +119,15 @@ class _$PlatformOrgCreateRequestCWProxyImpl
           ? _value.ownerUserId
           // ignore: cast_nullable_to_non_nullable
           : ownerUserId as String?,
+      cloudInferenceEnabled:
+          cloudInferenceEnabled == const $CopyWithPlaceholder()
+          ? _value.cloudInferenceEnabled
+          // ignore: cast_nullable_to_non_nullable
+          : cloudInferenceEnabled as bool?,
+      allowPersonalByok: allowPersonalByok == const $CopyWithPlaceholder()
+          ? _value.allowPersonalByok
+          // ignore: cast_nullable_to_non_nullable
+          : allowPersonalByok as bool?,
     );
   }
 }
@@ -136,6 +161,14 @@ PlatformOrgCreateRequest _$PlatformOrgCreateRequestFromJson(
       ),
       ownerEmail: $checkedConvert('owner_email', (v) => v as String?),
       ownerUserId: $checkedConvert('owner_user_id', (v) => v as String?),
+      cloudInferenceEnabled: $checkedConvert(
+        'cloud_inference_enabled',
+        (v) => v as bool?,
+      ),
+      allowPersonalByok: $checkedConvert(
+        'allow_personal_byok',
+        (v) => v as bool?,
+      ),
     );
     return val;
   },
@@ -143,6 +176,8 @@ PlatformOrgCreateRequest _$PlatformOrgCreateRequestFromJson(
     'planId': 'plan_id',
     'ownerEmail': 'owner_email',
     'ownerUserId': 'owner_user_id',
+    'cloudInferenceEnabled': 'cloud_inference_enabled',
+    'allowPersonalByok': 'allow_personal_byok',
   },
 );
 
@@ -155,6 +190,8 @@ Map<String, dynamic> _$PlatformOrgCreateRequestToJson(
   'kind': ?_$PlatformOrgCreateRequestKindEnumEnumMap[instance.kind],
   'owner_email': ?instance.ownerEmail,
   'owner_user_id': ?instance.ownerUserId,
+  'cloud_inference_enabled': ?instance.cloudInferenceEnabled,
+  'allow_personal_byok': ?instance.allowPersonalByok,
 };
 
 const _$PlatformOrgCreateRequestKindEnumEnumMap = {

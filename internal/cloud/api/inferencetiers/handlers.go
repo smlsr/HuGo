@@ -68,6 +68,12 @@ const (
 	// CodeTeamInferenceOrgRequired is returned with 403 when a personal account calls Team/Org routes.
 	CodeTeamInferenceOrgRequired = "team_inference_org_required"
 
+	// CodePersonalTokensDisabledByOrg is returned with 403 when an Org disables Personal BYOK tokens (CR-034).
+	CodePersonalTokensDisabledByOrg = "personal_tokens_disabled_by_org"
+
+	// PersonalTokensDisabledNote is returned in AvailableModelsResponse when an Org forbids personal tokens.
+	PersonalTokensDisabledNote = "Personal BYOK tokens are disabled by Organization policy. Use Company (Team BYOK) and/or HuGo Cloud Inference models instead."
+
 	// BifrostBoundaryStatement is surfaced in API responses to make the routing boundary explicit.
 	BifrostBoundaryStatement = "Only platform-managed HuGo Inference routes through the Cloud Bifrost router. Team BYOK and Personal BYOK keys are never accepted by Cloud Bifrost and execute directly from the bot runtime to the configured upstream provider."
 
@@ -209,6 +215,19 @@ func (h *Handler) requireCallerUserID(w http.ResponseWriter, r *http.Request, pr
 		return "", false
 	}
 	return uid, true
+}
+
+func (h *Handler) requirePersonalByokAllowed(w http.ResponseWriter, r *http.Request, accountID, userID string) bool {
+	if err := h.store.EvaluatePersonalByokAllowed(r.Context(), accountID); err != nil {
+		if errors.Is(err, tiersstore.ErrPersonalByokDisabledByOrg) {
+			h.logOutcome(r.Context(), accountID, userID, "personal_tokens_disabled_by_org")
+			httpx.ErrorContext(w, r.Context(), http.StatusForbidden, CodePersonalTokensDisabledByOrg, err)
+			return false
+		}
+		h.writeStoreError(w, r, err)
+		return false
+	}
+	return true
 }
 
 func (h *Handler) withIdempotency(w http.ResponseWriter, r *http.Request, accountID string, next func(http.ResponseWriter, *http.Request)) {
@@ -381,18 +400,22 @@ var teamByokSuggestionsByProvider = map[string][]providerModelSuggestion{
 }
 
 func (h *Handler) buildTeamInferenceConfigResponse(ctx context.Context, acct tiersstore.AccountInfo) (gen.TeamInferenceConfig, error) {
-	pol, found, err := h.store.GetTeamPolicy(ctx, acct.ID)
+	gov, err := h.store.ResolveCloudInferenceGovernance(ctx, acct.ID)
 	if err != nil {
 		return gen.TeamInferenceConfig{}, err
 	}
+	pol := gov.OrgPolicy
+	found := gov.OrgPolicyFound
 	if !found {
 		pol = tiersstore.TeamInferencePolicy{
-			AccountID:        acct.ID,
-			TeamTokenEnabled: true,
-			TeamByokEnabled:  true,
-			EnabledModels:    []string{},
-			Version:          0,
-			UpdatedAt:        h.clock.Now().UTC(),
+			AccountID:             acct.ID,
+			TeamTokenEnabled:      true,
+			TeamByokEnabled:       true,
+			CloudInferenceEnabled: tiersstore.BoolPtr(true),
+			AllowPersonalByok:     tiersstore.BoolPtr(true),
+			EnabledModels:         []string{},
+			Version:               0,
+			UpdatedAt:             h.clock.Now().UTC(),
 		}
 	}
 
@@ -419,9 +442,13 @@ func (h *Handler) buildTeamInferenceConfigResponse(ctx context.Context, acct tie
 			remaining = 0
 		}
 	}
-	teamTokenAvailable := pol.TeamTokenEnabled && (pol.MonthlyBudgetMicros == 0 || remaining > 0)
+	orgCloudEnabled := pol.IsCloudInferenceEnabled()
+	allowPersonalByok := pol.IsPersonalByokAllowed()
+	planCloudEnabled := gov.PlanHugoInferenceEnabled
+	teamTokenAvailable := planCloudEnabled && orgCloudEnabled && pol.TeamTokenEnabled && (pol.MonthlyBudgetMicros == 0 || remaining > 0)
 
 	catalogOut := make([]gen.TeamInferenceCatalogModel, 0, 16)
+	planAllowedCloudModels := make([]string, 0, 16)
 	seenRefs := make(map[string]bool)
 
 	hugoModels := h.listHugoCatalogModels(ctx)
@@ -430,7 +457,18 @@ func (h *Handler) buildTeamInferenceConfigResponse(ctx context.Context, acct tie
 		if m.Aliases != nil {
 			aliases = *m.Aliases
 		}
-		enabled := !found || tiersstore.ModelMatchesAllowlist(m.Id, aliases, pol.EnabledModels)
+		if gov.BifrostModelsConfigured && !tiersstore.ModelMatchesAllowlist(m.Id, aliases, gov.BifrostEnabledModels) {
+			continue
+		}
+		if !planCloudEnabled {
+			continue
+		}
+		if gov.PlanModelsConfigured && !tiersstore.ModelMatchesAllowlist(m.Id, aliases, gov.PlanCloudInferenceModels) {
+			continue
+		}
+		planAllowedCloudModels = append(planAllowedCloudModels, m.Id)
+		orgRestrictsModels := found && pol.IsEnabledModelsRestricted()
+		enabled := !orgRestrictsModels || tiersstore.ModelMatchesAllowlist(m.Id, aliases, pol.EnabledModels)
 		provStr := string(m.Provider)
 		catalogOut = append(catalogOut, gen.TeamInferenceCatalogModel{
 			ModelRef:            tiersstore.CanonicalCloudModelRef(provStr, m.Id),
@@ -518,26 +556,44 @@ func (h *Handler) buildTeamInferenceConfigResponse(ctx context.Context, acct tie
 		u := pol.UpdatedBy
 		updatedBy = &u
 	}
-	enabledModelsOut := append([]string(nil), pol.EnabledModels...)
+	var enabledModelsOut []string
+	if pol.IsEnabledModelsRestricted() {
+		enabledModelsOut = append([]string(nil), pol.EnabledModels...)
+	} else {
+		// When the org has not yet restricted models via Team Policy, report the
+		// effective enabled models from catalogOut so a read-modify-write PUT
+		// touching another field (e.g. budget or allow_personal_byok) does not
+		// send an empty allowlist and inadvertently revoke Cloud Inference.
+		enabledModelsOut = make([]string, 0, len(catalogOut))
+		for _, m := range catalogOut {
+			if m.Enabled {
+				enabledModelsOut = append(enabledModelsOut, m.ModelRef)
+			}
+		}
+	}
 	if enabledModelsOut == nil {
 		enabledModelsOut = []string{}
 	}
 
 	return gen.TeamInferenceConfig{
-		AccountId:              acct.ID,
-		AccountName:            acct.Name,
-		AccountKind:            gen.TeamInferenceConfigAccountKind(acct.Kind),
-		TeamTokenEnabled:       pol.TeamTokenEnabled,
-		TeamTokenAvailable:     teamTokenAvailable,
-		MonthlyBudgetMicros:    pol.MonthlyBudgetMicros,
-		RemainingBudgetMicros:  remaining,
-		TeamByokEnabled:        pol.TeamByokEnabled,
-		EnabledModels:          enabledModelsOut,
-		AvailableCatalogModels: catalogOut,
-		ByokKeys:               keysOut,
-		Version:                pol.Version,
-		UpdatedBy:              updatedBy,
-		UpdatedAt:              pol.UpdatedAt.UTC(),
+		AccountId:                 acct.ID,
+		AccountName:               acct.Name,
+		AccountKind:               gen.TeamInferenceConfigAccountKind(acct.Kind),
+		TeamTokenEnabled:          pol.TeamTokenEnabled,
+		TeamTokenAvailable:        teamTokenAvailable,
+		MonthlyBudgetMicros:       pol.MonthlyBudgetMicros,
+		RemainingBudgetMicros:     remaining,
+		TeamByokEnabled:           pol.TeamByokEnabled,
+		CloudInferenceEnabled:     &orgCloudEnabled,
+		AllowPersonalByok:         &allowPersonalByok,
+		PlanCloudInferenceEnabled: &planCloudEnabled,
+		PlanCloudInferenceModels:  &planAllowedCloudModels,
+		EnabledModels:             enabledModelsOut,
+		AvailableCatalogModels:    catalogOut,
+		ByokKeys:                  keysOut,
+		Version:                   pol.Version,
+		UpdatedBy:                 updatedBy,
+		UpdatedAt:                 pol.UpdatedAt.UTC(),
 	}, nil
 }
 
@@ -598,23 +654,27 @@ func (h *Handler) PutTeamInferenceConfig(w http.ResponseWriter, r *http.Request,
 		}
 
 		updated, err := h.store.PutTeamPolicy(r.Context(), tiersstore.TeamInferencePolicy{
-			AccountID:           accountID,
-			TeamTokenEnabled:    req.TeamTokenEnabled,
-			MonthlyBudgetMicros: req.MonthlyBudgetMicros,
-			TeamByokEnabled:     req.TeamByokEnabled,
-			EnabledModels:       req.EnabledModels,
-			UpdatedBy:           principal.Subject,
+			AccountID:             accountID,
+			TeamTokenEnabled:      req.TeamTokenEnabled,
+			MonthlyBudgetMicros:   req.MonthlyBudgetMicros,
+			TeamByokEnabled:       req.TeamByokEnabled,
+			CloudInferenceEnabled: req.CloudInferenceEnabled,
+			AllowPersonalByok:     req.AllowPersonalByok,
+			EnabledModels:         req.EnabledModels,
+			UpdatedBy:             principal.Subject,
 		}, req.ExpectedVersion)
 		if err != nil {
 			h.writeStoreError(w, r, err)
 			return
 		}
 		h.recordAudit(r.Context(), accountID, principal.Subject, "team_inference.policy.updated", "team_inference:"+accountID, map[string]any{
-			"team_token_enabled":    updated.TeamTokenEnabled,
-			"team_byok_enabled":     updated.TeamByokEnabled,
-			"monthly_budget_micros": updated.MonthlyBudgetMicros,
-			"enabled_models_count":  len(updated.EnabledModels),
-			"version":               updated.Version,
+			"team_token_enabled":      updated.TeamTokenEnabled,
+			"team_byok_enabled":       updated.TeamByokEnabled,
+			"cloud_inference_enabled": updated.IsCloudInferenceEnabled(),
+			"allow_personal_byok":     updated.IsPersonalByokAllowed(),
+			"monthly_budget_micros":   updated.MonthlyBudgetMicros,
+			"enabled_models_count":    len(updated.EnabledModels),
+			"version":                 updated.Version,
 		})
 
 		resp, err := h.buildTeamInferenceConfigResponse(r.Context(), acct)
@@ -809,6 +869,9 @@ func (h *Handler) CreateMyByokKey(w http.ResponseWriter, r *http.Request, _ gen.
 	if !ok {
 		return
 	}
+	if !h.requirePersonalByokAllowed(w, r, accountID, userID) {
+		return
+	}
 
 	h.withIdempotency(w, r, accountID, func(w http.ResponseWriter, r *http.Request) {
 		var req gen.CreateByokKeyRequest
@@ -857,6 +920,9 @@ func (h *Handler) RotateMyByokKey(w http.ResponseWriter, r *http.Request, keyId 
 	}
 	userID, ok := h.requireCallerUserID(w, r, principal)
 	if !ok {
+		return
+	}
+	if !h.requirePersonalByokAllowed(w, r, accountID, userID) {
 		return
 	}
 
@@ -962,6 +1028,9 @@ func (h *Handler) CreateMyByokModel(w http.ResponseWriter, r *http.Request, _ ge
 	if !ok {
 		return
 	}
+	if !h.requirePersonalByokAllowed(w, r, accountID, userID) {
+		return
+	}
 
 	h.withIdempotency(w, r, accountID, func(w http.ResponseWriter, r *http.Request) {
 		var req gen.CreateUserByokModelRequest
@@ -1032,6 +1101,9 @@ func (h *Handler) UpdateMyByokModel(w http.ResponseWriter, r *http.Request, mode
 	}
 	userID, ok := h.requireCallerUserID(w, r, principal)
 	if !ok {
+		return
+	}
+	if !h.requirePersonalByokAllowed(w, r, accountID, userID) {
 		return
 	}
 
@@ -1126,28 +1198,31 @@ func (h *Handler) ListMyAvailableModels(w http.ResponseWriter, r *http.Request) 
 		userDisplayName = userID
 	}
 
+	gov, err := h.store.ResolveCloudInferenceGovernance(r.Context(), accountID)
+	if err != nil {
+		h.writeStoreError(w, r, err)
+		return
+	}
+
 	isOrg := strings.EqualFold(acct.Kind, "org")
-	var pol tiersstore.TeamInferencePolicy
-	var polFound bool
+	pol := gov.OrgPolicy
+	polFound := gov.OrgPolicyFound
 	var teamTokenAvailable bool
 	var teamByokAvailable bool
 	activeTeamKeys := make(map[string]tiersstore.TeamByokKey)
 
 	if isOrg {
-		pol, polFound, err = h.store.GetTeamPolicy(r.Context(), accountID)
-		if err != nil {
-			h.writeStoreError(w, r, err)
-			return
-		}
 		if !polFound {
 			pol = tiersstore.TeamInferencePolicy{
-				AccountID:        accountID,
-				TeamTokenEnabled: true,
-				TeamByokEnabled:  true,
+				AccountID:             accountID,
+				TeamTokenEnabled:      true,
+				TeamByokEnabled:       true,
+				CloudInferenceEnabled: tiersstore.BoolPtr(true),
+				AllowPersonalByok:     tiersstore.BoolPtr(true),
 			}
 		}
 		spend := h.queryCurrentMonthSpendMicros(r.Context(), accountID)
-		teamTokenAvailable = pol.TeamTokenEnabled && (pol.MonthlyBudgetMicros == 0 || pol.MonthlyBudgetMicros-spend > 0)
+		teamTokenAvailable = gov.CloudInferenceEnabled && pol.TeamTokenEnabled && (pol.MonthlyBudgetMicros == 0 || pol.MonthlyBudgetMicros-spend > 0)
 
 		tKeys, err := h.store.ListTeamByokKeys(r.Context(), accountID)
 		if err != nil {
@@ -1184,8 +1259,11 @@ func (h *Handler) ListMyAvailableModels(w http.ResponseWriter, r *http.Request) 
 		provDisplay := tiersstore.ProviderDisplayName(provStr)
 		cloudModelRef := tiersstore.CanonicalCloudModelRef(provStr, m.Id)
 
-		orgAllows := !isOrg || !polFound || tiersstore.ModelMatchesAllowlist(m.Id, aliases, pol.EnabledModels)
-		canUseHugoInference := (!isOrg) || (teamTokenAvailable && orgAllows)
+		bifrostAllows := !gov.BifrostModelsConfigured || tiersstore.ModelMatchesAllowlist(m.Id, aliases, gov.BifrostEnabledModels)
+		planAllows := gov.PlanHugoInferenceEnabled && (!gov.PlanModelsConfigured || tiersstore.ModelMatchesAllowlist(m.Id, aliases, gov.PlanCloudInferenceModels))
+		orgRestrictsModels := polFound && pol.IsEnabledModelsRestricted()
+		orgAllows := !isOrg || (gov.OrgCloudInferenceEnabled && (!orgRestrictsModels || tiersstore.ModelMatchesAllowlist(m.Id, aliases, pol.EnabledModels)))
+		canUseHugoInference := gov.CloudInferenceEnabled && bifrostAllows && planAllows && ((!isOrg) || (teamTokenAvailable && orgAllows))
 
 		// Tier 1: Platform HuGo Inference (Cloud Bifrost)
 		if canUseHugoInference {
@@ -1205,7 +1283,7 @@ func (h *Handler) ListMyAvailableModels(w http.ResponseWriter, r *http.Request) 
 		}
 
 		// Tier 2a: Team/Org Token backed HuGo Inference models enabled by Org Admin
-		if isOrg && teamTokenAvailable && orgAllows {
+		if isOrg && gov.CloudInferenceEnabled && bifrostAllows && planAllows && teamTokenAvailable && orgAllows {
 			teamOrgOut = append(teamOrgOut, gen.TieredSelectableModel{
 				ModelRef:            cloudModelRef,
 				DisplayName:         m.DisplayName,
@@ -1297,48 +1375,51 @@ func (h *Handler) ListMyAvailableModels(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
-	// Tier 3: User Personal BYOK models (direct_provider — never Cloud Bifrost)
-	myKeys, err := h.store.ListUserByokKeys(r.Context(), accountID, userID)
-	if err != nil {
-		h.writeStoreError(w, r, err)
-		return
-	}
-	activeUserKeys := make(map[string]tiersstore.UserByokKey, len(myKeys))
-	for _, k := range myKeys {
-		if k.Status == tiersstore.StatusActive {
-			activeUserKeys[k.ID] = k
+	// Tier 3: User Personal BYOK models (direct_provider — never Cloud Bifrost),
+	// suppressed when the active Organization policy disables personal tokens (CR-034).
+	if gov.PersonalTokensAllowed {
+		myKeys, err := h.store.ListUserByokKeys(r.Context(), accountID, userID)
+		if err != nil {
+			h.writeStoreError(w, r, err)
+			return
 		}
-	}
-	myModels, err := h.store.ListUserByokModels(r.Context(), accountID, userID)
-	if err != nil {
-		h.writeStoreError(w, r, err)
-		return
-	}
-	for _, m := range myModels {
-		if !m.Enabled {
-			continue
+		activeUserKeys := make(map[string]tiersstore.UserByokKey, len(myKeys))
+		for _, k := range myKeys {
+			if k.Status == tiersstore.StatusActive {
+				activeUserKeys[k.ID] = k
+			}
 		}
-		key, keyActive := activeUserKeys[m.KeyID]
-		if !keyActive {
-			continue
+		myModels, err := h.store.ListUserByokModels(r.Context(), accountID, userID)
+		if err != nil {
+			h.writeStoreError(w, r, err)
+			return
 		}
-		keyID := key.ID
-		keyLabel := key.Label
-		personalOut = append(personalOut, gen.TieredSelectableModel{
-			ModelRef:            m.ModelRef,
-			DisplayName:         m.DisplayName,
-			Provider:            m.Provider,
-			ProviderDisplayName: tiersstore.ProviderDisplayName(m.Provider),
-			Tier:                gen.InferenceTierKindPersonalByok,
-			RoutingPlane:        gen.DirectProvider,
-			CredentialOwner:     gen.TieredSelectableModelCredentialOwnerUserByok,
-			KeyId:               &keyID,
-			KeyLabel:            &keyLabel,
-			Enabled:             true,
-			SupportsTools:       m.SupportsTools,
-			SupportsVision:      m.SupportsVision,
-			ContextWindow:       m.ContextWindow,
-		})
+		for _, m := range myModels {
+			if !m.Enabled {
+				continue
+			}
+			key, keyActive := activeUserKeys[m.KeyID]
+			if !keyActive {
+				continue
+			}
+			keyID := key.ID
+			keyLabel := key.Label
+			personalOut = append(personalOut, gen.TieredSelectableModel{
+				ModelRef:            m.ModelRef,
+				DisplayName:         m.DisplayName,
+				Provider:            m.Provider,
+				ProviderDisplayName: tiersstore.ProviderDisplayName(m.Provider),
+				Tier:                gen.InferenceTierKindPersonalByok,
+				RoutingPlane:        gen.DirectProvider,
+				CredentialOwner:     gen.TieredSelectableModelCredentialOwnerUserByok,
+				KeyId:               &keyID,
+				KeyLabel:            &keyLabel,
+				Enabled:             true,
+				SupportsTools:       m.SupportsTools,
+				SupportsVision:      m.SupportsVision,
+				ContextWindow:       m.ContextWindow,
+			})
+		}
 	}
 
 	acctKind := gen.AvailableModelsResponseAccountKindPersonal
@@ -1346,18 +1427,29 @@ func (h *Handler) ListMyAvailableModels(w http.ResponseWriter, r *http.Request) 
 		acctKind = gen.AvailableModelsResponseAccountKindOrg
 	}
 
+	cloudInfEnabled := gov.CloudInferenceEnabled
+	personalAllowed := gov.PersonalTokensAllowed
+	var personalNote *string
+	if !personalAllowed {
+		note := PersonalTokensDisabledNote
+		personalNote = &note
+	}
+
 	resp := gen.AvailableModelsResponse{
-		AccountId:           acct.ID,
-		AccountName:         acct.Name,
-		AccountKind:         acctKind,
-		UserId:              userID,
-		UserDisplayName:     userDisplayName,
-		TeamTokenAvailable:  teamTokenAvailable,
-		TeamByokAvailable:   teamByokAvailable,
-		BifrostBoundaryNote: BifrostBoundaryStatement,
-		HugoInference:       hugoOut,
-		TeamOrg:             teamOrgOut,
-		PersonalByok:        personalOut,
+		AccountId:                acct.ID,
+		AccountName:              acct.Name,
+		AccountKind:              acctKind,
+		UserId:                   userID,
+		UserDisplayName:          userDisplayName,
+		TeamTokenAvailable:       teamTokenAvailable,
+		TeamByokAvailable:        teamByokAvailable,
+		CloudInferenceEnabled:    &cloudInfEnabled,
+		PersonalTokensAllowed:    &personalAllowed,
+		PersonalTokensPolicyNote: personalNote,
+		BifrostBoundaryNote:      BifrostBoundaryStatement,
+		HugoInference:            hugoOut,
+		TeamOrg:                  teamOrgOut,
+		PersonalByok:             personalOut,
 	}
 	h.logOutcome(r.Context(), accountID, userID, "ok")
 	_ = httpx.WriteJSON(w, http.StatusOK, resp)

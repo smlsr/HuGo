@@ -183,6 +183,16 @@ sections:
           default_vertex_region: global
           reload_mode: reload_or_restart
           credential_source: platform_managed
+          enabled_models:
+            - hugo/fast
+            - hugo/smart
+            - fake-fast
+            - fake-smart
+            - claude-sonnet-4-6
+            - gemini-2.5-pro
+            - gemini-2.5-flash
+            - gpt-4.1-mini
+            - gpt-4.1
           routing:
             default_provider: google
             fallback_order:

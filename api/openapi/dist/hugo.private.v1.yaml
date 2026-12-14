@@ -24803,6 +24803,149 @@ paths:
         obj: platform_bifrost
       x-status: implemented
       x-ticket: CAP-PLAT-BIFROST-VERTEX
+  /api/v1/platform/bifrost/models:
+    get:
+      description: |
+        Returns the upstream LLM catalog models along with whether each model is
+        currently enabled on the Cloud Bifrost Router for HuGo Cloud Inference
+        (`CR-034`). Subscription plans choose their Cloud Inference models from
+        the models enabled here. Enforced strictly by Casbin `platform_bifrost:read`.
+      operationId: listPlatformBifrostModels
+      responses:
+        "200":
+          content:
+            application/json:
+              example:
+                enabled_models:
+                  - hugo/fast
+                items:
+                  - catalog_enabled: true
+                    context_window: 1000000
+                    display_name: HuGo Fast
+                    enabled_in_router: true
+                    model_id: hugo/fast
+                    provider: hugo
+                    provider_display_name: HuGo Managed
+                    supports_tools: true
+                    supports_vision: true
+                    upstream_model: google/gemini-2.5-flash
+                revision: bf-1
+                updated_at: "2026-12-12T15:00:00Z"
+                updated_by: user:01J0000000000000000000OPER
+              schema:
+                $ref: '#/components/schemas/PlatformBifrostModelList'
+          description: Cloud Bifrost Router model enablement list.
+          headers:
+            X-Hugo-Version:
+              $ref: '#/components/headers/Version'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/RateRemaining'
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "429":
+          $ref: '#/components/responses/RateLimited'
+        "500":
+          $ref: '#/components/responses/Internal'
+        "503":
+          $ref: '#/components/responses/Unavailable'
+      security:
+        - session: []
+        - apiKey: []
+      summary: List upstream models and their Cloud Bifrost Router enablement state
+        (Platform Admin)
+      tags:
+        - platform
+      x-audience: internal
+      x-authz:
+        act: read
+        obj: platform_bifrost
+      x-status: implemented
+      x-ticket: CR-034
+    put:
+      description: |
+        Replaces the explicit allowlist of upstream catalog models enabled on the
+        Cloud Bifrost Router for HuGo Cloud Inference (`CR-034`). Writes an
+        immutable hash-chained `platform_admin_audit` row BEFORE persisting a new
+        `platform_config_revisions` revision (`component=bifrost`). Rejects any
+        tenant/personal BYOK model reference (`422`). Enforced strictly by Casbin
+        `platform_bifrost:write`.
+      operationId: putPlatformBifrostModels
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        content:
+          application/json:
+            example:
+              enabled_models:
+                - hugo/fast
+                - hugo/smart
+                - gemini-2.5-pro
+              reason: Enable production Gemini and HuGo tiers on Cloud Bifrost Router
+            schema:
+              $ref: '#/components/schemas/PutPlatformBifrostModelsRequest'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              example:
+                audit_id: 01J00000000000000000AUDIT2
+                enabled_models:
+                  - hugo/fast
+                  - hugo/smart
+                  - gemini-2.5-pro
+                items:
+                  - catalog_enabled: true
+                    context_window: 1000000
+                    display_name: HuGo Fast
+                    enabled_in_router: true
+                    model_id: hugo/fast
+                    provider: hugo
+                    provider_display_name: HuGo Managed
+                    supports_tools: true
+                    supports_vision: true
+                    upstream_model: google/gemini-2.5-flash
+                revision: bf-2
+                updated_at: "2026-12-12T15:05:00Z"
+                updated_by: user:01J0000000000000000000OPER
+              schema:
+                $ref: '#/components/schemas/PlatformBifrostModelList'
+          description: Updated Cloud Bifrost Router model enablement list.
+          headers:
+            X-Hugo-Version:
+              $ref: '#/components/headers/Version'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/RateRemaining'
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "422":
+          $ref: '#/components/responses/Validation'
+        "429":
+          $ref: '#/components/responses/RateLimited'
+        "500":
+          $ref: '#/components/responses/Internal'
+        "503":
+          $ref: '#/components/responses/Unavailable'
+      security:
+        - session: []
+        - apiKey: []
+      summary: Update enabled models on the Cloud Bifrost Router (Platform Admin)
+      tags:
+        - platform
+      x-audience: internal
+      x-authz:
+        act: write
+        obj: platform_bifrost
+      x-status: implemented
+      x-ticket: CR-034
   /api/v1/platform/bifrost/overview:
     get:
       description: |
@@ -27468,6 +27611,24 @@ paths:
               - member
               - all
             type: string
+        - description: Alias for `membership_type` (`individual`, `member`, or `all`,
+            `CR-034`).
+          in: query
+          name: tenancy_type
+          required: false
+          schema:
+            enum:
+              - individual
+              - member
+              - all
+            type: string
+        - description: Optional Team/Org account ULID or slug to filter users belonging
+            to that specific Organization (`CR-034`).
+          in: query
+          name: org_id
+          required: false
+          schema:
+            type: string
         - description: Case-insensitive substring filter on email or display name.
           in: query
           name: q
@@ -27533,6 +27694,175 @@ paths:
         obj: platform_org
       x-status: implemented
       x-ticket: CR-030
+    post:
+      description: |
+        Creates a new user account from Platform Admin (`S57` Manage Users),
+        provisioning either a standalone `individual` personal workspace or
+        enrolling them directly into a specified Team/Org (`member`) with a
+        canonical role (`CR-034`). Syncs Casbin `g` policy and writes an
+        immutable audit entry. Enforced strictly by Casbin `platform_org:write`.
+      operationId: createPlatformUser
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        content:
+          application/json:
+            example:
+              account_id: 01J0000000000000000000ACME
+              display_name: New Acme Member
+              email: new.member@acme.test
+              membership_type: member
+              role: member
+            schema:
+              $ref: '#/components/schemas/PlatformUserCreateRequest'
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              example:
+                auth_type: password
+                created_at: "2026-12-12T15:00:00Z"
+                display_name: New Acme Member
+                email: new.member@acme.test
+                id: 01J00000000000000000ACME99
+                membership_type: member
+                memberships:
+                  - account_id: 01J0000000000000000000ACME
+                    account_kind: org
+                    account_name: Acme Robotics
+                    account_slug: acme
+                    membership_type: member
+                    role: member
+                primary_account_id: 01J0000000000000000000ACME
+                primary_account_kind: org
+                primary_account_name: Acme Robotics
+                primary_account_slug: acme
+                primary_role: member
+                status: active
+              schema:
+                $ref: '#/components/schemas/PlatformUser'
+          description: Created platform user.
+          headers:
+            X-Hugo-Version:
+              $ref: '#/components/headers/Version'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/RateRemaining'
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "404":
+          $ref: '#/components/responses/NotFound'
+        "409":
+          $ref: '#/components/responses/Conflict'
+        "422":
+          $ref: '#/components/responses/Validation'
+        "429":
+          $ref: '#/components/responses/RateLimited'
+        "500":
+          $ref: '#/components/responses/Internal'
+        "503":
+          $ref: '#/components/responses/Unavailable'
+      security:
+        - session: []
+        - apiKey: []
+      summary: Create a new Platform User as Individual or Org Member (Platform Admin)
+      tags:
+        - platform
+      x-audience: internal
+      x-authz:
+        act: write
+        obj: platform_org
+      x-status: implemented
+      x-ticket: CR-034
+  /api/v1/platform/users/{userId}:
+    patch:
+      description: |
+        Updates a user's display name or lifecycle status (`active`, `suspended`,
+        `disabled`) from Platform Admin (`S57` Manage Users, `CR-034`), writing an
+        immutable audit entry. Enforced strictly by Casbin `platform_org:write`.
+      operationId: updatePlatformUser
+      parameters:
+        - description: Target user ULID.
+          example: 01J00000000000000000ACME03
+          in: path
+          name: userId
+          required: true
+          schema:
+            type: string
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        content:
+          application/json:
+            example:
+              display_name: Updated Member Name
+              status: active
+            schema:
+              $ref: '#/components/schemas/PlatformUserUpdateRequest'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              example:
+                auth_type: sso
+                created_at: "2026-01-01T00:00:00Z"
+                display_name: Updated Member Name
+                email: member@acme.test
+                id: 01J00000000000000000ACME03
+                membership_type: member
+                memberships:
+                  - account_id: 01J0000000000000000000ACME
+                    account_kind: org
+                    account_name: Acme Robotics
+                    account_slug: acme
+                    membership_type: member
+                    role: member
+                primary_account_id: 01J0000000000000000000ACME
+                primary_account_kind: org
+                primary_account_name: Acme Robotics
+                primary_account_slug: acme
+                primary_role: member
+                status: active
+              schema:
+                $ref: '#/components/schemas/PlatformUser'
+          description: Updated platform user.
+          headers:
+            X-Hugo-Version:
+              $ref: '#/components/headers/Version'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/RateRemaining'
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "404":
+          $ref: '#/components/responses/NotFound'
+        "422":
+          $ref: '#/components/responses/Validation'
+        "429":
+          $ref: '#/components/responses/RateLimited'
+        "500":
+          $ref: '#/components/responses/Internal'
+        "503":
+          $ref: '#/components/responses/Unavailable'
+      security:
+        - session: []
+        - apiKey: []
+      summary: Update a Platform User display name or status (Platform Admin)
+      tags:
+        - platform
+      x-audience: internal
+      x-authz:
+        act: write
+        obj: platform_org
+      x-status: implemented
+      x-ticket: CR-034
   /api/v1/platform/users/{userId}/membership:
     put:
       description: |
@@ -39547,6 +39877,10 @@ components:
           type: string
         bifrost_boundary_note:
           type: string
+        cloud_inference_enabled:
+          description: Whether HuGo Cloud Inference (Bifrost) is enabled by both the
+            account's Plan and Organization policy (`CR-034`).
+          type: boolean
         hugo_inference:
           items:
             $ref: '#/components/schemas/TieredSelectableModel'
@@ -39555,6 +39889,14 @@ components:
           items:
             $ref: '#/components/schemas/TieredSelectableModel'
           type: array
+        personal_tokens_allowed:
+          description: Whether Personal BYOK tokens are allowed for this user under
+            their active Organization policy (`CR-034`).
+          type: boolean
+        personal_tokens_policy_note:
+          description: Human-readable explanation when Personal BYOK tokens are disabled
+            by Organization policy.
+          type: string
         team_byok_available:
           type: boolean
         team_org:
@@ -46066,6 +46408,12 @@ components:
           description: Default Google Cloud region for `google_vertex` mode (default
             `us-central1`).
           type: string
+        enabled_models:
+          description: Explicit list of upstream catalog model IDs enabled on the
+            Cloud Bifrost Router for HuGo Cloud Inference (`CR-034`).
+          items:
+            type: string
+          type: array
         google_backend_mode:
           description: Explicit Gemini backend mode (`google_vertex` or `google_ai_studio`).
           type: string
@@ -46100,6 +46448,64 @@ components:
             type: string
           type: array
       type: object
+    PlatformBifrostModel:
+      description: Upstream catalog model with Cloud Bifrost Router availability toggle
+        (`CR-034`).
+      properties:
+        catalog_enabled:
+          type: boolean
+        context_window:
+          format: int32
+          type: integer
+        display_name:
+          type: string
+        enabled_in_router:
+          type: boolean
+        model_id:
+          type: string
+        provider:
+          type: string
+        provider_display_name:
+          type: string
+        supports_tools:
+          type: boolean
+        supports_vision:
+          type: boolean
+        upstream_model:
+          type: string
+      required:
+        - model_id
+        - display_name
+        - provider
+        - provider_display_name
+        - enabled_in_router
+        - catalog_enabled
+      type: object
+    PlatformBifrostModelList:
+      description: Cloud Bifrost Router model enablement catalog (`CR-034`).
+      properties:
+        audit_id:
+          type: string
+        enabled_models:
+          items:
+            type: string
+          type: array
+        items:
+          items:
+            $ref: '#/components/schemas/PlatformBifrostModel'
+          type: array
+        revision:
+          type: string
+        updated_at:
+          format: date-time
+          type: string
+        updated_by:
+          type: string
+      required:
+        - items
+        - enabled_models
+        - revision
+      type: object
     PlatformBifrostOverview:
       description: Platform Admin HuGo Inference Service overview covering Cloud Bifrost
         Router, platform upstream provider pools, offered models, health, and metering.
@@ -46110,6 +46516,11 @@ components:
           type: array
         boundary_policy:
           type: string
+        enabled_models:
+          description: Model IDs currently enabled on the Cloud Bifrost Router (`CR-034`).
+          items:
+            type: string
+          type: array
         google_backend_mode:
           type: string
         metering:
@@ -46423,9 +46834,18 @@ components:
       description: Platform-level summary of an Account (Team/Org or Personal workspace)
         with resource counts (`CR-030`).
       properties:
+        allow_personal_byok:
+          description: Whether members of this Org may configure/use Personal BYOK
+            tokens (`CR-034`, defaults to true; when false, members must use company
+            Team BYOK and/or Bifrost).
+          type: boolean
         bot_count:
           minimum: 0
           type: integer
+        cloud_inference_enabled:
+          description: Whether HuGo Cloud Inference (Bifrost) is enabled at the Org
+            level (`CR-034`, defaults to true).
+          type: boolean
         created_at:
           format: date-time
           type: string
@@ -46436,12 +46856,19 @@ components:
             - personal
             - org
           type: string
+        max_seats:
+          description: Seat limit from the assigned subscription plan.
+          minimum: 0
+          type: integer
         member_count:
           minimum: 0
           type: integer
         name:
           type: string
         plan_id:
+          type: string
+        plan_name:
+          description: Human-readable display name of the assigned subscription plan.
           type: string
         rule_count:
           minimum: 0
@@ -46462,6 +46889,14 @@ components:
     PlatformOrgCreateRequest:
       description: Request body to create a new Team/Org from Platform Admin (`CR-030`).
       properties:
+        allow_personal_byok:
+          description: Initial Org-level Personal BYOK token permission (`CR-034`,
+            defaults to true).
+          type: boolean
+        cloud_inference_enabled:
+          description: Initial Org-level Cloud Inference (Bifrost) toggle (`CR-034`,
+            defaults to true).
+          type: boolean
         kind:
           enum:
             - org
@@ -46505,6 +46940,14 @@ components:
       description: Request body to update an existing Team/Org from Platform Admin
         (`CR-030`).
       properties:
+        allow_personal_byok:
+          description: Allow (`true`) or disable (`false`) Personal BYOK tokens for
+            members of this Org (`CR-034`).
+          type: boolean
+        cloud_inference_enabled:
+          description: Enable or disable HuGo Cloud Inference (Bifrost) at the Org
+            level (`CR-034`).
+          type: boolean
         kind:
           enum:
             - org
@@ -46777,6 +47220,13 @@ components:
               - small
               - standard
               - large
+            type: string
+          type: array
+        cloud_inference_models:
+          description: Optional explicit allowlist of Cloud Bifrost Router model IDs
+            enabled for this plan (`CR-034`). Empty array means no Cloud Inference
+            models are enabled on this plan.
+          items:
             type: string
           type: array
         computer_hours_per_mo:
@@ -47120,6 +47570,37 @@ components:
         - memberships
         - created_at
       type: object
+    PlatformUserCreateRequest:
+      description: Request body to create a new platform user as an Individual or
+        Org Member (`CR-034`).
+      properties:
+        account_id:
+          description: Target Team/Org ULID when `membership_type` is `member`.
+          type: string
+        display_name:
+          maxLength: 128
+          minLength: 1
+          type: string
+        email:
+          format: email
+          type: string
+        membership_type:
+          enum:
+            - individual
+            - member
+          type: string
+        role:
+          enum:
+            - owner
+            - admin
+            - member
+            - viewer
+            - approver
+          type: string
+      required:
+        - email
+        - display_name
+      type: object
     PlatformUserList:
       description: Platform user directory response (`CR-030`).
       properties:
@@ -47158,6 +47639,21 @@ components:
           type: string
       required:
         - membership_type
+      type: object
+    PlatformUserUpdateRequest:
+      description: Request body to update a platform user's profile or lifecycle status
+        (`CR-034`).
+      properties:
+        display_name:
+          maxLength: 128
+          minLength: 1
+          type: string
+        status:
+          enum:
+            - active
+            - suspended
+            - disabled
+          type: string
       type: object
     PluginInstall:
       description: Projection of table `plugins_installed` (secret and tenant columns
@@ -48896,6 +49392,20 @@ components:
         name:
           type: string
       type: object
+    PutPlatformBifrostModelsRequest:
+      description: Request body to set the explicit list of models enabled on the
+        Cloud Bifrost Router (`CR-034`).
+      properties:
+        enabled_models:
+          items:
+            type: string
+          type: array
+        reason:
+          maxLength: 500
+          type: string
+      required:
+        - enabled_models
+      type: object
     PutPlatformBifrostProviderSecretRequest:
       additionalProperties: true
       description: Write-only request payload to rotate or bind a `platform_managed`
@@ -49066,6 +49576,14 @@ components:
       description: Update request for Team/Org inference token, BYOK toggle, monthly
         budget, and enabled models allowlist.
       properties:
+        allow_personal_byok:
+          description: Allow (`true`) or disable (`false`) Personal BYOK tokens for
+            Org members (`CR-034`).
+          type: boolean
+        cloud_inference_enabled:
+          description: Enable or disable HuGo Cloud Inference (Bifrost) at the Org
+            level (`CR-034`).
+          type: boolean
         enabled_models:
           items:
             type: string
@@ -52726,6 +53244,11 @@ components:
           type: string
         account_name:
           type: string
+        allow_personal_byok:
+          description: Whether Org members may configure/use Personal BYOK tokens
+            (`CR-034`). When false, members must use company Team BYOK and/or HuGo
+            Cloud Inference.
+          type: boolean
         available_catalog_models:
           items:
             $ref: '#/components/schemas/TeamInferenceCatalogModel'
@@ -52734,6 +53257,10 @@ components:
           items:
             $ref: '#/components/schemas/TeamByokKey'
           type: array
+        cloud_inference_enabled:
+          description: Whether HuGo Cloud Inference (Bifrost) is enabled for this
+            Organization (`CR-034`).
+          type: boolean
         enabled_models:
           items:
             type: string
@@ -52741,6 +53268,16 @@ components:
         monthly_budget_micros:
           format: int64
           type: integer
+        plan_cloud_inference_enabled:
+          description: Whether the Organization's active subscription plan enables
+            HuGo Cloud Inference (`CR-034`).
+          type: boolean
+        plan_cloud_inference_models:
+          description: Effective Cloud Inference model IDs permitted by both the Bifrost
+            Router and the Organization's subscription plan (`CR-034`).
+          items:
+            type: string
+          type: array
         remaining_budget_micros:
           format: int64
           type: integer

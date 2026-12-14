@@ -15,6 +15,10 @@ abstract class _$PlatformOrgUpdateRequestCWProxy {
 
   PlatformOrgUpdateRequest kind(PlatformOrgUpdateRequestKindEnum? kind);
 
+  PlatformOrgUpdateRequest cloudInferenceEnabled(bool? cloudInferenceEnabled);
+
+  PlatformOrgUpdateRequest allowPersonalByok(bool? allowPersonalByok);
+
   /// This function **does support** nullification of nullable fields. All `null` values passed to `non-nullable` fields will be ignored. You can also use `PlatformOrgUpdateRequest(...).copyWith.fieldName(...)` to override fields one at a time with nullification support.
   ///
   /// Usage
@@ -26,6 +30,8 @@ abstract class _$PlatformOrgUpdateRequestCWProxy {
     String? slug,
     String? planId,
     PlatformOrgUpdateRequestKindEnum? kind,
+    bool? cloudInferenceEnabled,
+    bool? allowPersonalByok,
   });
 }
 
@@ -50,6 +56,14 @@ class _$PlatformOrgUpdateRequestCWProxyImpl
       this(kind: kind);
 
   @override
+  PlatformOrgUpdateRequest cloudInferenceEnabled(bool? cloudInferenceEnabled) =>
+      this(cloudInferenceEnabled: cloudInferenceEnabled);
+
+  @override
+  PlatformOrgUpdateRequest allowPersonalByok(bool? allowPersonalByok) =>
+      this(allowPersonalByok: allowPersonalByok);
+
+  @override
   /// This function **does support** nullification of nullable fields. All `null` values passed to `non-nullable` fields will be ignored. You can also use `PlatformOrgUpdateRequest(...).copyWith.fieldName(...)` to override fields one at a time with nullification support.
   ///
   /// Usage
@@ -61,6 +75,8 @@ class _$PlatformOrgUpdateRequestCWProxyImpl
     Object? slug = const $CopyWithPlaceholder(),
     Object? planId = const $CopyWithPlaceholder(),
     Object? kind = const $CopyWithPlaceholder(),
+    Object? cloudInferenceEnabled = const $CopyWithPlaceholder(),
+    Object? allowPersonalByok = const $CopyWithPlaceholder(),
   }) {
     return PlatformOrgUpdateRequest(
       name: name == const $CopyWithPlaceholder()
@@ -79,6 +95,15 @@ class _$PlatformOrgUpdateRequestCWProxyImpl
           ? _value.kind
           // ignore: cast_nullable_to_non_nullable
           : kind as PlatformOrgUpdateRequestKindEnum?,
+      cloudInferenceEnabled:
+          cloudInferenceEnabled == const $CopyWithPlaceholder()
+          ? _value.cloudInferenceEnabled
+          // ignore: cast_nullable_to_non_nullable
+          : cloudInferenceEnabled as bool?,
+      allowPersonalByok: allowPersonalByok == const $CopyWithPlaceholder()
+          ? _value.allowPersonalByok
+          // ignore: cast_nullable_to_non_nullable
+          : allowPersonalByok as bool?,
     );
   }
 }
@@ -96,18 +121,36 @@ extension $PlatformOrgUpdateRequestCopyWith on PlatformOrgUpdateRequest {
 
 PlatformOrgUpdateRequest _$PlatformOrgUpdateRequestFromJson(
   Map<String, dynamic> json,
-) => $checkedCreate('PlatformOrgUpdateRequest', json, ($checkedConvert) {
-  final val = PlatformOrgUpdateRequest(
-    name: $checkedConvert('name', (v) => v as String?),
-    slug: $checkedConvert('slug', (v) => v as String?),
-    planId: $checkedConvert('plan_id', (v) => v as String?),
-    kind: $checkedConvert(
-      'kind',
-      (v) => $enumDecodeNullable(_$PlatformOrgUpdateRequestKindEnumEnumMap, v),
-    ),
-  );
-  return val;
-}, fieldKeyMap: const {'planId': 'plan_id'});
+) => $checkedCreate(
+  'PlatformOrgUpdateRequest',
+  json,
+  ($checkedConvert) {
+    final val = PlatformOrgUpdateRequest(
+      name: $checkedConvert('name', (v) => v as String?),
+      slug: $checkedConvert('slug', (v) => v as String?),
+      planId: $checkedConvert('plan_id', (v) => v as String?),
+      kind: $checkedConvert(
+        'kind',
+        (v) =>
+            $enumDecodeNullable(_$PlatformOrgUpdateRequestKindEnumEnumMap, v),
+      ),
+      cloudInferenceEnabled: $checkedConvert(
+        'cloud_inference_enabled',
+        (v) => v as bool?,
+      ),
+      allowPersonalByok: $checkedConvert(
+        'allow_personal_byok',
+        (v) => v as bool?,
+      ),
+    );
+    return val;
+  },
+  fieldKeyMap: const {
+    'planId': 'plan_id',
+    'cloudInferenceEnabled': 'cloud_inference_enabled',
+    'allowPersonalByok': 'allow_personal_byok',
+  },
+);
 
 Map<String, dynamic> _$PlatformOrgUpdateRequestToJson(
   PlatformOrgUpdateRequest instance,
@@ -116,6 +159,8 @@ Map<String, dynamic> _$PlatformOrgUpdateRequestToJson(
   'slug': ?instance.slug,
   'plan_id': ?instance.planId,
   'kind': ?_$PlatformOrgUpdateRequestKindEnumEnumMap[instance.kind],
+  'cloud_inference_enabled': ?instance.cloudInferenceEnabled,
+  'allow_personal_byok': ?instance.allowPersonalByok,
 };
 
 const _$PlatformOrgUpdateRequestKindEnumEnumMap = {

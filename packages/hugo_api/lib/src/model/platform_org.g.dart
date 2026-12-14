@@ -23,6 +23,14 @@ abstract class _$PlatformOrgCWProxy {
 
   PlatformOrg ruleCount(int ruleCount);
 
+  PlatformOrg cloudInferenceEnabled(bool? cloudInferenceEnabled);
+
+  PlatformOrg allowPersonalByok(bool? allowPersonalByok);
+
+  PlatformOrg planName(String? planName);
+
+  PlatformOrg maxSeats(int? maxSeats);
+
   PlatformOrg createdAt(DateTime createdAt);
 
   /// This function **does support** nullification of nullable fields. All `null` values passed to `non-nullable` fields will be ignored. You can also use `PlatformOrg(...).copyWith.fieldName(...)` to override fields one at a time with nullification support.
@@ -40,6 +48,10 @@ abstract class _$PlatformOrgCWProxy {
     int memberCount,
     int botCount,
     int ruleCount,
+    bool? cloudInferenceEnabled,
+    bool? allowPersonalByok,
+    String? planName,
+    int? maxSeats,
     DateTime createdAt,
   });
 }
@@ -75,6 +87,20 @@ class _$PlatformOrgCWProxyImpl implements _$PlatformOrgCWProxy {
   PlatformOrg ruleCount(int ruleCount) => this(ruleCount: ruleCount);
 
   @override
+  PlatformOrg cloudInferenceEnabled(bool? cloudInferenceEnabled) =>
+      this(cloudInferenceEnabled: cloudInferenceEnabled);
+
+  @override
+  PlatformOrg allowPersonalByok(bool? allowPersonalByok) =>
+      this(allowPersonalByok: allowPersonalByok);
+
+  @override
+  PlatformOrg planName(String? planName) => this(planName: planName);
+
+  @override
+  PlatformOrg maxSeats(int? maxSeats) => this(maxSeats: maxSeats);
+
+  @override
   PlatformOrg createdAt(DateTime createdAt) => this(createdAt: createdAt);
 
   @override
@@ -93,6 +119,10 @@ class _$PlatformOrgCWProxyImpl implements _$PlatformOrgCWProxy {
     Object? memberCount = const $CopyWithPlaceholder(),
     Object? botCount = const $CopyWithPlaceholder(),
     Object? ruleCount = const $CopyWithPlaceholder(),
+    Object? cloudInferenceEnabled = const $CopyWithPlaceholder(),
+    Object? allowPersonalByok = const $CopyWithPlaceholder(),
+    Object? planName = const $CopyWithPlaceholder(),
+    Object? maxSeats = const $CopyWithPlaceholder(),
     Object? createdAt = const $CopyWithPlaceholder(),
   }) {
     return PlatformOrg(
@@ -128,6 +158,23 @@ class _$PlatformOrgCWProxyImpl implements _$PlatformOrgCWProxy {
           ? _value.ruleCount
           // ignore: cast_nullable_to_non_nullable
           : ruleCount as int,
+      cloudInferenceEnabled:
+          cloudInferenceEnabled == const $CopyWithPlaceholder()
+          ? _value.cloudInferenceEnabled
+          // ignore: cast_nullable_to_non_nullable
+          : cloudInferenceEnabled as bool?,
+      allowPersonalByok: allowPersonalByok == const $CopyWithPlaceholder()
+          ? _value.allowPersonalByok
+          // ignore: cast_nullable_to_non_nullable
+          : allowPersonalByok as bool?,
+      planName: planName == const $CopyWithPlaceholder()
+          ? _value.planName
+          // ignore: cast_nullable_to_non_nullable
+          : planName as String?,
+      maxSeats: maxSeats == const $CopyWithPlaceholder()
+          ? _value.maxSeats
+          // ignore: cast_nullable_to_non_nullable
+          : maxSeats as int?,
       createdAt: createdAt == const $CopyWithPlaceholder()
           ? _value.createdAt
           // ignore: cast_nullable_to_non_nullable
@@ -176,6 +223,16 @@ PlatformOrg _$PlatformOrgFromJson(Map<String, dynamic> json) => $checkedCreate(
       memberCount: $checkedConvert('member_count', (v) => (v as num).toInt()),
       botCount: $checkedConvert('bot_count', (v) => (v as num).toInt()),
       ruleCount: $checkedConvert('rule_count', (v) => (v as num).toInt()),
+      cloudInferenceEnabled: $checkedConvert(
+        'cloud_inference_enabled',
+        (v) => v as bool?,
+      ),
+      allowPersonalByok: $checkedConvert(
+        'allow_personal_byok',
+        (v) => v as bool?,
+      ),
+      planName: $checkedConvert('plan_name', (v) => v as String?),
+      maxSeats: $checkedConvert('max_seats', (v) => (v as num?)?.toInt()),
       createdAt: $checkedConvert(
         'created_at',
         (v) => DateTime.parse(v as String),
@@ -188,6 +245,10 @@ PlatformOrg _$PlatformOrgFromJson(Map<String, dynamic> json) => $checkedCreate(
     'memberCount': 'member_count',
     'botCount': 'bot_count',
     'ruleCount': 'rule_count',
+    'cloudInferenceEnabled': 'cloud_inference_enabled',
+    'allowPersonalByok': 'allow_personal_byok',
+    'planName': 'plan_name',
+    'maxSeats': 'max_seats',
     'createdAt': 'created_at',
   },
 );
@@ -202,6 +263,10 @@ Map<String, dynamic> _$PlatformOrgToJson(PlatformOrg instance) =>
       'member_count': instance.memberCount,
       'bot_count': instance.botCount,
       'rule_count': instance.ruleCount,
+      'cloud_inference_enabled': ?instance.cloudInferenceEnabled,
+      'allow_personal_byok': ?instance.allowPersonalByok,
+      'plan_name': ?instance.planName,
+      'max_seats': ?instance.maxSeats,
       'created_at': instance.createdAt.toIso8601String(),
     };
 

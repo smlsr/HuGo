@@ -172,6 +172,7 @@ export function HealthRoute({
     corpusRow !== undefined &&
     isServiceUp(corpusRow.status) &&
     corpusRow.versionMatch &&
+    (pluginsRow === undefined || (isServiceUp(pluginsRow.status) && pluginsRow.versionMatch)) &&
     Boolean(report?.schemaVersion);
 
   const headerPill: { tone: StatusTone; label: string } = (() => {

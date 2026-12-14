@@ -125,14 +125,21 @@ type ModelProfilesServer interface {
 	CreateConversationRun(w http.ResponseWriter, r *http.Request, botId string, conversationId string, params gen.CreateConversationRunParams)
 }
 
+// CloudModelFilterBuilder constructs a per-account cloud inference model filter
+// enforcing Bifrost Router -> Plan -> Org governance (CR-034).
+type CloudModelFilterBuilder interface {
+	BuildOrgCloudModelFilter(ctx context.Context, accountID string) (func(modelID, upstreamModel string, aliases []string) bool, error)
+}
+
 // Config supplies hexagonal ports and middleware dependencies for Handler.
 type Config struct {
-	Profiles       modelselect.ModelProfileRepo
-	Policies       modelselect.AccountModelPolicyRepo
-	Receipts       modelselect.SelectionReceiptRepo
-	StagedPrompts  modelselect.StagedPromptStore
-	Selector       modelselect.ModelSelector
-	Catalog        selector.CatalogProvider
+	Profiles         modelselect.ModelProfileRepo
+	Policies         modelselect.AccountModelPolicyRepo
+	Receipts         modelselect.SelectionReceiptRepo
+	StagedPrompts    modelselect.StagedPromptStore
+	Selector         modelselect.ModelSelector
+	Catalog          selector.CatalogProvider
+	CloudModelFilter CloudModelFilterBuilder
 	Bots           ports.BotRepo[bots.Bot]
 	Conversations  ports.ConversationRepo[bots.Conversation]
 	Messages       ports.MessageRepo[bots.Message]
@@ -161,8 +168,9 @@ type Handler struct {
 	policies       modelselect.AccountModelPolicyRepo
 	receipts       modelselect.SelectionReceiptRepo
 	staged         modelselect.StagedPromptStore
-	selector       modelselect.ModelSelector
-	catalog        selector.CatalogProvider
+	selector         modelselect.ModelSelector
+	catalog          selector.CatalogProvider
+	cloudModelFilter CloudModelFilterBuilder
 	bots           ports.BotRepo[bots.Bot]
 	conversations  ports.ConversationRepo[bots.Conversation]
 	messages       ports.MessageRepo[bots.Message]
@@ -206,8 +214,9 @@ func New(cfg Config) (*Handler, error) {
 		policies:       cfg.Policies,
 		receipts:       cfg.Receipts,
 		staged:         cfg.StagedPrompts,
-		selector:       cfg.Selector,
-		catalog:        cfg.Catalog,
+		selector:         cfg.Selector,
+		catalog:          cfg.Catalog,
+		cloudModelFilter: cfg.CloudModelFilter,
 		bots:           cfg.Bots,
 		conversations:  cfg.Conversations,
 		messages:       cfg.Messages,

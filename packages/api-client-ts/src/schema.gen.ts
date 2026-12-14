@@ -5846,11 +5846,41 @@ export interface paths {
          */
         get: operations["listPlatformUsers"];
         put?: never;
-        post?: never;
+        /**
+         * Create a new Platform User as Individual or Org Member (Platform Admin)
+         * @description Creates a new user account from Platform Admin (`S57` Manage Users),
+         *     provisioning either a standalone `individual` personal workspace or
+         *     enrolling them directly into a specified Team/Org (`member`) with a
+         *     canonical role (`CR-034`). Syncs Casbin `g` policy and writes an
+         *     immutable audit entry. Enforced strictly by Casbin `platform_org:write`.
+         */
+        post: operations["createPlatformUser"];
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/api/v1/platform/users/{userId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Update a Platform User display name or status (Platform Admin)
+         * @description Updates a user's display name or lifecycle status (`active`, `suspended`,
+         *     `disabled`) from Platform Admin (`S57` Manage Users, `CR-034`), writing an
+         *     immutable audit entry. Enforced strictly by Casbin `platform_org:write`.
+         */
+        patch: operations["updatePlatformUser"];
         trace?: never;
     };
     "/api/v1/platform/users/{userId}/membership": {
@@ -6380,6 +6410,38 @@ export interface paths {
          *     - Enforced strictly by Casbin (`x-authz: {obj: platform_bifrost, act: read}`).
          */
         post: operations["testPlatformBifrostProvider"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/platform/bifrost/models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List upstream models and their Cloud Bifrost Router enablement state (Platform Admin)
+         * @description Returns the upstream LLM catalog models along with whether each model is
+         *     currently enabled on the Cloud Bifrost Router for HuGo Cloud Inference
+         *     (`CR-034`). Subscription plans choose their Cloud Inference models from
+         *     the models enabled here. Enforced strictly by Casbin `platform_bifrost:read`.
+         */
+        get: operations["listPlatformBifrostModels"];
+        /**
+         * Update enabled models on the Cloud Bifrost Router (Platform Admin)
+         * @description Replaces the explicit allowlist of upstream catalog models enabled on the
+         *     Cloud Bifrost Router for HuGo Cloud Inference (`CR-034`). Writes an
+         *     immutable hash-chained `platform_admin_audit` row BEFORE persisting a new
+         *     `platform_config_revisions` revision (`component=bifrost`). Rejects any
+         *     tenant/personal BYOK model reference (`422`). Enforced strictly by Casbin
+         *     `platform_bifrost:write`.
+         */
+        put: operations["putPlatformBifrostModels"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -11732,6 +11794,8 @@ export interface components {
             allowed_sizes: ("small" | "standard" | "large")[];
             allowed_providers: ("docker" | "e2b" | "fly")[];
             hugo_inference_enabled: boolean;
+            /** @description Optional explicit allowlist of Cloud Bifrost Router model IDs enabled for this plan (`CR-034`). Empty array means no Cloud Inference models are enabled on this plan. */
+            cloud_inference_models?: string[];
         };
         /** @description Rich Platform Admin subscription plan representation backed by `plans` + live account counts (`CR-033`). */
         PlatformPlan: {
@@ -12524,6 +12588,8 @@ export interface components {
             secret_revisions?: {
                 [key: string]: string;
             };
+            /** @description Explicit list of upstream catalog model IDs enabled on the Cloud Bifrost Router for HuGo Cloud Inference (`CR-034`). */
+            enabled_models?: string[];
             /** @description Operator audit reason recorded before mutating Bifrost config. */
             reason?: string;
             updated_by?: string;
@@ -15362,6 +15428,14 @@ export interface components {
             member_count: number;
             bot_count: number;
             rule_count: number;
+            /** @description Whether HuGo Cloud Inference (Bifrost) is enabled at the Org level (`CR-034`, defaults to true). */
+            cloud_inference_enabled?: boolean;
+            /** @description Whether members of this Org may configure/use Personal BYOK tokens (`CR-034`, defaults to true; when false, members must use company Team BYOK and/or Bifrost). */
+            allow_personal_byok?: boolean;
+            /** @description Human-readable display name of the assigned subscription plan. */
+            plan_name?: string;
+            /** @description Seat limit from the assigned subscription plan. */
+            max_seats?: number;
             /** Format: date-time */
             created_at: string;
         };
@@ -15380,6 +15454,10 @@ export interface components {
             /** Format: email */
             owner_email?: string;
             owner_user_id?: string;
+            /** @description Initial Org-level Cloud Inference (Bifrost) toggle (`CR-034`, defaults to true). */
+            cloud_inference_enabled?: boolean;
+            /** @description Initial Org-level Personal BYOK token permission (`CR-034`, defaults to true). */
+            allow_personal_byok?: boolean;
         };
         /** @description Request body to update an existing Team/Org from Platform Admin (`CR-030`). */
         PlatformOrgUpdateRequest: {
@@ -15388,6 +15466,28 @@ export interface components {
             plan_id?: string;
             /** @enum {string} */
             kind?: "org" | "personal";
+            /** @description Enable or disable HuGo Cloud Inference (Bifrost) at the Org level (`CR-034`). */
+            cloud_inference_enabled?: boolean;
+            /** @description Allow (`true`) or disable (`false`) Personal BYOK tokens for members of this Org (`CR-034`). */
+            allow_personal_byok?: boolean;
+        };
+        /** @description Request body to create a new platform user as an Individual or Org Member (`CR-034`). */
+        PlatformUserCreateRequest: {
+            /** Format: email */
+            email: string;
+            display_name: string;
+            /** @enum {string} */
+            membership_type?: "individual" | "member";
+            /** @description Target Team/Org ULID when `membership_type` is `member`. */
+            account_id?: string;
+            /** @enum {string} */
+            role?: "owner" | "admin" | "member" | "viewer" | "approver";
+        };
+        /** @description Request body to update a platform user's profile or lifecycle status (`CR-034`). */
+        PlatformUserUpdateRequest: {
+            display_name?: string;
+            /** @enum {string} */
+            status?: "active" | "suspended" | "disabled";
         };
         /** @description Platform-level directory row distinguishing standalone `individual` users from Org `member` users (`CR-030`). */
         PlatformUser: {
@@ -15511,7 +15611,38 @@ export interface components {
             active_provider_pools: string[];
             upstream_providers: components["schemas"]["PlatformBifrostProvider"][];
             offered_models: components["schemas"]["InferenceModel"][];
+            /** @description Model IDs currently enabled on the Cloud Bifrost Router (`CR-034`). */
+            enabled_models?: string[];
             metering: components["schemas"]["PlatformInferenceMeteringSummary"];
+        };
+        /** @description Upstream catalog model with Cloud Bifrost Router availability toggle (`CR-034`). */
+        PlatformBifrostModel: {
+            model_id: string;
+            display_name: string;
+            provider: string;
+            provider_display_name: string;
+            upstream_model?: string;
+            /** Format: int32 */
+            context_window?: number;
+            supports_tools?: boolean;
+            supports_vision?: boolean;
+            enabled_in_router: boolean;
+            catalog_enabled: boolean;
+        };
+        /** @description Cloud Bifrost Router model enablement catalog (`CR-034`). */
+        PlatformBifrostModelList: {
+            items: components["schemas"]["PlatformBifrostModel"][];
+            enabled_models: string[];
+            revision: string;
+            updated_by?: string;
+            /** Format: date-time */
+            updated_at?: string;
+            audit_id?: string;
+        };
+        /** @description Request body to set the explicit list of models enabled on the Cloud Bifrost Router (`CR-034`). */
+        PutPlatformBifrostModelsRequest: {
+            enabled_models: string[];
+            reason?: string;
         };
         /** @description Write-only request to seal a Team BYOK or Personal BYOK provider API key. */
         CreateByokKeyRequest: {
@@ -15573,6 +15704,14 @@ export interface components {
             team_token_enabled: boolean;
             team_token_available: boolean;
             team_byok_enabled: boolean;
+            /** @description Whether HuGo Cloud Inference (Bifrost) is enabled for this Organization (`CR-034`). */
+            cloud_inference_enabled?: boolean;
+            /** @description Whether Org members may configure/use Personal BYOK tokens (`CR-034`). When false, members must use company Team BYOK and/or HuGo Cloud Inference. */
+            allow_personal_byok?: boolean;
+            /** @description Whether the Organization's active subscription plan enables HuGo Cloud Inference (`CR-034`). */
+            plan_cloud_inference_enabled?: boolean;
+            /** @description Effective Cloud Inference model IDs permitted by both the Bifrost Router and the Organization's subscription plan (`CR-034`). */
+            plan_cloud_inference_models?: string[];
             /** Format: int64 */
             monthly_budget_micros: number;
             /** Format: int64 */
@@ -15590,6 +15729,10 @@ export interface components {
         PutTeamInferenceConfigRequest: {
             team_token_enabled: boolean;
             team_byok_enabled: boolean;
+            /** @description Enable or disable HuGo Cloud Inference (Bifrost) at the Org level (`CR-034`). */
+            cloud_inference_enabled?: boolean;
+            /** @description Allow (`true`) or disable (`false`) Personal BYOK tokens for Org members (`CR-034`). */
+            allow_personal_byok?: boolean;
             /** Format: int64 */
             monthly_budget_micros: number;
             enabled_models: string[];
@@ -15696,6 +15839,12 @@ export interface components {
             user_display_name: string;
             team_token_available: boolean;
             team_byok_available: boolean;
+            /** @description Whether HuGo Cloud Inference (Bifrost) is enabled by both the account's Plan and Organization policy (`CR-034`). */
+            cloud_inference_enabled?: boolean;
+            /** @description Whether Personal BYOK tokens are allowed for this user under their active Organization policy (`CR-034`). */
+            personal_tokens_allowed?: boolean;
+            /** @description Human-readable explanation when Personal BYOK tokens are disabled by Organization policy. */
+            personal_tokens_policy_note?: string;
             bifrost_boundary_note: string;
             hugo_inference: components["schemas"]["TieredSelectableModel"][];
             team_org: components["schemas"]["TieredSelectableModel"][];
@@ -31608,6 +31757,10 @@ export interface operations {
             query?: {
                 /** @description Filter users by tenancy classification (`individual`, `member`, or `all`). */
                 membership_type?: "individual" | "member" | "all";
+                /** @description Alias for `membership_type` (`individual`, `member`, or `all`, `CR-034`). */
+                tenancy_type?: "individual" | "member" | "all";
+                /** @description Optional Team/Org account ULID or slug to filter users belonging to that specific Organization (`CR-034`). */
+                org_id?: string;
                 /** @description Case-insensitive substring filter on email or display name. */
                 q?: string;
             };
@@ -31662,6 +31815,152 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    createPlatformUser: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "email": "new.member@acme.test",
+                 *       "display_name": "New Acme Member",
+                 *       "membership_type": "member",
+                 *       "account_id": "01J0000000000000000000ACME",
+                 *       "role": "member"
+                 *     }
+                 */
+                "application/json": components["schemas"]["PlatformUserCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Created platform user. */
+            201: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000ACME99",
+                     *       "email": "new.member@acme.test",
+                     *       "display_name": "New Acme Member",
+                     *       "status": "active",
+                     *       "auth_type": "password",
+                     *       "membership_type": "member",
+                     *       "primary_account_id": "01J0000000000000000000ACME",
+                     *       "primary_account_name": "Acme Robotics",
+                     *       "primary_account_slug": "acme",
+                     *       "primary_account_kind": "org",
+                     *       "primary_role": "member",
+                     *       "memberships": [
+                     *         {
+                     *           "account_id": "01J0000000000000000000ACME",
+                     *           "account_name": "Acme Robotics",
+                     *           "account_slug": "acme",
+                     *           "account_kind": "org",
+                     *           "membership_type": "member",
+                     *           "role": "member"
+                     *         }
+                     *       ],
+                     *       "created_at": "2026-12-12T15:00:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformUser"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    updatePlatformUser: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description Target user ULID.
+                 * @example 01J00000000000000000ACME03
+                 */
+                userId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "display_name": "Updated Member Name",
+                 *       "status": "active"
+                 *     }
+                 */
+                "application/json": components["schemas"]["PlatformUserUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated platform user. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000ACME03",
+                     *       "email": "member@acme.test",
+                     *       "display_name": "Updated Member Name",
+                     *       "status": "active",
+                     *       "auth_type": "sso",
+                     *       "membership_type": "member",
+                     *       "primary_account_id": "01J0000000000000000000ACME",
+                     *       "primary_account_name": "Acme Robotics",
+                     *       "primary_account_slug": "acme",
+                     *       "primary_account_kind": "org",
+                     *       "primary_role": "member",
+                     *       "memberships": [
+                     *         {
+                     *           "account_id": "01J0000000000000000000ACME",
+                     *           "account_name": "Acme Robotics",
+                     *           "account_slug": "acme",
+                     *           "account_kind": "org",
+                     *           "membership_type": "member",
+                     *           "role": "member"
+                     *         }
+                     *       ],
+                     *       "created_at": "2026-01-01T00:00:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformUser"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            422: components["responses"]["Validation"];
             429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
             503: components["responses"]["Unavailable"];
@@ -32989,6 +33288,130 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listPlatformBifrostModels: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Cloud Bifrost Router model enablement list. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "items": [
+                     *         {
+                     *           "model_id": "hugo/fast",
+                     *           "display_name": "HuGo Fast",
+                     *           "provider": "hugo",
+                     *           "provider_display_name": "HuGo Managed",
+                     *           "upstream_model": "google/gemini-2.5-flash",
+                     *           "context_window": 1000000,
+                     *           "supports_tools": true,
+                     *           "supports_vision": true,
+                     *           "enabled_in_router": true,
+                     *           "catalog_enabled": true
+                     *         }
+                     *       ],
+                     *       "enabled_models": [
+                     *         "hugo/fast"
+                     *       ],
+                     *       "revision": "bf-1",
+                     *       "updated_by": "user:01J0000000000000000000OPER",
+                     *       "updated_at": "2026-12-12T15:00:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformBifrostModelList"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    putPlatformBifrostModels: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "enabled_models": [
+                 *         "hugo/fast",
+                 *         "hugo/smart",
+                 *         "gemini-2.5-pro"
+                 *       ],
+                 *       "reason": "Enable production Gemini and HuGo tiers on Cloud Bifrost Router"
+                 *     }
+                 */
+                "application/json": components["schemas"]["PutPlatformBifrostModelsRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated Cloud Bifrost Router model enablement list. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "items": [
+                     *         {
+                     *           "model_id": "hugo/fast",
+                     *           "display_name": "HuGo Fast",
+                     *           "provider": "hugo",
+                     *           "provider_display_name": "HuGo Managed",
+                     *           "upstream_model": "google/gemini-2.5-flash",
+                     *           "context_window": 1000000,
+                     *           "supports_tools": true,
+                     *           "supports_vision": true,
+                     *           "enabled_in_router": true,
+                     *           "catalog_enabled": true
+                     *         }
+                     *       ],
+                     *       "enabled_models": [
+                     *         "hugo/fast",
+                     *         "hugo/smart",
+                     *         "gemini-2.5-pro"
+                     *       ],
+                     *       "revision": "bf-2",
+                     *       "updated_by": "user:01J0000000000000000000OPER",
+                     *       "updated_at": "2026-12-12T15:05:00Z",
+                     *       "audit_id": "01J00000000000000000AUDIT2"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformBifrostModelList"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            422: components["responses"]["Validation"];
             429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
             503: components["responses"]["Unavailable"];

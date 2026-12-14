@@ -23,6 +23,14 @@ abstract class _$AvailableModelsResponseCWProxy {
 
   AvailableModelsResponse teamByokAvailable(bool teamByokAvailable);
 
+  AvailableModelsResponse cloudInferenceEnabled(bool? cloudInferenceEnabled);
+
+  AvailableModelsResponse personalTokensAllowed(bool? personalTokensAllowed);
+
+  AvailableModelsResponse personalTokensPolicyNote(
+    String? personalTokensPolicyNote,
+  );
+
   AvailableModelsResponse bifrostBoundaryNote(String bifrostBoundaryNote);
 
   AvailableModelsResponse hugoInference(
@@ -49,6 +57,9 @@ abstract class _$AvailableModelsResponseCWProxy {
     String userDisplayName,
     bool teamTokenAvailable,
     bool teamByokAvailable,
+    bool? cloudInferenceEnabled,
+    bool? personalTokensAllowed,
+    String? personalTokensPolicyNote,
     String bifrostBoundaryNote,
     List<TieredSelectableModel> hugoInference,
     List<TieredSelectableModel> teamOrg,
@@ -92,6 +103,19 @@ class _$AvailableModelsResponseCWProxyImpl
       this(teamByokAvailable: teamByokAvailable);
 
   @override
+  AvailableModelsResponse cloudInferenceEnabled(bool? cloudInferenceEnabled) =>
+      this(cloudInferenceEnabled: cloudInferenceEnabled);
+
+  @override
+  AvailableModelsResponse personalTokensAllowed(bool? personalTokensAllowed) =>
+      this(personalTokensAllowed: personalTokensAllowed);
+
+  @override
+  AvailableModelsResponse personalTokensPolicyNote(
+    String? personalTokensPolicyNote,
+  ) => this(personalTokensPolicyNote: personalTokensPolicyNote);
+
+  @override
   AvailableModelsResponse bifrostBoundaryNote(String bifrostBoundaryNote) =>
       this(bifrostBoundaryNote: bifrostBoundaryNote);
 
@@ -124,6 +148,9 @@ class _$AvailableModelsResponseCWProxyImpl
     Object? userDisplayName = const $CopyWithPlaceholder(),
     Object? teamTokenAvailable = const $CopyWithPlaceholder(),
     Object? teamByokAvailable = const $CopyWithPlaceholder(),
+    Object? cloudInferenceEnabled = const $CopyWithPlaceholder(),
+    Object? personalTokensAllowed = const $CopyWithPlaceholder(),
+    Object? personalTokensPolicyNote = const $CopyWithPlaceholder(),
     Object? bifrostBoundaryNote = const $CopyWithPlaceholder(),
     Object? hugoInference = const $CopyWithPlaceholder(),
     Object? teamOrg = const $CopyWithPlaceholder(),
@@ -158,6 +185,21 @@ class _$AvailableModelsResponseCWProxyImpl
           ? _value.teamByokAvailable
           // ignore: cast_nullable_to_non_nullable
           : teamByokAvailable as bool,
+      cloudInferenceEnabled:
+          cloudInferenceEnabled == const $CopyWithPlaceholder()
+          ? _value.cloudInferenceEnabled
+          // ignore: cast_nullable_to_non_nullable
+          : cloudInferenceEnabled as bool?,
+      personalTokensAllowed:
+          personalTokensAllowed == const $CopyWithPlaceholder()
+          ? _value.personalTokensAllowed
+          // ignore: cast_nullable_to_non_nullable
+          : personalTokensAllowed as bool?,
+      personalTokensPolicyNote:
+          personalTokensPolicyNote == const $CopyWithPlaceholder()
+          ? _value.personalTokensPolicyNote
+          // ignore: cast_nullable_to_non_nullable
+          : personalTokensPolicyNote as String?,
       bifrostBoundaryNote: bifrostBoundaryNote == const $CopyWithPlaceholder()
           ? _value.bifrostBoundaryNote
           // ignore: cast_nullable_to_non_nullable
@@ -228,6 +270,18 @@ AvailableModelsResponse _$AvailableModelsResponseFromJson(
         'team_byok_available',
         (v) => v as bool,
       ),
+      cloudInferenceEnabled: $checkedConvert(
+        'cloud_inference_enabled',
+        (v) => v as bool?,
+      ),
+      personalTokensAllowed: $checkedConvert(
+        'personal_tokens_allowed',
+        (v) => v as bool?,
+      ),
+      personalTokensPolicyNote: $checkedConvert(
+        'personal_tokens_policy_note',
+        (v) => v as String?,
+      ),
       bifrostBoundaryNote: $checkedConvert(
         'bifrost_boundary_note',
         (v) => v as String,
@@ -267,6 +321,9 @@ AvailableModelsResponse _$AvailableModelsResponseFromJson(
     'userDisplayName': 'user_display_name',
     'teamTokenAvailable': 'team_token_available',
     'teamByokAvailable': 'team_byok_available',
+    'cloudInferenceEnabled': 'cloud_inference_enabled',
+    'personalTokensAllowed': 'personal_tokens_allowed',
+    'personalTokensPolicyNote': 'personal_tokens_policy_note',
     'bifrostBoundaryNote': 'bifrost_boundary_note',
     'hugoInference': 'hugo_inference',
     'teamOrg': 'team_org',
@@ -285,6 +342,9 @@ Map<String, dynamic> _$AvailableModelsResponseToJson(
   'user_display_name': instance.userDisplayName,
   'team_token_available': instance.teamTokenAvailable,
   'team_byok_available': instance.teamByokAvailable,
+  'cloud_inference_enabled': ?instance.cloudInferenceEnabled,
+  'personal_tokens_allowed': ?instance.personalTokensAllowed,
+  'personal_tokens_policy_note': ?instance.personalTokensPolicyNote,
   'bifrost_boundary_note': instance.bifrostBoundaryNote,
   'hugo_inference': instance.hugoInference.map((e) => e.toJson()).toList(),
   'team_org': instance.teamOrg.map((e) => e.toJson()).toList(),
