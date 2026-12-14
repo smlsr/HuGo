@@ -36,6 +36,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/store/approvals"
 	storebilling "github.com/hugo-ai/hugo/internal/store/billing"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
+	"github.com/hugo-ai/hugo/internal/store/inferencetiers"
 	"github.com/hugo-ai/hugo/internal/telemetry"
 	"github.com/hugo-ai/hugo/pkg/ports"
 	"github.com/hugo-ai/hugo/pkg/ports/modelselect"
@@ -59,16 +60,21 @@ const (
 	headerCredentialSource = "X-Hugo-Credential-Source"
 	headerHostedBy         = "X-Hugo-Hosted-By"
 	headerBillingMode      = "X-Hugo-Billing-Mode"
+	headerRoutingPlane     = "X-Hugo-Routing-Plane"
 	headerUpstreamReqID    = "X-Upstream-Request-Id"
 	headerRateRemaining    = "X-RateLimit-Remaining"
 	headerIdempotencyMode  = "X-Hugo-Idempotency-Mode"
 )
 
-// forbiddenBYOKHeaders are client headers that attempt to inject tenant BYOK
-// provider keys or spoof a Bifrost virtual key on the platform-managed proxy.
+// forbiddenBYOKHeaders are client headers that attempt to inject tenant/team/user
+// BYOK provider keys or spoof a Bifrost virtual key on the platform-managed proxy.
 var forbiddenBYOKHeaders = []string{
 	"X-Bf-Vk",
 	"X-Hugo-Byok-Key",
+	"X-Hugo-Byok-Key-Id",
+	"X-Hugo-Team-Byok-Key",
+	"X-Hugo-User-Byok-Key",
+	"X-Hugo-Personal-Byok-Key",
 	"X-Provider-Api-Key",
 	"X-Openai-Api-Key",
 	"X-Anthropic-Api-Key",
@@ -82,6 +88,11 @@ var forbiddenBYOKHeaders = []string{
 var forbiddenBYOKBodyFields = []string{
 	"api_key",
 	"byok_key",
+	"byok_key_id",
+	"team_byok_key",
+	"org_byok_key",
+	"user_byok_key",
+	"personal_byok_key",
 	"provider_api_key",
 	"virtual_key",
 }
@@ -93,12 +104,19 @@ var hugoInternalBodyFields = []string{
 	"credential_source",
 	"hosted_by",
 	"billing_mode",
+	"routing_plane",
 	"account_id",
 	"bot_id",
 	"conversation_id",
 	"run_id",
 	"root_run_id",
 	"call_kind",
+}
+
+// OrgAccessEvaluator enforces CR-031 Team/Org Token availability and Org Admin
+// enabled-models allowlists on Cloud Bifrost HuGo Inference requests.
+type OrgAccessEvaluator interface {
+	EvaluateOrgInferenceAccess(ctx context.Context, accountID, modelRef string, aliases []string) error
 }
 
 // AccountForwarder executes an inference request for an account using its
@@ -141,6 +159,8 @@ type Config struct {
 	DefaultMarkupBPS       int
 	SettlementTimeout      time.Duration
 	DisconnectDrainTimeout time.Duration
+	OrgAccess              OrgAccessEvaluator
+	OrgAccessLookup        func() OrgAccessEvaluator
 }
 
 // Handler serves /api/v1/inference/models, /chat/completions, /responses, and
@@ -165,6 +185,8 @@ type Handler struct {
 	defaultMarkupBPS       int
 	settlementTimeout      time.Duration
 	disconnectDrainTimeout time.Duration
+	orgAccess              OrgAccessEvaluator
+	orgAccessLookup        func() OrgAccessEvaluator
 }
 
 // New constructs a validated inference proxy Handler.
@@ -244,7 +266,22 @@ func New(cfg Config) (*Handler, error) {
 		defaultMarkupBPS:       cfg.DefaultMarkupBPS,
 		settlementTimeout:      settleTimeout,
 		disconnectDrainTimeout: drainTimeout,
+		orgAccess:              cfg.OrgAccess,
+		orgAccessLookup:        cfg.OrgAccessLookup,
 	}, nil
+}
+
+func (h *Handler) resolveOrgAccess() OrgAccessEvaluator {
+	if h == nil {
+		return nil
+	}
+	if h.orgAccess != nil {
+		return h.orgAccess
+	}
+	if h.orgAccessLookup != nil {
+		return h.orgAccessLookup()
+	}
+	return nil
 }
 
 // WrapServer wraps base so all four /api/v1/inference/* ServerInterface
@@ -425,6 +462,18 @@ func WireApp(a *app.App) {
 		}
 	}
 
+	if a.Repos != nil {
+		repos := a.Repos
+		cfg.OrgAccessLookup = func() OrgAccessEvaluator {
+			if raw, ok := repos.Lookup("inferencetiers.store"); ok {
+				if eval, ok := raw.(OrgAccessEvaluator); ok && eval != nil {
+					return eval
+				}
+			}
+			return nil
+		}
+	}
+
 	h, err := New(cfg)
 	if err != nil {
 		return
@@ -460,16 +509,68 @@ func (h *Handler) ListInferenceModels(w http.ResponseWriter, r *http.Request, pa
 		return
 	}
 
-	items, nextCursor, err := h.catalog.List(ctx, cursor, limit, h.clock.Now().UTC())
+	var keepFn func(modelID, upstreamModel string, aliases []string) bool
+	if orgEval := h.resolveOrgAccess(); orgEval != nil && strings.TrimSpace(principal.AccountID) != "" {
+		if builder, ok := orgEval.(interface {
+			BuildOrgCloudModelFilter(ctx context.Context, accountID string) (func(modelID, upstreamModel string, aliases []string) bool, error)
+		}); ok {
+			var filterErr error
+			keepFn, filterErr = builder.BuildOrgCloudModelFilter(ctx, principal.AccountID)
+			if filterErr != nil {
+				h.logEvent(ctx, slog.LevelError, principal.AccountID, "", "", "", "", "", "org_policy_error", 0)
+				httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("failed to evaluate organization inference policy"))
+				return
+			}
+		} else {
+			var evalFatal error
+			keepFn = func(modelID, _ string, aliases []string) bool {
+				if evalFatal != nil {
+					return false
+				}
+				evalErr := orgEval.EvaluateOrgInferenceAccess(ctx, principal.AccountID, modelID, aliases)
+				if evalErr == nil {
+					return true
+				}
+				if errors.Is(evalErr, inferencetiers.ErrTeamTokenDisabled) ||
+					errors.Is(evalErr, inferencetiers.ErrTeamByokDisabled) ||
+					errors.Is(evalErr, inferencetiers.ErrModelNotEnabledByOrgAdmin) ||
+					errors.Is(evalErr, inferencetiers.ErrOrgRequired) {
+					return false
+				}
+				evalFatal = evalErr
+				return false
+			}
+			items, nextCursor, err := h.catalog.ListFiltered(ctx, cursor, limit, h.clock.Now().UTC(), keepFn)
+			if evalFatal != nil {
+				h.logEvent(ctx, slog.LevelError, principal.AccountID, "", "", "", "", "", "org_policy_error", 0)
+				httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("failed to evaluate organization inference policy"))
+				return
+			}
+			if err != nil {
+				h.logEvent(ctx, slog.LevelWarn, principal.AccountID, "", "", "", "", "", "catalog_error", 0)
+				httpx.FromError(w, r, err)
+				return
+			}
+			h.writeListModelsResponse(w, r, principal.AccountID, limRes.Remaining, items, nextCursor)
+			return
+		}
+	}
+
+	items, nextCursor, err := h.catalog.ListFiltered(ctx, cursor, limit, h.clock.Now().UTC(), keepFn)
 	if err != nil {
 		h.logEvent(ctx, slog.LevelWarn, principal.AccountID, "", "", "", "", "", "catalog_error", 0)
 		httpx.FromError(w, r, err)
 		return
 	}
 
-	h.logEvent(ctx, slog.LevelInfo, principal.AccountID, "", "", "", "", "", "ok", 0)
+	h.writeListModelsResponse(w, r, principal.AccountID, limRes.Remaining, items, nextCursor)
+}
+
+func (h *Handler) writeListModelsResponse(w http.ResponseWriter, r *http.Request, accountID string, remaining int, items []gen.InferenceModel, nextCursor string) {
+	ctx := r.Context()
+	h.logEvent(ctx, slog.LevelInfo, accountID, "", "", "", "", "", "ok", 0)
 	ver := buildinfo.FullVersion()
-	rem := limRes.Remaining
+	rem := remaining
 	w.Header().Set(buildinfo.HeaderCommit, buildinfo.ShortHash())
 	if nextCursor != "" {
 		httpx.WriteNextLink(w, r, nextCursor)
@@ -551,7 +652,7 @@ func (h *Handler) proxyEndpoint(w http.ResponseWriter, r *http.Request, spec end
 
 	// Step 1: Strict platform_managed vs tenant_byok separation (CR-012/CR-014).
 	if field, msg, rejected := checkBYOKHeaders(r); rejected {
-		h.logEvent(acctCtx, slog.LevelWarn, acctID, spec.headers.botID, spec.headers.runID, spec.headers.selectionID, "", "", "byok_rejected", 0)
+		h.logEvent(acctCtx, slog.LevelInfo, acctID, spec.headers.botID, spec.headers.runID, spec.headers.selectionID, "", "", "byok_rejected", 0)
 		httpx.FromError(w, r, &httpx.FieldError{Field: field, Message: msg})
 		return
 	}
@@ -582,7 +683,7 @@ func (h *Handler) proxyEndpoint(w http.ResponseWriter, r *http.Request, spec end
 
 	// Reject tenant BYOK fields or non-platform billing modes inside payload.
 	if field, msg, rejected := checkBYOKBody(payload); rejected {
-		h.logEvent(acctCtx, slog.LevelWarn, acctID, spec.headers.botID, spec.headers.runID, spec.headers.selectionID, "", "", "byok_rejected", 0)
+		h.logEvent(acctCtx, slog.LevelInfo, acctID, spec.headers.botID, spec.headers.runID, spec.headers.selectionID, "", "", "byok_rejected", 0)
 		httpx.FromError(w, r, &httpx.FieldError{Field: field, Message: msg})
 		return
 	}
@@ -651,8 +752,8 @@ func (h *Handler) proxyEndpoint(w http.ResponseWriter, r *http.Request, spec end
 	}
 
 	requestedModel := stringField(payload, "model")
-	if requestedModel != "" && strings.HasPrefix(strings.ToLower(requestedModel), "local:") {
-		h.logEvent(acctCtx, slog.LevelWarn, acctID, attr.botID, attr.runID, attr.selectionID, requestedModel, "", "byok_rejected", 0)
+	if requestedModel != "" && inferencetiers.IsBYOKModelRef(requestedModel) {
+		h.logEvent(acctCtx, slog.LevelInfo, acctID, attr.botID, attr.runID, attr.selectionID, requestedModel, "", "byok_rejected", 0)
 		httpx.FromError(w, r, &httpx.FieldError{
 			Field:   "/model",
 			Message: ErrBYOKNotAllowed.Error(),
@@ -697,7 +798,7 @@ func (h *Handler) proxyEndpoint(w http.ResponseWriter, r *http.Request, spec end
 			return
 		}
 		if field, msg, rejected := checkBYOKBody(payload); rejected {
-			h.logEvent(acctCtx, slog.LevelWarn, acctID, attr.botID, attr.runID, attr.selectionID, "", "", "byok_rejected", 0)
+			h.logEvent(acctCtx, slog.LevelInfo, acctID, attr.botID, attr.runID, attr.selectionID, "", "", "byok_rejected", 0)
 			httpx.FromError(w, r, &httpx.FieldError{Field: field, Message: msg})
 			return
 		}
@@ -706,8 +807,8 @@ func (h *Handler) proxyEndpoint(w http.ResponseWriter, r *http.Request, spec end
 			httpx.FromError(w, r, &httpx.FieldError{Field: "/model", Message: "model is required"})
 			return
 		}
-		if strings.HasPrefix(strings.ToLower(requestedModel), "local:") {
-			h.logEvent(acctCtx, slog.LevelWarn, acctID, attr.botID, attr.runID, attr.selectionID, requestedModel, "", "byok_rejected", 0)
+		if inferencetiers.IsBYOKModelRef(requestedModel) {
+			h.logEvent(acctCtx, slog.LevelInfo, acctID, attr.botID, attr.runID, attr.selectionID, requestedModel, "", "byok_rejected", 0)
 			httpx.FromError(w, r, &httpx.FieldError{
 				Field:   "/model",
 				Message: ErrBYOKNotAllowed.Error(),
@@ -737,12 +838,40 @@ func (h *Handler) proxyEndpoint(w http.ResponseWriter, r *http.Request, spec end
 			return
 		}
 		if errors.Is(err, ports.ErrNotFound) {
-			h.logEvent(acctCtx, slog.LevelWarn, acctID, attr.botID, attr.runID, attr.selectionID, requestedModel, "", "model_not_found", 0)
+			h.logEvent(acctCtx, slog.LevelInfo, acctID, attr.botID, attr.runID, attr.selectionID, requestedModel, "", "model_not_found", 0)
 			httpx.ErrorContext(w, acctCtx, http.StatusNotFound, httpx.CodeNotFound, errors.New("model not found or disabled"))
 			return
 		}
 		httpx.FromError(w, r, err)
 		return
+	}
+
+	// Step 8b: Enforce CR-031 Tier 2 Team/Org Token availability and Org Admin enabled-models allowlist.
+	if orgEval := h.resolveOrgAccess(); orgEval != nil {
+		var aliases []string
+		if resolved.CatalogModel.Aliases != nil {
+			aliases = *resolved.CatalogModel.Aliases
+		}
+		if evalErr := orgEval.EvaluateOrgInferenceAccess(acctCtx, acctID, resolved.LogicalModel, aliases); evalErr != nil {
+			switch {
+			case errors.Is(evalErr, inferencetiers.ErrTeamTokenDisabled):
+				h.logEvent(acctCtx, slog.LevelWarn, acctID, attr.botID, attr.runID, attr.selectionID, resolved.LogicalModel, resolved.Provider, "org_model_denied", 0)
+				httpx.ErrorContext(w, acctCtx, http.StatusForbidden, "team_token_disabled", inferencetiers.ErrTeamTokenDisabled)
+			case errors.Is(evalErr, inferencetiers.ErrOrgRequired):
+				h.logEvent(acctCtx, slog.LevelWarn, acctID, attr.botID, attr.runID, attr.selectionID, resolved.LogicalModel, resolved.Provider, "org_model_denied", 0)
+				httpx.ErrorContext(w, acctCtx, http.StatusForbidden, "team_inference_org_required", inferencetiers.ErrOrgRequired)
+			case errors.Is(evalErr, inferencetiers.ErrModelNotEnabledByOrgAdmin):
+				h.logEvent(acctCtx, slog.LevelWarn, acctID, attr.botID, attr.runID, attr.selectionID, resolved.LogicalModel, resolved.Provider, "org_model_denied", 0)
+				httpx.ErrorContext(w, acctCtx, http.StatusForbidden, "model_not_enabled_by_org_admin", inferencetiers.ErrModelNotEnabledByOrgAdmin)
+			case errors.Is(evalErr, inferencetiers.ErrTeamByokDisabled):
+				h.logEvent(acctCtx, slog.LevelWarn, acctID, attr.botID, attr.runID, attr.selectionID, resolved.LogicalModel, resolved.Provider, "org_model_denied", 0)
+				httpx.ErrorContext(w, acctCtx, http.StatusForbidden, "team_byok_disabled", inferencetiers.ErrTeamByokDisabled)
+			default:
+				h.logEvent(acctCtx, slog.LevelError, acctID, attr.botID, attr.runID, attr.selectionID, resolved.LogicalModel, resolved.Provider, "org_policy_error", 0)
+				httpx.ErrorContext(w, acctCtx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("failed to evaluate organization inference policy"))
+			}
+			return
+		}
 	}
 
 	// Prepare clean OpenAI-compatible outbound payload for Bifrost.
@@ -1058,8 +1187,8 @@ func (h *Handler) consumeStagedPrompt(
 		return false
 	}
 
-	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(staged.ResolvedTarget)), "local:") {
-		h.logEvent(acctCtx, slog.LevelWarn, principal.AccountID, staged.BotID, attr.runID, staged.SelectionID, staged.ResolvedTarget, "", "byok_rejected", 0)
+	if inferencetiers.IsBYOKModelRef(staged.ResolvedTarget) {
+		h.logEvent(acctCtx, slog.LevelInfo, principal.AccountID, staged.BotID, attr.runID, staged.SelectionID, staged.ResolvedTarget, "", "byok_rejected", 0)
 		httpx.FromError(w, r, &httpx.FieldError{
 			Field:   "/selection_id",
 			Message: ErrBYOKNotAllowed.Error(),
@@ -1180,6 +1309,9 @@ func checkBYOKHeaders(r *http.Request) (field, msg string, rejected bool) {
 			return "/headers", ErrBYOKNotAllowed.Error(), true
 		}
 	}
+	if plane := strings.ToLower(strings.TrimSpace(r.Header.Get(headerRoutingPlane))); plane != "" && plane != inferencetiers.RoutingPlaneCloudBifrost {
+		return "/headers", ErrBYOKNotAllowed.Error(), true
+	}
 	return "", "", false
 }
 
@@ -1202,6 +1334,9 @@ func checkBYOKBody(payload map[string]any) (field, msg string, rejected bool) {
 		default:
 			return "/" + k, ErrBYOKNotAllowed.Error(), true
 		}
+	}
+	if plane := strings.ToLower(stringField(payload, "routing_plane")); plane != "" && plane != inferencetiers.RoutingPlaneCloudBifrost {
+		return "/routing_plane", ErrBYOKNotAllowed.Error(), true
 	}
 	return "", "", false
 }

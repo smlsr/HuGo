@@ -2349,7 +2349,7 @@ func (h *Handler) writeDecodeError(w http.ResponseWriter, r *http.Request, accou
 
 func (h *Handler) writePathError(w http.ResponseWriter, r *http.Request, accountID, botID, operation, pointer string, err error) {
 	if errors.Is(err, memstore.ErrPathEscape) || errors.Is(err, ports.ErrPathEscape) {
-		h.logEvent(r.Context(), slog.LevelWarn, accountID, botID, "", operation, "path_escape")
+		h.logEvent(r.Context(), slog.LevelInfo, accountID, botID, "", operation, "path_escape")
 		httpx.ErrorContext(w, r.Context(), http.StatusBadRequest, httpx.CodePathEscape, &httpx.FieldError{
 			Field:   pointer,
 			Message: "path escapes allowed memory root",

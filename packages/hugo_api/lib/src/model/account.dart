@@ -28,6 +28,16 @@ class Account {
 
      this.planId,
 
+     this.kind,
+
+     this.membershipType,
+
+     this.memberCount,
+
+     this.botCount,
+
+     this.ruleCount,
+
      this.userId,
 
      this.membershipId,
@@ -92,6 +102,74 @@ class Account {
 
 
   final String? planId;
+
+
+
+      /// Account tenancy kind (`personal` individual workspace vs `org` shared Team/Org).
+  @JsonKey(
+    
+    name: r'kind',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final AccountKindEnum? kind;
+
+
+
+      /// Explicit user classification (`individual` vs `member` of a shared Team/Org).
+  @JsonKey(
+    
+    name: r'membership_type',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final AccountMembershipTypeEnum? membershipType;
+
+
+
+      /// Total active/invited members in the account when summarized.
+          // minimum: 0
+  @JsonKey(
+    
+    name: r'member_count',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final int? memberCount;
+
+
+
+      /// Total bots belonging to the account when summarized.
+          // minimum: 0
+  @JsonKey(
+    
+    name: r'bot_count',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final int? botCount;
+
+
+
+      /// Total active policy/approval rules belonging to the account when summarized.
+          // minimum: 0
+  @JsonKey(
+    
+    name: r'rule_count',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final int? ruleCount;
 
 
 
@@ -211,6 +289,11 @@ class Account {
       other.name == name &&
       other.slug == slug &&
       other.planId == planId &&
+      other.kind == kind &&
+      other.membershipType == membershipType &&
+      other.memberCount == memberCount &&
+      other.botCount == botCount &&
+      other.ruleCount == ruleCount &&
       other.userId == userId &&
       other.membershipId == membershipId &&
       other.email == email &&
@@ -227,6 +310,11 @@ class Account {
         name.hashCode +
         slug.hashCode +
         planId.hashCode +
+        kind.hashCode +
+        membershipType.hashCode +
+        memberCount.hashCode +
+        botCount.hashCode +
+        ruleCount.hashCode +
         userId.hashCode +
         membershipId.hashCode +
         email.hashCode +
@@ -247,6 +335,38 @@ class Account {
   }
 
 }
+
+/// Account tenancy kind (`personal` individual workspace vs `org` shared Team/Org).
+enum AccountKindEnum {
+@JsonValue(r'personal')
+personal(r'personal'),
+@JsonValue(r'org')
+org(r'org');
+
+const AccountKindEnum(this.value);
+
+final String value;
+
+@override
+String toString() => value;
+}
+
+
+/// Explicit user classification (`individual` vs `member` of a shared Team/Org).
+enum AccountMembershipTypeEnum {
+@JsonValue(r'individual')
+individual(r'individual'),
+@JsonValue(r'member')
+member(r'member');
+
+const AccountMembershipTypeEnum(this.value);
+
+final String value;
+
+@override
+String toString() => value;
+}
+
 
 enum AccountRoleEnum {
 @JsonValue(r'owner')

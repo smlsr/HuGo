@@ -26,6 +26,7 @@ import (
 type MeHandler struct {
 	enforcer *Enforcer
 	logger   *slog.Logger
+	store    *corestore.Store
 }
 
 // NewMeHandler constructs a MeHandler backed by enf.
@@ -37,6 +38,16 @@ func NewMeHandler(enf *Enforcer, logger *slog.Logger) *MeHandler {
 		enforcer: enf,
 		logger:   logger,
 	}
+}
+
+// SetStore attaches an optional core.Store so GetMe can enrich the response
+// with explicit `account_kind`, `membership_type` (`individual` vs `member`),
+// active org details, and user memberships (`CR-030`).
+func (h *MeHandler) SetStore(store *corestore.Store) {
+	if h == nil {
+		return
+	}
+	h.store = store
 }
 
 // GetMe handles `GET /api/v1/me`, returning the authenticated caller's identity
@@ -72,8 +83,186 @@ func (h *MeHandler) GetMe(w http.ResponseWriter, r *http.Request) {
 		payload.SessionId = &sid
 	}
 
+	h.enrichMeTenancy(r.Context(), principal, &payload)
+
 	w.Header().Set("Cache-Control", "no-store")
 	_ = httpx.WriteJSON(w, http.StatusOK, payload)
+}
+
+func (h *MeHandler) enrichMeTenancy(ctx context.Context, principal Principal, payload *gen.Me) {
+	if h == nil || h.store == nil || payload == nil {
+		return
+	}
+	accountID := strings.TrimSpace(principal.AccountID)
+	userID := strings.TrimSpace(principal.UserID)
+
+	activeKind := corestore.AccountKindPersonal
+	if accountID != "" {
+		if k, err := h.store.GetAccountKind(ctx, accountID); err == nil {
+			activeKind = k
+		}
+		if acct, err := h.store.Accounts().Get(ctx, accountID); err == nil {
+			if payload.AccountSlug == nil && strings.TrimSpace(acct.Slug) != "" {
+				slug := strings.TrimSpace(acct.Slug)
+				payload.AccountSlug = &slug
+			}
+			if activeKind == corestore.AccountKindOrg {
+				oid := acct.ID
+				oname := acct.Name
+				oslug := acct.Slug
+				payload.OrgId = &oid
+				payload.OrgName = &oname
+				payload.OrgSlug = &oslug
+			}
+		}
+	}
+
+	ak := gen.MeAccountKind(activeKind)
+	mt := gen.MeMembershipType(corestore.MembershipTypeForAccountKind(activeKind))
+	payload.AccountKind = &ak
+	payload.MembershipType = &mt
+
+	if userID == "" || h.store.DB() == nil {
+		return
+	}
+
+	type membershipRow struct {
+		AccountID   string `gorm:"column:account_id"`
+		AccountName string `gorm:"column:account_name"`
+		AccountSlug string `gorm:"column:account_slug"`
+		Role        string `gorm:"column:role"`
+	}
+	var rows []membershipRow
+	roleByAcct := make(map[string]string)
+
+	if h.store.Dialect() == corestore.DialectPostgres {
+		_ = h.store.InTx(ctx, func(txCtx context.Context) error {
+			db := h.store.TxDB(txCtx)
+			var allAccts []corestore.Account
+			if err := db.Table("accounts").Order("slug ASC").Find(&allAccts).Error; err != nil {
+				return err
+			}
+			for _, a := range allAccts {
+				aid := strings.TrimSpace(a.ID)
+				if aid == "" {
+					continue
+				}
+				if err := db.Exec("SELECT set_config('app.account_id', ?, true)", aid).Error; err != nil {
+					return err
+				}
+				var memCnt int64
+				if err := db.Table("memberships").Where("account_id = ? AND user_id = ?", aid, userID).Count(&memCnt).Error; err != nil || memCnt == 0 {
+					continue
+				}
+				var grantRoles []string
+				_ = db.Table("grants").Where("account_id = ? AND user_id = ?", aid, userID).Pluck("role", &grantRoles).Error
+				best := ""
+				for _, gr := range grantRoles {
+					rname := strings.ToLower(strings.TrimSpace(gr))
+					if rname == "" {
+						continue
+					}
+					if best == "" || rolePrecedence(rname) < rolePrecedence(best) {
+						best = rname
+					}
+				}
+				if best != "" {
+					roleByAcct[aid] = best
+				}
+				rows = append(rows, membershipRow{
+					AccountID:   aid,
+					AccountName: strings.TrimSpace(a.Name),
+					AccountSlug: strings.TrimSpace(a.Slug),
+					Role:        best,
+				})
+			}
+			return nil
+		})
+	} else {
+		err := h.store.DB().WithContext(ctx).
+			Table("memberships AS m").
+			Select("m.account_id AS account_id, a.name AS account_name, a.slug AS account_slug, COALESCE(MIN(g.role), 'member') AS role").
+			Joins("JOIN accounts AS a ON a.id = m.account_id").
+			Joins("LEFT JOIN grants AS g ON g.account_id = m.account_id AND g.user_id = m.user_id").
+			Where("m.user_id = ?", userID).
+			Group("m.account_id, a.name, a.slug").
+			Order("a.slug ASC").
+			Scan(&rows).Error
+		if err != nil {
+			return
+		}
+		var grantRows []struct {
+			AccountID string `gorm:"column:account_id"`
+			Role      string `gorm:"column:role"`
+		}
+		_ = h.store.DB().WithContext(ctx).
+			Table("grants").
+			Select("account_id, role").
+			Where("user_id = ?", userID).
+			Find(&grantRows).Error
+		for _, gr := range grantRows {
+			aid := strings.TrimSpace(gr.AccountID)
+			rname := strings.ToLower(strings.TrimSpace(gr.Role))
+			if prev, ok := roleByAcct[aid]; !ok || rolePrecedence(rname) < rolePrecedence(prev) {
+				roleByAcct[aid] = rname
+			}
+		}
+	}
+	if len(rows) == 0 {
+		return
+	}
+
+	ids := make([]string, 0, len(rows))
+	for _, r := range rows {
+		ids = append(ids, strings.TrimSpace(r.AccountID))
+	}
+	kinds, _ := h.store.ListAccountKinds(ctx, ids)
+
+	summaries := make([]gen.UserMembershipSummary, 0, len(rows))
+	for _, r := range rows {
+		aid := strings.TrimSpace(r.AccountID)
+		k := kinds[aid]
+		if k == "" {
+			k = corestore.AccountKindPersonal
+		}
+		grantRole := roleByAcct[aid]
+		if grantRole == "" {
+			grantRole = strings.TrimSpace(r.Role)
+		}
+		if grantRole == "" {
+			grantRole = "member"
+		}
+		summaries = append(summaries, gen.UserMembershipSummary{
+			AccountId:      aid,
+			AccountName:    strings.TrimSpace(r.AccountName),
+			AccountSlug:    strings.TrimSpace(r.AccountSlug),
+			AccountKind:    gen.UserMembershipSummaryAccountKind(k),
+			MembershipType: gen.UserMembershipSummaryMembershipType(corestore.MembershipTypeForAccountKind(k)),
+			Role:           grantRole,
+		})
+		if aid == accountID && k == corestore.AccountKindOrg {
+			rCopy := grantRole
+			payload.OrgRole = &rCopy
+		}
+	}
+	payload.Memberships = &summaries
+}
+
+func rolePrecedence(role string) int {
+	switch strings.ToLower(strings.TrimSpace(role)) {
+	case "owner":
+		return 0
+	case "admin":
+		return 1
+	case "member":
+		return 2
+	case "approver":
+		return 3
+	case "viewer":
+		return 4
+	default:
+		return 5
+	}
 }
 
 // GetMyPermissions handles `GET /api/v1/me/permissions`, returning all `(obj,
@@ -293,6 +482,7 @@ func WireApp(a *app.App) {
 	}
 
 	handler := NewMeHandler(enf, a.Logger)
+	handler.SetStore(store)
 	srv := newMeServer(a.Server, handler, a)
 	if a.Server != nil {
 		srv.resolve()

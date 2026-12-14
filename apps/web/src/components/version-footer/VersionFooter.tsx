@@ -141,7 +141,7 @@ export function VersionFooter({
       className="mt-auto flex flex-wrap items-center justify-between gap-3 border-t px-4 py-3 text-xs"
       style={{
         borderColor: 'var(--hugo-fill-border, #1e293b)',
-        backgroundColor: 'var(--hugo-surface-panel, #0f172a)',
+        backgroundColor: 'var(--hugo-surface-sidebar, var(--hugo-surface-card))',
         color: 'var(--hugo-ink-secondary, #94a3b8)',
       }}
     >
@@ -158,12 +158,14 @@ export function VersionFooter({
           type="button"
           data-testid="about-dialog-open"
           onClick={() => setAboutOpen(true)}
-          className="hugo-focus-ring hugo-transition cursor-pointer border px-2 py-0.5 text-xs font-medium"
+          className="hugo-focus-ring hugo-transition cursor-pointer border px-3 py-1 text-xs font-medium"
           style={{
             borderColor: 'var(--hugo-fill-border, #334155)',
             backgroundColor: 'transparent',
             color: 'var(--hugo-ink-secondary, #94a3b8)',
             borderRadius: 'var(--hugo-radius-sm, 4px)',
+            paddingInline: '14px',
+            paddingBlock: '4px',
           }}
         >
           About
@@ -175,12 +177,14 @@ export function VersionFooter({
           type="button"
           data-testid="ui-version-update"
           onClick={handleReload}
-          className="hugo-focus-ring hugo-transition cursor-pointer border px-2.5 py-1 font-medium"
+          className="hugo-focus-ring hugo-transition cursor-pointer border px-3.5 py-1 font-medium"
           style={{
             borderColor: 'var(--hugo-status-warn, #f59e0b)',
             backgroundColor: 'var(--hugo-status-warn-surface, rgba(245, 158, 11, 0.15))',
             color: 'var(--hugo-status-warn, #fcd34d)',
             borderRadius: 'var(--hugo-radius-sm, 4px)',
+            paddingInline: '14px',
+            paddingBlock: '4px',
           }}
         >
           New version available — reload

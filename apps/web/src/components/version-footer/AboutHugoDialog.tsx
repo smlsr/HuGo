@@ -221,8 +221,12 @@ export function AboutHugoDialog({
                 <span
                   data-testid="about-dialog-parity"
                   role="status"
-                  className="inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-semibold"
-                  style={parityPillStyle(parity)}
+                  className="hugo-pill inline-flex items-center rounded-full border px-3 py-1 text-xs font-semibold"
+                  style={{
+                    ...parityPillStyle(parity),
+                    paddingInline: 'var(--hugo-pill-padding-x, 12px)',
+                    paddingBlock: 'var(--hugo-pill-padding-y, 4px)',
+                  }}
                 >
                   {parity}
                 </span>
@@ -236,12 +240,14 @@ export function AboutHugoDialog({
                 type="button"
                 data-testid="about-version-copy"
                 onClick={() => void handleCopy()}
-                className="hugo-focus-ring hugo-transition cursor-pointer border px-3 py-1.5 text-xs font-medium"
+                className="hugo-focus-ring hugo-transition cursor-pointer border px-3.5 py-1.5 text-xs font-medium"
                 style={{
                   borderColor: 'var(--hugo-fill-border-strong, #334155)',
                   backgroundColor: 'var(--hugo-fill-control, #1e293b)',
                   color: 'var(--hugo-ink-primary, #f8fafc)',
                   borderRadius: 'var(--hugo-radius-md, 6px)',
+                  paddingInline: '14px',
+                  paddingBlock: '6px',
                 }}
               >
                 {copyState === 'copied'
@@ -257,12 +263,14 @@ export function AboutHugoDialog({
                   onOpenChange(false);
                   onOpenHealth?.();
                 }}
-                className="hugo-focus-ring hugo-transition inline-flex items-center border px-3 py-1.5 text-xs font-medium"
+                className="hugo-focus-ring hugo-transition inline-flex items-center border text-xs font-medium"
                 style={{
                   borderColor: 'var(--hugo-fill-border-strong, #334155)',
                   backgroundColor: 'var(--hugo-fill-control, #1e293b)',
                   color: 'var(--hugo-ink-primary, #f8fafc)',
                   borderRadius: 'var(--hugo-radius-md, 6px)',
+                  paddingInline: '14px',
+                  paddingBlock: '6px',
                 }}
               >
                 System Health
@@ -270,12 +278,14 @@ export function AboutHugoDialog({
             </div>
             <BaseDialog.Close
               data-testid="about-dialog-close"
-              className="hugo-focus-ring hugo-transition cursor-pointer border px-3 py-1.5 text-xs font-medium"
+              className="hugo-focus-ring hugo-transition cursor-pointer border text-xs font-medium"
               style={{
                 borderColor: 'var(--hugo-fill-border, #1e293b)',
                 backgroundColor: 'transparent',
                 color: 'var(--hugo-ink-secondary, #94a3b8)',
                 borderRadius: 'var(--hugo-radius-md, 6px)',
+                paddingInline: '14px',
+                paddingBlock: '6px',
               }}
             >
               Close

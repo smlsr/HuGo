@@ -120,6 +120,7 @@ type fixtureOpts struct {
 	drainTimeout    time.Duration
 	useCasbin       bool
 	initialBalance  int64
+	orgAccess       inferproxy.OrgAccessEvaluator
 }
 
 func newTestFixture(t *testing.T, opts fixtureOpts) *testFixture {
@@ -312,6 +313,7 @@ func newTestFixture(t *testing.T, opts fixtureOpts) *testFixture {
 		ServiceName:            "hugo-cloud-api",
 		DefaultMarkupBPS:       0,
 		DisconnectDrainTimeout: opts.drainTimeout,
+		OrgAccess:              opts.orgAccess,
 	})
 	if err != nil {
 		t.Fatalf("new proxy handler: %v", err)
@@ -950,7 +952,7 @@ func TestAC5_ModelCatalogListPaginationAndMetadata(t *testing.T) {
 	if !ok {
 		t.Fatal("missing xai/grok-4 in catalog")
 	}
-	if grok4.Provider != gen.Xai || grok4.ContextWindow == nil || *grok4.ContextWindow != 256000 {
+	if grok4.Provider != gen.InferenceModelProviderXai || grok4.ContextWindow == nil || *grok4.ContextWindow != 256000 {
 		t.Fatalf("xai/grok-4 metadata mismatch: %+v", grok4)
 	}
 	if grok4.ReasoningEffort == nil || *grok4.ReasoningEffort {
@@ -965,7 +967,7 @@ func TestAC5_ModelCatalogListPaginationAndMetadata(t *testing.T) {
 	}
 
 	fast := byID["hugo/fast"]
-	if fast.Provider != gen.Hugo || fast.InputPerMtokMicros == nil || *fast.InputPerMtokMicros != 1_000_000 {
+	if fast.Provider != gen.InferenceModelProviderHugo || fast.InputPerMtokMicros == nil || *fast.InputPerMtokMicros != 1_000_000 {
 		t.Fatalf("hugo/fast metadata mismatch: %+v", fast)
 	}
 	if fast.CostTier == nil || *fast.CostTier != gen.InferenceModelCostTierEconomy {

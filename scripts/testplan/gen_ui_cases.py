@@ -47,7 +47,7 @@ DEFAULT_READY_ASSERTION = "root test id visible and no error state"
 DEFAULT_TENANT_PERSONA = "owner@acme.test"
 DEFAULT_OPERATOR_PERSONA = "operator@hugo.test"
 
-OPERATOR_SCREENS = frozenset({"S29", "S39", "S40", "S41", "S42", "S43"})
+OPERATOR_SCREENS = frozenset({"S29", "S39", "S40", "S41", "S42", "S43", "S52", "S53", "S56"})
 OPERATOR_CLICKABLES = frozenset({("S21", "health-open-operator")})
 GLOBAL_ABOUT_HEADING_RE = re.compile(r"(?m)^##\s+Global Version Footer\b.*$")
 ADDITIVE_CLICKABLES_HEADING_RE = re.compile(r"(?m)^##\s+Additive Clickables\b.*$")

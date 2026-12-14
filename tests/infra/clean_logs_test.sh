@@ -194,6 +194,55 @@ PY
     return
   fi
 
+  # Unavoidable local Compose third-party startup notices pass while ERRORs and first-party WARNs still fail closed.
+  local upstream_clean_log="${TMP_DIR}/compose_upstream_notices.log"
+  cat >"$upstream_clean_log" <<'LOG'
+redis-1         | 1:C 13 Dec 2026 13:52:45.475 # WARNING Memory overcommit must be enabled! Without it, a background save or replication may fail under low memory condition.
+postgres-1      | 2026-12-13 13:52:45.812 UTC [34] WARNING:  no usable system locales were found
+postgres-1      | initdb: warning: enabling "trust" authentication for local connections
+caddy-1         | {"level":"warn","ts":1797169965.5499704,"logger":"tls","msg":"stapling OCSP","identifiers":["hugo.localtest.me"]}
+hugo-bifrost-1  | {"level":"warn","time":"2026-12-13T13:53:00Z","message":"git binary not found — Claude Code / Codex marketplace routes disabled"}
+LOG
+  if ! DOCKER_BIN="$MOCK_DOCKER_BIN" \
+    MOCK_DOCKER_LOG_FILE="$upstream_clean_log" \
+    MOCK_DOCKER_ARGS_OUT="$args_out" \
+    MOCK_DOCKER_ENV_OUT="$env_out" \
+    CLEAN_LOGS_ALLOWLIST= \
+    CLEAN_LOGS_ALLOWLIST_FILE= \
+      python3 "$CHECKER" --env local --since-seconds 0 --otel-log-file "${FIXTURES}/otel_clean.jsonl" --json \
+      >"${TMP_DIR}/upstream-clean.json"; then
+    fail_test "$tname" "expected local upstream startup notices to pass: $(cat "${TMP_DIR}/upstream-clean.json")"
+    return
+  fi
+
+  local upstream_err_log="${TMP_DIR}/compose_upstream_err.log"
+  cat >"$upstream_err_log" <<'LOG'
+postgres-1      | 2026-12-13 13:54:03.119 UTC [195] ERROR:  duplicate key value violates unique constraint "uq_usage_budgets_account_bot"
+hugo-cloud-api-1 | {"level":"warn","msg":"git binary not found — Claude Code / Codex marketplace routes disabled"}
+LOG
+  local upstream_rc=0
+  local upstream_err_json=""
+  upstream_err_json="$(
+    DOCKER_BIN="$MOCK_DOCKER_BIN" \
+    MOCK_DOCKER_LOG_FILE="$upstream_err_log" \
+    MOCK_DOCKER_ARGS_OUT="$args_out" \
+    MOCK_DOCKER_ENV_OUT="$env_out" \
+    CLEAN_LOGS_ALLOWLIST= \
+    CLEAN_LOGS_ALLOWLIST_FILE= \
+      python3 "$CHECKER" --env local --since-seconds 0 --otel-log-file "${FIXTURES}/otel_clean.jsonl" --json
+  )" || upstream_rc=$?
+  if [ "$upstream_rc" -ne 1 ] || ! python3 - "$upstream_err_json" <<'PY'
+import json, sys
+summary = json.loads(sys.argv[1])
+assert summary["ok"] is False and len(summary["unexpected"]) == 2, summary
+sources = {u["source"] for u in summary["unexpected"]}
+assert sources == {"docker:postgres-1", "docker:hugo-cloud-api-1"}, sources
+PY
+  then
+    fail_test "$tname" "expected postgres ERROR and first-party WARN to fail closed (rc=$upstream_rc): $upstream_err_json"
+    return
+  fi
+
   pass_test "$tname"
 }
 
@@ -596,6 +645,53 @@ assert not any(a.startswith("--impersonate-service-account=") for a in args), f"
 PY
   then
     fail_test "$tname" "foreign backend.hcl SA was not rejected under --project override"
+    return
+  fi
+
+  # 5. GKE fluentbit stamps stderr lines severity=ERROR; honor explicit non-problem structured text levels
+  #    (e.g. nginx [notice] graceful shutdown) while still failing real [error] stderr lines.
+  local fluentbit_notice_json="${TMP_DIR}/gcp_fluentbit_notice.json"
+  local fluentbit_error_json="${TMP_DIR}/gcp_fluentbit_error.json"
+  cat >"$fluentbit_notice_json" <<'JSON'
+[
+  {
+    "severity": "ERROR",
+    "resource": {"labels": {"namespace_name": "hugo", "container_name": "hugo-web"}},
+    "textPayload": "2026/12/13 18:00:00 [notice] 1#1: signal 15 (SIGTERM) received, exiting"
+  }
+]
+JSON
+  cat >"$fluentbit_error_json" <<'JSON'
+[
+  {
+    "severity": "ERROR",
+    "resource": {"labels": {"namespace_name": "hugo", "container_name": "hugo-web"}},
+    "textPayload": "2026/12/13 18:00:00 [error] 1#1: upstream timed out"
+  }
+]
+JSON
+  if ! GCLOUD_BIN="$MOCK_GCLOUD_BIN" \
+    MOCK_GCLOUD_JSON_FILE="$fluentbit_notice_json" \
+    MOCK_GCLOUD_ARGS_OUT="$args_clean" \
+    READY_SKIP_GCLOUD_CONFIG=1 \
+    NO_IMPERSONATE=1 \
+    CLEAN_LOGS_ALLOWLIST= \
+    CLEAN_LOGS_ALLOWLIST_FILE= \
+      python3 "$CHECKER" --env dev --project hugo-dev-test --since-seconds 600 --json >/dev/null; then
+    fail_test "$tname" "nginx [notice] textPayload stamped severity=ERROR by fluentbit should be skipped"
+    return
+  fi
+  local fb_rc=0
+  GCLOUD_BIN="$MOCK_GCLOUD_BIN" \
+    MOCK_GCLOUD_JSON_FILE="$fluentbit_error_json" \
+    MOCK_GCLOUD_ARGS_OUT="$args_dirty" \
+    READY_SKIP_GCLOUD_CONFIG=1 \
+    NO_IMPERSONATE=1 \
+    CLEAN_LOGS_ALLOWLIST= \
+    CLEAN_LOGS_ALLOWLIST_FILE= \
+      python3 "$CHECKER" --env dev --project hugo-dev-test --since-seconds 600 --json >/dev/null || fb_rc=$?
+  if [ "$fb_rc" -ne 1 ]; then
+    fail_test "$tname" "nginx [error] textPayload stamped severity=ERROR must still fail (got rc=$fb_rc)"
     return
   fi
 

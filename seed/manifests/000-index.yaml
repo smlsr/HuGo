@@ -129,3 +129,6 @@ manifests:
   - file: 294-attachments-transfers.yaml
     owner: CAP-TASK-TRANSFER-ATTACH-03
     description: Seeded task attachments, morning-brief routine outputs (none/silent sentinels), and completed/failed host <-> companion run transfers (D-080, D-081).
+  - file: 295-inference-tiers.yaml
+    owner: CR-031
+    description: Three-tier inference fixtures with Acme org Team/Org Token + Team BYOK key metadata + Org enabled-models allowlist and Personal BYOK keys/models (zero plaintext secrets).

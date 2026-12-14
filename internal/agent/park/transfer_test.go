@@ -295,7 +295,7 @@ func TestTransferExhaustiveScrubAndReflectionGuard(t *testing.T) {
 		"ToolCall": true, "ToolOutput": true,
 	})
 	checkStructFields(reflect.TypeOf(ports.ToolCall{}), map[string]bool{
-		"ID": true, "Name": true, "Arguments": true,
+		"ID": true, "Name": true, "Arguments": true, "ThoughtSignature": true,
 	})
 	checkStructFields(reflect.TypeOf(ports.ToolOutput{}), map[string]bool{
 		"ToolCallID": true, "ToolName": true, "Content": true, "IsError": true,

@@ -431,7 +431,7 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if ws.Subprotocol() != Subprotocol {
-		h.logEvent(ctx, slog.LevelWarn, "", "", "auth_failed", "invalid_subprotocol")
+		h.logEvent(ctx, slog.LevelInfo, "", "", "auth_failed", "invalid_subprotocol")
 		_ = ws.Close(CloseCodeUnauthorized, "invalid_subprotocol")
 		return
 	}

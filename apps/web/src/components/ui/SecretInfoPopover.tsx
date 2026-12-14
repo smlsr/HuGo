@@ -63,12 +63,13 @@ export function SecretInfoPopover({
       <button
         ref={triggerRef}
         type="button"
+        data-icon-only="true"
         aria-label={resolvedAriaLabel}
         aria-expanded={open}
         aria-controls={open ? popoverId : undefined}
         data-testid={resolvedTriggerTestId}
         onClick={() => setOpen((prev) => !prev)}
-        className="hugo-focus-ring inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-full border text-[11px] font-semibold leading-none transition-colors"
+        className="hugo-focus-ring inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-full border p-0 text-[11px] font-semibold leading-none transition-colors"
         style={{
           borderColor: open ? 'var(--hugo-accent-primary)' : 'var(--hugo-fill-border-strong)',
           backgroundColor: open ? 'var(--hugo-accent-subtle)' : 'var(--hugo-fill-subtle)',
@@ -101,7 +102,7 @@ export function SecretInfoPopover({
                 setOpen(false);
                 triggerRef.current?.focus();
               }}
-              className="hugo-focus-ring shrink-0 cursor-pointer border px-1.5 py-0.5 text-[11px] font-medium"
+              className="hugo-focus-ring shrink-0 cursor-pointer border px-2.5 py-1 text-[11px] font-medium"
               style={{
                 borderColor: 'var(--hugo-fill-border)',
                 borderRadius: 'var(--hugo-radius-sm)',

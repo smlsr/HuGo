@@ -3,7 +3,9 @@ import {
   ensurePersonaStorageState,
   expect,
   getPersona,
+  installPersonaBearerAuth,
   newPersonaContext,
+  readStorageStateAccessToken,
   test,
 } from '../fixtures/personas.js';
 import { resolveBaseURL, shouldIgnoreHTTPSErrors } from '../playwright.config.js';
@@ -32,6 +34,12 @@ test.describe('WEB-SSO-PROVIDERS (S26 /portal/sso)', () => {
       baseURL: targetBaseURL,
       ignoreHTTPSErrors: shouldIgnoreHTTPSErrors(),
     });
+    await installPersonaBearerAuth(
+      context,
+      signIn.accessToken ??
+        readStorageStateAccessToken(signIn.storageStatePath, new URL(targetBaseURL).origin),
+      targetBaseURL,
+    );
     const page = await context.newPage();
 
     try {
@@ -83,6 +91,12 @@ test.describe('WEB-SSO-PROVIDERS (S26 /portal/sso)', () => {
       baseURL: targetBaseURL,
       ignoreHTTPSErrors: shouldIgnoreHTTPSErrors(),
     });
+    await installPersonaBearerAuth(
+      context,
+      signIn.accessToken ??
+        readStorageStateAccessToken(signIn.storageStatePath, new URL(targetBaseURL).origin),
+      targetBaseURL,
+    );
     const page = await context.newPage();
 
     try {

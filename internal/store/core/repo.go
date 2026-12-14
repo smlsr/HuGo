@@ -113,6 +113,12 @@ func (s *Store) InTx(ctx context.Context, fn func(ctx context.Context) error) (r
 	return nil
 }
 
+// TxDB returns the active transaction *gorm.DB bound to ctx when executing
+// inside Store.InTx, or the base *gorm.DB scoped to ctx otherwise.
+func (s *Store) TxDB(ctx context.Context) *gorm.DB {
+	return s.dbFromCtx(ctx)
+}
+
 func (s *Store) txFromCtx(ctx context.Context) (*gorm.DB, bool) {
 	if ctx == nil {
 		return nil, false

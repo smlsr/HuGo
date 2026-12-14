@@ -129,6 +129,9 @@ type ToolCall struct {
 	Name string `json:"name"`
 	// Arguments holds the raw JSON object of arguments produced by the model.
 	Arguments json.RawMessage `json:"arguments"`
+	// ThoughtSignature carries an opaque provider reasoning signature (base64-encoded
+	// bytes on Gemini 3) that must be round-tripped on subsequent multi-turn tool requests.
+	ThoughtSignature string `json:"thought_signature,omitempty"`
 }
 
 // ToolOutput carries the result of executing a ToolCall back to the model.

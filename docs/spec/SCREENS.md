@@ -4,7 +4,7 @@ Every screen of the Flutter app (F) and the React web app and portal (W). Design
 
 UX rules: five states on every screen (loading, empty, error, ready, offline); every clickable below has the `data-testid` (web) or widget `Key` (Flutter) shown and a user-event test asserting the stated result; actions the caller lacks in `getMyPermissions` are hidden or disabled; status is never shown by colour alone; the version footer `ui-version` is on every screen.
 
-Shell navigation: Roster · Approvals · Assignments · Routines · Skills · Knowledge · Credentials · Plugins · MCP · Browser · Companions · Devices · Models · Audit · Settings; portal adds Billing · Plan · Members · SSO · Policies · Knowledge Admin · Browser Backends · Publisher; platform operators add Operator and Platform.
+Shell navigation (`CR-028` three-mode shell): users choose between their Casbin-eligible workspace modes via the bottom-left identity bar and upward mode switcher (`mode-switcher-trigger` / `mode-switcher-menu`, shown when eligible for 2+ modes), which displays the user's name, `Individual` vs `<Org Name> · Member` account status, active mode badge, and (in User Mode only) the lower-left User Settings gear button (`user-settings-gear` opening `user-settings-panel`, including **Personal BYOK & Models** linking to `/model-profiles` and `/settings/models` plus embedded `<PersonalByokModelsPanel compact />` when `user_byok:read` is allowed). Each mode changes the sidebar exclusively to that mode's items and applies distinct visual framing (`data-workspace-mode`): **Platform Admin Mode** (`platform-admin`: System Health, Teams / Orgs Manager, Organizations & Users at `/admin/platform/orgs`, Platform Plans at `/admin/platform/plans`, Platform Admins, Secrets Vault, **HuGo Inference & Bifrost Router**, OTel Collector, Maintenance, Platform Audit Logs at `/admin/platform/audit`); **Team / Org Admin Mode** (`org-admin`, member org admins only — never `individual` accounts: Team / Org Manager, Audit Logs, Policies & Rules, Fleet & Bot Servers, Org Billing & Budgets, Plan & Limits, SSO, Token Policies, **Team Inference & BYOK** at `/portal/team-inference`, **Team BYOK & Enabled Models** at `/model-profiles`, Model/Knowledge/Browser/Connectors Governance); and **User Mode** (`user`: Bots & Roster, Approvals Inbox, Message Boards, Routines & Calendar, Assignments, Knowledge, Research, Companions, Devices, Skills, Plugins, MCP, Integrations, Browser Backends, Credentials, Models & BYOK, **Personal BYOK & Models** at `/settings/models`, Model Profiles, Prompts, Storage, Settings). The upper-right header renders the live **Bot Server & Companion Status** control (`runtime-status-trigger` / `runtime-status-popover`, showing explicit counts such as `No Bot Server · 0 Companions` or `1 Local Bot Server · 2 Companions`, connected vs offline `hugod` Bot Servers with named bots, connected Companions, pairing shortcuts, and secondary `Platform Event Stream: Live / Polling` status).
 
 ## Brand assets (`CR-006`, updated `CR-011`)
 
@@ -23,16 +23,21 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 
 ## S01 Sign in
 
-- Route: `/login` · Clients: FW · Tickets: FL-LOGIN, WEB-LOGIN, CAP-AUTH-GMAIL-JIT, CAP-AUTH-WEB-LOOPBACK, CR-022
-- Job: Sign in with username/email + password (`passwordLogin`), pick an optional identity provider (enterprise SSO or Google/Gmail via `ssokit` OIDC) when configured, or complete web-login handoff for desktop/CLI/mobile apps on `/auth/app-complete`; test-token login in non-prod. Password sign-in keeps `S01` ready even when `0` OIDC providers are active (`CR-022`).
-- Binds to: `passwordLogin`, `listPublicAuthProviders`, `ssoStart`, `ssoCallback`, `login`, `chooseAccount`, `getMe`, `completeAppAuthHandoff`
+- Route: `/login` · Clients: FW · Tickets: FL-LOGIN, WEB-LOGIN, CAP-AUTH-GMAIL-JIT, CAP-AUTH-WEB-LOOPBACK, CR-022, CR-026
+- Job: Sign in with username/email + password (`passwordLogin`), toggle **SSO Login** mode (`s01-sso-checkbox`) that hides the password field and requires an email to launch OIDC SSO with `login_hint`, open the password reset confirmation modal (`s01-forgot-password-link` → `s01-reset-modal`), pick an optional identity provider (enterprise SSO or Google/Gmail via `ssokit` OIDC) when configured, or complete web-login handoff for desktop/CLI/mobile apps on `/auth/app-complete`; test-token login in non-prod. Password sign-in keeps `S01` ready even when `0` OIDC providers are active (`CR-022`).
+- Binds to: `passwordLogin`, `signUp`, `listPublicAuthProviders`, `ssoStart`, `ssoCallback`, `login`, `chooseAccount`, `getMe`, `completeAppAuthHandoff`
 - States: loading, empty, error, ready, offline
 
 | Clickable (test id) | Result |
 | --- | --- |
-| `login-identifier-input` | accepts username or email for first-party password sign-in (`CR-022`) |
-| `login-password-input` | accepts password for first-party password sign-in (`CR-022`) |
-| `login-password-submit` | submits `POST /api/v1/auth/password/login`, issuing a session (`200`) or multi-account chooser (`202`) without refreshing on `401` (`CR-022`) |
+| `login-identifier-input` | accepts username or email for first-party password sign-in (`CR-022`), or requires a valid email when `s01-sso-checkbox` is checked (`CR-026`) |
+| `login-password-input` | accepts password for first-party password sign-in (`CR-022`); removed from DOM when `s01-sso-checkbox` is checked (`CR-026`) |
+| `login-password-submit` | submits `POST /api/v1/auth/password/login` when unchecked (`CR-022`), or validates email and redirects to the active OIDC SSO provider with `login_hint` when `s01-sso-checkbox` is checked (`CR-026`) |
+| `s01-sso-checkbox` | toggles SSO Login mode: checking hides `login-password-input` and requires a valid email in `login-identifier-input`; unchecking restores password sign-in (`CR-026`) |
+| `s01-forgot-password-link` | opens the accessible password reset confirmation modal (`s01-reset-modal`, `role="dialog"`, `aria-modal="true"`) pre-filled with the typed email when present (`CR-026`) |
+| `s01-reset-email-input` | accepts or edits the email address inside the password reset confirmation modal (`CR-026`) |
+| `s01-reset-submit-btn` | validates the modal email and shows an in-modal confirmation message without backend mutation (`CR-026`) |
+| `s01-reset-cancel-btn` | closes the password reset confirmation modal cleanly with no side effects (`CR-026`) |
 | `login-sso` | redirects to the configured enterprise OIDC IdP |
 | `login-google` | redirects through `ssokit` Google/Gmail OIDC (`start_url` from `GET /api/v1/auth/providers` with `return_to`), signing into an existing verified-email account or JIT-creating a personal account (`apps/web/src/components/google-login-button/`, `CR-017`) |
 | `login-google-retry` | retries `GET /api/v1/auth/providers` when the Google login button is in the `error` state (`CAP-AUTH-GMAIL-JIT`) |
@@ -48,19 +53,22 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 
 ## S02 Roster
 
-- Route: `/` · Clients: FW · Tickets: FL-ROSTER, WEB-ROSTER
-- Job: See every named bot and channel with live status, unread count and device badge.
-- Binds to: `listBots`, `listChannels`, `listApprovals`, `listConversations`, `createConversation`, `getRun`, `openEventStream`, `createBot`
+- Route: `/` · Clients: FW · Tickets: FL-ROSTER, WEB-ROSTER, CR-028
+- Job: See every named bot and channel with live status, unread count, device badge, live Bot Server & Companion connectivity indicator, and Bot-Server-gated `New bot` creation.
+- Binds to: `listBots`, `listChannels`, `listApprovals`, `listConversations`, `createConversation`, `getRun`, `openEventStream`, `createBot`, `listDevices`, `listComputers`, `getFleetHealth`
 - States: loading, empty, error, ready, offline
 
 | Clickable (test id) | Result |
 | --- | --- |
 | `roster-row` | opens the bot chat |
 | `roster-channel` | opens the channel conversation |
-| `roster-new-bot` | opens the create-bot flow |
+| `roster-new-bot` | opens the create-bot flow when at least one Bot Server is connected; disabled with `"Connect a Bot Server first to create a new bot"` when `connectedBotServers === 0` (`CR-028`) |
 | `roster-filter` | filters by status |
 | `roster-search` | filters bots and channels by search query |
 | `cmdk-open` | opens the command palette |
+| `runtime-status-trigger` | opens the upper-right Bot Server & Companion Status popover listing connected local `hugod` Bot Servers (with named bots), connected Companions, pairing shortcuts, and secondary Platform Event Stream state (`CR-028`) |
+| `mode-switcher-trigger` | opens the upward-positioned bottom-left workspace mode selector (`Platform Admin`, `Team / Org Admin`, `User`) when the user is eligible for 2+ modes (`CR-028`) |
+| `user-settings-gear` | opens the lower-left User Mode Settings panel (Profile, Notifications, Personal BYOK Keys, Companions & Devices, Preferences) when in User Mode (`CR-028`) |
 
 ## S03 Chat
 
@@ -346,15 +354,17 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 
 ## S20 Activity and audit
 
-- Route: `/audit` · Clients: FW · Tickets: FL-AUDIT, WEB-AUDIT
-- Job: Filter every action and decision and export it.
-- Binds to: `listAuditEvents`, `exportAuditEvents`
+- Route: `/audit` · Clients: FW · Tickets: FL-AUDIT, WEB-AUDIT, CR-030
+- Job: Search, filter, inspect details of, and export every Team/Org or Platform audit event (`audit_events` + `platform_admin_audit`).
+- Binds to: `listAuditEvents`, `exportAuditEvents`, `listPlatformAuditEvents`, `exportPlatformAuditEvents`, `getMyPermissions`
 - States: loading, empty, error, ready, offline
 
 | Clickable (test id) | Result |
 | --- | --- |
-| `audit-filter` | rows filtered |
-| `audit-export` | CSV downloads |
+| `audit-filter` | rows filtered by search, actor, action, resource kind, outcome, bot, or date range |
+| `audit-export` | CSV or JSON downloads with active filters |
+| `audit-scope-org` / `audit-scope-platform` | switches between Team/Org and Platform audit logs (Platform tab shown only with `platform_audit:read`) |
+| `audit-row-<id>` | opens `audit-detail-drawer` displaying full metadata, actor, request/IP context, timestamp, and chain hashes |
 
 ## S21 System Health & Build Versions
 
@@ -415,15 +425,16 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | --- | --- |
 | `plan-upgrade` | opens checkout |
 
-## S25 Members and roles
+## S25 Team / Org Manager & Members (`CR-030`)
 
-- Route: `/portal/members` · Clients: W · Tickets: WEB-ORG-MEMBERS
-- Job: Invite people and set roles.
-- Binds to: `listMembers`, `inviteMember`, `updateMemberRole`, `removeMember`
+- Route: `/portal/members` · Clients: W · Tickets: WEB-ORG-MEMBERS, CR-030
+- Job: Manage Team/Org profile details (`name`, `slug`, `kind`), invite/remove members and set Org roles (`owner`, `admin`, `member`, `viewer`, `approver`), distinguish `member` vs `individual` accounts, and inspect shared Org bots/resources & inherited Org policy/approval rules.
+- Binds to: `getAccount`, `updateAccount`, `getAccountSummary`, `listMembers`, `inviteMember`, `updateMemberRole`, `removeMember`, `getMyPermissions`
 - States: loading, empty, error, ready, offline
 
 | Clickable (test id) | Result |
 | --- | --- |
+| `org-details-save` | updates Org name/slug via `updateAccount` |
 | `member-invite` | invite listed |
 | `member-role-save` | role updated |
 | `member-remove` | member removed after confirm |
@@ -691,11 +702,11 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | `otel-reload` | requests hot reload / `SIGHUP` and reports post-reload health |
 | `otel-restart` | performs supervised restart when hot reload is unavailable and reports post-restart health |
 
-## S43 Platform Bifrost (`CR-014`, `D-076`)
+## S43 Platform Bifrost — HuGo Inference Service (`CR-014`, `D-076`, `CR-031`)
 
-- Route: `/admin/platform/bifrost` · Clients: W · Tickets: CAP-PLAT-ADMIN-WEB
-- Job: Inspect live Bifrost router health, provider pools, routing / fallback / circuit-breaker state, manage platform-owned upstream provider keys, and choose the platform Gemini backend mode (`google_vertex` vs `google_ai_studio`).
-- Binds to: `getPlatformBifrostStatus`, `getPlatformBifrostConfig`, `putPlatformBifrostConfig`, `validatePlatformBifrostConfig`, `reloadPlatformBifrostConfig`, `restartPlatformBifrost`, `listPlatformBifrostProviders`, `putPlatformBifrostProviderSecret`, `revokePlatformBifrostProviderSecret`, `testPlatformBifrostProvider`
+- Route: `/admin/platform/bifrost` (and `/platform/bifrost` alias) · Clients: W · Tickets: CAP-PLAT-ADMIN-WEB, CR-031
+- Job: Manage the **HuGo Inference Service** (Cloud Bifrost Router, platform-owned upstream provider keys, platform-offered HuGo Inference models, routing / fallback / circuit-breaker state, Gemini backend mode `google_vertex` vs `google_ai_studio`, health, and metering). Enforces and clearly communicates that ONLY HuGo Inference traverses the Cloud Bifrost Router while Team BYOK and Personal BYOK connect directly to upstream providers.
+- Binds to: `getPlatformBifrostOverview`, `getPlatformBifrostStatus`, `getPlatformBifrostConfig`, `putPlatformBifrostConfig`, `validatePlatformBifrostConfig`, `reloadPlatformBifrostConfig`, `restartPlatformBifrost`, `listPlatformBifrostProviders`, `putPlatformBifrostProviderSecret`, `revokePlatformBifrostProviderSecret`, `testPlatformBifrostProvider`
 - States: loading, empty, error, ready, offline
 
 | Clickable (test id) | Result |
@@ -890,6 +901,84 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | `routine-attachments-file` | selects a real local file (`<input type="file">`) to add to a routine's standing context files |
 | `routine-attachments-save` | merges uploaded files with existing standing files (max 20) and saves via `putRoutineAttachments` (gated on `attachment:write`) |
 
+## S52 Platform Teams, Orgs & Users Manager (`CR-030`)
+
+- Route: `/admin/platform/orgs` · Clients: W · Tickets: CR-030
+- Job: List all Teams/Orgs and Individual users, create/update Teams/Orgs, inspect member/bot/rule counts, and assign or move users between standalone `individual` workspaces and Org `member` / `admin` / `owner` roles.
+- Binds to: `listPlatformOrgs`, `createPlatformOrg`, `updatePlatformOrg`, `listPlatformUsers`, `assignPlatformUserMembership`, `getMyPermissions`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `platform-org-create-open` | reveals create Team/Org form (`platform-org-create-submit` creates Org via `createPlatformOrg`) |
+| `platform-org-edit-<id>` | opens inline edit form and updates Org details via `updatePlatformOrg` |
+| `platform-users-filter-<kind>` | filters users by `all`, `individual`, or `member` |
+| `platform-user-assign-save-<id>` | assigns user to an Org + role or reverts to standalone `individual` via `assignPlatformUserMembership` |
+
+## S53 Platform Audit Logs (`CR-030`)
+
+- Route: `/admin/platform/audit` · Clients: W · Tickets: CR-030
+- Job: Inspect immutable Platform / System and cross-Org audit trails with search, actor/action/resource/outcome filters, event detail drawer, and CSV/JSON export.
+- Binds to: `listPlatformAuditEvents`, `exportPlatformAuditEvents`, `listAuditEvents`, `exportAuditEvents`, `getMyPermissions`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `audit-filter` | filters Platform/System audit rows by search, actor, action, resource type, or outcome |
+| `audit-export` | exports filtered Platform audit rows as CSV or JSON |
+| `audit-row-<id>` | opens `audit-detail-drawer` with metadata, actor, request/IP context, and hashes |
+
+## S54 Team / Org Inference & BYOK (`CR-031`)
+
+- Route: `/portal/team-inference` · Clients: W · Tickets: CR-031
+- Job: Configure Org-level inference access for Team/Org Admins (`accounts.kind == 'org'`): toggle Team/Org Token availability and monthly allowance, add/rotate/revoke write-only Team BYOK provider keys (direct-to-provider, bypassing Cloud Bifrost), and explicitly toggle which models are ENABLED by the Team/Org Admin for Org members. Displays human-readable display names with click/hover ID reveal.
+- Binds to: `getTeamInferenceConfig`, `putTeamInferenceConfig`, `listTeamByokKeys`, `createTeamByokKey`, `rotateTeamByokKey`, `revokeTeamByokKey`, `getMyPermissions`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `team-token-toggle` | enables or disables Org member access to the Team/Org HuGo Inference Token (`team_inference:admin`) |
+| `team-byok-toggle` | enables or disables Org member access to Team BYOK provider keys (`team_inference:admin`) |
+| `team-model-toggle-<model>` | toggles whether a specific HuGo Inference or Team BYOK model is ENABLED for Org members (`team_inference:admin`) |
+| `team-inference-save` | saves Team/Org Token settings, budget allowance, and enabled-models allowlist via `putTeamInferenceConfig` |
+| `team-byok-key-add` | adds a write-only Team BYOK provider key via `createTeamByokKey` (never displays plaintext; routes direct-to-provider) |
+| `team-byok-key-rotate-<keyId>` | rotates an active Team BYOK provider key via `rotateTeamByokKey` |
+| `team-byok-key-revoke-<keyId>` | revokes a Team BYOK provider key via `revokeTeamByokKey` and scrubs ciphertext |
+
+## S55 Personal BYOK & Models (`CR-031`)
+
+- Route: `/settings/models` (also exported as reusable `<PersonalByokModelsPanel />` and linked from `S17` `/models` and `S38` `/models/profiles`) · Clients: W · Tickets: CR-031
+- Job: Allow any authenticated user (standalone `personal` or Org `member`) to manage their own write-only Personal BYOK provider keys and custom Personal Models for their bots (direct-to-provider, bypassing Cloud Bifrost), and inspect all bot-selectable models grouped cleanly into **HuGo Inference (Cloud Bifrost)**, **Team / Org Models (Org Admin Enabled)**, and **Personal BYOK Models (Direct to Provider)**. Displays human-readable display names with click/hover ID reveal.
+- Binds to: `listMyByokKeys`, `createMyByokKey`, `rotateMyByokKey`, `revokeMyByokKey`, `listMyByokModels`, `createMyByokModel`, `updateMyByokModel`, `deleteMyByokModel`, `listMyAvailableModels`, `getMyPermissions`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `my-byok-key-add` | adds a write-only Personal BYOK provider key via `createMyByokKey` |
+| `my-byok-key-rotate-<keyId>` | rotates a Personal BYOK provider key via `rotateMyByokKey` |
+| `my-byok-key-revoke-<keyId>` | revokes a Personal BYOK provider key via `revokeMyByokKey` |
+| `my-byok-model-add` | defines a new Personal BYOK model bound to an active personal key via `createMyByokModel` |
+| `my-byok-model-toggle-<modelId>` | enables or disables a Personal BYOK model via `updateMyByokModel` |
+| `my-byok-model-delete-<modelId>` | deletes a Personal BYOK model via `deleteMyByokModel` |
+
+## S56 Platform Plans (`CR-033`)
+
+- Route: `/admin/platform/plans` (alias `/platform/plans`) · Clients: W · Tickets: CR-033
+- Job: List, create, edit, and archive/activate subscription plans with human-readable display names (plus hover `ID: <id>` and click-to-pin monospace ID toggle), pricing, quotas/limits (bots, seats, companions, always-on, computer hours, routines/bot, monthly token/spend limits, storage, HuGo Inference eligibility), default/public flags, and live assigned account counts.
+- Binds to: `listPlatformPlans`, `createPlatformPlan`, `updatePlatformPlan`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `platform-plans-create` | opens the Create Plan form modal with slug, display name, description, tier/kind, pricing, quotas, HuGo Inference toggle, and default/public flags (hidden without `platform_plan:write`) |
+| `platform-plans-filter` | filters plans by display name, slug/code, tier, or description |
+| `platform-plans-status-filter` | filters plans by lifecycle status (`all`, `active`, `archived`) |
+| `platform-plan-edit-<id>` | opens the Edit Plan form pre-filled with the selected plan's display name, pricing, quotas, and status/default flags (hidden without `platform_plan:write`) |
+| `platform-plan-toggle-status-<id>` | archives or activates the selected plan via `updatePlatformPlan` without deleting plans referenced by accounts and updates its visible status pill (hidden without `platform_plan:write`) |
+| `platform-plan-id-toggle-<id>` | toggles and pins the monospace `ID: <id>` readout next to the plan's display name (reverts on second click, Escape, or outside click) |
+| `platform-plan-form-submit` | validates and saves the Create or Edit Plan form via `createPlatformPlan` or `updatePlatformPlan` and refreshes the plan catalog |
+| `platform-plan-form-cancel` | closes the Create or Edit Plan form without saving changes |
+
 ## Additive Clickables on Existing Screens (`CR-018`)
 
 | Screen | Clickable (test id) | Result |
@@ -982,3 +1071,14 @@ Present across every Web screen, Flutter Desktop/Mobile app, Browser Extension p
 | `ext-watch-page` | sanitizes the current tab URL, enforces blocklist and 5m..24h bounds, and creates a `watch` routine (`source: url`, `Idempotency-Key`) |
 | `ext-extras-retry` | reloads permissions and page rules from `error` or `offline` state |
 | `ui-version` | renders stamped 5-part extension version from `tooling/buildinfo.mjs` |
+
+## Shared Entity Display Names & Control Padding (`CR-032`)
+
+Applied across Web screens (`apps/web/src/components/EntityLabel.tsx`, `apps/web/src/components/ui/`, and `apps/web/src/index.css`):
+
+| Primitive / Surface | Clickable / element (`data-testid`) | Behavior & Spacing Contract |
+| --- | --- | --- |
+| `<EntityLabel />` (`apps/web/src/components/EntityLabel.tsx`) | `entity-label` (or caller-supplied `testId`), `data-entity-id="<id>"`, `data-id-pinned="true\|false"` | Renders the human-readable `displayName` by default while preserving `id` as the record key and `data-entity-id`. Hover reveals `ID: <id>` via native `title` and an accessible `role="tooltip"` badge; clicking pins the monospace ID without triggering parent row navigation; clicking again, clicking outside (`pointerdown`/`mousedown`), or pressing `Escape` reverts cleanly to `displayName`. |
+| `<Button />` (`apps/web/src/components/ui/Button.tsx`) & base `<button>` | all action buttons (including `routine-pause`, `routine-run-now`, `routine-delete-*`) | Enforces symmetric horizontal padding via defined `--hugo-control-padding-x-{sm,md,lg}` tokens (`sm`: `6px 14px`, `md`: `8px 16px`, `lg`: `10px 20px`, `white-space: nowrap`) so text never crowds rounded borders. |
+| `<Input />` (`apps/web/src/components/ui/Input.tsx`), `<select>`, `<textarea>` | all text inputs, search bars, and dropdowns | Enforces `box-sizing: border-box`, `min-height: 36px` (for single-line inputs/selects), and symmetric `padding-inline: 14px` (`--hugo-input-padding-x`) so characters never touch oval/rounded left borders. |
+| `<StatusPill />` (`apps/web/src/components/ui/StatusPill.tsx`) & pill badges | all status pills and metadata chips | Enforces `display: inline-flex; align-items: center; gap: 6px; line-height: 1.35` and symmetric `padding: 4px 12px` (`--hugo-pill-padding-y` / `--hugo-pill-padding-x`). |

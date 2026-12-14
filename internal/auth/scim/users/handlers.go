@@ -172,7 +172,7 @@ func (h *Handler) ScimListUsers(w http.ResponseWriter, r *http.Request, params g
 	if params.Filter != nil && strings.TrimSpace(*params.Filter) != "" {
 		attr, val, err := scim.ParseEq(*params.Filter)
 		if err != nil {
-			h.logEvent(r.Context(), slog.LevelWarn, p.AccountID, "invalid_filter")
+			h.logEvent(r.Context(), slog.LevelInfo, p.AccountID, "invalid_filter")
 			writeSCIMError(w, r, err)
 			return
 		}
@@ -205,7 +205,7 @@ func (h *Handler) ScimListUsers(w http.ResponseWriter, r *http.Request, params g
 
 	filterClause, filterArgs, err := buildFilterSQL(filterAttr, filterVal)
 	if err != nil {
-		h.logEvent(r.Context(), slog.LevelWarn, p.AccountID, "invalid_filter")
+		h.logEvent(r.Context(), slog.LevelInfo, p.AccountID, "invalid_filter")
 		writeSCIMError(w, r, err)
 		return
 	}
@@ -298,13 +298,13 @@ func (h *Handler) ScimCreateUser(w http.ResponseWriter, r *http.Request, params 
 
 	var payload map[string]any
 	if err := decodeJSONObject(rawBody, &payload); err != nil {
-		h.logEvent(r.Context(), slog.LevelWarn, p.AccountID, "invalid_syntax")
+		h.logEvent(r.Context(), slog.LevelInfo, p.AccountID, "invalid_syntax")
 		writeSCIMError(w, r, scim.Bad(scim.InvalidSyntax, "request body must be a valid JSON object"))
 		return
 	}
 
 	if err := validateOptionalSchemas(payload, scim.SchemaUser); err != nil {
-		h.logEvent(r.Context(), slog.LevelWarn, p.AccountID, "invalid_schemas")
+		h.logEvent(r.Context(), slog.LevelInfo, p.AccountID, "invalid_schemas")
 		writeSCIMError(w, r, err)
 		return
 	}
@@ -312,7 +312,7 @@ func (h *Handler) ScimCreateUser(w http.ResponseWriter, r *http.Request, params 
 	flat := scim.Flatten(payload)
 	email, err := extractCreateEmail(flat)
 	if err != nil {
-		h.logEvent(r.Context(), slog.LevelWarn, p.AccountID, "invalid_username")
+		h.logEvent(r.Context(), slog.LevelInfo, p.AccountID, "invalid_username")
 		writeSCIMError(w, r, err)
 		return
 	}
@@ -411,7 +411,7 @@ func (h *Handler) ScimCreateUser(w http.ResponseWriter, r *http.Request, params 
 	if txErr != nil {
 		var scimErr *scim.Error
 		if errors.As(txErr, &scimErr) {
-			h.logEvent(r.Context(), slog.LevelWarn, p.AccountID, "create_conflict")
+			h.logEvent(r.Context(), slog.LevelInfo, p.AccountID, "create_conflict")
 			writeSCIMError(w, r, scimErr)
 			return
 		}
@@ -529,29 +529,29 @@ func (h *Handler) ScimPatchUser(w http.ResponseWriter, r *http.Request, id strin
 
 	var rawObj map[string]any
 	if err := decodeJSONObject(rawBody, &rawObj); err != nil {
-		h.logEvent(r.Context(), slog.LevelWarn, p.AccountID, "invalid_syntax")
+		h.logEvent(r.Context(), slog.LevelInfo, p.AccountID, "invalid_syntax")
 		writeSCIMError(w, r, scim.Bad(scim.InvalidSyntax, "request body must be a valid JSON object"))
 		return
 	}
 	if err := validateOptionalSchemas(rawObj, scim.SchemaPatchOp); err != nil {
-		h.logEvent(r.Context(), slog.LevelWarn, p.AccountID, "invalid_schemas")
+		h.logEvent(r.Context(), slog.LevelInfo, p.AccountID, "invalid_schemas")
 		writeSCIMError(w, r, err)
 		return
 	}
 
 	var patchOp scim.PatchOp
 	if err := json.Unmarshal(rawBody, &patchOp); err != nil {
-		h.logEvent(r.Context(), slog.LevelWarn, p.AccountID, "invalid_syntax")
+		h.logEvent(r.Context(), slog.LevelInfo, p.AccountID, "invalid_syntax")
 		writeSCIMError(w, r, scim.Bad(scim.InvalidSyntax, "request body is not a valid SCIM PatchOp"))
 		return
 	}
 	if len(patchOp.Operations) == 0 {
-		h.logEvent(r.Context(), slog.LevelWarn, p.AccountID, "invalid_syntax")
+		h.logEvent(r.Context(), slog.LevelInfo, p.AccountID, "invalid_syntax")
 		writeSCIMError(w, r, scim.Bad(scim.InvalidSyntax, "a PATCH names at least one operation"))
 		return
 	}
 	if err := validatePatchUserNameOps(patchOp.Operations); err != nil {
-		h.logEvent(r.Context(), slog.LevelWarn, p.AccountID, "invalid_username")
+		h.logEvent(r.Context(), slog.LevelInfo, p.AccountID, "invalid_username")
 		writeSCIMError(w, r, err)
 		return
 	}
@@ -1041,9 +1041,9 @@ func (h *Handler) handleMissingOrCrossTenant(w http.ResponseWriter, r *http.Requ
 	ctx := r.Context()
 	if h.userExistsGlobally(ctx, userID) {
 		h.recordRefusalAudit(ctx, p, opName, "cross_tenant", http.StatusNotFound)
-		h.logEvent(ctx, slog.LevelWarn, p.AccountID, "cross_tenant_not_found")
+		h.logEvent(ctx, slog.LevelInfo, p.AccountID, "cross_tenant_not_found")
 	} else {
-		h.logEvent(ctx, slog.LevelWarn, p.AccountID, "not_found")
+		h.logEvent(ctx, slog.LevelInfo, p.AccountID, "not_found")
 	}
 	// Identical 404 body for both missing and foreign-tenant IDs (no existence leak).
 	writeSCIMError(w, r, scim.Err(http.StatusNotFound, "", "resource not found"))

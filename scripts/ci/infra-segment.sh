@@ -143,6 +143,29 @@ for t in all_t:
       fi
     done <<< "$shard_tests_raw"
 
+    cb_cores_per_lane=""
+    if [ "${HUGO_CLOUDBUILD:-0}" = "1" ] || [ -n "${HUGO_CLOUDBUILD_ACTIVE_LANES:-}" ]; then
+      cb_total_cores="${CLOUDBUILD_TOTAL_CPUS:-$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || printf '4')}"
+      if ! [[ "$cb_total_cores" =~ ^[1-9][0-9]*$ ]]; then
+        cb_total_cores=4
+      fi
+      cb_active_lanes="${HUGO_CLOUDBUILD_ACTIVE_LANES:-1}"
+      if ! [[ "$cb_active_lanes" =~ ^[1-9][0-9]*$ ]]; then
+        cb_active_lanes=1
+      fi
+      if [ "$cb_active_lanes" -le 1 ]; then
+        cb_cores_per_lane="$cb_total_cores"
+      else
+        cb_cores_per_lane=$(( cb_total_cores / cb_active_lanes ))
+        [ "$cb_cores_per_lane" -lt 2 ] && cb_cores_per_lane=2
+        [ "$cb_total_cores" -lt "$cb_cores_per_lane" ] && cb_cores_per_lane="$cb_total_cores"
+      fi
+      if [[ "${GOMAXPROCS:-}" =~ ^[1-9][0-9]*$ ]] && [ "$GOMAXPROCS" -lt "$cb_cores_per_lane" ]; then
+        cb_cores_per_lane="$GOMAXPROCS"
+      fi
+      export GOMAXPROCS="$cb_cores_per_lane"
+    fi
+
     if [ "${#shard_tests[@]}" -eq 0 ]; then
       if [ "$shard_total" -gt 1 ]; then
         printf '[infra-segment:unit shard %s/%s] 0 tests assigned to this shard; skipping\n' "$shard_index" "$shard_total"
@@ -155,9 +178,13 @@ for t in all_t:
         # Docker stack tests share container names and host ports; always run sequentially.
         infra_jobs=1
       elif [ -z "$infra_jobs" ]; then
-        avail_cpus="${GOMAXPROCS:-$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || printf '4')}"
-        if ! [[ "$avail_cpus" =~ ^[1-9][0-9]*$ ]]; then
-          avail_cpus=4
+        if [ -n "$cb_cores_per_lane" ]; then
+          avail_cpus="$cb_cores_per_lane"
+        else
+          avail_cpus="${GOMAXPROCS:-$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || printf '4')}"
+          if ! [[ "$avail_cpus" =~ ^[1-9][0-9]*$ ]]; then
+            avail_cpus=4
+          fi
         fi
         default_cap=3
         if [ "$shard_total" -eq 1 ]; then
@@ -288,7 +315,13 @@ for t in all_t:
       done
       if [ "${#compile_patterns[@]}" -gt 0 ]; then
         GO="$go_bin" bash make/core/check-go.sh
-        GO="$go_bin" "$go_bin" test -run '^$' "${compile_patterns[@]}"
+        compile_args=()
+        if [ -n "${cb_cores_per_lane:-}" ]; then
+          cb_compile_p=$(( cb_cores_per_lane / 2 ))
+          [ "$cb_compile_p" -lt 1 ] && cb_compile_p=1
+          compile_args+=("-p" "$cb_compile_p")
+        fi
+        GO="$go_bin" "$go_bin" test "${compile_args[@]+"${compile_args[@]}"}" -run '^$' "${compile_patterns[@]}"
       fi
     fi
     ;;

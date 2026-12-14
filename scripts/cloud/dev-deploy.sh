@@ -215,10 +215,20 @@ cleanup() {
     wait "$BIFROST_PF_PID" 2>/dev/null || true
     BIFROST_PF_PID=""
   fi
+  if [ -n "${work_dir:-}" ] && [ -f "${work_dir}/ram_dirs.list" ]; then
+    local ram_d=""
+    while IFS= read -r ram_d; do
+      [ -n "$ram_d" ] && rm -rf "$ram_d"
+    done <"${work_dir}/ram_dirs.list"
+  fi
   unset DEV_SIGNING_KEY DEV_ADMIN_PASSWORD DEV_BIFROST_VK DEV_BIFROST_ADMIN_KEY || true
-  rm -rf "$work_dir"
+  if [ -n "${work_dir:-}" ]; then
+    rm -rf "$work_dir"
+  fi
 }
 trap cleanup EXIT
+trap 'cleanup; exit 130' INT
+trap 'cleanup; exit 143' TERM
 
 redact_stream() {
   if [ -r "${REPO_ROOT}/scripts/deploy/redact.py" ]; then
@@ -790,7 +800,12 @@ with open(sys.argv[1], "w", encoding="utf-8") as fh:
         "allow_all_providers": True,
     }, fh)
 PY
-          bifrost_admin_request "$DEV_BIFROST_URL" "PUT" "/api/governance/virtual-keys/${vk_id}" "$payload_file" "$resp_file" >/dev/null || true
+          local put_code=""
+          put_code="$(bifrost_admin_request "$DEV_BIFROST_URL" "PUT" "/api/governance/virtual-keys/${vk_id}" "$payload_file" "$resp_file")"
+          if [ "$put_code" != "200" ] && [ "$put_code" != "201" ]; then
+            log "Phase (f): warning: failed to reactivate Bifrost virtual key '${BIFROST_READY_VK_NAME}' (HTTP ${put_code:-000}); not syncing inactive key"
+            vk_val=""
+          fi
         fi
         rm -f "$resp_file" "$payload_file"
         if [ -n "$vk_val" ]; then
@@ -944,6 +959,7 @@ make_ram_dir() {
   local d=""
   d="$(mktemp -d "${base}/hugo-seal.XXXXXX")"
   chmod 700 "$d"
+  printf '%s\n' "$d" >>"${work_dir}/ram_dirs.list"
   printf '%s' "$d"
 }
 
@@ -1191,7 +1207,8 @@ reconcile_cloud_google_oidc() {
   local list_code=""
   list_code="$("$CURL_BIN" -sS --max-time 15 -K "$auth_cfg" -o "$list_body" -w '%{http_code}' "${api_base}/api/v1/oidc-providers" 2>"${work_dir}/oidc-list.err" || echo "000")"
   if [ "$list_code" != "200" ]; then
-    printf '{"items":[]}\n' >"$list_body"
+    redact_stream <"${work_dir}/oidc-list.err" >&2 || true
+    die "GET ${api_base}/api/v1/oidc-providers returned HTTP ${list_code}; refusing to skip OIDC provider cleanup"
   fi
 
   local fake_ids="" google_ids="" has_canonical_google="0" stray_google_enabled_ids=""
@@ -1560,7 +1577,7 @@ run_public_playwright() {
   HUGO_BOOTSTRAP_ADMIN_PASSWORD="$DEV_ADMIN_PASSWORD" \
   HUGO_BOOTSTRAP_ADMIN_EMAIL="$DEV_ADMIN_EMAIL" \
   HUGO_GOOGLE_OIDC_CLIENT_ID="$pw_google_cid" \
-    "$PNPM_BIN" --dir "$REPO_ROOT" --filter playwright exec playwright test "${project_args[@]}" "${spec_args[@]}"
+    "$PNPM_BIN" --dir "$REPO_ROOT" --filter playwright exec playwright test ${project_args[@]+"${project_args[@]}"} ${spec_args[@]+"${spec_args[@]}"}
 }
 
 write_summary() {

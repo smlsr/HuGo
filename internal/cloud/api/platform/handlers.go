@@ -166,6 +166,9 @@ type directoryUpdateTxRepo interface {
 // Config configures a platform API Handler.
 type Config struct {
 	Enforcer            app.Enforcer
+	CoreStore           *corestore.Store
+	PlatformAdminStore  *platformadmin.Store
+	PolicyReloader      PolicyReloader
 	Prober              FleetProber
 	Plans               ports.PlanRepo[computers.Plan]
 	VersionPolicies     portprodcap.VersionPolicyStore
@@ -174,6 +177,7 @@ type Config struct {
 	PlatformAdmin       *platformsvc.Service
 	PlatformBifrost     *platformbifrost.Service
 	PlatformOtel        *platformotel.Service
+	DB                  *gorm.DB
 	Auditor             AuditAppender
 	Tx                  ports.Tx
 	Commands            ports.Commands
@@ -181,6 +185,7 @@ type Config struct {
 	IdempotencyRepo     ports.Repo[httpx.IdempotencyRecord]
 	DeviceAccountLookup func(ctx context.Context, deviceID string) (string, error)
 	AccountLookup       func(ctx context.Context, idOrSlug string) (string, error)
+	PlanAccountCounts   func(ctx context.Context) (map[string]int, error)
 	AllowLoopbackHTTP   bool
 	Clock               ports.Clock
 	Logger              *slog.Logger
@@ -190,6 +195,9 @@ type Config struct {
 // operations on gen.ServerInterface.
 type Handler struct {
 	enforcer            app.Enforcer
+	coreStore           *corestore.Store
+	platformAdminStore  *platformadmin.Store
+	policyReloader      PolicyReloader
 	prober              FleetProber
 	plans               ports.PlanRepo[computers.Plan]
 	versionPolicies     portprodcap.VersionPolicyStore
@@ -198,11 +206,14 @@ type Handler struct {
 	platformAdmin       *platformsvc.Service
 	platformBifrost     *platformbifrost.Service
 	platformOtel        *platformotel.Service
+	db                  *gorm.DB
 	auditor             AuditAppender
 	commands            ports.Commands
 	forwarder           ports.Forwarder
 	deviceAccountLookup func(ctx context.Context, deviceID string) (string, error)
 	accountLookup       func(ctx context.Context, idOrSlug string) (string, error)
+	planAccountCounts   func(ctx context.Context) (map[string]int, error)
+	planMutationMu      sync.Mutex
 	idempotency         *httpx.IdempotencyMiddleware
 	allowLoopbackHTTP   bool
 	clock               ports.Clock
@@ -226,8 +237,21 @@ func NewHandler(cfg Config) *Handler {
 			fakes.WithClone(httpx.CloneIdempotencyRecord),
 		)
 	}
+	paStore := cfg.PlatformAdminStore
+	if paStore == nil && cfg.PlatformAdmin != nil {
+		paStore = cfg.PlatformAdmin.Store()
+	}
+	reloader := cfg.PolicyReloader
+	if reloader == nil {
+		if r, ok := cfg.Enforcer.(PolicyReloader); ok {
+			reloader = r
+		}
+	}
 	return &Handler{
 		enforcer:            cfg.Enforcer,
+		coreStore:           cfg.CoreStore,
+		platformAdminStore:  paStore,
+		policyReloader:      reloader,
 		prober:              cfg.Prober,
 		plans:               cfg.Plans,
 		versionPolicies:     cfg.VersionPolicies,
@@ -236,11 +260,13 @@ func NewHandler(cfg Config) *Handler {
 		platformAdmin:       cfg.PlatformAdmin,
 		platformBifrost:     cfg.PlatformBifrost,
 		platformOtel:        cfg.PlatformOtel,
+		db:                  cfg.DB,
 		auditor:             cfg.Auditor,
 		commands:            cfg.Commands,
 		forwarder:           cfg.Forwarder,
 		deviceAccountLookup: cfg.DeviceAccountLookup,
 		accountLookup:       cfg.AccountLookup,
+		planAccountCounts:   cfg.PlanAccountCounts,
 		idempotency: httpx.NewIdempotencyMiddleware(httpx.IdempotencyConfig{
 			Repo:  idemRepo,
 			Clock: clk,
@@ -397,6 +423,9 @@ func (h *Handler) PutPlan(w http.ResponseWriter, r *http.Request, planId string,
 			httpx.ErrorContext(w, r.Context(), http.StatusServiceUnavailable, httpx.CodeUnavailable, errors.New("audit log unavailable"))
 			return
 		}
+
+		h.planMutationMu.Lock()
+		defer h.planMutationMu.Unlock()
 
 		if txPlans, ok := h.plans.(planUpdateTxRepo); ok {
 			err = txPlans.RunPlanUpdateTx(r.Context(), func(txCtx context.Context, plansRepo ports.PlanRepo[computers.Plan], txAuditor AuditAppender) error {
@@ -2616,11 +2645,21 @@ type dbPlanRepo struct {
 	logger  *slog.Logger
 }
 
+// planMutationAdvisoryLockKey is a fixed 64-bit PostgreSQL transaction-scoped
+// advisory lock key serializing global subscription plan mutations (duplicate
+// slug checks and single-default-per-kind swaps) across API replicas.
+const planMutationAdvisoryLockKey int64 = 7384910256418293041
+
 func (r *dbPlanRepo) RunPlanUpdateTx(
 	ctx context.Context,
 	fn func(txCtx context.Context, txPlans ports.PlanRepo[computers.Plan], txAuditor AuditAppender) error,
 ) error {
 	return r.db.WithContext(ctx).Transaction(func(txDB *gorm.DB) error {
+		if r.dialect == computers.DialectPostgres {
+			if err := txDB.Exec("SELECT pg_advisory_xact_lock(?)", planMutationAdvisoryLockKey).Error; err != nil {
+				return fmt.Errorf("platform: acquire plan mutation lock: %w", err)
+			}
+		}
 		txCompStore, err := computers.NewStore(txDB, r.dialect, computers.WithLogger(r.logger))
 		if err != nil {
 			return err
@@ -2999,6 +3038,18 @@ func (s *platformServer) PutPlan(w http.ResponseWriter, r *http.Request, planId 
 	s.handler.PutPlan(w, r, planId, params)
 }
 
+func (s *platformServer) ListPlatformPlans(w http.ResponseWriter, r *http.Request, params gen.ListPlatformPlansParams) {
+	s.handler.ListPlatformPlans(w, r, params)
+}
+
+func (s *platformServer) CreatePlatformPlan(w http.ResponseWriter, r *http.Request, params gen.CreatePlatformPlanParams) {
+	s.handler.CreatePlatformPlan(w, r, params)
+}
+
+func (s *platformServer) UpdatePlatformPlan(w http.ResponseWriter, r *http.Request, planId string, params gen.UpdatePlatformPlanParams) {
+	s.handler.UpdatePlatformPlan(w, r, planId, params)
+}
+
 func (s *platformServer) GetClientVersionPolicy(w http.ResponseWriter, r *http.Request, params gen.GetClientVersionPolicyParams) {
 	s.handler.GetClientVersionPolicy(w, r, params)
 }
@@ -3053,6 +3104,38 @@ func (s *platformServer) RotatePlatformSecret(w http.ResponseWriter, r *http.Req
 
 func (s *platformServer) RevokePlatformSecret(w http.ResponseWriter, r *http.Request, secretId string, params gen.RevokePlatformSecretParams) {
 	s.handler.RevokePlatformSecret(w, r, secretId, params)
+}
+
+func (s *platformServer) ListPlatformOrgs(w http.ResponseWriter, r *http.Request, params gen.ListPlatformOrgsParams) {
+	s.handler.ListPlatformOrgs(w, r, params)
+}
+
+func (s *platformServer) CreatePlatformOrg(w http.ResponseWriter, r *http.Request, params gen.CreatePlatformOrgParams) {
+	s.handler.CreatePlatformOrg(w, r, params)
+}
+
+func (s *platformServer) UpdatePlatformOrg(w http.ResponseWriter, r *http.Request, accountId string, params gen.UpdatePlatformOrgParams) {
+	s.handler.UpdatePlatformOrg(w, r, accountId, params)
+}
+
+func (s *platformServer) ListPlatformUsers(w http.ResponseWriter, r *http.Request, params gen.ListPlatformUsersParams) {
+	s.handler.ListPlatformUsers(w, r, params)
+}
+
+func (s *platformServer) AssignPlatformUserMembership(w http.ResponseWriter, r *http.Request, userId string, params gen.AssignPlatformUserMembershipParams) {
+	s.handler.AssignPlatformUserMembership(w, r, userId, params)
+}
+
+func (s *platformServer) ListPlatformAuditEvents(w http.ResponseWriter, r *http.Request, params gen.ListPlatformAuditEventsParams) {
+	s.handler.ListPlatformAuditEvents(w, r, params)
+}
+
+func (s *platformServer) ExportPlatformAuditEvents(w http.ResponseWriter, r *http.Request, params gen.ExportPlatformAuditEventsParams) {
+	s.handler.ExportPlatformAuditEvents(w, r, params)
+}
+
+func (s *platformServer) GetPlatformBifrostOverview(w http.ResponseWriter, r *http.Request) {
+	s.handler.GetPlatformBifrostOverview(w, r)
 }
 
 func (s *platformServer) GetPlatformBifrostStatus(w http.ResponseWriter, r *http.Request) {
@@ -3188,6 +3271,10 @@ func WireApp(a *app.App) {
 
 	if rawCore, ok := a.Repos.Lookup("core.store"); ok {
 		if cs, ok := rawCore.(*corestore.Store); ok && cs != nil && cs.DB() != nil {
+			if cfg.CoreStore == nil {
+				cfg.CoreStore = cs
+			}
+			cfg.DB = cs.DB()
 			if cfg.Auditor == nil {
 				if appStore, err := approvals.OpenGORM(cs.DB(), approvals.WithLogger(a.Logger), approvals.WithClock(a.Clock)); err == nil {
 					cfg.Auditor = appStore.AuditChain()
@@ -3223,6 +3310,31 @@ func WireApp(a *app.App) {
 						return strings.TrimSpace(id), nil
 					}
 					return "", ports.ErrNotFound
+				}
+			}
+			if cfg.PlanAccountCounts == nil {
+				db := cs.DB()
+				cfg.PlanAccountCounts = func(ctx context.Context) (map[string]int, error) {
+					var rows []struct {
+						PlanID string `gorm:"column:plan_id"`
+						Count  int    `gorm:"column:cnt"`
+					}
+					err := db.WithContext(ctx).
+						Table("accounts").
+						Select("plan_id, COUNT(*) AS cnt").
+						Group("plan_id").
+						Scan(&rows).Error
+					if err != nil {
+						return nil, err
+					}
+					counts := make(map[string]int, len(rows))
+					for _, row := range rows {
+						id := strings.TrimSpace(row.PlanID)
+						if id != "" {
+							counts[id] = row.Count
+						}
+					}
+					return counts, nil
 				}
 			}
 
@@ -3282,13 +3394,21 @@ func WireApp(a *app.App) {
 				}
 			}
 
+			compDialect := computers.DialectPostgres
+			if cs.Dialect() == corestore.DialectSQLite {
+				compDialect = computers.DialectSQLite
+			}
+			// wireCloudPolicy registers *approvals.AuditChain (backed by core.store)
+			// before platformapi.WireApp runs, so shareDBAudit is false in production.
+			// Wrapping *computers.PlanRepository when cfg.Auditor is backed by the
+			// same core.store DB keeps dbPlanRepo.RunPlanUpdateTx (SQL tx +
+			// pg_advisory_xact_lock + atomic txAuditAppender) active in production
+			// while avoiding non-transactional external auditors inside SQL txes.
+			_, isApprovalsAuditChain := cfg.Auditor.(*approvals.AuditChain)
+			usePlanTxAudit := shareDBAudit || isApprovalsAuditChain
 			if cfg.Plans == nil {
-				compDialect := computers.DialectPostgres
-				if cs.Dialect() == corestore.DialectSQLite {
-					compDialect = computers.DialectSQLite
-				}
 				if compStore, err := computers.NewStore(cs.DB(), compDialect, computers.WithLogger(a.Logger)); err == nil {
-					if shareDBAudit {
+					if usePlanTxAudit {
 						cfg.Plans = &dbPlanRepo{
 							PlanRepo: compStore.Plans(),
 							db:       cs.DB(),
@@ -3298,6 +3418,16 @@ func WireApp(a *app.App) {
 						}
 					} else {
 						cfg.Plans = compStore.Plans()
+					}
+				}
+			} else if usePlanTxAudit {
+				if _, isDBRepo := cfg.Plans.(*computers.PlanRepository); isDBRepo {
+					cfg.Plans = &dbPlanRepo{
+						PlanRepo: cfg.Plans,
+						db:       cs.DB(),
+						dialect:  compDialect,
+						clock:    a.Clock,
+						logger:   a.Logger,
 					}
 				}
 			}
@@ -3357,6 +3487,9 @@ func WireApp(a *app.App) {
 			}
 		}
 		if paStore != nil {
+			if cfg.PlatformAdminStore == nil {
+				cfg.PlatformAdminStore = paStore
+			}
 			var cipher *vault.EnvelopeCipher
 			if a.Secrets != nil {
 				kmsCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

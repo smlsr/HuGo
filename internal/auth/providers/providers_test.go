@@ -2079,3 +2079,119 @@ func TestCR023_PartialPutPreservesRevocationPauseWhileExplicitDisableClearsIt(t 
 		t.Fatal("expected explicitly admin-disabled provider to remain disabled after secret recreation")
 	}
 }
+
+func TestCR023_KMSFirstCoexistsWithCR022GSMFallback(t *testing.T) {
+	ctx := context.Background()
+	cs, acmeID, _ := openTestCoreStore(t)
+
+	memSecrets := fakes.NewMemorySecrets()
+	if err := memSecrets.Put(ctx, "gsm:HUGO_GOOGLE_OIDC_CLIENT_SECRET", "gsm-envname-fallback-secret"); err != nil {
+		t.Fatalf("Put gsm env-name fallback: %v", err)
+	}
+
+	provStore, err := NewStoreFromCore(cs, memSecrets)
+	if err != nil {
+		t.Fatalf("NewStoreFromCore: %v", err)
+	}
+
+	vaultValues := map[string]string{
+		GoogleOIDCClientIDSecretName: "kms-google-client-id-priority",
+		GoogleOIDCClientSecretName:   "kms-google-secret-priority",
+	}
+	provStore.SetPlatformSecretResolver(func(_ context.Context, name string) (string, error) {
+		if v, ok := vaultValues[name]; ok {
+			return v, nil
+		}
+		return "", ports.ErrNotFound
+	})
+
+	acctCtx := ports.WithAccount(ctx, acmeID)
+	googleProv, err := provStore.Put(acctCtx, provider.Provider{
+		IDP:          "google",
+		Issuer:       CanonicalGoogleIssuer,
+		ClientID:     "orig-google-client-id",
+		RedirectURIs: []string{"https://hugoai.smldev.net/api/v1/auth/sso/callback"},
+		SecretRef:    "env:HUGO_GOOGLE_OIDC_CLIENT_SECRET",
+		Enabled:      true,
+	})
+	if err != nil {
+		t.Fatalf("Put canonical google: %v", err)
+	}
+
+	// 1. With active KMS secret, EnabledByIDP + ResolveSecret + ResolveProviderSecret
+	// must prefer KMS over both env: and CR-022's gsm: fallback.
+	got, err := provStore.EnabledByIDP(ctx, "google")
+	if err != nil {
+		t.Fatalf("EnabledByIDP(kms active): %v", err)
+	}
+	if got.ClientID != "kms-google-client-id-priority" {
+		t.Fatalf("ClientID = %q, want KMS priority value", got.ClientID)
+	}
+	sec, err := provStore.ResolveSecret(ctx, got.SecretRef)
+	if err != nil {
+		t.Fatalf("ResolveSecret(kms active): %v", err)
+	}
+	if sec != "kms-google-secret-priority" {
+		t.Fatalf("ResolveSecret = %q, want kms-google-secret-priority", sec)
+	}
+	provSec, err := provStore.ResolveProviderSecret(ctx, googleProv)
+	if err != nil {
+		t.Fatalf("ResolveProviderSecret(kms active): %v", err)
+	}
+	if provSec != "kms-google-secret-priority" {
+		t.Fatalf("ResolveProviderSecret = %q, want kms-google-secret-priority", provSec)
+	}
+
+	// 2. Revoke KMS secret while CR-022 gsm:HUGO_GOOGLE_OIDC_CLIENT_SECRET exists:
+	// ReconcileGoogleOIDC must keep the provider enabled with the GSM fallback ref,
+	// and ResolveSecret on env:HUGO_GOOGLE_OIDC_CLIENT_SECRET must also fall back via CR-022.
+	delete(vaultValues, GoogleOIDCClientSecretName)
+	if err := provStore.ReconcileGoogleOIDC(ctx, GoogleOIDCReconcileOptions{
+		SecretName: GoogleOIDCClientSecretName,
+		Revoked:    true,
+	}); err != nil {
+		t.Fatalf("ReconcileGoogleOIDC(revoke with gsm envname fallback): %v", err)
+	}
+	afterRevoke, err := provStore.EnabledByIDP(ctx, "google")
+	if err != nil {
+		t.Fatalf("EnabledByIDP(after revoke with fallback): %v", err)
+	}
+	if !afterRevoke.Enabled || afterRevoke.SecretRef != "gsm:HUGO_GOOGLE_OIDC_CLIENT_SECRET" {
+		t.Fatalf("afterRevoke = %+v, want enabled=true secret_ref=gsm:HUGO_GOOGLE_OIDC_CLIENT_SECRET", afterRevoke)
+	}
+	fallbackSec, err := provStore.ResolveSecret(ctx, afterRevoke.SecretRef)
+	if err != nil || fallbackSec != "gsm-envname-fallback-secret" {
+		t.Fatalf("ResolveSecret(gsm fallback) = (%q, %v), want (gsm-envname-fallback-secret, nil)", fallbackSec, err)
+	}
+	envFallbackSec, err := provStore.ResolveSecret(ctx, "env:HUGO_GOOGLE_OIDC_CLIENT_SECRET")
+	if err != nil || envFallbackSec != "gsm-envname-fallback-secret" {
+		t.Fatalf("ResolveSecret(env->gsm CR-022 fallback) = (%q, %v), want (gsm-envname-fallback-secret, nil)", envFallbackSec, err)
+	}
+
+	// 3. Switch fallback to kebab-case gsm:hugo-google-oidc-client-secret (CR-022 second fallback)
+	// and verify env:HUGO_GOOGLE_OIDC_CLIENT_SECRET resolves it when env is unset.
+	memSecrets.Delete("gsm:HUGO_GOOGLE_OIDC_CLIENT_SECRET")
+	if err := memSecrets.Put(ctx, "gsm:hugo-google-oidc-client-secret", "gsm-kebab-fallback-secret"); err != nil {
+		t.Fatalf("Put gsm kebab fallback: %v", err)
+	}
+	kebabSec, err := provStore.ResolveSecret(ctx, "env:HUGO_GOOGLE_OIDC_CLIENT_SECRET")
+	if err != nil || kebabSec != "gsm-kebab-fallback-secret" {
+		t.Fatalf("ResolveSecret(env->gsm kebab CR-022 fallback) = (%q, %v), want (gsm-kebab-fallback-secret, nil)", kebabSec, err)
+	}
+
+	// 4. Remove all GSM fallbacks and reconcile revocation -> row pauses safely with sentinel.
+	memSecrets.Delete("gsm:hugo-google-oidc-client-secret")
+	if err := provStore.ReconcileGoogleOIDC(ctx, GoogleOIDCReconcileOptions{
+		SecretName: GoogleOIDCClientSecretName,
+		Revoked:    true,
+	}); err != nil {
+		t.Fatalf("ReconcileGoogleOIDC(no fallback left): %v", err)
+	}
+	paused, err := provStore.Get(acctCtx, googleProv.ID)
+	if err != nil {
+		t.Fatalf("Get(paused): %v", err)
+	}
+	if paused.Enabled {
+		t.Fatal("expected canonical Google provider to pause once all KMS and GSM fallbacks are removed")
+	}
+}

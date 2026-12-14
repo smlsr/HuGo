@@ -70,6 +70,8 @@ paths:
     $ref: paths/auth.yaml#/~1api~1v1~1auth~1login
   /api/v1/auth/password/login:
     $ref: paths/auth.yaml#/~1api~1v1~1auth~1password~1login
+  /api/v1/auth/signup:
+    $ref: paths/auth.yaml#/~1api~1v1~1auth~1signup
   /api/v1/auth/choose-account:
     $ref: paths/auth.yaml#/~1api~1v1~1auth~1choose-account
   /api/v1/auth/refresh:
@@ -120,6 +122,8 @@ paths:
     $ref: paths/oidc.yaml#/~1api~1v1~1oidc-providers~1{providerId}:test
   /api/v1/accounts/{accountId}:
     $ref: paths/accounts.yaml#/~1api~1v1~1accounts~1{accountId}
+  /api/v1/accounts/{accountId}/summary:
+    $ref: paths/accounts.yaml#/~1api~1v1~1accounts~1{accountId}~1summary
   /api/v1/accounts/{accountId}/members:
     $ref: paths/accounts.yaml#/~1api~1v1~1accounts~1{accountId}~1members
   /api/v1/accounts/{accountId}/members/{userId}:
@@ -476,12 +480,28 @@ paths:
     $ref: paths/platform.yaml#/~1api~1v1~1admin~1plans
   /api/v1/admin/plans/{planId}:
     $ref: paths/platform.yaml#/~1api~1v1~1admin~1plans~1{planId}
+  /api/v1/platform/plans:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1plans
+  /api/v1/platform/plans/{planId}:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1plans~1{planId}
   /api/v1/platform/maintenance:
     $ref: paths/platform.yaml#/~1api~1v1~1platform~1maintenance
   /api/v1/platform/admins:
     $ref: paths/platform.yaml#/~1api~1v1~1platform~1admins
   /api/v1/platform/admins/{adminId}:
     $ref: paths/platform.yaml#/~1api~1v1~1platform~1admins~1{adminId}
+  /api/v1/platform/orgs:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1orgs
+  /api/v1/platform/orgs/{accountId}:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1orgs~1{accountId}
+  /api/v1/platform/users:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1users
+  /api/v1/platform/users/{userId}/membership:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1users~1{userId}~1membership
+  /api/v1/platform/audit/events:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1audit~1events
+  /api/v1/platform/audit/export:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1audit~1export
   /api/v1/platform/secrets:
     $ref: paths/platform.yaml#/~1api~1v1~1platform~1secrets
   /api/v1/platform/secrets/{secretId}/rotate:
@@ -656,6 +676,28 @@ paths:
     $ref: paths/boards.yaml#/~1api~1v1~1boards~1{boardId}~1members~1{memberKind}~1{memberId}
   /api/v1/boards/{boardId}/members/{memberKind}/{memberId}/subscription:
     $ref: paths/boards.yaml#/~1api~1v1~1boards~1{boardId}~1members~1{memberKind}~1{memberId}~1subscription
+  /api/v1/platform/bifrost/overview:
+    $ref: paths/inference_tiers.yaml#/~1api~1v1~1platform~1bifrost~1overview
+  /api/v1/team/inference:
+    $ref: paths/inference_tiers.yaml#/~1api~1v1~1team~1inference
+  /api/v1/team/inference/byok-keys:
+    $ref: paths/inference_tiers.yaml#/~1api~1v1~1team~1inference~1byok-keys
+  /api/v1/team/inference/byok-keys/{keyId}/rotate:
+    $ref: paths/inference_tiers.yaml#/~1api~1v1~1team~1inference~1byok-keys~1{keyId}~1rotate
+  /api/v1/team/inference/byok-keys/{keyId}:
+    $ref: paths/inference_tiers.yaml#/~1api~1v1~1team~1inference~1byok-keys~1{keyId}
+  /api/v1/me/byok/keys:
+    $ref: paths/inference_tiers.yaml#/~1api~1v1~1me~1byok~1keys
+  /api/v1/me/byok/keys/{keyId}/rotate:
+    $ref: paths/inference_tiers.yaml#/~1api~1v1~1me~1byok~1keys~1{keyId}~1rotate
+  /api/v1/me/byok/keys/{keyId}:
+    $ref: paths/inference_tiers.yaml#/~1api~1v1~1me~1byok~1keys~1{keyId}
+  /api/v1/me/byok/models:
+    $ref: paths/inference_tiers.yaml#/~1api~1v1~1me~1byok~1models
+  /api/v1/me/byok/models/{modelId}:
+    $ref: paths/inference_tiers.yaml#/~1api~1v1~1me~1byok~1models~1{modelId}
+  /api/v1/me/available-models:
+    $ref: paths/inference_tiers.yaml#/~1api~1v1~1me~1available-models
 components:
   securitySchemes:
     session:
@@ -1273,6 +1315,40 @@ components:
           minLength: 1
           maxLength: 128
           description: Account password verified against Argon2id hash (never logged).
+    SignupRequest:
+      type: object
+      description: Request payload for `POST /api/v1/auth/signup` (CR-026). Registers a new password-authenticated user and personal workspace when gated by an active GCP Secret Manager `hugo-signup-secret` value.
+      required:
+        - email
+        - password
+      properties:
+        email:
+          type: string
+          format: email
+          minLength: 3
+          maxLength: 320
+          description: Canonical email address for the new user (lowercased and deduplicated case-insensitively).
+        password:
+          type: string
+          format: password
+          minLength: 12
+          maxLength: 128
+          description: Account password (12 to 128 characters; hashed with Argon2id and never logged).
+        signupSecret:
+          type: string
+          format: password
+          minLength: 1
+          maxLength: 512
+          description: Shared sign-up secret verified in constant time against GCP Secret Manager `hugo-signup-secret` (may alternatively be passed via the `X-Hugo-Signup-Secret` HTTP header).
+        username:
+          type: string
+          minLength: 2
+          maxLength: 64
+          description: Optional case-insensitive unique login username (`[a-z0-9._-]`); derived uniquely from the email local-part when omitted.
+        displayName:
+          type: string
+          maxLength: 128
+          description: Optional human-readable display name for the new user; defaults to the username or email local-part when omitted.
     ChangeMyPasswordRequest:
       type: object
       description: Request payload for `PUT /api/v1/me/password` (CR-022). Sets or rotates the authenticated user's first-party password credential.
@@ -1824,6 +1900,35 @@ components:
         session_id:
           type: string
           description: Active session identifier (`sid`), when present.
+        account_kind:
+          type: string
+          enum:
+            - personal
+            - org
+          description: Active account kind (`personal` standalone workspace vs `org` shared Team/Org).
+        membership_type:
+          type: string
+          enum:
+            - individual
+            - member
+          description: Explicit tenancy classification (`individual` standalone user vs `member` belonging to a shared Team/Org).
+        org_id:
+          type: string
+          description: Active Team/Org ULID when `membership_type` is `member`.
+        org_name:
+          type: string
+          description: Active Team/Org display name when `membership_type` is `member`.
+        org_slug:
+          type: string
+          description: Active Team/Org slug when `membership_type` is `member`.
+        org_role:
+          type: string
+          description: Caller's canonical role in the active Team/Org (`owner`, `admin`, `member`, `viewer`, `approver`).
+        memberships:
+          type: array
+          description: All accounts (personal and shared Teams/Orgs) the authenticated user belongs to.
+          items:
+            $ref: '#/components/schemas/UserMembershipSummary'
     PermissionPair:
       type: object
       description: One Casbin `(obj, act)` capability pair permitted for the authenticated caller.
@@ -1873,6 +1978,30 @@ components:
           type: string
         plan_id:
           type: string
+        kind:
+          type: string
+          enum:
+          - personal
+          - org
+          description: Account tenancy kind (`personal` individual workspace vs `org` shared Team/Org).
+        membership_type:
+          type: string
+          enum:
+          - individual
+          - member
+          description: Explicit user classification (`individual` vs `member` of a shared Team/Org).
+        member_count:
+          type: integer
+          minimum: 0
+          description: Total active/invited members in the account when summarized.
+        bot_count:
+          type: integer
+          minimum: 0
+          description: Total bots belonging to the account when summarized.
+        rule_count:
+          type: integer
+          minimum: 0
+          description: Total active policy/approval rules belonging to the account when summarized.
         user_id:
           type: string
           pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
@@ -6765,6 +6894,264 @@ components:
         entitlements:
           type: object
           additionalProperties: true
+    PlatformPlanKind:
+      type: string
+      description: Account kind governed by a subscription plan (`personal` or `org`, `CR-033`).
+      enum:
+      - personal
+      - org
+    PlatformPlanBillingInterval:
+      type: string
+      description: Billing cadence for a subscription plan (`CR-033`).
+      enum:
+      - month
+      - year
+      - custom
+    PlatformPlanStatus:
+      type: string
+      description: Lifecycle status of a subscription plan (`active` or `archived`; referenced plans are archived rather than deleted, `CR-033`).
+      enum:
+      - active
+      - archived
+    PlatformPlanQuotas:
+      type: object
+      description: Structured resource quotas and HuGo Inference eligibility for a Platform Admin managed subscription plan (`CR-033`).
+      required:
+      - max_bots
+      - max_seats
+      - max_companions
+      - max_always_on
+      - computer_hours_per_mo
+      - max_routines_per_bot
+      - monthly_token_limit
+      - monthly_spend_limit_usd
+      - inference_credit_usd
+      - storage_gb
+      - allowed_sizes
+      - allowed_providers
+      - hugo_inference_enabled
+      properties:
+        max_bots:
+          type: integer
+          minimum: 0
+        max_seats:
+          type: integer
+          minimum: 1
+        max_companions:
+          type: integer
+          minimum: 0
+        max_always_on:
+          type: integer
+          minimum: 0
+        computer_hours_per_mo:
+          type: integer
+          minimum: 0
+        max_routines_per_bot:
+          type: integer
+          minimum: 0
+        monthly_token_limit:
+          type: integer
+          format: int64
+          minimum: 0
+        monthly_spend_limit_usd:
+          type: number
+          format: double
+          minimum: 0
+        inference_credit_usd:
+          type: number
+          format: double
+          minimum: 0
+        storage_gb:
+          type: integer
+          minimum: 0
+        allowed_sizes:
+          type: array
+          items:
+            type: string
+            enum:
+            - small
+            - standard
+            - large
+        allowed_providers:
+          type: array
+          items:
+            type: string
+            enum:
+            - docker
+            - e2b
+            - fly
+        hugo_inference_enabled:
+          type: boolean
+    PlatformPlan:
+      type: object
+      description: Rich Platform Admin subscription plan representation backed by `plans` + live account counts (`CR-033`).
+      required:
+      - id
+      - slug
+      - display_name
+      - kind
+      - tier
+      - price_cents
+      - currency
+      - billing_interval
+      - status
+      - is_default
+      - is_public
+      - account_count
+      - quotas
+      properties:
+        id:
+          type: string
+          description: Stable canonical plan identifier / slug (e.g. `free`, `pro`, `team`, `enterprise`).
+        slug:
+          type: string
+          description: Lowercase URL-safe plan code matching `^[a-z0-9][a-z0-9_-]*$`.
+        display_name:
+          type: string
+          description: Human-readable plan title displayed in UI (never a raw UUID).
+        description:
+          type: string
+          maxLength: 500
+        kind:
+          $ref: '#/components/schemas/PlatformPlanKind'
+        tier:
+          type: string
+          maxLength: 64
+        price_cents:
+          type: integer
+          format: int64
+          minimum: 0
+        currency:
+          type: string
+          minLength: 3
+          maxLength: 3
+        billing_interval:
+          $ref: '#/components/schemas/PlatformPlanBillingInterval'
+        status:
+          $ref: '#/components/schemas/PlatformPlanStatus'
+        is_default:
+          type: boolean
+        is_public:
+          type: boolean
+        account_count:
+          type: integer
+          minimum: 0
+          description: Live count of accounts currently assigned to this plan.
+        quotas:
+          $ref: '#/components/schemas/PlatformPlanQuotas'
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        audit_id:
+          type: string
+          description: Tamper-evident audit event ID recorded for create/edit mutations.
+    PlatformPlanListResponse:
+      type: object
+      description: Paginated list of subscription plans returned by `GET /api/v1/platform/plans` (`CR-033`).
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/PlatformPlan'
+        next_cursor:
+          type: string
+        total_count:
+          type: integer
+          minimum: 0
+        active_count:
+          type: integer
+          minimum: 0
+        archived_count:
+          type: integer
+          minimum: 0
+    CreatePlatformPlanRequest:
+      type: object
+      description: Request payload to create a new subscription plan via `POST /api/v1/platform/plans` (`CR-033`).
+      required:
+      - slug
+      - display_name
+      - kind
+      - quotas
+      properties:
+        slug:
+          type: string
+          minLength: 1
+          maxLength: 64
+        display_name:
+          type: string
+          minLength: 1
+          maxLength: 128
+        description:
+          type: string
+          maxLength: 500
+        kind:
+          $ref: '#/components/schemas/PlatformPlanKind'
+        tier:
+          type: string
+          maxLength: 64
+        price_cents:
+          type: integer
+          format: int64
+          minimum: 0
+        currency:
+          type: string
+          minLength: 3
+          maxLength: 3
+        billing_interval:
+          $ref: '#/components/schemas/PlatformPlanBillingInterval'
+        status:
+          $ref: '#/components/schemas/PlatformPlanStatus'
+        is_default:
+          type: boolean
+        is_public:
+          type: boolean
+        quotas:
+          $ref: '#/components/schemas/PlatformPlanQuotas'
+        reason:
+          type: string
+          maxLength: 500
+    UpdatePlatformPlanRequest:
+      type: object
+      description: Partial update payload for `PATCH /api/v1/platform/plans/{planId}` (`CR-033`).
+      properties:
+        display_name:
+          type: string
+          minLength: 1
+          maxLength: 128
+        description:
+          type: string
+          maxLength: 500
+        kind:
+          $ref: '#/components/schemas/PlatformPlanKind'
+        tier:
+          type: string
+          maxLength: 64
+        price_cents:
+          type: integer
+          format: int64
+          minimum: 0
+        currency:
+          type: string
+          minLength: 3
+          maxLength: 3
+        billing_interval:
+          $ref: '#/components/schemas/PlatformPlanBillingInterval'
+        status:
+          $ref: '#/components/schemas/PlatformPlanStatus'
+        is_default:
+          type: boolean
+        is_public:
+          type: boolean
+        quotas:
+          $ref: '#/components/schemas/PlatformPlanQuotas'
+        reason:
+          type: string
+          maxLength: 500
     ClientPlatform:
       type: string
       description: HuGo client or runtime platform governed by `client_version_policies` (`D-051`).
@@ -14328,3 +14715,987 @@ components:
             $ref: '#/components/schemas/AddressDirectoryEntry'
         next_cursor:
           type: string
+    UserMembershipSummary:
+      type: object
+      description: Summary of one account membership (standalone personal workspace or shared Team/Org).
+      required:
+      - account_id
+      - account_name
+      - account_slug
+      - account_kind
+      - membership_type
+      - role
+      properties:
+        account_id:
+          type: string
+        account_name:
+          type: string
+        account_slug:
+          type: string
+        account_kind:
+          type: string
+          enum:
+          - personal
+          - org
+        membership_type:
+          type: string
+          enum:
+          - individual
+          - member
+        role:
+          type: string
+    AccountResourceBot:
+      type: object
+      description: Lightweight summary of an Org-shared bot visible to Org members.
+      required:
+      - id
+      - name
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        description:
+          type: string
+        approval_mode:
+          type: string
+    AccountPolicyRuleSummary:
+      type: object
+      description: Lightweight summary of an Org policy/approval rule inherited by Org members.
+      required:
+      - id
+      - scope
+      - rule_id
+      - when_cel
+      - then
+      properties:
+        id:
+          type: string
+        scope:
+          type: string
+        rule_id:
+          type: string
+        when_cel:
+          type: string
+        then:
+          type: string
+        reason:
+          type: string
+    AccountSummary:
+      type: object
+      description: Team/Org overview including tenancy kind, counts, shared bots/resources, and active Org policy/approval rules (`CR-030`).
+      required:
+      - account
+      - account_kind
+      - membership_type
+      - member_count
+      - bot_count
+      - channel_count
+      - connector_count
+      - rule_count
+      - shared_bots
+      - policy_rules
+      properties:
+        account:
+          $ref: '#/components/schemas/Account'
+        account_kind:
+          type: string
+          enum:
+          - personal
+          - org
+        membership_type:
+          type: string
+          enum:
+          - individual
+          - member
+        member_count:
+          type: integer
+          minimum: 0
+        bot_count:
+          type: integer
+          minimum: 0
+        channel_count:
+          type: integer
+          minimum: 0
+        connector_count:
+          type: integer
+          minimum: 0
+        rule_count:
+          type: integer
+          minimum: 0
+        shared_bots:
+          type: array
+          items:
+            $ref: '#/components/schemas/AccountResourceBot'
+        policy_rules:
+          type: array
+          items:
+            $ref: '#/components/schemas/AccountPolicyRuleSummary'
+    PlatformOrg:
+      type: object
+      description: Platform-level summary of an Account (Team/Org or Personal workspace) with resource counts (`CR-030`).
+      required:
+      - id
+      - name
+      - slug
+      - kind
+      - plan_id
+      - member_count
+      - bot_count
+      - rule_count
+      - created_at
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        slug:
+          type: string
+        kind:
+          type: string
+          enum:
+          - personal
+          - org
+        plan_id:
+          type: string
+        member_count:
+          type: integer
+          minimum: 0
+        bot_count:
+          type: integer
+          minimum: 0
+        rule_count:
+          type: integer
+          minimum: 0
+        created_at:
+          type: string
+          format: date-time
+    PlatformOrgList:
+      type: object
+      description: List of Teams/Orgs and personal workspaces returned to Platform Admins (`CR-030`).
+      required:
+      - items
+      - total
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/PlatformOrg'
+        total:
+          type: integer
+          minimum: 0
+    PlatformOrgCreateRequest:
+      type: object
+      description: Request body to create a new Team/Org from Platform Admin (`CR-030`).
+      required:
+      - name
+      - slug
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 128
+        slug:
+          type: string
+          minLength: 2
+          maxLength: 64
+        plan_id:
+          type: string
+        kind:
+          type: string
+          enum:
+          - org
+          - personal
+        owner_email:
+          type: string
+          format: email
+        owner_user_id:
+          type: string
+    PlatformOrgUpdateRequest:
+      type: object
+      description: Request body to update an existing Team/Org from Platform Admin (`CR-030`).
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 128
+        slug:
+          type: string
+          minLength: 2
+          maxLength: 64
+        plan_id:
+          type: string
+        kind:
+          type: string
+          enum:
+          - org
+          - personal
+    PlatformUser:
+      type: object
+      description: Platform-level directory row distinguishing standalone `individual` users from Org `member` users (`CR-030`).
+      required:
+      - id
+      - email
+      - display_name
+      - status
+      - auth_type
+      - membership_type
+      - memberships
+      - created_at
+      properties:
+        id:
+          type: string
+        email:
+          type: string
+          format: email
+        display_name:
+          type: string
+        status:
+          type: string
+        auth_type:
+          type: string
+        membership_type:
+          type: string
+          enum:
+          - individual
+          - member
+        primary_account_id:
+          type: string
+        primary_account_name:
+          type: string
+        primary_account_slug:
+          type: string
+        primary_account_kind:
+          type: string
+          enum:
+          - personal
+          - org
+        primary_role:
+          type: string
+        memberships:
+          type: array
+          items:
+            $ref: '#/components/schemas/UserMembershipSummary'
+        created_at:
+          type: string
+          format: date-time
+    PlatformUserList:
+      type: object
+      description: Platform user directory response (`CR-030`).
+      required:
+      - items
+      - total
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/PlatformUser'
+        total:
+          type: integer
+          minimum: 0
+    PlatformUserMembershipAssignRequest:
+      type: object
+      description: Assign/move a user into a Team/Org (`member`) with a canonical role or revert them to a standalone `individual` personal account (`CR-030`).
+      required:
+      - membership_type
+      properties:
+        membership_type:
+          type: string
+          enum:
+          - individual
+          - member
+        account_id:
+          type: string
+          description: Target Team/Org ULID required when `membership_type` is `member`.
+        role:
+          type: string
+          enum:
+          - owner
+          - admin
+          - member
+          - viewer
+          - approver
+          description: Org role to assign when `membership_type` is `member` (defaults to `member`).
+    PlatformAuditEvent:
+      type: object
+      description: Unified immutable audit row returned by Platform Audit Logs endpoints (`platform_admin_audit` and cross-org `audit_events`, `CR-030`).
+      required:
+      - id
+      - at
+      - scope
+      - actor
+      - action
+      - outcome
+      - hash_prev
+      - hash
+      properties:
+        id:
+          type: string
+        at:
+          type: string
+          format: date-time
+        scope:
+          type: string
+          enum:
+          - platform
+          - org
+        account_id:
+          type: string
+        actor:
+          type: string
+        action:
+          type: string
+        resource_type:
+          type: string
+        resource_id:
+          type: string
+        outcome:
+          type: string
+        reason:
+          type: string
+        request_id:
+          type: string
+        ip_address:
+          type: string
+        bot_id:
+          type: string
+        run_id:
+          type: string
+        rule_id:
+          type: string
+        metadata:
+          type: object
+          additionalProperties: true
+        hash_prev:
+          type: string
+        hash:
+          type: string
+    PlatformAuditEventList:
+      type: object
+      description: Paginated Platform / System and cross-org audit log response (`CR-030`).
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/PlatformAuditEvent'
+        next_cursor:
+          type: string
+        chain_valid:
+          type: boolean
+    PlatformAuditEventExport:
+      type: object
+      description: Structured JSON export payload returned by `GET /api/v1/platform/audit/export` (`CR-030`).
+      required:
+      - items
+      - count
+      - exported_at
+      - chain_valid
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/PlatformAuditEvent'
+        count:
+          type: integer
+          minimum: 0
+        exported_at:
+          type: string
+          format: date-time
+        chain_valid:
+          type: boolean
+        next_cursor:
+          type: string
+    ByokProvider:
+      type: string
+      description: Supported direct-to-provider BYOK upstream provider.
+      enum:
+      - openai
+      - anthropic
+      - google
+      - xai
+      - compat
+    InferenceRoutingPlane:
+      type: string
+      description: Strict execution plane — cloud_bifrost is exclusively for HuGo Inference; direct_provider is for Team BYOK and Personal BYOK bypassing Cloud Bifrost.
+      enum:
+      - cloud_bifrost
+      - direct_provider
+    ByokKeyStatus:
+      type: string
+      description: Lifecycle status of a vaulted BYOK provider key.
+      enum:
+      - active
+      - revoked
+    InferenceTierKind:
+      type: string
+      description: Three-tier model source grouping for bot selection.
+      enum:
+      - hugo_inference
+      - team_org
+      - personal_byok
+    PlatformInferenceMeteringSummary:
+      type: object
+      description: Aggregated metering summary for HuGo Inference requests routed through Cloud Bifrost.
+      required:
+      - period_days
+      - total_requests
+      - total_input_tokens
+      - total_output_tokens
+      - total_cost_micros
+      - active_org_accounts
+      properties:
+        period_days:
+          type: integer
+          format: int32
+        total_requests:
+          type: integer
+          format: int64
+        total_input_tokens:
+          type: integer
+          format: int64
+        total_output_tokens:
+          type: integer
+          format: int64
+        total_cost_micros:
+          type: integer
+          format: int64
+        active_org_accounts:
+          type: integer
+          format: int32
+    PlatformBifrostOverview:
+      type: object
+      description: Platform Admin HuGo Inference Service overview covering Cloud Bifrost Router, platform upstream provider pools, offered models, health, and metering.
+      required:
+      - service_name
+      - routing_plane
+      - boundary_policy
+      - router_health
+      - google_backend_mode
+      - active_provider_pools
+      - upstream_providers
+      - offered_models
+      - metering
+      properties:
+        service_name:
+          type: string
+        routing_plane:
+          $ref: '#/components/schemas/InferenceRoutingPlane'
+        boundary_policy:
+          type: string
+        router_health:
+          type: string
+        google_backend_mode:
+          type: string
+        active_provider_pools:
+          type: array
+          items:
+            type: string
+        upstream_providers:
+          type: array
+          items:
+            $ref: '#/components/schemas/PlatformBifrostProvider'
+        offered_models:
+          type: array
+          items:
+            $ref: '#/components/schemas/InferenceModel'
+        metering:
+          $ref: '#/components/schemas/PlatformInferenceMeteringSummary'
+    CreateByokKeyRequest:
+      type: object
+      description: Write-only request to seal a Team BYOK or Personal BYOK provider API key.
+      required:
+      - provider
+      - label
+      - api_key
+      properties:
+        provider:
+          $ref: '#/components/schemas/ByokProvider'
+        label:
+          type: string
+          minLength: 1
+          maxLength: 120
+        api_key:
+          type: string
+          minLength: 4
+          maxLength: 4096
+          writeOnly: true
+        base_url:
+          type: string
+          maxLength: 512
+    RotateByokKeyRequest:
+      type: object
+      description: Write-only request to rotate an active Team BYOK or Personal BYOK provider API key.
+      required:
+      - api_key
+      properties:
+        api_key:
+          type: string
+          minLength: 4
+          maxLength: 4096
+          writeOnly: true
+        label:
+          type: string
+          minLength: 1
+          maxLength: 120
+        base_url:
+          type: string
+          maxLength: 512
+    TeamByokKey:
+      type: object
+      description: Metadata-only Team/Org BYOK provider key (secret is write-only and never returned).
+      required:
+      - id
+      - account_id
+      - provider
+      - provider_display_name
+      - label
+      - routing_plane
+      - fingerprint
+      - status
+      - version
+      - created_at
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        account_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        provider:
+          $ref: '#/components/schemas/ByokProvider'
+        provider_display_name:
+          type: string
+        label:
+          type: string
+        base_url:
+          type: string
+        routing_plane:
+          $ref: '#/components/schemas/InferenceRoutingPlane'
+        fingerprint:
+          type: string
+        status:
+          $ref: '#/components/schemas/ByokKeyStatus'
+        version:
+          type: integer
+          format: int64
+        created_by:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        rotated_at:
+          type: string
+          format: date-time
+        revoked_at:
+          type: string
+          format: date-time
+    TeamByokKeyList:
+      type: object
+      description: List of Team/Org BYOK provider keys.
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/TeamByokKey'
+    TeamInferenceCatalogModel:
+      type: object
+      description: Toggleable model entry managed by a Team/Org Admin for Org members.
+      required:
+      - model_ref
+      - display_name
+      - provider
+      - provider_display_name
+      - source
+      - routing_plane
+      - enabled
+      properties:
+        model_ref:
+          type: string
+        display_name:
+          type: string
+        provider:
+          type: string
+        provider_display_name:
+          type: string
+        source:
+          type: string
+          enum:
+          - hugo_inference
+          - team_byok
+        routing_plane:
+          $ref: '#/components/schemas/InferenceRoutingPlane'
+        enabled:
+          type: boolean
+        key_id:
+          type: string
+        key_label:
+          type: string
+    TeamInferenceConfig:
+      type: object
+      description: Team/Org inference governance configuration, Team/Org Token availability, enabled models allowlist, and Team BYOK keys.
+      required:
+      - account_id
+      - account_name
+      - account_kind
+      - team_token_enabled
+      - team_token_available
+      - team_byok_enabled
+      - monthly_budget_micros
+      - remaining_budget_micros
+      - enabled_models
+      - available_catalog_models
+      - byok_keys
+      - version
+      - updated_at
+      properties:
+        account_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        account_name:
+          type: string
+        account_kind:
+          type: string
+          enum:
+          - org
+          - personal
+        team_token_enabled:
+          type: boolean
+        team_token_available:
+          type: boolean
+        team_byok_enabled:
+          type: boolean
+        monthly_budget_micros:
+          type: integer
+          format: int64
+        remaining_budget_micros:
+          type: integer
+          format: int64
+        enabled_models:
+          type: array
+          items:
+            type: string
+        available_catalog_models:
+          type: array
+          items:
+            $ref: '#/components/schemas/TeamInferenceCatalogModel'
+        byok_keys:
+          type: array
+          items:
+            $ref: '#/components/schemas/TeamByokKey'
+        version:
+          type: integer
+          format: int64
+        updated_by:
+          type: string
+        updated_at:
+          type: string
+          format: date-time
+    PutTeamInferenceConfigRequest:
+      type: object
+      description: Update request for Team/Org inference token, BYOK toggle, monthly budget, and enabled models allowlist.
+      required:
+      - team_token_enabled
+      - team_byok_enabled
+      - monthly_budget_micros
+      - enabled_models
+      properties:
+        team_token_enabled:
+          type: boolean
+        team_byok_enabled:
+          type: boolean
+        monthly_budget_micros:
+          type: integer
+          format: int64
+          minimum: 0
+        enabled_models:
+          type: array
+          items:
+            type: string
+        expected_version:
+          type: integer
+          format: int64
+          minimum: 0
+    UserByokKey:
+      type: object
+      description: Metadata-only Personal BYOK provider key owned by the caller.
+      required:
+      - id
+      - account_id
+      - user_id
+      - provider
+      - provider_display_name
+      - label
+      - routing_plane
+      - fingerprint
+      - status
+      - version
+      - created_at
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        account_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        user_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        provider:
+          $ref: '#/components/schemas/ByokProvider'
+        provider_display_name:
+          type: string
+        label:
+          type: string
+        base_url:
+          type: string
+        routing_plane:
+          $ref: '#/components/schemas/InferenceRoutingPlane'
+        fingerprint:
+          type: string
+        status:
+          $ref: '#/components/schemas/ByokKeyStatus'
+        version:
+          type: integer
+          format: int64
+        created_at:
+          type: string
+          format: date-time
+        rotated_at:
+          type: string
+          format: date-time
+        revoked_at:
+          type: string
+          format: date-time
+    UserByokKeyList:
+      type: object
+      description: List of caller-owned Personal BYOK provider keys.
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/UserByokKey'
+    UserByokModel:
+      type: object
+      description: Caller-defined Personal BYOK model bound to an active Personal BYOK key.
+      required:
+      - id
+      - account_id
+      - user_id
+      - key_id
+      - key_label
+      - provider
+      - provider_display_name
+      - model_id
+      - display_name
+      - model_ref
+      - routing_plane
+      - enabled
+      - supports_tools
+      - supports_vision
+      - context_window
+      - created_at
+      - updated_at
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        account_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        user_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        key_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        key_label:
+          type: string
+        provider:
+          $ref: '#/components/schemas/ByokProvider'
+        provider_display_name:
+          type: string
+        model_id:
+          type: string
+        display_name:
+          type: string
+        model_ref:
+          type: string
+        routing_plane:
+          $ref: '#/components/schemas/InferenceRoutingPlane'
+        enabled:
+          type: boolean
+        supports_tools:
+          type: boolean
+        supports_vision:
+          type: boolean
+        context_window:
+          type: integer
+          format: int32
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    UserByokModelList:
+      type: object
+      description: List of caller-defined Personal BYOK models.
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/UserByokModel'
+    CreateUserByokModelRequest:
+      type: object
+      description: Request to register a Personal BYOK model bound to one of the caller's active Personal BYOK keys.
+      required:
+      - key_id
+      - model_id
+      - display_name
+      properties:
+        key_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        model_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+        display_name:
+          type: string
+          minLength: 1
+          maxLength: 128
+        enabled:
+          type: boolean
+        supports_tools:
+          type: boolean
+        supports_vision:
+          type: boolean
+        context_window:
+          type: integer
+          format: int32
+          minimum: 1024
+          maximum: 10000000
+    UpdateUserByokModelRequest:
+      type: object
+      description: Partial update for a caller-owned Personal BYOK model.
+      properties:
+        display_name:
+          type: string
+          minLength: 1
+          maxLength: 128
+        enabled:
+          type: boolean
+        supports_tools:
+          type: boolean
+        supports_vision:
+          type: boolean
+        context_window:
+          type: integer
+          format: int32
+          minimum: 1024
+          maximum: 10000000
+    TieredSelectableModel:
+      type: object
+      description: Bot-selectable model annotated with its inference tier, routing plane, and credential owner.
+      required:
+      - model_ref
+      - display_name
+      - provider
+      - provider_display_name
+      - tier
+      - routing_plane
+      - credential_owner
+      - enabled
+      - supports_tools
+      - supports_vision
+      - context_window
+      properties:
+        model_ref:
+          type: string
+        display_name:
+          type: string
+        provider:
+          type: string
+        provider_display_name:
+          type: string
+        tier:
+          $ref: '#/components/schemas/InferenceTierKind'
+        routing_plane:
+          $ref: '#/components/schemas/InferenceRoutingPlane'
+        credential_owner:
+          type: string
+          enum:
+          - platform
+          - org_token
+          - team_byok
+          - user_byok
+        key_id:
+          type: string
+        key_label:
+          type: string
+        enabled:
+          type: boolean
+        supports_tools:
+          type: boolean
+        supports_vision:
+          type: boolean
+        context_window:
+          type: integer
+          format: int32
+    AvailableModelsResponse:
+      type: object
+      description: Grouped bot-selectable models across HuGo Inference (Cloud Bifrost), Team/Org Models (Org Admin enabled), and Personal BYOK Models (direct to provider).
+      required:
+      - account_id
+      - account_name
+      - account_kind
+      - user_id
+      - user_display_name
+      - team_token_available
+      - team_byok_available
+      - bifrost_boundary_note
+      - hugo_inference
+      - team_org
+      - personal_byok
+      properties:
+        account_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        account_name:
+          type: string
+        account_kind:
+          type: string
+          enum:
+          - org
+          - personal
+        user_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        user_display_name:
+          type: string
+        team_token_available:
+          type: boolean
+        team_byok_available:
+          type: boolean
+        bifrost_boundary_note:
+          type: string
+        hugo_inference:
+          type: array
+          items:
+            $ref: '#/components/schemas/TieredSelectableModel'
+        team_org:
+          type: array
+          items:
+            $ref: '#/components/schemas/TieredSelectableModel'
+        personal_byok:
+          type: array
+          items:
+            $ref: '#/components/schemas/TieredSelectableModel'

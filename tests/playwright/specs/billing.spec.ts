@@ -28,7 +28,7 @@ test.describe('WEB-BILLING (S23: Billing and usage + CR-012)', () => {
       await expect(page.getByTestId('screen-portal-billing')).toBeVisible();
       await expect(page.getByTestId('billing-status-pill')).toBeVisible();
       await expect(page.getByTestId('billing-card-balance')).toBeVisible();
-      await expect(page.getByTestId('billing-card-cloud-spend')).toBeVisible();
+      await expect(page.getByTestId('billing-card-cloud-billed')).toBeVisible();
       await expect(page.getByTestId('billing-card-byok-local')).toBeVisible();
 
       // Switch billing usage range and scope filters (CR-012).

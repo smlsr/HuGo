@@ -78,13 +78,25 @@ if [ -z "$VK_VALUE" ] && [ "${VERTEX_READY_SKIP_GSM:-0}" != "1" ]; then
   vk_secret_id="${BIFROST_VK_SECRET_ID:-hugo-bifrost-vk}"
   if [ -n "$vk_project" ] && command -v "$gcloud_bin" >/dev/null 2>&1; then
     gsm_args=(secrets versions access latest "--secret=${vk_secret_id}" "--project=${vk_project}")
+    use_imp=0
     if [ "${NO_IMPERSONATE:-0}" != "1" ]; then
       imp_sa="${IMPERSONATE_SA:-${GOOGLE_IMPERSONATE_SERVICE_ACCOUNT:-${CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT:-}}}"
-      if [ -n "$imp_sa" ]; then
-        gsm_args+=("--impersonate-service-account=${imp_sa}")
-      fi
+      imp_sa_low="$(printf '%s' "$imp_sa" | tr '[:upper:]' '[:lower:]')"
+      case "$imp_sa_low" in
+        ""|"none"|"off"|"false"|"0")
+          use_imp=0
+          ;;
+        *)
+          gsm_args+=("--impersonate-service-account=${imp_sa}")
+          use_imp=1
+          ;;
+      esac
     fi
-    VK_VALUE="$("$gcloud_bin" "${gsm_args[@]}" 2>/dev/null | tr -d '\r\n' || true)"
+    if [ "$use_imp" -eq 1 ]; then
+      VK_VALUE="$("$gcloud_bin" "${gsm_args[@]}" 2>/dev/null | tr -d '\r\n' || true)"
+    else
+      VK_VALUE="$(env -u CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT -u GOOGLE_IMPERSONATE_SERVICE_ACCOUNT "$gcloud_bin" "${gsm_args[@]}" 2>/dev/null | tr -d '\r\n' || true)"
+    fi
   fi
 fi
 

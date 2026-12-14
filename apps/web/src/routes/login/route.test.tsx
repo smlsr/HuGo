@@ -842,4 +842,188 @@ describe('WEB-LOGIN (S01 Sign in)', () => {
       '/bots/bot_atlas/panel#models',
     );
   });
+
+  it('CR-026 AC1: Checking SSO Login hides password input, requires email, and redirects with login_hint; unchecking restores password login', async () => {
+    const user = userEvent.setup();
+    const redirects: string[] = [];
+
+    const stubFetch = vi.fn(async (input: Request): Promise<Response> => {
+      const url = new URL(input.url, 'http://localhost');
+      if (url.pathname === '/api/v1/healthz') {
+        return jsonResponse({ status: 'ok', version: STUB_BUILD_INFO.version, allUp: true });
+      }
+      if (url.pathname === '/api/v1/me') {
+        return jsonResponse({ status: 401, code: 'invalid_credentials' }, 401);
+      }
+      if (url.pathname === '/api/v1/auth/providers') {
+        return jsonResponse({
+          items: [
+            {
+              idp: 'google',
+              display_name: 'Continue with Google',
+              provider_preset: 'google',
+              start_url: '/api/v1/auth/sso/start?idp=google',
+            },
+          ],
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    render(
+      <WebAppShell
+        buildInfo={STUB_BUILD_INFO}
+        history={createMemoryHistory({ initialEntries: ['/login'] })}
+        queryClient={makeQueryClient()}
+        apiOptions={{ fetch: stubFetch, allowCookieRefresh: false }}
+        screens={{
+          S01: () => <LoginRoute onExternalRedirect={(u) => redirects.push(u)} />,
+        }}
+      />,
+    );
+
+    // Default (unchecked): password input is visible and identifier accepts text
+    const ssoCheckbox = await screen.findByTestId('s01-sso-checkbox');
+    expect(ssoCheckbox).not.toBeChecked();
+    expect(screen.getByTestId('login-password-input')).toBeInTheDocument();
+    expect(screen.getByTestId('login-identifier-input')).toHaveAttribute('type', 'text');
+
+    // Checking SSO Login removes password box completely and requires email
+    await user.click(ssoCheckbox);
+    expect(ssoCheckbox).toBeChecked();
+    expect(screen.queryByTestId('login-password-input')).not.toBeInTheDocument();
+    const emailInput = screen.getByTestId('login-identifier-input');
+    expect(emailInput).toHaveAttribute('type', 'email');
+    expect(emailInput).toBeRequired();
+
+    // Invalid email shows inline error and does not redirect
+    await user.type(emailInput, 'not-an-email');
+    await user.click(screen.getByTestId('login-password-submit'));
+    expect(await screen.findByTestId('login-password-error')).toHaveTextContent(
+      /valid email address/i,
+    );
+    expect(redirects).toEqual([]);
+
+    // Valid email redirects to active OIDC provider with login_hint
+    await user.clear(emailInput);
+    await user.type(emailInput, 'owner@acme.test');
+    await user.click(screen.getByTestId('login-password-submit'));
+    await waitFor(() => {
+      expect(redirects).toHaveLength(1);
+    });
+    expect(redirects[0]).toContain('/api/v1/auth/sso/start?idp=google');
+    expect(redirects[0]).toContain('login_hint=owner%40acme.test');
+
+    // Unchecking SSO Login restores the password input
+    await user.click(ssoCheckbox);
+    expect(ssoCheckbox).not.toBeChecked();
+    expect(screen.getByTestId('login-password-input')).toBeInTheDocument();
+    expect(screen.getByTestId('login-identifier-input')).toHaveAttribute('type', 'text');
+  });
+
+  it('CR-026 AC1b: SSO Login shows a clean inline error when no OIDC provider is configured', async () => {
+    const user = userEvent.setup();
+    const redirects: string[] = [];
+
+    const stubFetch = vi.fn(async (input: Request): Promise<Response> => {
+      const url = new URL(input.url, 'http://localhost');
+      if (url.pathname === '/api/v1/healthz') {
+        return jsonResponse({ status: 'ok', version: STUB_BUILD_INFO.version, allUp: true });
+      }
+      if (url.pathname === '/api/v1/me') {
+        return jsonResponse({ status: 401, code: 'invalid_credentials' }, 401);
+      }
+      if (url.pathname === '/api/v1/auth/providers') {
+        return jsonResponse({ items: [] });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    render(
+      <WebAppShell
+        buildInfo={STUB_BUILD_INFO}
+        history={createMemoryHistory({ initialEntries: ['/login'] })}
+        queryClient={makeQueryClient()}
+        apiOptions={{ fetch: stubFetch, allowCookieRefresh: false }}
+        screens={{
+          S01: () => <LoginRoute onExternalRedirect={(u) => redirects.push(u)} />,
+        }}
+      />,
+    );
+
+    await user.click(await screen.findByTestId('s01-sso-checkbox'));
+    await user.type(screen.getByTestId('login-identifier-input'), 'owner@acme.test');
+    await user.click(screen.getByTestId('login-password-submit'));
+
+    expect(await screen.findByTestId('login-password-error')).toHaveTextContent(
+      /no sso identity provider/i,
+    );
+    expect(redirects).toEqual([]);
+  });
+
+  it('CR-026 AC3: Forgot password link opens accessible confirmation modal with email input, Reset, and Cancel without backend mutation', async () => {
+    const user = userEvent.setup();
+    const mutatedPaths: string[] = [];
+
+    const stubFetch = vi.fn(async (input: Request): Promise<Response> => {
+      const url = new URL(input.url, 'http://localhost');
+      if (input.method !== 'GET') {
+        mutatedPaths.push(`${input.method} ${url.pathname}`);
+      }
+      if (url.pathname === '/api/v1/healthz') {
+        return jsonResponse({ status: 'ok', version: STUB_BUILD_INFO.version, allUp: true });
+      }
+      if (url.pathname === '/api/v1/me') {
+        return jsonResponse({ status: 401, code: 'invalid_credentials' }, 401);
+      }
+      if (url.pathname === '/api/v1/auth/providers') {
+        return jsonResponse({ items: [] });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    render(
+      <WebAppShell
+        buildInfo={STUB_BUILD_INFO}
+        history={createMemoryHistory({ initialEntries: ['/login'] })}
+        queryClient={makeQueryClient()}
+        apiOptions={{ fetch: stubFetch, allowCookieRefresh: false }}
+        screens={{
+          S01: () => <LoginRoute />,
+        }}
+      />,
+    );
+
+    // Pre-fill an email in login identifier so the reset modal inherits it
+    await user.type(await screen.findByTestId('login-identifier-input'), 'owner@acme.test');
+    await user.click(screen.getByTestId('s01-forgot-password-link'));
+
+    const modal = await screen.findByTestId('s01-reset-modal');
+    expect(modal).toHaveAttribute('role', 'dialog');
+    expect(modal).toHaveAttribute('aria-modal', 'true');
+
+    const resetInput = screen.getByTestId('s01-reset-email-input') as HTMLInputElement;
+    expect(resetInput.value).toBe('owner@acme.test');
+    expect(screen.getByTestId('s01-reset-submit-btn')).toBeInTheDocument();
+    expect(screen.getByTestId('s01-reset-cancel-btn')).toBeInTheDocument();
+
+    // Invalid email triggers validation error
+    await user.clear(resetInput);
+    await user.type(resetInput, 'bad-email');
+    await user.click(screen.getByTestId('s01-reset-submit-btn'));
+    expect(await screen.findByTestId('s01-reset-error')).toHaveTextContent(/valid email/i);
+
+    // Valid email shows clean confirmation without any backend POST/PUT/DELETE
+    await user.clear(resetInput);
+    await user.type(resetInput, 'reset.user@acme.test');
+    await user.click(screen.getByTestId('s01-reset-submit-btn'));
+    expect(await screen.findByTestId('s01-reset-confirmation')).toHaveTextContent(
+      /reset\.user@acme\.test/i,
+    );
+    expect(mutatedPaths).toEqual([]);
+
+    // Cancel closes the modal cleanly
+    await user.click(screen.getByTestId('s01-reset-cancel-btn'));
+    expect(screen.queryByTestId('s01-reset-modal')).not.toBeInTheDocument();
+  });
 });

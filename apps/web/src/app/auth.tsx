@@ -22,11 +22,23 @@ export interface PermissionCheck {
   readonly act: string;
 }
 
+export type UserMembershipSummary = components['schemas']['UserMembershipSummary'];
+
 export interface AuthUser {
   readonly id: string;
   readonly email?: string;
   readonly name?: string;
   readonly accountId?: string;
+  readonly accountSlug?: string;
+  readonly accountName?: string;
+  readonly accountKind?: 'personal' | 'org';
+  readonly membershipStatus?: 'individual' | 'member';
+  readonly membershipType?: 'individual' | 'member';
+  readonly orgId?: string;
+  readonly orgName?: string;
+  readonly orgSlug?: string;
+  readonly orgRole?: string;
+  readonly memberships?: readonly UserMembershipSummary[];
 }
 
 export interface AuthState {
@@ -91,6 +103,39 @@ export function parseAuthUser(me: components['schemas']['Me'] | undefined): Auth
   const email = readStringField(record, ['email']);
   const name = readStringField(record, ['name', 'display_name', 'displayName']);
   const accountId = readStringField(record, ['account_id', 'accountId', 'acct', 'account']);
+  const accountSlug = readStringField(record, ['account_slug', 'accountSlug', 'org_slug', 'orgSlug']);
+  const accountName = readStringField(record, ['account_name', 'accountName', 'org_name', 'orgName']);
+  const rawKind = readStringField(record, ['account_kind', 'accountKind', 'kind'])?.toLowerCase();
+  const accountKind: 'personal' | 'org' | undefined =
+    rawKind === 'personal' || rawKind === 'org' ? rawKind : undefined;
+  const rawMembershipType = readStringField(record, ['membership_type', 'membershipType'])?.toLowerCase();
+  const membershipType: 'individual' | 'member' | undefined =
+    rawMembershipType === 'member' || rawMembershipType === 'individual'
+      ? rawMembershipType
+      : undefined;
+  const rawMembership = readStringField(record, [
+    'membership_status',
+    'membershipStatus',
+    'membership_type',
+    'membershipType',
+    'user_status',
+    'userStatus',
+  ])?.toLowerCase();
+  const membershipStatus: 'individual' | 'member' | undefined =
+    rawMembership === 'individual' || rawMembership === 'member'
+      ? rawMembership
+      : accountKind === 'personal'
+        ? 'individual'
+        : accountKind === 'org'
+          ? 'member'
+          : undefined;
+  const orgId = readStringField(record, ['org_id', 'orgId']);
+  const orgName = readStringField(record, ['org_name', 'orgName']);
+  const orgSlug = readStringField(record, ['org_slug', 'orgSlug']);
+  const orgRole = readStringField(record, ['org_role', 'orgRole']);
+  const memberships = Array.isArray(record.memberships)
+    ? (record.memberships as UserMembershipSummary[])
+    : undefined;
 
   if (!id && !email) {
     return null;
@@ -100,6 +145,16 @@ export function parseAuthUser(me: components['schemas']['Me'] | undefined): Auth
     email,
     name,
     accountId,
+    ...(accountSlug ? { accountSlug } : {}),
+    ...(accountName ? { accountName } : {}),
+    ...(accountKind ? { accountKind } : {}),
+    ...(membershipStatus ? { membershipStatus } : {}),
+    ...(membershipType ? { membershipType } : {}),
+    ...(orgId ? { orgId } : {}),
+    ...(orgName ? { orgName } : {}),
+    ...(orgSlug ? { orgSlug } : {}),
+    ...(orgRole ? { orgRole } : {}),
+    ...(memberships ? { memberships } : {}),
   };
 }
 

@@ -270,12 +270,12 @@ func (h *Handler) CreateChannel(ctx context.Context, request gen.CreateChannelRe
 
 	parsed, fieldErr := parseCreateChannelInput(raw)
 	if fieldErr != nil {
-		h.logOutcome(ctx, slog.LevelWarn, accountID, "", "", "channel_create_validation_failed")
+		h.logOutcome(ctx, slog.LevelInfo, accountID, "", "", "channel_create_validation_failed")
 		return createChannelValidationResp(ctx, fieldErr.Pointer(), fieldErr.Error()), nil
 	}
 
 	if err := h.verifyBotsOwnedByTenant(ctx, parsed.referencedBotIDs()); err != nil {
-		h.logOutcome(ctx, slog.LevelWarn, accountID, "", "", "channel_create_bot_not_found")
+		h.logOutcome(ctx, slog.LevelInfo, accountID, "", "", "channel_create_bot_not_found")
 		return h.createChannelErrResponse(ctx, err), nil
 	}
 
@@ -512,7 +512,11 @@ func (h *Handler) UpdateChannel(ctx context.Context, request gen.UpdateChannelRe
 		return nil
 	})
 	if err != nil {
-		h.logOutcome(ctx, slog.LevelWarn, accountID, targetBotID, "", "channel_update_failed")
+		level := slog.LevelInfo
+		if httpx.MapError(err).Status >= http.StatusInternalServerError {
+			level = slog.LevelWarn
+		}
+		h.logOutcome(ctx, level, accountID, targetBotID, "", "channel_update_failed")
 		return h.updateChannelErrResponse(ctx, err), nil
 	}
 

@@ -24,6 +24,7 @@ Precedence: flag > environment > `config/<env>.env` > default. Secrets come only
 | `SESSION_SIGNING_KEY` | generated | cloud | yes |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | `http://hugo-otel-collector:4317` | all | no |
 | `health.public_detail` | `true` (dev, qa, staging, uat), `false` (prod) | cloud | no |
+| `HUGO_HEALTH_RATE_LIMIT_REQUESTS` | `60` req/min per client IP (`600` in local Compose for high-throughput verification) | cloud | no |
 | `fleet.endpoints` | internal service names (JSON service → base URL) | cloud | no |
 | `HUGO_PUBLIC_PORTAL_URL` | `HUGO_BASE_URL`, i.e. `https://<site_domain>` (`https://hugoai.smldev.net`; CR-016, CR-019) | cloud | no |
 | `HUGO_PUBLIC_DOWNLOADS_BASE_URL` | `https://downloads.hugoai.smldev.net` (CR-016) | cloud | no |
@@ -175,3 +176,11 @@ Non-secret and secret configuration keys reserved for the `CR-014` implementatio
 | `HUGO_GOOGLE_OIDC_CLIENT_ID` | none (`hugo-web-google` in `local`/`test`) | cloud / seed | yes | Optional Google OAuth 2.0 Web Client ID (`secret_id: hugo-google-oidc-client-id`, `required_in: []`) reconciling `idp=google` to `https://accounts.google.com` + `<BASE_URL>/api/v1/auth/sso/callback` and `<BASE_URL>/`; placeholder values (`hugo-web-google`, `*-placeholder.apps.googleusercontent.com`) are suppressed outside `local`/`test` |
 | `HUGO_GOOGLE_OIDC_SECRET_REF` | `gsm:hugo-google-oidc-client-secret` (cloud) or `env:HUGO_GOOGLE_OIDC_CLIENT_SECRET` | cloud / seed | no | Explicit secret reference stored on `oidc_providers.secret_ref` for `idp=google`; canonical short `gsm:<id>` and full `gsm:projects/<proj>/secrets/<id>/versions/<ver>` resource refs are both supported by `internal/secrets/gsm` |
 | `HUGO_TRUSTED_PROXY_CIDRS` | empty (`local`/`test`); `35.191.0.0/16,130.211.0.0/22,127.0.0.1/32,::1/128` in Helm | cloud | no | Comma-separated proxy CIDRs/IPs from which `X-Forwarded-For` / `X-Real-IP` headers are trusted for password login per-IP rate limiting; when unset, forwarded headers are never trusted and `RemoteAddr` is used directly |
+
+## GCP-secret-gated sign-up & fresh-deployment credentials (`CR-026`)
+
+| Key | Default | Scope | Secret | Notes |
+| --- | --- | --- | --- | --- |
+| `HUGO_SIGNUP_SECRET` | none (disabled) | cloud | yes | Optional GCP Secret Manager secret (`secret_id: hugo-signup-secret`, `required_in: []`, no default version in Terraform) gating `POST /api/v1/auth/signup`. When unset, empty, whitespace-only, or when `hugo-signup-secret` has no enabled version in GSM, sign-up fails closed with `403 signup_disabled` |
+| `HUGO_SIGNUP_SECRET_GSM` | `gsm:hugo-signup-secret` (non-local cloud) | cloud | no | Optional explicit `gsm:<id>` or `gsm:projects/<proj>/secrets/<id>/versions/<ver>` reference overriding the default `hugo-signup-secret` lookup for `POST /api/v1/auth/signup` |
+| `HUGO_SEED_PASSWORD` | `HugoLocalDev!2026` | local / test | no | Optional local/test dev password override applied by `hugo-cloud seed` when seeding `284-password-credentials.yaml` (`local`/`test` environments only; ignored in cloud environments) |

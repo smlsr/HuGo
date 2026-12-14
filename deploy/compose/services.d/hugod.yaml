@@ -15,11 +15,15 @@ services:
         COMMIT_HASH: ${HUGO_BUILD_COMMIT_HASH:-unknown}
         BUILD_DATE: ${HUGO_BUILD_DATE:-1970-01-01T00:00:00Z}
     restart: unless-stopped
+    depends_on:
+      hugo-otel-collector:
+        condition: service_healthy
     environment:
       HUGO_ENV: ${HUGO_ENV:-local}
       HUGO_DATA_DIR: /data
       HUGOD_SOCKET: /run/hugo/hugod.sock
       HUGOD_LISTEN_ADDR: 127.0.0.1:7717
+      KMS_KEY_TOKENS: ${KMS_KEY_TOKENS:-}
       OTEL_EXPORTER_OTLP_ENDPOINT: http://hugo-otel-collector:4317
       OTEL_EXPORTER_OTLP_INSECURE: "true"
     volumes:

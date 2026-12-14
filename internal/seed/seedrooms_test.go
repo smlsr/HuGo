@@ -65,7 +65,7 @@ func TestAC1_AC2_CAPBotRoomsSeedManifestsIdempotentAndReset(t *testing.T) {
 		{`SELECT COUNT(*) FROM board_posts`, 9},
 		{`SELECT COUNT(*) FROM board_posts WHERE delivery = 'pending_moderation'`, 1},
 		{`SELECT COUNT(*) FROM bots WHERE handle IS NOT NULL`, 5},
-		{`SELECT COUNT(*) FROM runs WHERE task_slug IS NOT NULL`, 2},
+		{`SELECT COUNT(*) FROM runs WHERE task_slug IS NOT NULL`, 11},
 		{`SELECT COUNT(*) FROM conversations WHERE kind = 'direct_message'`, 1},
 		{`SELECT COUNT(*) FROM conversation_participants`, 2},
 		{`SELECT COUNT(*) FROM peer_grants WHERE status = 'approved' AND scope = 'always'`, 1},

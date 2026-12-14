@@ -221,7 +221,12 @@ describe('INF-WEB-WORKSPACE buildinfo and health view', () => {
 
     const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
-      const url = typeof input === 'string' ? input : input.toString();
+      const url =
+        typeof input === 'string'
+          ? input
+          : input instanceof Request
+            ? new URL(input.url).pathname
+            : input.toString();
       if (url.startsWith('/api/v1/healthz')) {
         return new Response('Bad Gateway', { status: 502 });
       }

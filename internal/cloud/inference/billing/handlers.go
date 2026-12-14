@@ -1091,7 +1091,7 @@ func (h *Handler) ReceiveBillingWebhook(w http.ResponseWriter, r *http.Request, 
 	})
 	if err != nil {
 		if errors.Is(err, ports.ErrBadSignature) {
-			h.logEvent(ctx, slog.LevelWarn, "", "", "", "webhook_bad_signature")
+			h.logEvent(ctx, slog.LevelInfo, "", "", "", "webhook_bad_signature")
 			httpx.ErrorContext(w, ctx, http.StatusUnauthorized, httpx.CodeInvalidCredentials, errors.New("invalid webhook signature"))
 			return
 		}
@@ -1396,17 +1396,19 @@ func (h *Handler) handlePutBillingBudget(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
+	updatedBy := budgetUpdatedByID(principal)
+
 	saved, err := h.budgets.PutIfVersion(ctx, ports.UsageBudget{
 		AccountID:          principal.AccountID,
 		BotID:              botID,
 		MonthlyLimitMicros: reqBody.MonthlyLimitMicros,
 		AlertThresholdPct:  thresholdPct,
 		HardStopEnabled:    hardStop,
-		UpdatedBy:          principal.Subject,
+		UpdatedBy:          updatedBy,
 	}, baseVersion)
 	if err != nil {
 		if errors.Is(err, ports.ErrConflict) {
-			h.logEvent(ctx, slog.LevelWarn, principal.AccountID, botID, "", "budget_version_conflict")
+			h.logEvent(ctx, slog.LevelInfo, principal.AccountID, botID, "", "budget_version_conflict")
 		}
 		httpx.FromError(w, r, err)
 		return
@@ -1425,6 +1427,22 @@ func (h *Handler) handlePutBillingBudget(w http.ResponseWriter, r *http.Request,
 	resp := budgetToGen(saved)
 	h.logEvent(ctx, slog.LevelInfo, principal.AccountID, botID, "", "budget_put_ok")
 	_ = httpx.WriteJSON(w, http.StatusOK, resp)
+}
+
+func budgetUpdatedByID(p enforcer.Principal) string {
+	id := strings.TrimSpace(p.UserID)
+	if id == "" {
+		subj := strings.TrimSpace(p.Subject)
+		if _, after, ok := strings.Cut(subj, ":"); ok {
+			id = strings.TrimSpace(after)
+		} else {
+			id = subj
+		}
+	}
+	if len(id) > 26 {
+		id = id[:26]
+	}
+	return id
 }
 
 func (h *Handler) evaluateSavedBudget(ctx context.Context, accountID string, b ports.UsageBudget) {

@@ -175,12 +175,40 @@ export function takePendingLoginReturnPath(): string | undefined {
 }
 
 /**
- * Appends `return_to` (exact allowlisted origin root `<origin>/`) safely to a
- * validated relative provider `start_url` (`GET /api/v1/auth/sso/start`).
+ * Validates that a string is a syntactically valid email address (local@domain.tld)
+ * for SSO login and password reset confirmation forms (`CR-026`).
+ */
+export function isValidEmailAddress(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (trimmed === '' || trimmed.length > 320 || /\s/.test(trimmed)) {
+    return false;
+  }
+  const atIdx = trimmed.indexOf('@');
+  if (atIdx <= 0 || atIdx !== trimmed.lastIndexOf('@')) {
+    return false;
+  }
+  const domain = trimmed.slice(atIdx + 1);
+  if (
+    domain === '' ||
+    !domain.includes('.') ||
+    domain.startsWith('.') ||
+    domain.endsWith('.') ||
+    domain.includes('..')
+  ) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Appends `return_to` (exact allowlisted origin root `<origin>/`) and an
+ * optional `login_hint` email safely to a validated relative provider
+ * `start_url` (`GET /api/v1/auth/sso/start`).
  */
 export function buildProviderStartHref(
   startUrl: string,
   origin?: string,
+  loginHint?: string,
 ): string | undefined {
   const safeStart = sanitizeRelativeStartUrl(startUrl);
   if (!safeStart) {
@@ -191,6 +219,10 @@ export function buildProviderStartHref(
     return undefined;
   }
   parsed.searchParams.set('return_to', buildAllowlistedReturnToOrigin(origin));
+  const trimmedHint = loginHint?.trim();
+  if (trimmedHint) {
+    parsed.searchParams.set('login_hint', trimmedHint);
+  }
   return `${parsed.pathname}${parsed.search}`;
 }
 

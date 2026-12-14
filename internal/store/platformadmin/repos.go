@@ -682,6 +682,69 @@ func (r *PlatformAdminAuditRepo) List(ctx context.Context, limit int) ([]Platfor
 	return rows, nil
 }
 
+// AuditListFilter configures filtered, cursor-paginated queries over `platform_admin_audit` (`CR-030`).
+type AuditListFilter struct {
+	Actor        string
+	Action       string
+	ResourceType string
+	Outcome      string
+	Query        string
+	Since        *time.Time
+	Until        *time.Time
+	Cursor       string
+	Limit        int
+}
+
+// ListFiltered returns newest-first filtered audit rows from `platform_admin_audit`
+// along with an opaque base64url pagination cursor when more rows exist.
+func (r *PlatformAdminAuditRepo) ListFiltered(ctx context.Context, f AuditListFilter) ([]PlatformAdminAudit, string, error) {
+	limit := clampLimit(f.Limit)
+	q := r.store.TxDB(ctx).Model(&PlatformAdminAudit{})
+	if v := strings.TrimSpace(f.Actor); v != "" {
+		q = q.Where("actor = ?", v)
+	}
+	if v := strings.TrimSpace(f.Action); v != "" {
+		q = q.Where("action = ?", v)
+	}
+	if v := strings.TrimSpace(f.ResourceType); v != "" {
+		q = q.Where("LOWER(resource_type) = ?", strings.ToLower(v))
+	}
+	if v := strings.TrimSpace(f.Outcome); v != "" {
+		q = q.Where("LOWER(outcome) = ?", strings.ToLower(v))
+	}
+	if f.Since != nil {
+		q = q.Where("at >= ?", f.Since.UTC())
+	}
+	if f.Until != nil {
+		q = q.Where("at <= ?", f.Until.UTC())
+	}
+	if v := strings.ToLower(strings.TrimSpace(f.Query)); v != "" {
+		pat := "%" + v + "%"
+		q = q.Where(
+			"(LOWER(actor) LIKE ? OR LOWER(action) LIKE ? OR LOWER(resource_type) LIKE ? OR LOWER(resource_id) LIKE ? OR LOWER(COALESCE(reason, '')) LIKE ? OR LOWER(outcome) LIKE ?)",
+			pat, pat, pat, pat, pat, pat,
+		)
+	}
+	if strings.TrimSpace(f.Cursor) != "" {
+		cid, err := decodeCursor(f.Cursor)
+		if err != nil {
+			return nil, "", err
+		}
+		q = q.Where("id < ?", cid)
+	}
+
+	var rows []PlatformAdminAudit
+	if err := q.Order("id DESC").Limit(limit + 1).Find(&rows).Error; err != nil {
+		return nil, "", mapDBError(err)
+	}
+	nextCursor := ""
+	if len(rows) > limit {
+		rows = rows[:limit]
+		nextCursor = encodeCursor(rows[limit-1].ID)
+	}
+	return rows, nextCursor, nil
+}
+
 // ListByResource returns audit rows for a specific `(resource_type, resource_id)` ordered newest-first.
 func (r *PlatformAdminAuditRepo) ListByResource(ctx context.Context, resourceType, resourceID string, limit int) ([]PlatformAdminAudit, error) {
 	limit = clampLimit(limit)

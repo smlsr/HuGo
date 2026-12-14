@@ -10,6 +10,7 @@ import 'package:hugo_api/src/deserialize.dart';
 import 'package:dio/dio.dart';
 
 import 'package:hugo_api/src/model/account.dart';
+import 'package:hugo_api/src/model/account_summary.dart';
 import 'package:hugo_api/src/model/list_members200_response.dart';
 import 'package:hugo_api/src/model/problem.dart';
 
@@ -90,6 +91,88 @@ _responseData = rawData == null ? null : deserialize<Account, Account>(rawData, 
     }
 
     return Response<Account>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
+  /// Get Team/Org summary, shared resources, and active policy rules
+  /// Returns the Team/Org or personal workspace metadata (&#x60;kind&#x60;, &#x60;membership_type&#x60;), counts (&#x60;member_count&#x60;, &#x60;bot_count&#x60;, &#x60;channel_count&#x60;, &#x60;connector_count&#x60;, &#x60;rule_count&#x60;), shared Org bots, and active Org policy/approval rules inherited by Org members (&#x60;CR-030&#x60;). Cross-tenant requests fail closed with &#x60;404 not_found&#x60;. 
+  ///
+  /// Parameters:
+  /// * [accountId] - Target tenant account ULID (or slug resolved to the caller's account).
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [AccountSummary] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<AccountSummary>> getAccountSummary({ 
+    required String accountId,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/accounts/{accountId}/summary'.replaceAll('{' r'accountId' '}', Uri.encodeComponent(accountId.toString()),);
+    final _options = Options(
+      method: r'GET',
+      headers: <String, dynamic>{
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      validateStatus: validateStatus,
+    );
+
+    final _response = await _dio.request<Object>(
+      _path,
+      options: _options,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    AccountSummary? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<AccountSummary, AccountSummary>(rawData, 'AccountSummary', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<AccountSummary>(
       data: _responseData,
       headers: _response.headers,
       isRedirect: _response.isRedirect,

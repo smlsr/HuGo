@@ -143,12 +143,16 @@ const (
 	ProviderScopeCloud ProviderScope = "cloud"
 	// ProviderScopeLocal targets paired local hugod BYOK keys or local engines (Ollama/vLLM/MLX/ACP).
 	ProviderScopeLocal ProviderScope = "local"
+	// ProviderScopeTeamBYOK targets direct-to-provider Team/Org BYOK keys (CR-031; bypasses Cloud Bifrost).
+	ProviderScopeTeamBYOK ProviderScope = "team_byok"
+	// ProviderScopePersonalBYOK targets direct-to-provider User Personal BYOK keys (CR-031; bypasses Cloud Bifrost).
+	ProviderScopePersonalBYOK ProviderScope = "personal_byok"
 )
 
 // Valid reports whether s is a canonical ProviderScope.
 func (s ProviderScope) Valid() bool {
 	switch s {
-	case ProviderScopeCloud, ProviderScopeLocal:
+	case ProviderScopeCloud, ProviderScopeLocal, ProviderScopeTeamBYOK, ProviderScopePersonalBYOK:
 		return true
 	default:
 		return false
@@ -861,7 +865,7 @@ func (e EffectiveModelPolicy) AllowsModelRef(ref string) bool {
 	switch parsed.Scope {
 	case ProviderScopeCloud:
 		return e.AllowsCloudModel(parsed.String())
-	case ProviderScopeLocal:
+	case ProviderScopeLocal, ProviderScopeTeamBYOK, ProviderScopePersonalBYOK:
 		return e.AllowsLocalProvider(parsed.Provider)
 	default:
 		return false

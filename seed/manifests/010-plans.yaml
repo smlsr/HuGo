@@ -1,4 +1,4 @@
-# Subscription plan catalog with default entitlements (`API-ENTITLEMENTS`, docs/spec/SEED.md).
+# Subscription plan catalog with default entitlements (`API-ENTITLEMENTS`, `CR-033`, docs/spec/SEED.md).
 # Loaded first in dependency order; idempotent natural-key upsert on `id`.
 version: 1
 name: 010-plans
@@ -8,7 +8,17 @@ records:
   - id: free
     name: Free
     entitlements:
+      description: Starter personal plan with local and sandbox companions.
+      tier: free
+      kind: personal
+      price_cents: 0
+      currency: USD
+      billing_interval: month
+      status: active
+      is_default: true
+      is_public: true
       max_bots: 1
+      max_seats: 1
       max_companions: 1
       max_always_on: 0
       allowed_sizes:
@@ -18,11 +28,25 @@ records:
         - e2b
       computer_hours_per_mo: 10
       max_routines_per_bot: 50
+      monthly_token_limit: 500000
+      monthly_spend_limit_usd: 5
+      storage_gb: 5
+      hugo_inference_enabled: true
       inference_credit_usd: 5
   - id: pro
     name: Pro
     entitlements:
+      description: Power-user plan with always-on companions and higher inference credit.
+      tier: pro
+      kind: personal
+      price_cents: 2900
+      currency: USD
+      billing_interval: month
+      status: active
+      is_default: false
+      is_public: true
       max_bots: 10
+      max_seats: 5
       max_companions: 3
       max_always_on: 1
       allowed_sizes:
@@ -34,11 +58,25 @@ records:
         - fly
       computer_hours_per_mo: 100
       max_routines_per_bot: 50
+      monthly_token_limit: 5000000
+      monthly_spend_limit_usd: 50
+      storage_gb: 50
+      hugo_inference_enabled: true
       inference_credit_usd: 50
   - id: team
     name: Team
     entitlements:
+      description: Organization plan with multi-seat governance and large cloud companions.
+      tier: team
+      kind: org
+      price_cents: 14900
+      currency: USD
+      billing_interval: month
+      status: active
+      is_default: true
+      is_public: true
       max_bots: 100
+      max_seats: 50
       max_companions: 40
       max_always_on: 10
       allowed_sizes:
@@ -51,4 +89,8 @@ records:
         - fly
       computer_hours_per_mo: 1000
       max_routines_per_bot: 50
+      monthly_token_limit: 50000000
+      monthly_spend_limit_usd: 500
+      storage_gb: 500
+      hugo_inference_enabled: true
       inference_credit_usd: 500

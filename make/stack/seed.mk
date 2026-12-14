@@ -1,7 +1,7 @@
 SEED_ENV_FALLBACK := config/local.env.example
 SEED_PASSTHROUGH_GOALS := $(filter --%,$(MAKECMDGOALS))
 
-.PHONY: seed
+.PHONY: seed creds
 
 seed: check-go ## Load idempotent demo seed manifests into Postgres (`make seed -- --reset` wipes and reloads)
 	@set -euo pipefail; \
@@ -17,6 +17,9 @@ seed: check-go ## Load idempotent demo seed manifests into Postgres (`make seed 
 		cmd_args+=("$$arg"); \
 	done; \
 	$(GO) run -ldflags "$(BUILDINFO)" ./internal/seed/cmd "$${cmd_args[@]}"
+
+creds: ## Print local Compose stack login URL and seeded persona credentials
+	@bash scripts/stack/creds.sh
 
 ifneq ($(filter seed,$(MAKECMDGOALS)),)
 ifneq ($(SEED_PASSTHROUGH_GOALS),)

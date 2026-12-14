@@ -74,7 +74,7 @@ if [ -r "$MANIFEST_PATH" ] && command -v python3 >/dev/null 2>&1; then
   while IFS= read -r pair; do
     [ -n "$pair" ] && CANDIDATE_SECRETS+=("$pair")
   done < <(python3 - "$MANIFEST_PATH" "$TARGET_ENV" <<'PY' 2>/dev/null || true
-import re, sys
+import sys
 
 manifest_path, target_env = sys.argv[1], sys.argv[2]
 try:
@@ -106,7 +106,20 @@ fi
 
 export TF_VAR_project_id="${TF_VAR_project_id:-$PROJECT_ID}"
 
-STATE_LIST="$("$TF_BIN" -chdir="$ENV_DIR" state list 2>/dev/null || true)"
+STATE_ERR_FILE="$(mktemp)"
+trap 'rm -f "$STATE_ERR_FILE"' EXIT
+STATE_LIST=""
+STATE_RC=0
+STATE_LIST="$("$TF_BIN" -chdir="$ENV_DIR" state list 2>"$STATE_ERR_FILE")" || STATE_RC=$?
+if [ "$STATE_RC" -ne 0 ]; then
+  if grep -qiE 'no state file was found|no state' "$STATE_ERR_FILE"; then
+    STATE_LIST=""
+  else
+    printf '[adopt-data-secrets] error: terraform state list failed (rc=%d):\n' "$STATE_RC" >&2
+    cat "$STATE_ERR_FILE" >&2
+    exit "$STATE_RC"
+  fi
+fi
 
 in_state() {
   local addr="$1"

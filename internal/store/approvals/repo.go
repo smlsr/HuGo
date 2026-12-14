@@ -157,6 +157,14 @@ func (s *Store) InTx(ctx context.Context, fn func(ctx context.Context) error) (r
 		}
 	}()
 
+	if s.dialect == DialectPostgres {
+		if acct, ok := ports.AccountFromContext(ctx); ok && strings.TrimSpace(acct) != "" {
+			if err := tx.Exec("SELECT set_config('app.account_id', ?, true)", strings.TrimSpace(acct)).Error; err != nil {
+				return fmt.Errorf("approvals: set postgres account context: %w", err)
+			}
+		}
+	}
+
 	txCtx := context.WithValue(ctx, txContextKey{store: s}, tx)
 	if err := fn(txCtx); err != nil {
 		return err
@@ -174,6 +182,23 @@ func (s *Store) dbFromContext(ctx context.Context) *gorm.DB {
 		}
 	}
 	return s.db.WithContext(ctx)
+}
+
+// withAccountDB executes fn with an RLS-scoped transaction on Postgres when ctx
+// does not already carry an active transaction for this Store, ensuring
+// `app.account_id` is stamped for tenant-scoped reads such as audit_events.
+func (s *Store) withAccountDB(ctx context.Context, fn func(db *gorm.DB) error) error {
+	if s.dialect == DialectPostgres {
+		if ctx != nil {
+			if tx, ok := ctx.Value(txContextKey{store: s}).(*gorm.DB); ok && tx != nil {
+				return fn(tx.WithContext(ctx))
+			}
+		}
+		return s.InTx(ctx, func(txCtx context.Context) error {
+			return fn(s.dbFromContext(txCtx))
+		})
+	}
+	return fn(s.dbFromContext(ctx))
 }
 
 func (s *Store) logEvent(ctx context.Context, level slog.Level, accountID, botID, runID, outcome string) {
@@ -372,6 +397,14 @@ func (r *ApprovalRepo) Put(ctx context.Context, item Approval) error {
 // account into the `answered` state. Returns ports.ErrNotFound when missing or
 // owned by another account, and ports.ErrConflict if already answered/closed.
 func (r *ApprovalRepo) Answer(ctx context.Context, id, answer, answeredBy string, answeredAt time.Time) (Approval, error) {
+	return r.AnswerWithDetail(ctx, id, answer, answeredBy, answeredAt, nil)
+}
+
+// AnswerWithDetail atomically transitions an open approval belonging to the
+// context account into the `answered` state, optionally updating detail in the
+// same UPDATE statement so readers never observe status='answered' before note
+// or detail metadata is committed.
+func (r *ApprovalRepo) AnswerWithDetail(ctx context.Context, id, answer, answeredBy string, answeredAt time.Time, detail JSONBytes) (Approval, error) {
 	acct, err := ports.RequireAccount(ctx)
 	if err != nil {
 		return Approval{}, err
@@ -412,6 +445,9 @@ func (r *ApprovalRepo) Answer(ctx context.Context, id, answer, answeredBy string
 			updates["answered_by"] = ansBy
 		} else {
 			updates["answered_by"] = nil
+		}
+		if len(detail) > 0 {
+			updates["detail"] = JSONBytes(append([]byte(nil), detail...))
 		}
 
 		res := tx.Model(&Approval{}).
@@ -673,9 +709,10 @@ func (r *AuditEventRepo) Get(ctx context.Context, id string) (AuditEvent, error)
 		return AuditEvent{}, err
 	}
 	var item AuditEvent
-	err = r.store.dbFromContext(ctx).
-		Where("id = ? AND account_id = ?", strings.TrimSpace(id), acct).
-		Take(&item).Error
+	err = r.store.withAccountDB(ctx, func(db *gorm.DB) error {
+		return db.Where("id = ? AND account_id = ?", strings.TrimSpace(id), acct).
+			Take(&item).Error
+	})
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return AuditEvent{}, ports.ErrNotFound
 	}
@@ -686,7 +723,7 @@ func (r *AuditEventRepo) Get(ctx context.Context, id string) (AuditEvent, error)
 }
 
 // List returns cursor-paginated audit events scoped to the context account.
-// Supported Filter keys: actor, bot_id, run_id, action, kind, target, rule_id, outcome, since, until.
+// Supported Filter keys: actor, bot_id, run_id, action, kind, target, rule_id, outcome, resource_type, q, order, since, until.
 func (r *AuditEventRepo) List(ctx context.Context, opts ports.ListOpts) (ports.Page[AuditEvent], error) {
 	acct, err := ports.RequireAccount(ctx)
 	if err != nil {
@@ -698,33 +735,80 @@ func (r *AuditEventRepo) List(ctx context.Context, opts ports.ListOpts) (ports.P
 	}
 	limit := opts.NormalizeLimit()
 
-	q := r.store.dbFromContext(ctx).Where("account_id = ?", acct)
+	orderDesc := false
+	var sinceTS, untilTS *time.Time
 	for k, v := range opts.Filter {
 		switch k {
-		case "actor", "bot_id", "run_id", "action", "kind", "target", "rule_id", "outcome":
-			q = q.Where(k+" = ?", v)
+		case "actor", "bot_id", "run_id", "action", "kind", "target", "rule_id", "outcome", "resource_type", "q":
+		case "order":
+			switch strings.ToLower(strings.TrimSpace(v)) {
+			case "", "asc":
+				orderDesc = false
+			case "desc":
+				orderDesc = true
+			default:
+				return ports.Page[AuditEvent]{}, fmt.Errorf("%w: invalid order %q", ports.ErrInvalidInput, v)
+			}
 		case "since":
 			ts, parseErr := time.Parse(time.RFC3339Nano, strings.TrimSpace(v))
 			if parseErr != nil {
 				return ports.Page[AuditEvent]{}, fmt.Errorf("%w: invalid since timestamp", ports.ErrInvalidInput)
 			}
-			q = q.Where("at >= ?", ts.UTC())
+			u := ts.UTC()
+			sinceTS = &u
 		case "until":
 			ts, parseErr := time.Parse(time.RFC3339Nano, strings.TrimSpace(v))
 			if parseErr != nil {
 				return ports.Page[AuditEvent]{}, fmt.Errorf("%w: invalid until timestamp", ports.ErrInvalidInput)
 			}
-			q = q.Where("at <= ?", ts.UTC())
+			u := ts.UTC()
+			untilTS = &u
 		default:
 			return ports.Page[AuditEvent]{}, fmt.Errorf("%w: unsupported audit_events filter %q", ports.ErrInvalidInput, k)
 		}
 	}
-	if cursorID != "" {
-		q = q.Where("id > ?", cursorID)
-	}
 
 	var items []AuditEvent
-	if err := q.Order("id ASC").Limit(limit + 1).Find(&items).Error; err != nil {
+	err = r.store.withAccountDB(ctx, func(db *gorm.DB) error {
+		q := db.Where("account_id = ?", acct)
+		for k, v := range opts.Filter {
+			switch k {
+			case "actor", "bot_id", "run_id", "action", "kind", "target", "rule_id", "outcome":
+				q = q.Where(k+" = ?", v)
+			case "resource_type":
+				rt := strings.ToLower(strings.TrimSpace(v))
+				if rt != "" {
+					q = q.Where("(LOWER(COALESCE(kind, '')) = ? OR LOWER(COALESCE(target, '')) LIKE ?)", rt, rt+":%")
+				}
+			case "q":
+				term := strings.ToLower(strings.TrimSpace(v))
+				if term != "" {
+					pat := "%" + term + "%"
+					q = q.Where(
+						"(LOWER(actor) LIKE ? OR LOWER(action) LIKE ? OR LOWER(COALESCE(kind, '')) LIKE ? OR LOWER(COALESCE(target, '')) LIKE ? OR LOWER(COALESCE(rule_id, '')) LIKE ? OR LOWER(outcome) LIKE ?)",
+						pat, pat, pat, pat, pat, pat,
+					)
+				}
+			}
+		}
+		if sinceTS != nil {
+			q = q.Where("at >= ?", *sinceTS)
+		}
+		if untilTS != nil {
+			q = q.Where("at <= ?", *untilTS)
+		}
+		orderClause := "id ASC"
+		if orderDesc {
+			orderClause = "id DESC"
+			if cursorID != "" {
+				q = q.Where("id < ?", cursorID)
+			}
+		} else if cursorID != "" {
+			q = q.Where("id > ?", cursorID)
+		}
+		return q.Order(orderClause).Limit(limit + 1).Find(&items).Error
+	})
+	if err != nil {
 		return ports.Page[AuditEvent]{}, fmt.Errorf("approvals: list audit events: %w", err)
 	}
 

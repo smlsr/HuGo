@@ -1589,9 +1589,13 @@ func (t *Toolset) enforcePolicyAndApproval(
 		return tc.Decision, nil
 	}
 
-	// If untainted and loop.Runner already evaluated Policy.Decide -> Allow, honor it.
-	if !tainted && tc.Decision.Outcome == ports.PolicyOutcomeAllow {
-		return tc.Decision, nil
+	// If untainted and loop.Runner already evaluated Policy.Decide -> Allow (or
+	// explicitly marked PolicyApproved), honor it without prompting twice.
+	if !tainted && (tc.Decision.Outcome == ports.PolicyOutcomeAllow || tc.PolicyApproved) {
+		if tc.Decision.Outcome != "" {
+			return tc.Decision, nil
+		}
+		return ports.PolicyDecision{Outcome: ports.PolicyOutcomeAllow, Kind: ports.ActionKindChange}, nil
 	}
 
 	// Otherwise (direct call outside loop.Runner, or tainted run that was not
@@ -1667,6 +1671,9 @@ func (t *Toolset) enforcePolicyAndApproval(
 }
 
 func (t *Toolset) isRunTainted(ctx context.Context, tc loop.ToolContext) bool {
+	if tc.Tainted {
+		return true
+	}
 	if isUntrustedOrigin(tc.Origin) {
 		return true
 	}
@@ -1915,7 +1922,8 @@ func buildScheduleTrigger(
 	switch {
 	case explicitCron != "":
 		// Strict cron validation: NEVER fall back to natural-language parsing
-		// when the model explicitly supplied a `cron` field (AC-2).
+		// when the model explicitly supplied a `cron` field (AC-2), and always
+		// honor explicit `cron` over any default `preset`.
 		stripped := stripCronTZPrefix(explicitCron)
 		if strings.HasPrefix(stripped, "@") {
 			presetUse = strings.ToLower(strings.TrimPrefix(stripped, "@"))
@@ -1924,6 +1932,17 @@ func buildScheduleTrigger(
 				return builtSchedule{}, fmt.Errorf("%w: %v", ErrInvalidCron, err)
 			}
 			cronToUse = stripped
+		}
+	case naturalOrCron != "" && (preset == "" || (parsedHour == nil && parsedMin == nil)):
+		stripped := stripCronTZPrefix(naturalOrCron)
+		if _, err := cloud.ParseCron(stripped, loc); err == nil {
+			cronToUse = stripped
+		} else if nlCron, nlPreset, nlH, nlM, nlErr := ParseNaturalSchedule(naturalOrCron); nlErr == nil {
+			cronToUse, presetUse, parsedHour, parsedMin = nlCron, nlPreset, nlH, nlM
+		} else if preset != "" {
+			presetUse = preset
+		} else {
+			return builtSchedule{}, nlErr
 		}
 	case preset != "":
 		presetUse = preset

@@ -26,6 +26,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/auth/kit"
 	authweb "github.com/hugo-ai/hugo/internal/auth/web"
 	authzenforcer "github.com/hugo-ai/hugo/internal/authz/enforcer"
+	authzgrants "github.com/hugo-ai/hugo/internal/authz/grants"
 	"github.com/hugo-ai/hugo/internal/buildinfo"
 	"github.com/hugo-ai/hugo/internal/cloud/app"
 	"github.com/hugo-ai/hugo/internal/httpx"
@@ -62,12 +63,17 @@ type Authorizer interface {
 // EnforcerResolver lazily resolves the active Casbin enforcer at request time.
 type EnforcerResolver func() Authorizer
 
-// HandlerConfig configures the password login and self-service password rotation handlers.
+// HandlerConfig configures the password login, secret-gated signup, and self-service password rotation handlers.
 type HandlerConfig struct {
 	DB                *gorm.DB
 	Sessions          *authweb.SessionService
 	Authorizer        Authorizer
 	EnforcerResolver  EnforcerResolver
+	GrantSyncer       *authzgrants.Syncer
+	Secrets           ports.Secrets
+	GCPProject        string
+	Env               string
+	LookupEnv         func(string) (string, bool)
 	Clock             ports.Clock
 	Logger            *slog.Logger
 	IPRateLimiter     *RateLimiter
@@ -75,13 +81,19 @@ type HandlerConfig struct {
 	TrustedProxyCIDRs []*net.IPNet
 }
 
-// Handler serves `POST /api/v1/auth/password/login` (`passwordLogin`) and
-// `PUT /api/v1/me/password` (`changeMyPassword`).
+// Handler serves `POST /api/v1/auth/password/login` (`passwordLogin`),
+// `POST /api/v1/auth/signup` (`signUp`), and `PUT /api/v1/me/password`
+// (`changeMyPassword`).
 type Handler struct {
 	store             *Store
 	sessions          *authweb.SessionService
 	authorizer        Authorizer
 	enforcerFn        EnforcerResolver
+	grantSyncer       *authzgrants.Syncer
+	secrets           ports.Secrets
+	gcpProject        string
+	env               string
+	lookupEnv         func(string) (string, bool)
 	clock             ports.Clock
 	logger            *slog.Logger
 	ipLimiter         *RateLimiter
@@ -123,11 +135,26 @@ func NewHandler(cfg HandlerConfig) (*Handler, error) {
 	if idLim == nil {
 		idLim = NewRateLimiter(defaultIdentifierRateLimit, defaultRateWindow, clk)
 	}
+	grantSyncer := cfg.GrantSyncer
+	if grantSyncer == nil {
+		if gs, gsErr := authzgrants.New(authzgrants.Config{
+			DB:     cfg.DB,
+			Logger: logger,
+			Clock:  clk,
+		}); gsErr == nil {
+			grantSyncer = gs
+		}
+	}
 	return &Handler{
 		store:             store,
 		sessions:          cfg.Sessions,
 		authorizer:        cfg.Authorizer,
 		enforcerFn:        cfg.EnforcerResolver,
+		grantSyncer:       grantSyncer,
+		secrets:           cfg.Secrets,
+		gcpProject:        strings.TrimSpace(cfg.GCPProject),
+		env:               strings.TrimSpace(cfg.Env),
+		lookupEnv:         cfg.LookupEnv,
 		clock:             clk,
 		logger:            logger,
 		ipLimiter:         ipLim,
@@ -222,6 +249,9 @@ func (h *Handler) PasswordLogin(w http.ResponseWriter, r *http.Request) {
 
 	matched, verifyErr := VerifyPassword(req.Password, user.PasswordHash)
 	if verifyErr != nil || !matched {
+		if len(user.Accounts) > 0 {
+			_ = h.store.RecordLoginAudit(ctx, user.Accounts[0].AccountID, "user:redacted", "auth:password", "deny", h.clock.Now())
+		}
 		h.logOutcome(ctx, slog.LevelInfo, "", "password_login", "invalid_credentials")
 		writeUniformAuthRefusal(w, r)
 		return
@@ -295,6 +325,11 @@ func (h *Handler) PasswordLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	setRefreshCookie(w, r, derefString(sess.RefreshToken), authweb.DefaultRefreshTTL)
+	sessionTarget := "user:" + user.UserID
+	if sess.SessionId != nil && strings.TrimSpace(*sess.SessionId) != "" {
+		sessionTarget = "session:" + strings.TrimSpace(*sess.SessionId)
+	}
+	_ = h.store.RecordLoginAudit(ctx, acct.AccountID, "user:"+user.UserID, sessionTarget, "allow", h.clock.Now())
 	h.logOutcome(ctx, slog.LevelInfo, acct.AccountID, "password_login", "session_issued")
 	_ = httpx.WriteJSON(w, http.StatusOK, sess)
 }
@@ -602,12 +637,17 @@ func (s *passwordServer) PasswordLogin(w http.ResponseWriter, r *http.Request) {
 	s.handler.PasswordLogin(w, r)
 }
 
+func (s *passwordServer) SignUp(w http.ResponseWriter, r *http.Request, params gen.SignUpParams) {
+	s.handler.SignUp(w, r, params)
+}
+
 func (s *passwordServer) ChangeMyPassword(w http.ResponseWriter, r *http.Request) {
 	s.handler.ChangeMyPassword(w, r)
 }
 
-// WireApp wires first-party password sign-in (`passwordLogin`) and self-service
-// password updates (`changeMyPassword`) into hugo-cloud's API composition root.
+// WireApp wires first-party password sign-in (`passwordLogin`), GCP-secret-gated
+// sign-up (`signUp`), and self-service password updates (`changeMyPassword`) into
+// hugo-cloud's API composition root.
 func WireApp(a *app.App) {
 	if a == nil || a.Config.Role != app.RoleAPI || a.Repos == nil {
 		return
@@ -631,6 +671,18 @@ func WireApp(a *app.App) {
 		return
 	}
 
+	var concreteEnf *authzenforcer.Enforcer
+	if rawEnf, ok := a.Repos.Lookup("authz.enforcer"); ok {
+		if enf, ok := rawEnf.(*authzenforcer.Enforcer); ok && enf != nil {
+			concreteEnf = enf
+		}
+	}
+	if concreteEnf == nil && a.Enforcer != nil {
+		if enf, ok := a.Enforcer.(*authzenforcer.Enforcer); ok && enf != nil {
+			concreteEnf = enf
+		}
+	}
+
 	enforcerFn := func() Authorizer {
 		if rawEnf, ok := a.Repos.Lookup("authz.enforcer"); ok {
 			if enf, ok := rawEnf.(Authorizer); ok && enf != nil {
@@ -643,10 +695,25 @@ func WireApp(a *app.App) {
 		return nil
 	}
 
+	var grantSyncer *authzgrants.Syncer
+	if gs, gsErr := authzgrants.New(authzgrants.Config{
+		DB:       cs.DB(),
+		Enforcer: concreteEnf,
+		Logger:   a.Logger,
+		Clock:    a.Clock,
+	}); gsErr == nil {
+		grantSyncer = gs
+	}
+
 	h, err := NewHandler(HandlerConfig{
 		DB:                cs.DB(),
 		Sessions:          sessions,
 		EnforcerResolver:  enforcerFn,
+		GrantSyncer:       grantSyncer,
+		Secrets:           a.Secrets,
+		GCPProject:        a.Config.GCPProject,
+		Env:               a.Config.Env,
+		LookupEnv:         os.LookupEnv,
 		Clock:             a.Clock,
 		Logger:            a.Logger,
 		TrustedProxyCIDRs: ResolveTrustedProxyCIDRs(a.Config.Env, os.LookupEnv),

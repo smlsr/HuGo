@@ -36,6 +36,8 @@ class AuditApi {
   /// * [outcome] - Filter events by decision outcome.
   /// * [since] - Inclusive RFC 3339 lower bound on event timestamp (`at >= since`).
   /// * [until] - Inclusive RFC 3339 upper bound on event timestamp (`at <= until`).
+  /// * [q] - Case-insensitive substring search across actor, action, kind, target, rule_id, and outcome.
+  /// * [resourceType] - Filter events by resource type or kind (`kind` or `target` resource prefix).
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
   /// * [headers] - Can be used to add additional headers to the request
   /// * [extras] - Can be used to add flags to the request
@@ -59,6 +61,8 @@ class AuditApi {
     String? outcome,
     String? since,
     String? until,
+    String? q,
+    String? resourceType,
     CancelToken? cancelToken,
     Map<String, dynamic>? headers,
     Map<String, dynamic>? extra,
@@ -103,6 +107,8 @@ class AuditApi {
       if (outcome != null) r'outcome': outcome,
       if (since != null) r'since': since,
       if (until != null) r'until': until,
+      if (q != null) r'q': q,
+      if (resourceType != null) r'resource_type': resourceType,
     };
 
     final _response = await _dio.request<Object>(
@@ -158,6 +164,9 @@ _responseData = rawData == null ? null : deserialize<String, String>(rawData, 'S
   /// * [outcome] - Filter events by decision outcome (e.g. `allow`, `deny`, `ask`, `ok`, `error`).
   /// * [since] - Inclusive RFC 3339 lower bound on event timestamp (`at >= since`).
   /// * [until] - Inclusive RFC 3339 upper bound on event timestamp (`at <= until`).
+  /// * [q] - Case-insensitive substring search across actor, action, kind, target, rule_id, and outcome.
+  /// * [resourceType] - Filter events by resource type or kind (`kind` or `target` resource prefix).
+  /// * [order] - Sort order by ULID (`asc` or `desc`; defaults to `desc` newest-first when specified, or `asc` when omitted for cursor compatibility).
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
   /// * [headers] - Can be used to add additional headers to the request
   /// * [extras] - Can be used to add flags to the request
@@ -180,6 +189,9 @@ _responseData = rawData == null ? null : deserialize<String, String>(rawData, 'S
     String? outcome,
     String? since,
     String? until,
+    String? q,
+    String? resourceType,
+    String? order,
     CancelToken? cancelToken,
     Map<String, dynamic>? headers,
     Map<String, dynamic>? extra,
@@ -223,6 +235,9 @@ _responseData = rawData == null ? null : deserialize<String, String>(rawData, 'S
       if (outcome != null) r'outcome': outcome,
       if (since != null) r'since': since,
       if (until != null) r'until': until,
+      if (q != null) r'q': q,
+      if (resourceType != null) r'resource_type': resourceType,
+      if (order != null) r'order': order,
     };
 
     final _response = await _dio.request<Object>(

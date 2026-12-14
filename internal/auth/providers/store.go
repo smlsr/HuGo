@@ -916,10 +916,17 @@ func (s *Store) resolveExternalFallbackValue(
 	if override, ok := secretIDs[envKey]; ok && strings.TrimSpace(override) != "" {
 		secretID = strings.TrimSpace(override)
 	}
+	gsmCandidates := make([]string, 0, 2)
 	if secretID != "" {
-		gsmRef := string(ports.SecretSchemeGSM) + ":" + secretID
-		if strings.HasPrefix(strings.ToLower(secretID), string(ports.SecretSchemeGSM)+":") {
-			gsmRef = secretID
+		gsmCandidates = append(gsmCandidates, secretID)
+	}
+	if envKey != "" && envKey != secretID {
+		gsmCandidates = append(gsmCandidates, envKey)
+	}
+	for _, cand := range gsmCandidates {
+		gsmRef := string(ports.SecretSchemeGSM) + ":" + cand
+		if strings.HasPrefix(strings.ToLower(cand), string(ports.SecretSchemeGSM)+":") {
+			gsmRef = cand
 		}
 		if parsed, pErr := ports.ParseSecretRef(gsmRef); pErr == nil && parsed.Scheme == ports.SecretSchemeGSM {
 			if val, err := s.secrets.Get(ctx, parsed.String()); err == nil {
@@ -971,10 +978,17 @@ func (s *Store) resolveExternalFallbackRef(
 	if override, ok := secretIDs[envKey]; ok && strings.TrimSpace(override) != "" {
 		secretID = strings.TrimSpace(override)
 	}
+	gsmCandidates := make([]string, 0, 2)
 	if secretID != "" {
-		gsmRef := string(ports.SecretSchemeGSM) + ":" + secretID
-		if strings.HasPrefix(strings.ToLower(secretID), string(ports.SecretSchemeGSM)+":") {
-			gsmRef = secretID
+		gsmCandidates = append(gsmCandidates, secretID)
+	}
+	if envKey != "" && envKey != secretID {
+		gsmCandidates = append(gsmCandidates, envKey)
+	}
+	for _, cand := range gsmCandidates {
+		gsmRef := string(ports.SecretSchemeGSM) + ":" + cand
+		if strings.HasPrefix(strings.ToLower(cand), string(ports.SecretSchemeGSM)+":") {
+			gsmRef = cand
 		}
 		if parsed, pErr := ports.ParseSecretRef(gsmRef); pErr == nil && parsed.Scheme == ports.SecretSchemeGSM {
 			if val, err := s.secrets.Get(ctx, parsed.String()); err == nil {
@@ -1125,6 +1139,10 @@ func WireApp(a *app.App) {
 	}
 	a.Repos.Register(RepoKeyProviderStore, provStore)
 	logWireOutcome(a.Logger, slog.LevelInfo, "wire_provider_store_ok")
+
+	if a.Config.Role != "" && a.Config.Role != app.RoleAPI {
+		return
+	}
 
 	if a.Secrets == nil {
 		logWireOutcome(a.Logger, slog.LevelWarn, "wire_state_store_skipped_no_secrets")

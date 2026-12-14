@@ -309,8 +309,22 @@ func setupPlatformTestEnv(t *testing.T) *platformTestEnv {
 		Auditor:         appStore.AuditChain(),
 		Commands:        cmds,
 		Forwarder:       fwd,
-		Clock:           clk,
-		Logger:          logger,
+		PlanAccountCounts: func(ctx context.Context) (map[string]int, error) {
+			var rows []struct {
+				PlanID string `gorm:"column:plan_id"`
+				Count  int    `gorm:"column:cnt"`
+			}
+			if err := store.DB().WithContext(ctx).Table("accounts").Select("plan_id, COUNT(*) AS cnt").Group("plan_id").Scan(&rows).Error; err != nil {
+				return nil, err
+			}
+			counts := make(map[string]int, len(rows))
+			for _, row := range rows {
+				counts[row.PlanID] = row.Count
+			}
+			return counts, nil
+		},
+		Clock:  clk,
+		Logger: logger,
 	})
 
 	r := chi.NewRouter()

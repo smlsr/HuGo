@@ -77,6 +77,10 @@ const FULL_PERMISSIONS: readonly PermissionCheck[] = [
   { obj: 'device', act: 'read' },
   { obj: 'device', act: 'write' },
   { obj: 'inference', act: 'use' },
+  { obj: 'team_inference', act: 'read' },
+  { obj: 'team_inference', act: 'admin' },
+  { obj: 'user_byok', act: 'read' },
+  { obj: 'user_byok', act: 'write' },
   { obj: 'api_key', act: 'admin' },
   { obj: 'memory', act: 'read' },
   { obj: 'channel', act: 'read' },
@@ -128,6 +132,7 @@ function createStubFetch(handlers?: {
   meBody?: Record<string, unknown>;
   permStatus?: number;
   permBody?: Record<string, unknown>;
+  devicesBody?: Record<string, unknown>;
   onLogout?: (req: Request) => void;
 }) {
   return vi.fn(async (input: Request): Promise<Response> => {
@@ -137,6 +142,30 @@ function createStubFetch(handlers?: {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
       });
+    }
+    if (url.pathname === '/api/v1/devices') {
+      return new Response(
+        JSON.stringify(handlers?.devicesBody ?? { items: [] }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    if (url.pathname === '/api/v1/computers') {
+      return new Response(JSON.stringify({ items: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (url.pathname === '/api/v1/accounts/acct_acme') {
+      return new Response(
+        JSON.stringify({
+          id: 'acct_acme',
+          slug: 'acme',
+          name: 'Acme Robotics',
+          kind: 'org',
+          plan_id: 'team',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
     }
     if (url.pathname === '/api/v1/me') {
       const status = handlers?.meStatus ?? 401;
@@ -207,6 +236,7 @@ function makeQueryClient() {
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  window.localStorage.clear();
   Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
   delete document.documentElement.dataset.theme;
 });
@@ -271,12 +301,25 @@ describe('UIF-WEB-SHELL router, auth guard, navigation, permissions, and 5 scree
     expect(sanitizeRedirectPath('/approvals\r\nSet-Cookie: a=b')).toBeUndefined();
   });
 
-  it('navigates all W screen routes and exercises every shell clickable (nav links, cmdk-open, nav toggle, theme toggle, roster-new-bot, logout)', async () => {
+  it('navigates all W screen routes and exercises every shell clickable (mode switcher, nav links, cmdk-open, nav toggle, theme toggle, roster-new-bot, logout)', async () => {
     const user = userEvent.setup();
     const logoutCalls: Request[] = [];
+    const freshHeartbeat = new Date().toISOString();
     const stubFetch = createStubFetch({
       meStatus: 200,
       permBody: { permissions: FULL_PERMISSIONS },
+      devicesBody: {
+        items: [
+          {
+            id: 'dev_local_1',
+            name: 'acme-macbook-hugod',
+            kind: 'hugod',
+            status: 'online',
+            version: '0.1.0',
+            last_seen_at: freshHeartbeat,
+          },
+        ],
+      },
       onLogout: (req) => logoutCalls.push(req),
     });
     const history = createMemoryHistory({ initialEntries: ['/'] });
@@ -293,8 +336,23 @@ describe('UIF-WEB-SHELL router, auth guard, navigation, permissions, and 5 scree
     expect(await screen.findByTestId('screen-roster')).toBeInTheDocument();
     expect(screen.getByTestId('nav-roster')).toHaveAttribute('aria-current', 'page');
 
-    // Every shell nav link navigates and shows its screen with active aria-current.
+    // Every permitted shell nav item is reachable inside its corresponding workspace mode.
+    const modeForSection = (section: string) =>
+      section === 'workspace'
+        ? 'user'
+        : section === 'portal'
+          ? 'org-admin'
+          : 'platform-admin';
+
+    let currentMode = 'user';
     for (const item of SHELL_NAV_ITEMS) {
+      const targetMode =
+        item.id === 'audit' ? 'org-admin' : modeForSection(item.section);
+      if (targetMode !== currentMode) {
+        await user.click(screen.getByTestId('mode-switcher-trigger'));
+        await user.click(screen.getByTestId(`mode-option-${targetMode}`));
+        currentMode = targetMode;
+      }
       await user.click(screen.getByTestId(item.testId));
       const routeDef = WEB_SCREEN_ROUTES.find((r) => r.id === item.screenId);
       expect(routeDef).toBeDefined();
@@ -353,9 +411,13 @@ describe('UIF-WEB-SHELL router, auth guard, navigation, permissions, and 5 scree
       expect(screen.getByTestId('ui-version')).toHaveTextContent(`v${STUB_BUILD_INFO.version}`);
     }
 
-    // Roster `roster-new-bot` opens `/bots/new`.
-    await user.click(screen.getByTestId('nav-roster'));
+    // Switch back to User Mode and verify Roster `roster-new-bot` opens `/bots/new` when a Bot Server is online.
+    await user.click(screen.getByTestId('mode-switcher-trigger'));
+    await user.click(screen.getByTestId('mode-option-user'));
     expect(await screen.findByTestId('screen-roster')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByTestId('roster-new-bot').tagName).toBe('A');
+    });
     await user.click(screen.getByTestId('roster-new-bot'));
     expect(await screen.findByTestId('screen-create-bot')).toBeInTheDocument();
 
@@ -369,7 +431,7 @@ describe('UIF-WEB-SHELL router, auth guard, navigation, permissions, and 5 scree
   it('hides disallowed navigation links, command palette entries, and actions strictly from getMyPermissions', async () => {
     const user = userEvent.setup();
 
-    // 1. Viewer capability set from getMyPermissions (no audit, billing, sso, models, operator, bot:write, self:write).
+    // 1. Viewer capability set from getMyPermissions (only eligible for User Mode; no org-admin, platform-admin, audit, billing, sso, models, bot:write, self:write).
     const viewerFetch = createStubFetch({
       meStatus: 200,
       permBody: { permissions: VIEWER_PERMISSIONS },
@@ -387,13 +449,14 @@ describe('UIF-WEB-SHELL router, auth guard, navigation, permissions, and 5 scree
 
     expect(await screen.findByTestId('screen-roster')).toBeInTheDocument();
 
-    // Permitted links visible.
+    // Permitted User Mode links visible; single-mode user has no mode switcher dropdown.
     expect(screen.getByTestId('nav-roster')).toBeInTheDocument();
     expect(screen.getByTestId('nav-approvals')).toBeInTheDocument();
-    expect(screen.getByTestId('nav-portal-plan')).toBeInTheDocument();
-    expect(screen.getByTestId('nav-portal-members')).toBeInTheDocument();
+    expect(screen.getByTestId('shell-mode-static')).toBeInTheDocument();
+    expect(screen.queryByTestId('mode-switcher-trigger')).not.toBeInTheDocument();
 
-    // Disallowed links and actions hidden.
+    // Disallowed admin/portal links and actions hidden.
+    expect(screen.queryByTestId('nav-portal-members')).not.toBeInTheDocument();
     expect(screen.queryByTestId('nav-audit')).not.toBeInTheDocument();
     expect(screen.queryByTestId('nav-models')).not.toBeInTheDocument();
     expect(screen.queryByTestId('nav-portal-billing')).not.toBeInTheDocument();

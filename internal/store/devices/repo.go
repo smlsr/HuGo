@@ -444,7 +444,9 @@ func (r *DeviceRepo) List(ctx context.Context, opts ports.ListOpts) (ports.Page[
 	}
 
 	limit := opts.NormalizeLimit()
-	q := r.store.dbFor(ctx).Model(&Device{}).Where("account_id = ?", acct)
+	q := r.store.dbFor(ctx).Model(&Device{}).
+		Where("account_id = ?", acct).
+		Where("id NOT LIKE ?", VirtualCloudDeviceIDPrefix+"%")
 	if afterID != "" {
 		q = q.Where("id > ?", afterID)
 	}

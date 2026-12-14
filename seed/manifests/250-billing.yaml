@@ -87,6 +87,58 @@ sections:
         unit_price_micros: 0
         upstream_model: google/gemini-2.5-pro
       - aliases:
+          - google/gemini-3-flash-preview
+          - vertex/gemini-3-flash-preview
+        audio_in_per_min_micros: 0
+        audio_out_per_min_micros: 0
+        cache_read_per_mtok_micros: 50000
+        cache_write_per_mtok_micros: 0
+        cost_tier: fast
+        effective_from: "2026-01-01T00:00:00Z"
+        effective_to: null
+        embedding_per_mtok_micros: 0
+        enabled: true
+        image_per_unit_micros: 0
+        input_per_mtok_micros: 500000
+        markup_bps: 1500
+        model: gemini-3-flash-preview
+        output_per_mtok_micros: 3000000
+        provider: google
+        rate_card_version: v1
+        reasoning_per_mtok_micros: 3000000
+        router_eligible: true
+        sku_kind: llm
+        supports_reasoning_effort: true
+        unit_kind: token
+        unit_price_micros: 0
+        upstream_model: google/gemini-3-flash-preview
+      - aliases:
+          - google/gemini-3.1-pro-preview
+          - vertex/gemini-3.1-pro-preview
+        audio_in_per_min_micros: 0
+        audio_out_per_min_micros: 0
+        cache_read_per_mtok_micros: 200000
+        cache_write_per_mtok_micros: 0
+        cost_tier: flagship
+        effective_from: "2026-01-01T00:00:00Z"
+        effective_to: null
+        embedding_per_mtok_micros: 0
+        enabled: true
+        image_per_unit_micros: 0
+        input_per_mtok_micros: 2000000
+        markup_bps: 1500
+        model: gemini-3.1-pro-preview
+        output_per_mtok_micros: 12000000
+        provider: google
+        rate_card_version: v1
+        reasoning_per_mtok_micros: 12000000
+        router_eligible: true
+        sku_kind: llm
+        supports_reasoning_effort: true
+        unit_kind: token
+        unit_price_micros: 0
+        upstream_model: google/gemini-3.1-pro-preview
+      - aliases:
           - grok-4-latest
         audio_in_per_min_micros: 0
         audio_out_per_min_micros: 0

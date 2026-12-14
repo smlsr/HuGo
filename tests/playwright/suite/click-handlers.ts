@@ -18,7 +18,7 @@ export type ClickHandler = (ctx: ClickHandlerContext) => Promise<void>;
 
 /** Optional query/hash suffix appended when navigating before exercising a specific clickable. */
 export function resolveClickNavigationSuffix(screen: string, testid: string): string {
-  if (screen === 'S01' && testid === 'login-error-retry') {
+  if (screen === 'S01' && (testid === 'login-error-retry' || testid === 'login-google-retry')) {
     return '?error=access_denied';
   }
   if (screen === 'S01' && testid === 'login-account-pick') {
@@ -106,6 +106,56 @@ async function clickPanelTabIfPresent(page: Page, labelRegex: RegExp): Promise<v
 
 export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
   // === S01 Sign in & /auth/app-complete ===
+  'S01:login-identifier-input': async ({ page }) => {
+    await fillAndVerify(page, 'login-identifier-input', 'owner@acme.test');
+  },
+  'S01:login-password-input': async ({ page }) => {
+    await fillAndVerify(page, 'login-password-input', 'correct-horse-battery-staple');
+  },
+  'S01:login-password-submit': async ({ page }) => {
+    await fillAndVerify(page, 'login-identifier-input', 'owner@acme.test');
+    await fillAndVerify(page, 'login-password-input', 'correct-horse-battery-staple');
+    const submitBtn = locateClickable(page, 'login-password-submit');
+    await expect(submitBtn).toBeVisible();
+    await expect(submitBtn).toBeEnabled();
+    await Promise.all([
+      page.waitForResponse((r) => r.url().includes('/api/v1/auth/password/login') && r.ok()),
+      submitBtn.click(),
+    ]);
+    await expect(page.getByTestId('screen-roster')).toBeVisible();
+  },
+  'S01:s01-sso-checkbox': async ({ page }) => {
+    const cb = page.getByTestId('s01-sso-checkbox');
+    await expect(cb).toBeVisible();
+    await cb.check();
+    await expect(page.getByTestId('login-password-input')).toHaveCount(0);
+    await expect(page.getByTestId('login-identifier-input')).toHaveAttribute('type', 'email');
+    await cb.uncheck();
+    await expect(page.getByTestId('login-password-input')).toBeVisible();
+  },
+  'S01:s01-forgot-password-link': async ({ page }) => {
+    await clickVisible(page, 's01-forgot-password-link');
+    await expect(page.getByTestId('s01-reset-modal')).toBeVisible();
+  },
+  'S01:s01-reset-email-input': async ({ page }) => {
+    await clickVisible(page, 's01-forgot-password-link');
+    const emailInput = page.getByTestId('s01-reset-email-input');
+    await expect(emailInput).toBeVisible();
+    await emailInput.fill('owner@acme.test');
+    await expect(emailInput).toHaveValue('owner@acme.test');
+  },
+  'S01:s01-reset-submit-btn': async ({ page }) => {
+    await clickVisible(page, 's01-forgot-password-link');
+    await page.getByTestId('s01-reset-email-input').fill('owner@acme.test');
+    await clickVisible(page, 's01-reset-submit-btn');
+    await expect(page.getByTestId('s01-reset-confirmation')).toBeVisible();
+  },
+  'S01:s01-reset-cancel-btn': async ({ page }) => {
+    await clickVisible(page, 's01-forgot-password-link');
+    await expect(page.getByTestId('s01-reset-modal')).toBeVisible();
+    await clickVisible(page, 's01-reset-cancel-btn');
+    await expect(page.getByTestId('s01-reset-modal')).toHaveCount(0);
+  },
   'S01:login-sso': async ({ page }) => {
     await clickVisible(page, 'login-sso');
     await expect(page.getByTestId('fake-idp-redirect').or(page.getByTestId('screen-roster')).first()).toBeVisible();
@@ -189,6 +239,17 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
     await expect(page.getByTestId('screen-channel')).toBeVisible();
   },
   'S02:roster-new-bot': async ({ page }) => {
+    const newBotControl = page.getByTestId('roster-new-bot');
+    await expect(newBotControl).toBeVisible();
+    await expect(newBotControl).not.toHaveAttribute('data-runtime-loading', 'true');
+    const isDisabled = await newBotControl.isDisabled();
+    if (isDisabled) {
+      await expect(page.getByTestId('roster-new-bot-gate-reason')).toBeVisible();
+      await expect(page.getByTestId('roster-new-bot-gate-reason')).toContainText(
+        /connect a bot server/i,
+      );
+      return;
+    }
     await clickVisible(page, 'roster-new-bot');
     await expect(page.getByTestId('screen-create-bot')).toBeVisible();
   },
@@ -204,12 +265,35 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
     await clickVisible(page, 'cmdk-open');
     await expect(page.getByRole('dialog')).toBeVisible();
   },
+  'S02:runtime-status-trigger': async ({ page }) => {
+    await clickVisible(page, 'runtime-status-trigger');
+    await expect(page.getByTestId('runtime-status-popover')).toBeVisible();
+    await expect(page.getByTestId('runtime-bot-servers-section')).toBeVisible();
+    await expect(page.getByTestId('runtime-companions-section')).toBeVisible();
+  },
+  'S02:mode-switcher-trigger': async ({ page }) => {
+    const trigger = page.getByTestId('mode-switcher-trigger');
+    if ((await trigger.count()) === 0) {
+      await expect(page.getByTestId('shell-mode-static')).toBeVisible();
+      return;
+    }
+    await clickVisible(page, 'mode-switcher-trigger');
+    await expect(page.getByTestId('mode-switcher-menu')).toBeVisible();
+    await expect(page.getByTestId('mode-switcher-menu')).toHaveAttribute(
+      'data-direction',
+      'up',
+    );
+  },
+  'S02:user-settings-gear': async ({ page }) => {
+    await clickVisible(page, 'user-settings-gear');
+    await expect(page.getByTestId('user-settings-panel')).toBeVisible();
+  },
 
   // === S03 Chat ===
   'S03:composer-send': async ({ page }) => {
     await fillAndVerify(page, 'composer-input', 'Ping from suite');
     await clickVisible(page, 'composer-send');
-    await expect(page.getByText('Ping from suite')).toBeVisible();
+    await expect(page.getByTestId('message-list').getByText('Ping from suite').first()).toBeVisible();
   },
   'S03:run-cancel': async ({ page }) => {
     await fillAndVerify(page, 'composer-input', 'Long running task');

@@ -251,6 +251,7 @@ var (
 		"handoffId":      "01J00000000000000000000401",
 		"id":             "seed-1",
 		"keyId":          "key-seed-1",
+		"modelId":        "01J0000000000000000PBM0001",
 		"name":           "notes.md",
 		"notificationId": "01J00000000000000000000501",
 		"overrideId":     "01J0SEED000000000000AMP002",

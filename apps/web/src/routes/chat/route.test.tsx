@@ -1503,4 +1503,520 @@ describe('WEB-CHAT (S03 Chat + CR-009 Research + CR-010 Model Selector)', () => 
       ]);
     });
   });
+
+  it('AC4 (CR-029): Surfaces named tasks and transcripts, switches transcripts on click, resolves run-backed tasks, and auto-redirects empty auto-created placeholders to populated history', async () => {
+    const user = userEvent.setup();
+    const scoutId = '01J0SEED0000000000000B0T02';
+    const convStub = '01K00000000000000000STUB02';
+    const convLeadOld = '01J0SEED000000000000C0NV01';
+    const convLead = '01J0SEED000000000000C0NV05';
+    const convRadar = '01J0SEED000000000000C0NV06';
+    const convOps = '01J0SEED000000000000C0NV04';
+    const convDM = '01J0SEED000000000000DMC001';
+
+    const conversationsList: Array<{ id: string; kind: string; title: string }> = [
+      { id: convLeadOld, kind: 'direct', title: 'Enterprise Lead Qualification' },
+      { id: convLead, kind: 'direct', title: 'Enterprise Lead Qualification' },
+      { id: convRadar, kind: 'direct', title: 'Competitor Release Radar' },
+      { id: convDM, kind: 'direct_message', title: '{"pair_key":"atlas:scout"}' },
+      { id: convStub, kind: 'direct', title: 'Chat with scout' },
+    ];
+
+    const stubFetch = vi.fn(async (input: Request): Promise<Response> => {
+      const url = new URL(input.url, 'http://localhost');
+      if (url.pathname === '/api/v1/healthz') {
+        return jsonResponse({ status: 'ok', version: STUB_BUILD_INFO.version, allUp: true });
+      }
+      if (url.pathname === '/api/v1/me') {
+        return jsonResponse({
+          id: '01J0000000000000000B00TADM',
+          email: 'admin@hugoai.smldev.net',
+          name: 'HuGo Admin',
+        });
+      }
+      if (url.pathname === '/api/v1/me/permissions') {
+        return jsonResponse({ permissions: OWNER_PERMS });
+      }
+      if (url.pathname === `/api/v1/bots/${scoutId}`) {
+        return jsonResponse({
+          id: scoutId,
+          name: 'scout',
+          models: { main: { engine: 'fake', model: 'fake-smart' } },
+          version: 1,
+        });
+      }
+      if (url.pathname === `/api/v1/bots/${scoutId}/conversations`) {
+        if (input.method === 'POST') {
+          const created = { id: 'conv_explicit_new', kind: 'direct', title: 'New chat' };
+          conversationsList.push(created);
+          return jsonResponse(created, 201);
+        }
+        return jsonResponse({
+          items: [...conversationsList],
+        });
+      }
+      if (url.pathname === `/api/v1/bots/${scoutId}/tasks`) {
+        return jsonResponse({
+          items: [
+            {
+              bot_id: scoutId,
+              kind: 'run',
+              task_slug: 'enterprise-lead-qualification',
+              task_name: 'Enterprise Lead Qualification',
+              address: '@scout/enterprise-lead-qualification',
+              latest_run_id: '01J0SEED000000000000RVN005',
+              status: 'done',
+            },
+            {
+              bot_id: scoutId,
+              kind: 'run',
+              task_slug: 'competitor-release-radar',
+              task_name: 'Competitor Release Radar',
+              address: '@scout/competitor-release-radar',
+              latest_run_id: '01J0SEED000000000000RVN006',
+              status: 'done',
+            },
+            {
+              bot_id: scoutId,
+              kind: 'run',
+              task_slug: 'source-scan',
+              task_name: 'Source Scan',
+              address: '@scout/source-scan',
+              latest_run_id: '01J0SEED000000000000RVN292',
+              status: 'running',
+            },
+          ],
+        });
+      }
+      if (url.pathname === '/api/v1/runs/01J0SEED000000000000RVN005') {
+        return jsonResponse({
+          id: '01J0SEED000000000000RVN005',
+          bot_id: scoutId,
+          conversation_id: convLead,
+          status: 'done',
+        });
+      }
+      if (url.pathname === '/api/v1/runs/01J0SEED000000000000RVN292') {
+        return jsonResponse({
+          id: '01J0SEED000000000000RVN292',
+          bot_id: scoutId,
+          conversation_id: convOps,
+          status: 'running',
+        });
+      }
+      if (url.pathname === `/api/v1/conversations/${convStub}/messages`) {
+        return jsonResponse({ items: [] });
+      }
+      if (url.pathname === `/api/v1/conversations/${convRadar}/messages`) {
+        return jsonResponse({
+          items: [
+            { id: 'MSG017', kind: 'user', title: 'Summarize competitor release notes.' },
+            { id: 'MSG018', kind: 'tool', title: 'fixture__create_note: note-radar-2026-w02' },
+            { id: 'MSG019', kind: 'assistant', title: 'Competitor radar complete across 3 vendors.' },
+          ],
+        });
+      }
+      if (url.pathname === `/api/v1/conversations/${convLead}/messages`) {
+        return jsonResponse({
+          items: [
+            { id: 'MSG012', kind: 'user', title: 'Score the top 5 inbound enterprise robotics accounts.' },
+            { id: 'MSG013', kind: 'tool', title: 'browser_navigate: loaded 5 enterprise leads' },
+            { id: 'MSG014', kind: 'assistant', title: 'Qualified all 5 accounts: Northstar Logistics (94/100).' },
+          ],
+        });
+      }
+      if (url.pathname === `/api/v1/conversations/${convOps}/messages`) {
+        return jsonResponse({
+          items: [
+            { id: 'MSG010', kind: 'user', title: 'Welcome to #ops.' },
+            { id: 'MSG011', kind: 'assistant', title: 'Atlas is online alongside Scout and Ledger.' },
+          ],
+        });
+      }
+      if (url.pathname === '/api/v1/conversations/conv_explicit_new/messages') {
+        return jsonResponse({ items: [] });
+      }
+      if (url.pathname === '/api/v1/inference/models') {
+        return jsonResponse({ items: SEEDED_MODELS });
+      }
+      if (url.pathname === '/api/v1/model-profiles') {
+        return jsonResponse({ items: [] });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    const history = createMemoryHistory({
+      initialEntries: [`/bots/${scoutId}/c/${convStub}`],
+    });
+
+    render(
+      <WebAppShell
+        buildInfo={STUB_BUILD_INFO}
+        history={history}
+        queryClient={makeQueryClient()}
+        apiOptions={{ fetch: stubFetch }}
+      />,
+    );
+
+    // Auto-redirects away from empty "Chat with scout" placeholder to newest populated transcript (convRadar).
+    expect(
+      await screen.findByText('Competitor radar complete across 3 vendors.'),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId('screen-chat')).toHaveAttribute(
+      'data-conversation-id',
+      convRadar,
+    );
+    expect(screen.getByTestId('chat-history-panel')).toBeInTheDocument();
+    expect(screen.getByTestId('chat-history-count')).toHaveTextContent(
+      '3 named tasks · 4 transcripts',
+    );
+    expect(screen.getByTestId('chat-named-tasks')).toHaveTextContent(
+      '@scout/enterprise-lead-qualification',
+    );
+    // Agent-to-agent direct_message threads must never be shown or selected in human chat switcher.
+    expect(screen.queryByTestId(`chat-transcript-${convDM}`)).not.toBeInTheDocument();
+    // Named transcripts appear alongside (and ahead of) any "Chat with ..." thread so populated chats are never hidden.
+    expect(screen.getByTestId(`chat-transcript-${convStub}`)).toBeInTheDocument();
+
+    // Switching to another named task loads its multi-turn transcript.
+    await user.click(screen.getByTestId('chat-task-enterprise-lead-qualification'));
+    expect(
+      await screen.findByText('Qualified all 5 accounts: Northstar Logistics (94/100).'),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId('screen-chat')).toHaveAttribute(
+      'data-conversation-id',
+      convLead,
+    );
+
+    // Clicking a task whose conversation title differs resolves via GET /api/v1/runs/{runId}.
+    await user.click(screen.getByTestId('chat-task-source-scan'));
+    expect(
+      await screen.findByText('Atlas is online alongside Scout and Ledger.'),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId('screen-chat')).toHaveAttribute(
+      'data-conversation-id',
+      convOps,
+    );
+
+    // Switching back via the Transcripts strip works immediately.
+    await user.click(screen.getByTestId(`chat-transcript-${convRadar}`));
+    expect(
+      await screen.findByText('Competitor radar complete across 3 vendors.'),
+    ).toBeInTheDocument();
+
+    // Explicitly clicking conv-new stays on the new empty conversation AND updates the switcher cache immediately.
+    await user.click(screen.getByTestId('conv-new'));
+    expect(await screen.findByTestId('message-list-empty')).toBeInTheDocument();
+    expect(screen.getByTestId('screen-chat')).toHaveAttribute(
+      'data-conversation-id',
+      'conv_explicit_new',
+    );
+    expect(await screen.findByTestId('chat-transcript-conv_explicit_new')).toBeInTheDocument();
+    expect(screen.getByTestId('chat-history-count')).toHaveTextContent(
+      '3 named tasks · 5 transcripts',
+    );
+  });
+
+  it('AC4b (CR-029): does not auto-redirect unknown/unlisted conversations and cancels stale run lookups on fast switch', async () => {
+    const user = userEvent.setup();
+    const scoutId = '01J0SEED0000000000000B0T02';
+    const convUnlisted = '01J0SEED000000000000C0NV99';
+    const convLead = '01J0SEED000000000000C0NV05';
+    const convRadar = '01J0SEED000000000000C0NV06';
+    const convOps = '01J0SEED000000000000C0NV04';
+
+    const slowRunControl: { resolve?: (resp: Response) => void } = {};
+    let slowRunAborted = false;
+
+    const stubFetch = vi.fn(async (input: Request, init?: RequestInit): Promise<Response> => {
+      const url = new URL(input.url, 'http://localhost');
+      const signal = init?.signal ?? input.signal;
+      if (url.pathname === '/api/v1/healthz') {
+        return jsonResponse({ status: 'ok', version: STUB_BUILD_INFO.version, allUp: true });
+      }
+      if (url.pathname === '/api/v1/me') {
+        return jsonResponse({
+          id: '01J0000000000000000B00TADM',
+          email: 'admin@hugoai.smldev.net',
+          name: 'HuGo Admin',
+        });
+      }
+      if (url.pathname === '/api/v1/me/permissions') {
+        return jsonResponse({ permissions: OWNER_PERMS });
+      }
+      if (url.pathname === `/api/v1/bots/${scoutId}`) {
+        return jsonResponse({
+          id: scoutId,
+          name: 'scout',
+          models: { main: { engine: 'fake', model: 'fake-smart' } },
+          version: 1,
+        });
+      }
+      if (url.pathname === `/api/v1/bots/${scoutId}/conversations`) {
+        return jsonResponse({
+          items: [
+            { id: convLead, bot_id: scoutId, kind: 'direct', title: 'Enterprise Lead Qualification' },
+            { id: convRadar, bot_id: scoutId, kind: 'direct', title: 'Competitor Release Radar' },
+          ],
+        });
+      }
+      if (url.pathname === `/api/v1/bots/${scoutId}/tasks`) {
+        return jsonResponse({
+          items: [
+            {
+              bot_id: scoutId,
+              kind: 'run',
+              task_slug: 'source-scan',
+              task_name: 'Source Scan',
+              address: '@scout/source-scan',
+              latest_run_id: '01J0SEED000000000000RVNSLW',
+              status: 'running',
+            },
+          ],
+        });
+      }
+      if (url.pathname === '/api/v1/runs/01J0SEED000000000000RVNSLW') {
+        return new Promise<Response>((resolve, reject) => {
+          slowRunControl.resolve = resolve;
+          signal?.addEventListener('abort', () => {
+            slowRunAborted = true;
+            reject(new DOMException('Aborted', 'AbortError'));
+          });
+        });
+      }
+      if (url.pathname === `/api/v1/conversations/${convUnlisted}/messages`) {
+        return jsonResponse({ items: [] });
+      }
+      if (url.pathname === `/api/v1/conversations/${convRadar}/messages`) {
+        return jsonResponse({
+          items: [
+            { id: 'MSG019', kind: 'assistant', title: 'Competitor radar complete across 3 vendors.' },
+          ],
+        });
+      }
+      if (url.pathname === `/api/v1/conversations/${convOps}/messages`) {
+        return jsonResponse({
+          items: [{ id: 'MSG011', kind: 'assistant', title: 'Stale run destination.' }],
+        });
+      }
+      if (url.pathname === '/api/v1/inference/models') {
+        return jsonResponse({ items: SEEDED_MODELS });
+      }
+      if (url.pathname === '/api/v1/model-profiles') {
+        return jsonResponse({ items: [] });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    const history = createMemoryHistory({
+      initialEntries: [`/bots/${scoutId}/c/${convUnlisted}`],
+    });
+
+    render(
+      <WebAppShell
+        buildInfo={STUB_BUILD_INFO}
+        history={history}
+        queryClient={makeQueryClient()}
+        apiOptions={{ fetch: stubFetch }}
+      />,
+    );
+
+    // Must NOT hijack an empty conversation that is absent from conversationsQuery cache.
+    expect(await screen.findByTestId('message-list-empty')).toBeInTheDocument();
+    expect(screen.getByTestId('screen-chat')).toHaveAttribute(
+      'data-conversation-id',
+      convUnlisted,
+    );
+
+    // Start slow run lookup for @scout/source-scan, then immediately click convRadar instead.
+    await user.click(screen.getByTestId('chat-task-source-scan'));
+    await waitFor(() => expect(slowRunControl.resolve).toBeDefined());
+    await user.click(screen.getByTestId(`chat-transcript-${convRadar}`));
+
+    expect(
+      await screen.findByText('Competitor radar complete across 3 vendors.'),
+    ).toBeInTheDocument();
+    expect(slowRunAborted).toBe(true);
+
+    // Even if the slow promise resolves late, it must not yank the user to convOps.
+    slowRunControl.resolve?.(
+      jsonResponse({
+        id: '01J0SEED000000000000RVNSLW',
+        bot_id: scoutId,
+        conversation_id: convOps,
+        status: 'running',
+      }),
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('screen-chat')).toHaveAttribute(
+        'data-conversation-id',
+        convRadar,
+      );
+    });
+    expect(screen.queryByText('Stale run destination.')).not.toBeInTheDocument();
+  });
+
+  it('AC4c (CR-029): preserves placeholder chat after sending and routes DM/channel task runs via conversation lookup', async () => {
+    const user = userEvent.setup();
+    const scoutId = '01J0SEED0000000000000B0T02';
+    const convStub = '01K00000000000000000STUB02';
+    const convRadar = '01J0SEED000000000000C0NV06';
+    const convChannel = '01J0SEED000000000000C0NV04';
+    const channelId = '01J0SEED0000000000000CH001';
+    const convPeerDM = '01J0SEED000000000000DMC002';
+
+    const convListControl: { resolve?: (resp: Response) => void } = {};
+
+    const stubFetch = vi.fn(async (input: Request): Promise<Response> => {
+      const url = new URL(input.url, 'http://localhost');
+      if (url.pathname === '/api/v1/healthz') {
+        return jsonResponse({ status: 'ok', version: STUB_BUILD_INFO.version, allUp: true });
+      }
+      if (url.pathname === '/api/v1/me') {
+        return jsonResponse({
+          id: '01J0000000000000000B00TADM',
+          email: 'admin@hugoai.smldev.net',
+          name: 'HuGo Admin',
+        });
+      }
+      if (url.pathname === '/api/v1/me/permissions') {
+        return jsonResponse({ permissions: OWNER_PERMS });
+      }
+      if (url.pathname === `/api/v1/bots/${scoutId}`) {
+        return jsonResponse({
+          id: scoutId,
+          name: 'scout',
+          models: { main: { engine: 'fake', model: 'fake-smart' } },
+          version: 1,
+        });
+      }
+      if (url.pathname === `/api/v1/bots/${scoutId}/conversations`) {
+        return new Promise<Response>((resolve) => {
+          convListControl.resolve = resolve;
+        });
+      }
+      if (url.pathname === `/api/v1/bots/${scoutId}/tasks`) {
+        return jsonResponse({
+          items: [
+            {
+              bot_id: scoutId,
+              kind: 'run',
+              task_slug: 'ops-channel-task',
+              task_name: 'Ops Channel Task',
+              address: '@scout/ops-channel-task',
+              latest_run_id: '01J0SEED000000000000RVNCHN',
+              status: 'done',
+            },
+            {
+              bot_id: scoutId,
+              kind: 'run',
+              task_slug: 'peer-dm-task',
+              task_name: 'Peer DM Task',
+              address: '@scout/peer-dm-task',
+              latest_run_id: '01J0SEED000000000000RVNDM2',
+              status: 'done',
+            },
+          ],
+        });
+      }
+      if (url.pathname === '/api/v1/runs/01J0SEED000000000000RVNCHN') {
+        return jsonResponse({
+          id: '01J0SEED000000000000RVNCHN',
+          bot_id: scoutId,
+          conversation_id: convChannel,
+          status: 'done',
+        });
+      }
+      if (url.pathname === '/api/v1/runs/01J0SEED000000000000RVNDM2') {
+        return jsonResponse({
+          id: '01J0SEED000000000000RVNDM2',
+          bot_id: scoutId,
+          conversation_id: convPeerDM,
+          status: 'done',
+        });
+      }
+      if (url.pathname === `/api/v1/conversations/${convChannel}`) {
+        return jsonResponse({
+          id: convChannel,
+          channel_id: channelId,
+          kind: 'channel',
+          title: 'ops',
+        });
+      }
+      if (url.pathname === `/api/v1/conversations/${convPeerDM}`) {
+        return jsonResponse({
+          id: convPeerDM,
+          bot_id: '01J0SEED0000000000000B0T01',
+          kind: 'direct_message',
+          title: '@atlas <-> @scout',
+        });
+      }
+      if (url.pathname === `/api/v1/conversations/${convStub}/messages`) {
+        if (input.method === 'POST') {
+          return jsonResponse({ id: 'MSG_SENT_1', run_id: 'RUN_SENT_1' }, 202);
+        }
+        return jsonResponse({ items: [] });
+      }
+      if (url.pathname === `/api/v1/conversations/${convRadar}/messages`) {
+        return jsonResponse({
+          items: [{ id: 'MSG019', kind: 'assistant', title: 'Other radar transcript.' }],
+        });
+      }
+      if (url.pathname === '/api/v1/inference/models') {
+        return jsonResponse({ items: SEEDED_MODELS });
+      }
+      if (url.pathname === '/api/v1/model-profiles') {
+        return jsonResponse({ items: [] });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    const history = createMemoryHistory({
+      initialEntries: [`/bots/${scoutId}/c/${convStub}`],
+    });
+
+    render(
+      <WebAppShell
+        buildInfo={STUB_BUILD_INFO}
+        history={history}
+        queryClient={makeQueryClient()}
+        apiOptions={{ fetch: stubFetch }}
+      />,
+    );
+
+    // Send a message while conversationsQuery is still pending.
+    const inputEl = await screen.findByTestId('composer-input');
+    await user.type(inputEl, 'Keep me in this placeholder chat');
+    await user.click(screen.getByTestId('composer-send'));
+    expect(await screen.findByText('Keep me in this placeholder chat')).toBeInTheDocument();
+
+    // Now conversationsQuery settles with a populated transcript AND convStub placeholder.
+    await waitFor(() => expect(convListControl.resolve).toBeDefined());
+    convListControl.resolve?.(
+      jsonResponse({
+        items: [
+          { id: convRadar, bot_id: scoutId, kind: 'direct', title: 'Competitor Release Radar' },
+          { id: convStub, bot_id: scoutId, kind: 'direct', title: 'Chat with scout' },
+        ],
+      }),
+    );
+
+    // Auto-redirect must NOT hijack the active conversation where the user just sent a message.
+    expect(await screen.findByTestId(`chat-transcript-${convRadar}`)).toBeInTheDocument();
+    expect(screen.getByTestId('screen-chat')).toHaveAttribute('data-conversation-id', convStub);
+    expect(screen.getByText('Keep me in this placeholder chat')).toBeInTheDocument();
+
+    // Clicking a channel-backed named task routes to /channels/{channelId} via GET /api/v1/conversations/{id}.
+    await user.click(screen.getByTestId('chat-task-ops-channel-task'));
+    await waitFor(() => {
+      expect(history.location.pathname).toBe(`/channels/${channelId}`);
+    });
+
+    // Navigate back and verify a peer DM task routes to /bots/{botId}/dms/{dmId}.
+    history.push(`/bots/${scoutId}/c/${convStub}`);
+    await user.click(await screen.findByTestId('chat-task-peer-dm-task'));
+    await waitFor(() => {
+      expect(history.location.pathname).toBe(`/bots/${scoutId}/dms/${convPeerDM}`);
+    });
+  });
 });
