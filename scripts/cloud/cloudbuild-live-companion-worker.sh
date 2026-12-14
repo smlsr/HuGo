@@ -286,10 +286,10 @@ setup_toolchains() {
 
   printf '[live-companion-worker] installing JS workspace deps and Playwright Chromium\n'
   pnpm install --frozen-lockfile --prefer-offline
-  pnpm --filter playwright exec playwright install-deps chromium
+  pnpm --dir tests/playwright exec playwright install-deps chromium
   if [ -z "$(ls -A "$PLAYWRIGHT_BROWSERS_PATH" 2>/dev/null || true)" ]; then
     PW_BROWSERS_FRESH=1
-    pnpm --filter playwright exec playwright install chromium
+    pnpm --dir tests/playwright exec playwright install chromium --with-deps
   fi
 }
 

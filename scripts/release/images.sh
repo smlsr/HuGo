@@ -408,16 +408,99 @@ fetch_sigstore_id_token() {
   if [ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
     return 1
   fi
-  local meta_url="${HUGO_COSIGN_IDENTITY_TOKEN_URL:-}"
-  if [ -z "$meta_url" ] && { [ "${HUGO_CLOUDBUILD:-0}" = "1" ] || [ -n "${CLOUDBUILD_ARTIFACTS_URI:-}" ] || [ -n "${GOOGLE_CLOUD_PROJECT:-}" ]; }; then
-    meta_url="http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity?audience=sigstore"
-  fi
-  if [ -n "$meta_url" ] && command -v curl >/dev/null 2>&1; then
+  # Explicit test/override endpoint (for offline unit tests or custom metadata proxies).
+  if [ -n "${HUGO_COSIGN_IDENTITY_TOKEN_URL:-}" ] && command -v curl >/dev/null 2>&1; then
     local tok=""
-    tok="$(curl -fsSL --max-time 5 -H "Metadata-Flavor: Google" "$meta_url" 2>/dev/null | tr -d '\r\n' || true)"
+    tok="$(curl -fsSL --max-time 5 -H "Metadata-Flavor: Google" "${HUGO_COSIGN_IDENTITY_TOKEN_URL}" 2>/dev/null | tr -d '\r\n' || true)"
     if [ -n "$tok" ]; then
       printf '%s' "$tok"
       return 0
+    fi
+  fi
+  # Inside Cloud Build or GCE: try IAM Credentials generateIdToken first (works on Cloud Build
+  # where /default/identity is not served), then standard GCE /default/identity, then the
+  # ephemeral Secret Manager token version staged by gcp-dev-deploy.sh (HUGO_SIGSTORE_TOKEN_SECRET_VERSION).
+  if [ "${HUGO_CLOUDBUILD:-0}" = "1" ] || [ -n "${CLOUDBUILD_ARTIFACTS_URI:-}" ] || [ -n "${HUGO_SIGSTORE_TOKEN_SECRET_VERSION:-}" ]; then
+    local tok=""
+    if command -v python3 >/dev/null 2>&1; then
+      tok="$(python3 - <<'PYEOF' 2>/dev/null || true
+import base64, json, os, sys, urllib.parse, urllib.request
+
+meta_base = os.environ.get("HUGO_GCE_METADATA_BASE", "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default").rstrip("/")
+iam_base = os.environ.get("HUGO_IAM_CREDENTIALS_BASE", "https://iamcredentials.googleapis.com/v1").rstrip("/")
+sm_base = os.environ.get("HUGO_SECRET_MANAGER_BASE", "https://secretmanager.googleapis.com/v1").rstrip("/")
+secret_ver = (os.environ.get("HUGO_SIGSTORE_TOKEN_SECRET_VERSION") or "").strip()
+
+def meta_get(suffix: str) -> str:
+    req = urllib.request.Request(f"{meta_base}/{suffix.lstrip('/')}", headers={"Metadata-Flavor": "Google"})
+    with urllib.request.urlopen(req, timeout=3) as resp:
+        return resp.read().decode("utf-8").strip()
+
+# 1. IAM Credentials API generateIdToken using ambient Cloud Build / GCE access token.
+access_tok = ""
+try:
+    access_tok = str(json.loads(meta_get("token")).get("access_token") or "").strip()
+    email = meta_get("email")
+    if access_tok and email:
+        gen_url = f"{iam_base}/projects/-/serviceAccounts/{urllib.parse.quote(email, safe='')}:generateIdToken"
+        greq = urllib.request.Request(
+            gen_url,
+            data=json.dumps({"audience": "sigstore", "includeEmail": True}).encode("utf-8"),
+            headers={"Authorization": f"Bearer {access_tok}", "Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(greq, timeout=10) as resp:
+            tok = str(json.loads(resp.read().decode("utf-8")).get("token") or "").strip()
+        if tok:
+            sys.stdout.write(tok)
+            sys.exit(0)
+except Exception:
+    pass
+
+# 2. Standard GCE metadata /identity endpoint (standard GCE VMs).
+try:
+    tok = meta_get("identity?audience=sigstore")
+    if tok:
+        sys.stdout.write(tok)
+        sys.exit(0)
+except Exception:
+    pass
+
+# 3. Ephemeral aud=sigstore OIDC ID token version stored in Secret Manager by gcp-dev-deploy.sh.
+if secret_ver and access_tok:
+    try:
+        surl = f"{sm_base}/{secret_ver.lstrip('/')}:access"
+        sreq = urllib.request.Request(surl, headers={"Authorization": f"Bearer {access_tok}"})
+        with urllib.request.urlopen(sreq, timeout=15) as resp:
+            data = json.loads(resp.read().decode("utf-8")).get("payload", {}).get("data", "")
+        tok = base64.b64decode(data).decode("utf-8").strip() if data else ""
+        if tok:
+            sys.stdout.write(tok)
+            sys.exit(0)
+    except Exception:
+        pass
+
+sys.exit(1)
+PYEOF
+)"
+      if [ -n "$tok" ]; then
+        printf '%s' "$tok"
+        return 0
+      fi
+    fi
+    if [ -n "${HUGO_SIGSTORE_TOKEN_SECRET_VERSION:-}" ] && command -v "${GCLOUD_BIN:-gcloud}" >/dev/null 2>&1; then
+      # Format: projects/<proj>/secrets/<secret>/versions/<ver>
+      local sv_proj sv_sec sv_num
+      sv_proj="$(printf '%s' "${HUGO_SIGSTORE_TOKEN_SECRET_VERSION}" | awk -F/ '{print $2}')"
+      sv_sec="$(printf '%s' "${HUGO_SIGSTORE_TOKEN_SECRET_VERSION}" | awk -F/ '{print $4}')"
+      sv_num="$(printf '%s' "${HUGO_SIGSTORE_TOKEN_SECRET_VERSION}" | awk -F/ '{print $6}')"
+      if [ -n "$sv_proj" ] && [ -n "$sv_sec" ] && [ -n "$sv_num" ]; then
+        tok="$("${GCLOUD_BIN:-gcloud}" secrets versions access "$sv_num" --secret="$sv_sec" --project="$sv_proj" 2>/dev/null | tr -d '\r\n' || true)"
+        if [ -n "$tok" ]; then
+          printf '%s' "$tok"
+          return 0
+        fi
+      fi
     fi
   fi
   # Fallback for non-GCE hosts carrying GCP_SA JSON (mints OIDC ID token with target_audience=sigstore).

@@ -361,6 +361,143 @@ def load_gcp_sa_dict() -> dict[str, Any] | None:
     return None
 
 
+def mint_sigstore_id_token_from_sa(sa: dict[str, Any]) -> str:
+    """Mint a narrow aud=sigstore Google OIDC ID token (valid 60m, Fulcio-only, zero GCP IAM scope)."""
+    def b64u(b: bytes) -> str:
+        return base64.urlsafe_b64encode(b).rstrip(b"=").decode("ascii")
+
+    now = int(time.time())
+    tok_uri = str(sa.get("token_uri") or "https://oauth2.googleapis.com/token")
+    hdr = b64u(json.dumps({"alg": "RS256", "typ": "JWT"}).encode("utf-8"))
+    clm = b64u(
+        json.dumps(
+            {
+                "iss": sa["client_email"],
+                "target_audience": "sigstore",
+                "aud": tok_uri,
+                "iat": now,
+                "exp": now + 3600,
+            }
+        ).encode("utf-8")
+    )
+    signing_input = f"{hdr}.{clm}".encode("ascii")
+
+    with tempfile.NamedTemporaryFile("w", delete=False) as kf:
+        kf.write(sa["private_key"])
+        key_path = kf.name
+    try:
+        os.chmod(key_path, 0o600)
+        sig = subprocess.check_output(
+            ["openssl", "dgst", "-sha256", "-sign", key_path],
+            input=signing_input,
+            stderr=subprocess.DEVNULL,
+        )
+    finally:
+        try:
+            os.unlink(key_path)
+        except OSError:
+            pass
+
+    assertion = signing_input.decode("ascii") + "." + b64u(sig)
+    form = urllib.parse.urlencode(
+        {
+            "grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
+            "assertion": assertion,
+        }
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        tok_uri,
+        data=form,
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        body = json.loads(resp.read().decode("utf-8"))
+    id_token = str(body.get("id_token") or "").strip()
+    if not id_token:
+        raise RuntimeError("OAuth2 ID token exchange returned empty id_token")
+    return id_token
+
+
+def store_ephemeral_sigstore_token_secret(
+    project: str,
+    secret_id: str,
+    id_token: str,
+    use_gcloud: bool,
+    gcloud_bin: str,
+    rest_client: "RestClient | None",
+) -> str:
+    """Store an ephemeral aud=sigstore OIDC ID token in Secret Manager and return its version resource name."""
+    if use_gcloud:
+        subprocess.run(
+            [gcloud_bin, "secrets", "create", secret_id, f"--project={project}", "--replication-policy=automatic", "--quiet"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+        add_res = subprocess.run(
+            [
+                gcloud_bin,
+                "secrets",
+                "versions",
+                "add",
+                secret_id,
+                f"--project={project}",
+                "--data-file=-",
+                "--format=value(name)",
+                "--quiet",
+            ],
+            input=id_token,
+            capture_output=True,
+            text=True,
+        )
+        if add_res.returncode != 0:
+            raise RuntimeError(f"failed to store ephemeral sigstore token version: {add_res.stderr.strip()}")
+        ver_name = add_res.stdout.strip().splitlines()[0].strip() if add_res.stdout.strip() else ""
+        if not ver_name:
+            raise RuntimeError("gcloud secrets versions add returned empty version name")
+        return ver_name
+    assert rest_client is not None
+    create_url = f"https://secretmanager.googleapis.com/v1/projects/{project}/secrets?secretId={urllib.parse.quote(secret_id, safe='')}"
+    rest_client.json_request("POST", create_url, payload={"replication": {"automatic": {}}}, timeout=20)
+    add_url = f"https://secretmanager.googleapis.com/v1/projects/{project}/secrets/{urllib.parse.quote(secret_id, safe='')}:addVersion"
+    st, body = rest_client.json_request(
+        "POST",
+        add_url,
+        payload={"payload": {"data": base64.b64encode(id_token.encode("utf-8")).decode("ascii")}},
+        timeout=20,
+    )
+    if st not in (200, 201) or not body.get("name"):
+        raise RuntimeError(f"Secret Manager addVersion failed (HTTP {st})")
+    return str(body["name"])
+
+
+def destroy_ephemeral_sigstore_token_secret(
+    ver_name: str,
+    use_gcloud: bool,
+    gcloud_bin: str,
+    rest_client: "RestClient | None",
+) -> None:
+    if not ver_name:
+        return
+    if use_gcloud:
+        parts = ver_name.strip("/").split("/")
+        if len(parts) == 6 and parts[0] == "projects" and parts[2] == "secrets" and parts[4] == "versions":
+            subprocess.run(
+                [gcloud_bin, "secrets", "versions", "destroy", parts[5], f"--secret={parts[3]}", f"--project={parts[1]}", "--quiet"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
+    elif rest_client is not None:
+        rest_client.json_request(
+            "POST",
+            f"https://secretmanager.googleapis.com/v1/{ver_name.lstrip('/')}:destroy",
+            payload={},
+            timeout=15,
+        )
+
+
 def mint_oauth_token_from_sa(sa: dict[str, Any]) -> str:
     def b64u(b: bytes) -> str:
         return base64.urlsafe_b64encode(b).rstrip(b"=").decode("ascii")
@@ -740,6 +877,7 @@ def cmd_submit(args: argparse.Namespace) -> int:
     build_id = ""
     cancelled_by_signal = False
     uploaded = False
+    ephemeral_sigstore_ver = ""
     rest_client: RestClient | None = None if use_gcloud else RestClient(sa_dict)  # type: ignore[arg-type]
 
     def handle_sig(signum: int, _frame: Any) -> None:
@@ -750,12 +888,30 @@ def cmd_submit(args: argparse.Namespace) -> int:
                 cancel_build_gcloud(args.gcloud_bin, build_id, project, region)
             elif rest_client is not None:
                 cancel_build_rest(rest_client, build_id, project, region)
+        if ephemeral_sigstore_ver:
+            destroy_ephemeral_sigstore_token_secret(ephemeral_sigstore_ver, use_gcloud, args.gcloud_bin, rest_client)
         raise SystemExit(128 + signum)
 
     signal.signal(signal.SIGINT, handle_sig)
     signal.signal(signal.SIGTERM, handle_sig)
 
     try:
+        # Optional keyless Cosign OIDC ID token staging via Secret Manager (never passed in substitutions/GCS).
+        if getattr(args, "mint_sigstore_token_secret", "") and sa_dict is not None:
+            try:
+                id_tok = mint_sigstore_id_token_from_sa(sa_dict)
+                ephemeral_sigstore_ver = store_ephemeral_sigstore_token_secret(
+                    project,
+                    args.mint_sigstore_token_secret,
+                    id_tok,
+                    use_gcloud,
+                    args.gcloud_bin,
+                    rest_client,
+                )
+                subs["_SIGSTORE_TOKEN_SECRET_VERSION"] = ephemeral_sigstore_ver
+                log_info(f"staged ephemeral aud=sigstore OIDC ID token in {ephemeral_sigstore_ver}")
+            except Exception as exc:
+                log_info(f"note: ephemeral sigstore token staging skipped ({exc}); worker will use IAM/ambient OIDC")
         log_info(
             f"uploading source archive to {staging_src_uri} "
             f"(transport={'gcloud' if use_gcloud else 'rest-api'})"
@@ -993,6 +1149,8 @@ def cmd_submit(args: argparse.Namespace) -> int:
         log_err(f"FAIL build_id={build_id} status={final_status or 'UNKNOWN'} ({console_url})")
         return 1
     finally:
+        if ephemeral_sigstore_ver:
+            destroy_ephemeral_sigstore_token_secret(ephemeral_sigstore_ver, use_gcloud, args.gcloud_bin, rest_client)
         if uploaded:
             if use_gcloud:
                 subprocess.run(
@@ -1040,6 +1198,7 @@ def build_parser() -> argparse.ArgumentParser:
     pr.add_argument("--poll-interval", type=int, default=5)
     pr.add_argument("--max-wait", type=int, default=3720)
     pr.add_argument("--prefer-rest", action="store_true")
+    pr.add_argument("--mint-sigstore-token-secret", default="")
     return p
 
 

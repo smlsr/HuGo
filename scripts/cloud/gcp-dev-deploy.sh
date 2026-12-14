@@ -267,6 +267,9 @@ submit_args=(
 )
 [ -n "$SERVICE_ACCOUNT" ] && submit_args+=(--service-account "$SERVICE_ACCOUNT")
 [ "$PREFER_REST" = "1" ] && submit_args+=(--prefer-rest)
+if [ "$SKIP_IMAGES" != "1" ] && [ "$SEAL_BOOTSTRAP_ONLY" != "1" ] && [ "$UNSEAL_ONLY" != "1" ] && [ -z "$COSIGN_KEY" ]; then
+  submit_args+=(--mint-sigstore-token-secret "${CLOUDBUILD_SIGSTORE_TOKEN_SECRET:-hugo-cloudbuild-sigstore-token}")
+fi
 
 rc=0
 set +e

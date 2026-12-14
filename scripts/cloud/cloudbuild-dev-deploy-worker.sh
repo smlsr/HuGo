@@ -97,6 +97,15 @@ upload_artifacts() {
 
 cleanup() {
   local rc=$?
+  if [ -n "${HUGO_SIGSTORE_TOKEN_SECRET_VERSION:-}" ] && command -v "$GCLOUD_BIN" >/dev/null 2>&1; then
+    local sv_proj sv_sec sv_num
+    sv_proj="$(printf '%s' "${HUGO_SIGSTORE_TOKEN_SECRET_VERSION}" | awk -F/ '{print $2}')"
+    sv_sec="$(printf '%s' "${HUGO_SIGSTORE_TOKEN_SECRET_VERSION}" | awk -F/ '{print $4}')"
+    sv_num="$(printf '%s' "${HUGO_SIGSTORE_TOKEN_SECRET_VERSION}" | awk -F/ '{print $6}')"
+    if [ -n "$sv_proj" ] && [ -n "$sv_sec" ] && [ -n "$sv_num" ]; then
+      "$GCLOUD_BIN" secrets versions destroy "$sv_num" --secret="$sv_sec" --project="$sv_proj" --quiet >/dev/null 2>&1 || true
+    fi
+  fi
   upload_artifacts || true
   rm -rf "$WORK_TMP"
   return "$rc"
@@ -448,10 +457,10 @@ setup_toolchains() {
   if [ "$NEED_PLAYWRIGHT" -eq 1 ]; then
     printf '[dev-deploy-worker] installing JS workspace deps and Playwright Chromium\n'
     pnpm install --frozen-lockfile --prefer-offline
-    pnpm --filter playwright exec playwright install-deps chromium
+    pnpm --dir tests/playwright exec playwright install-deps chromium
     if [ -z "$(ls -A "$PLAYWRIGHT_BROWSERS_PATH" 2>/dev/null || true)" ]; then
       PW_BROWSERS_FRESH=1
-      pnpm --filter playwright exec playwright install chromium
+      pnpm --dir tests/playwright exec playwright install chromium --with-deps
     fi
   fi
 
@@ -510,6 +519,7 @@ SEAL_PUBKEY_OUT="${SEAL_PUBKEY_OUT}" \
 PLAYWRIGHT_SPECS="${PLAYWRIGHT_SPECS}" \
 REL="${REL:-}" \
 COSIGN_KEY="${COSIGN_KEY:-}" \
+HUGO_SIGSTORE_TOKEN_SECRET_VERSION="${HUGO_SIGSTORE_TOKEN_SECRET_VERSION:-}" \
 COSIGN_YES="true" \
   bash "${REPO_ROOT}/scripts/cloud/dev-deploy.sh"
 DEPLOY_RC=$?

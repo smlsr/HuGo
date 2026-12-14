@@ -1909,5 +1909,58 @@ fi
 kill "$SIG_SRV_PID" 2>/dev/null || true
 wait "$SIG_SRV_PID" 2>/dev/null || true
 
+# AC15c: Real Cloud Build metadata server (no /identity endpoint, 403 generateIdToken) falls back cleanly to ephemeral Secret Manager aud=sigstore token
+CB_META_PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
+CB_SIG_TOK="eyJhbGciOiJSUzI1NiJ9.eyJhdWQiOiJzaWdzdG9yZSJ9.ephemeral-secret-mgr-sigstore-token-never-print"
+python3 - "$CB_META_PORT" "$CB_SIG_TOK" >"${TMP_DIR}/cb-meta.log" 2>&1 <<'PY' &
+import base64, http.server, json, sys
+port, tok = int(sys.argv[1]), sys.argv[2]
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == "/meta/token" and self.headers.get("Metadata-Flavor") == "Google":
+            b = json.dumps({"access_token": "ya29.fake-cb-access-token"}).encode()
+            self.send_response(200); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+        elif self.path == "/meta/email" and self.headers.get("Metadata-Flavor") == "Google":
+            b = b"deployer@hugo-517401.iam.gserviceaccount.com"
+            self.send_response(200); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+        elif self.path.startswith("/meta/identity"):
+            self.send_response(404); self.end_headers()
+        elif self.path == "/sm/projects/hugo-517401/secrets/hugo-cloudbuild-sigstore-token/versions/7:access" and self.headers.get("Authorization") == "Bearer ya29.fake-cb-access-token":
+            b = json.dumps({"payload": {"data": base64.b64encode(tok.encode()).decode()}}).encode()
+            self.send_response(200); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+        else:
+            self.send_response(404); self.end_headers()
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length", "0") or 0))
+        self.send_response(403); self.end_headers()
+    def log_message(self, *args): pass
+srv = http.server.HTTPServer(("127.0.0.1", port), H)
+srv.serve_forever()
+PY
+CB_META_PID=$!
+sleep 0.2
+: > "$SIG_CAPTURE"
+CB_SIG_OUT="${TMP_DIR}/cb-sig-images.out"
+if TEST_SEQ_LOG="$SEQ_LOG" TEST_SIG_CAPTURE="$SIG_CAPTURE" \
+  HUGO_CLOUDBUILD=1 \
+  ACTIONS_ID_TOKEN_REQUEST_URL="" \
+  SIGSTORE_ID_TOKEN="" \
+  HUGO_GCE_METADATA_BASE="http://127.0.0.1:${CB_META_PORT}/meta" \
+  HUGO_IAM_CREDENTIALS_BASE="http://127.0.0.1:${CB_META_PORT}/iam" \
+  HUGO_SECRET_MANAGER_BASE="http://127.0.0.1:${CB_META_PORT}/sm" \
+  HUGO_SIGSTORE_TOKEN_SECRET_VERSION="projects/hugo-517401/secrets/hugo-cloudbuild-sigstore-token/versions/7" \
+  DOCKER_BIN="${SEQ_BIN}/docker" COSIGN_BIN="${SEQ_BIN}/cosign-sig" \
+  bash "${ROOT_DIR}/scripts/release/images.sh" --push --images "hugod" --jobs 1 \
+    --repo "us-central1-docker.pkg.dev/hugo-517401/hugo" --platforms "linux/amd64" \
+    --out "${TMP_DIR}/cb-sig-release.json" >"$CB_SIG_OUT" 2>&1; then
+  assert_contains "AC15c Cloud Build fallback fetches aud=sigstore token from Secret Manager version" "$SIG_CAPTURE" "--identity-token ${CB_SIG_TOK}"
+  assert_not_contains "AC15c images.sh never prints Secret Manager sigstore token" "$CB_SIG_OUT" "$CB_SIG_TOK"
+else
+  cat "$CB_SIG_OUT" >&2
+  bad "AC15c Cloud Build Secret Manager sigstore token fallback failed"
+fi
+kill "$CB_META_PID" 2>/dev/null || true
+wait "$CB_META_PID" 2>/dev/null || true
+
 printf '\nSummary: %d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]
