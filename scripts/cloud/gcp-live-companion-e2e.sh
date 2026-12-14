@@ -96,7 +96,7 @@ done
 
 [ -n "$STAGING_BUCKET" ] || STAGING_BUCKET="${PROJECT}-hugo-ci-cache"
 [ -n "$ARTIFACTS_BUCKET" ] || ARTIFACTS_BUCKET="${PROJECT}-dev-hugo-releases"
-[ -n "$CACHE_PREFIX" ] || CACHE_PREFIX="gs://${STAGING_BUCKET}/cache"
+[ -n "$CACHE_PREFIX" ] || CACHE_PREFIX="gs://${STAGING_BUCKET}/caches"
 
 if [ "$CANCEL_ONLY" -eq 1 ]; then
   cancel_args=(cancel-from-state --state-file "$STATE_FILE" --gcloud-bin "$GCLOUD_BIN")

@@ -341,8 +341,14 @@ setup_toolchains() {
   pids+=($!)
   ( restore_gcs_cache "tools-deploy" "${CACHE_DIR}/tools/deploy" "tools-deploy-v1-cosign${COSIGN_VERSION}-buildx${BUILDX_VERSION}.${ext}" || true ) &
   pids+=($!)
-  if [ "$NEED_PLAYWRIGHT" -eq 1 ]; then
-    ( restore_gcs_cache "playwright-chromium" "$PLAYWRIGHT_BROWSERS_PATH" "playwright-chromium-v1-${PNPM_LOCK_HASH}.${ext}" "playwright-chromium-v1-latest.${ext}" || true ) &
+  local pw_hit_flag="${WORK_TMP}/pw-cache-hit"
+  rm -f "$pw_hit_flag"
+  if [ "$NEED_PLAYWRIGHT" -eq 1 ] && [ "$PNPM_LOCK_HASH" != "none" ]; then
+    (
+      if restore_gcs_cache "playwright-chromium" "$PLAYWRIGHT_BROWSERS_PATH" "playwright-chromium-v1-${PNPM_LOCK_HASH}.${ext}"; then
+        touch "$pw_hit_flag"
+      fi
+    ) &
     pids+=($!)
   fi
 
@@ -406,17 +412,23 @@ setup_toolchains() {
   export PATH="${CACHE_DIR}/tools/go/bin:${CACHE_DIR}/tools/node/bin:${CACHE_DIR}/tools/deploy/bin:${PATH}"
   pnpm config set store-dir "$PNPM_STORE_DIR" >/dev/null 2>&1 || true
 
-  # Install cold-cache infra tools (terraform, helm, kubeconform) if missed.
+  # Install cold-cache infra tools (terraform, tflint, helm, kubeconform) if missed.
+  # Keep the full toolset matching scripts/ci/cloudbuild-worker.sh so the shared
+  # tools-infra-v1-* archive never omits tflint for CI infra lanes.
   if [ ! -x "${CACHE_DIR}/tools/infra/bin/terraform" ] \
+    || [ ! -x "${CACHE_DIR}/tools/infra/bin/tflint" ] \
     || [ ! -x "${CACHE_DIR}/tools/infra/bin/helm" ] \
     || [ ! -x "${CACHE_DIR}/tools/infra/bin/kubeconform" ]; then
     TOOLS_INFRA_FRESH=1
-    printf '[dev-deploy-worker] installing infra tools (terraform %s, helm %s, kubeconform %s)\n' \
-      "$TERRAFORM_VERSION" "$HELM_VERSION" "$KUBECONFORM_VERSION"
+    printf '[dev-deploy-worker] installing infra tools (terraform %s, tflint %s, helm %s, kubeconform %s)\n' \
+      "$TERRAFORM_VERSION" "$TFLINT_VERSION" "$HELM_VERSION" "$KUBECONFORM_VERSION"
     mkdir -p "${CACHE_DIR}/tools/infra/bin" "${WORK_TMP}/infra-dl"
     curl -fsSL "https://releases.hashicorp.com/terraform/${TERRAFORM_VERSION}/terraform_${TERRAFORM_VERSION}_linux_amd64.zip" \
       -o "${WORK_TMP}/infra-dl/terraform.zip"
     unzip -qo "${WORK_TMP}/infra-dl/terraform.zip" -d "${CACHE_DIR}/tools/infra/bin"
+    curl -fsSL "https://github.com/terraform-linters/tflint/releases/download/v${TFLINT_VERSION}/tflint_linux_amd64.zip" \
+      -o "${WORK_TMP}/infra-dl/tflint.zip"
+    unzip -qo "${WORK_TMP}/infra-dl/tflint.zip" -d "${CACHE_DIR}/tools/infra/bin"
     curl -fsSL "https://get.helm.sh/helm-v${HELM_VERSION}-linux-amd64.tar.gz" \
       -o "${WORK_TMP}/infra-dl/helm.tar.gz"
     tar -xzf "${WORK_TMP}/infra-dl/helm.tar.gz" -C "${WORK_TMP}/infra-dl"
@@ -458,7 +470,7 @@ setup_toolchains() {
     printf '[dev-deploy-worker] installing JS workspace deps and Playwright Chromium\n'
     pnpm install --frozen-lockfile --prefer-offline
     pnpm --dir tests/playwright exec playwright install-deps chromium
-    if [ -z "$(ls -A "$PLAYWRIGHT_BROWSERS_PATH" 2>/dev/null || true)" ]; then
+    if [ ! -f "$pw_hit_flag" ] || [ -z "$(ls -A "$PLAYWRIGHT_BROWSERS_PATH" 2>/dev/null || true)" ]; then
       PW_BROWSERS_FRESH=1
       pnpm --dir tests/playwright exec playwright install chromium --with-deps
     fi
@@ -631,10 +643,9 @@ if [ "$SKIP_TOOL_SETUP" != "1" ] && [ "$FAST_SECRET_MODE" -eq 0 ] && [ -n "${CAC
       "tools-deploy-v1-cosign${COSIGN_VERSION}-buildx${BUILDX_VERSION}.${ext}" &
     save_pids+=($!)
   fi
-  if [ "$PW_BROWSERS_FRESH" -eq 1 ]; then
-    pw_keys=("playwright-chromium-v1-latest.${ext}")
-    [ "$PNPM_LOCK_HASH" != "none" ] && pw_keys=("playwright-chromium-v1-${PNPM_LOCK_HASH}.${ext}" "${pw_keys[@]}")
-    save_gcs_cache --no-clobber "playwright-chromium" "$PLAYWRIGHT_BROWSERS_PATH" "${pw_keys[@]}" &
+  if [ "$PW_BROWSERS_FRESH" -eq 1 ] && [ "$PNPM_LOCK_HASH" != "none" ]; then
+    save_gcs_cache --no-clobber "playwright-chromium" "$PLAYWRIGHT_BROWSERS_PATH" \
+      "playwright-chromium-v1-${PNPM_LOCK_HASH}.${ext}" &
     save_pids+=($!)
   fi
   for pid in "${save_pids[@]+"${save_pids[@]}"}"; do

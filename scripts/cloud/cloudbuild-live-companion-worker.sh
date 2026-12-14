@@ -238,8 +238,16 @@ setup_toolchains() {
   pids+=($!)
   ( restore_gcs_cache "pnpm-store" "$PNPM_STORE_DIR" "pnpm-store-v1-${PNPM_LOCK_HASH}.${ext}" "pnpm-store-v1-latest.${ext}" || true ) &
   pids+=($!)
-  ( restore_gcs_cache "playwright-chromium" "$PLAYWRIGHT_BROWSERS_PATH" "playwright-chromium-v1-${PNPM_LOCK_HASH}.${ext}" "playwright-chromium-v1-latest.${ext}" || true ) &
-  pids+=($!)
+  local pw_hit_flag="${WORK_TMP}/pw-cache-hit"
+  rm -f "$pw_hit_flag"
+  if [ "$PNPM_LOCK_HASH" != "none" ]; then
+    (
+      if restore_gcs_cache "playwright-chromium" "$PLAYWRIGHT_BROWSERS_PATH" "playwright-chromium-v1-${PNPM_LOCK_HASH}.${ext}"; then
+        touch "$pw_hit_flag"
+      fi
+    ) &
+    pids+=($!)
+  fi
   local pid
   for pid in "${pids[@]+"${pids[@]}"}"; do
     wait "$pid" || true
@@ -287,7 +295,7 @@ setup_toolchains() {
   printf '[live-companion-worker] installing JS workspace deps and Playwright Chromium\n'
   pnpm install --frozen-lockfile --prefer-offline
   pnpm --dir tests/playwright exec playwright install-deps chromium
-  if [ -z "$(ls -A "$PLAYWRIGHT_BROWSERS_PATH" 2>/dev/null || true)" ]; then
+  if [ ! -f "$pw_hit_flag" ] || [ -z "$(ls -A "$PLAYWRIGHT_BROWSERS_PATH" 2>/dev/null || true)" ]; then
     PW_BROWSERS_FRESH=1
     pnpm --dir tests/playwright exec playwright install chromium --with-deps
   fi
@@ -346,13 +354,19 @@ if [ -f "${ARTIFACTS_DIR}/summary.json" ]; then
 import json, sys
 s = json.load(open(sys.argv[1], encoding="utf-8"))
 rc = int(sys.argv[3])
+checks = s.get("checks") or {}
+device_id = s.get("companion_device_id") or ""
+gcp_status = s.get("gcp_logs_status")
+if not gcp_status:
+    gcp_status = str(checks.get("gcp_logs_clean", "unknown"))
+comp_clean = checks.get("companion_logs_clean", "unknown")
 lines = [
     f"### 0- LIVE Companion E2E (`{s.get('version', 'unknown')}`)",
     "",
     f"- Status: **{'PASS' if rc == 0 else f'FAIL (exit {rc})'}**",
     f"- Base URL: `{s.get('base_url', '')}`",
-    f"- User: `{s.get('user_email', '')}` | Companion: `{s.get('companion_name', '')}` (`{s.get('device_id', '')}`)",
-    f"- GCP clean logs: `{s.get('gcp_clean_logs', 'unknown')}` | Companion clean logs: `{s.get('companion_clean_logs', 'unknown')}`",
+    f"- User: `{s.get('user_email', '')}` | Companion: `{s.get('companion_name', '')}` (`{device_id}`)",
+    f"- GCP clean logs: `{gcp_status}` | Companion clean logs: `{comp_clean}`",
     f"- Duration: `{s.get('duration_ms', 0)}ms`",
 ]
 with open(sys.argv[2], "w", encoding="utf-8") as fh:
@@ -373,10 +387,9 @@ if [ "$SKIP_TOOL_SETUP" != "1" ] && [ -n "${CACHE_PREFIX:-}" ] && [ "$SAVE_CACHE
     save_gcs_cache --no-clobber "tools-node" "${CACHE_DIR}/tools/node" "tools-node-${NODE_MAJOR}-pnpm-${PNPM_VERSION}-v1.${ext}" &
     save_pids+=($!)
   fi
-  if [ "$PW_BROWSERS_FRESH" -eq 1 ]; then
-    pw_keys=("playwright-chromium-v1-latest.${ext}")
-    [ "$PNPM_LOCK_HASH" != "none" ] && pw_keys=("playwright-chromium-v1-${PNPM_LOCK_HASH}.${ext}" "${pw_keys[@]}")
-    save_gcs_cache --no-clobber "playwright-chromium" "$PLAYWRIGHT_BROWSERS_PATH" "${pw_keys[@]}" &
+  if [ "$PW_BROWSERS_FRESH" -eq 1 ] && [ "$PNPM_LOCK_HASH" != "none" ]; then
+    save_gcs_cache --no-clobber "playwright-chromium" "$PLAYWRIGHT_BROWSERS_PATH" \
+      "playwright-chromium-v1-${PNPM_LOCK_HASH}.${ext}" &
     save_pids+=($!)
   fi
   for pid in "${save_pids[@]+"${save_pids[@]}"}"; do

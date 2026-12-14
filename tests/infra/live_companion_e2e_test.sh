@@ -122,6 +122,7 @@ printf 'SECRET=1\n' > "$STAGE_REPO/config/local.env"
 printf 'x\n' > "$STAGE_REPO/node_modules/pkg/index.js"
 printf 'x\n' > "$STAGE_REPO/artifacts/old.png"
 
+mkdir -p "$STAGE_REPO/.git/refs/heads" "$STAGE_REPO/.git/objects/info"
 STAGE_TAR="$TMP_OUT/staged.tar.gz"
 python3 "$SUBMITTER" stage --repo-root "$STAGE_REPO" --out "$STAGE_TAR" >/dev/null
 python3 - "$STAGE_TAR" <<'PYEOF'
@@ -129,6 +130,7 @@ import sys, tarfile
 with tarfile.open(sys.argv[1], "r:gz") as tf:
     names = set(tf.getnames())
     assert "./VERSION" in names and "./.git/HEAD" in names and "./.git/config" in names, names
+    assert "./.git/refs" in names and "./.git/refs/heads" in names, f"empty .git/refs dropped: {names}"
     for bad in ("./gha-creds-deadbeef.json", "./.env", "./config/local.env", "./node_modules/pkg/index.js", "./artifacts/old.png"):
         assert bad not in names, f"forbidden file staged: {bad}"
     cfg_txt = tf.extractfile("./.git/config").read().decode("utf-8")
@@ -188,10 +190,15 @@ GCLOUD_BIN="$FAKE_GC_BIN/gcloud" \
     --poll-interval 1 >/dev/null
 
 grep -Fq "builds submit gs://hugo-517401-hugo-ci-cache/staging/" "$FAKE_GC_LOG"
+grep -Fq "_CACHE_PREFIX=gs://hugo-517401-hugo-ci-cache/caches" "$FAKE_GC_LOG"
 grep -Fq -- "--service-account=projects/hugo-517401/serviceAccounts/deployer@hugo-517401.iam.gserviceaccount.com" "$FAKE_GC_LOG"
 grep -Fq "storage rm --quiet gs://hugo-517401-hugo-ci-cache/staging/" "$FAKE_GC_LOG"
 grep -Fq "BUILD_ID=cb-live-e2e-9999" "$CB_STATE"
 test -f "$CB_ART/summary.json"
+grep -Fq "companion_device_id" "$ROOT_DIR/scripts/cloud/cloudbuild-live-companion-worker.sh"
+grep -Fq "gcp_logs_status" "$ROOT_DIR/scripts/cloud/cloudbuild-live-companion-worker.sh"
+grep -Fq "companion_logs_clean" "$ROOT_DIR/scripts/cloud/cloudbuild-live-companion-worker.sh"
+! grep -Fq "playwright-chromium-v1-latest" "$ROOT_DIR/scripts/cloud/cloudbuild-live-companion-worker.sh"
 
 : > "$FAKE_GC_LOG"
 TEST_FAKE_GC_LOG="$FAKE_GC_LOG" TEST_BUILD_STATUS="WORKING" GCLOUD_BIN="$FAKE_GC_BIN/gcloud" \

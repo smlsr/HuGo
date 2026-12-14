@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import base64
 import gzip
+import http.client
 import json
 import os
 import re
@@ -298,6 +299,10 @@ def stage_source_tarball(repo_root: str, out_path: str) -> int:
                     rel_root = os.path.relpath(root, repo_abs).replace(os.sep, "/")
                     if rel_root == ".":
                         rel_root = ""
+                    else:
+                        # Emit directory entries explicitly so empty directories such as
+                        # .git/refs (in packed-refs clones) are preserved in the tarball.
+                        tf.add(root, arcname=f"./{rel_root}", recursive=False)
 
                     kept_dirs: list[str] = []
                     for d in sorted(dirs):
@@ -313,6 +318,10 @@ def stage_source_tarball(repo_root: str, out_path: str) -> int:
                         if rel_d.startswith("packages/") and d == "build":
                             continue
                         if rel_d.endswith("/build/test_cache"):
+                            continue
+                        full_d = os.path.join(root, d)
+                        if os.path.islink(full_d):
+                            tf.add(full_d, arcname=f"./{rel_d}", recursive=False)
                             continue
                         kept_dirs.append(d)
                     dirs[:] = kept_dirs
@@ -732,9 +741,9 @@ def gcloud_active_account(gcloud_bin: str) -> str:
     return ""
 
 
-def cancel_build_gcloud(gcloud_bin: str, build_id: str, project: str, region: str) -> None:
+def cancel_build_gcloud(gcloud_bin: str, build_id: str, project: str, region: str) -> bool:
     if not build_id or not project or not region:
-        return
+        return True
     desc = subprocess.run(
         [
             gcloud_bin,
@@ -748,12 +757,12 @@ def cancel_build_gcloud(gcloud_bin: str, build_id: str, project: str, region: st
         capture_output=True,
         text=True,
     )
-    status = desc.stdout.strip()
+    status = desc.stdout.strip() if desc.returncode == 0 else ""
     if status in TERMINAL_STATUSES:
         log_info(f"build {build_id} already terminal ({status}); no cancel needed")
-        return
+        return True
     log_info(f"cancelling active Cloud Build {build_id} (project={project}, region={region}, status={status or 'unknown'})")
-    subprocess.run(
+    res = subprocess.run(
         [
             gcloud_bin,
             "builds",
@@ -766,19 +775,35 @@ def cancel_build_gcloud(gcloud_bin: str, build_id: str, project: str, region: st
         capture_output=True,
         text=True,
     )
+    if res.returncode != 0:
+        log_err(f"gcloud builds cancel failed for {build_id} (rc={res.returncode})")
+        return False
+    return True
 
 
-def cancel_build_rest(rest: RestClient, build_id: str, project: str, region: str) -> None:
+def cancel_build_rest(rest: RestClient, build_id: str, project: str, region: str) -> bool:
     if not build_id or not project or not region:
-        return
+        return True
     base = f"https://cloudbuild.googleapis.com/v1/projects/{project}/locations/{region}/builds/{build_id}"
-    st, body = rest.json_request("GET", base)
+    try:
+        st, body = rest.json_request("GET", base)
+    except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as exc:
+        log_err(f"REST status check before cancel failed for {build_id}: {exc}")
+        st, body = 0, {}
     status = str(body.get("status") or "") if st == 200 else ""
     if status in TERMINAL_STATUSES:
         log_info(f"build {build_id} already terminal ({status}); no cancel needed")
-        return
+        return True
     log_info(f"cancelling active Cloud Build {build_id} (project={project}, region={region}, status={status or 'unknown'})")
-    rest.json_request("POST", f"{base}:cancel", payload={})
+    try:
+        cst, _ = rest.json_request("POST", f"{base}:cancel", payload={})
+        if 200 <= cst < 300:
+            return True
+        log_err(f"REST cancel returned HTTP {cst} for {build_id}")
+        return False
+    except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as exc:
+        log_err(f"REST cancel failed for {build_id}: {exc}")
+        return False
 
 
 def cmd_validate_config(args: argparse.Namespace) -> int:
@@ -810,14 +835,14 @@ def cmd_cancel_from_state(args: argparse.Namespace) -> int:
     reg = st.get("REGION", "")
     if not bid or not proj or not reg:
         return 0
-    if not args.prefer_rest and gcloud_available(args.gcloud_bin):
-        cancel_build_gcloud(args.gcloud_bin, bid, proj, reg)
-        return 0
+    if not args.prefer_rest and gcloud_available(args.gcloud_bin) and gcloud_active_account(args.gcloud_bin):
+        if cancel_build_gcloud(args.gcloud_bin, bid, proj, reg):
+            return 0
+        log_info("gcloud cancel failed; falling back to GCP_SA REST cancellation if available")
     sa = load_gcp_sa_dict()
     if sa is not None:
-        cancel_build_rest(RestClient(sa), bid, proj, reg)
-        return 0
-    log_err("cannot cancel build: neither gcloud nor GCP_SA is available")
+        return 0 if cancel_build_rest(RestClient(sa), bid, proj, reg) else 1
+    log_err("cannot cancel build: neither authenticated gcloud nor GCP_SA succeeded")
     return 1
 
 
@@ -1023,20 +1048,27 @@ def cmd_submit(args: argparse.Namespace) -> int:
 
         final_status = ""
         start_ts = time.time()
+        max_poll_errors = 12
+        poll_errors = 0
         if use_gcloud:
-            subprocess.run(
-                [
-                    args.gcloud_bin,
-                    "builds",
-                    "log",
-                    build_id,
-                    f"--project={project}",
-                    f"--region={region}",
-                    "--stream",
-                    "--quiet",
-                ],
-                check=False,
-            )
+            stream_remaining = max(1.0, args.max_wait - (time.time() - start_ts))
+            try:
+                subprocess.run(
+                    [
+                        args.gcloud_bin,
+                        "builds",
+                        "log",
+                        build_id,
+                        f"--project={project}",
+                        f"--region={region}",
+                        "--stream",
+                        "--quiet",
+                    ],
+                    timeout=stream_remaining,
+                    check=False,
+                )
+            except subprocess.TimeoutExpired:
+                log_err(f"gcloud log streaming hit --max-wait ({args.max_wait}s) for build {build_id}")
             while not cancelled_by_signal:
                 desc = subprocess.run(
                     [
@@ -1051,9 +1083,19 @@ def cmd_submit(args: argparse.Namespace) -> int:
                     capture_output=True,
                     text=True,
                 )
-                final_status = desc.stdout.strip()
-                if final_status in TERMINAL_STATUSES:
-                    break
+                if desc.returncode == 0:
+                    poll_errors = 0
+                    final_status = desc.stdout.strip()
+                    if final_status in TERMINAL_STATUSES:
+                        break
+                else:
+                    poll_errors += 1
+                    log_err(f"transient gcloud builds describe failure ({poll_errors}/{max_poll_errors}) for {build_id}")
+                    if poll_errors >= max_poll_errors:
+                        log_err(f"aborting wait after {poll_errors} consecutive status poll failures; cancelling {build_id}")
+                        cancel_build_gcloud(args.gcloud_bin, build_id, project, region)
+                        final_status = "POLL_ERROR"
+                        break
                 if time.time() - start_ts >= args.max_wait:
                     log_err(f"wait timeout ({args.max_wait}s) exceeded for build {build_id}; cancelling")
                     cancel_build_gcloud(args.gcloud_bin, build_id, project, region)
@@ -1065,25 +1107,65 @@ def cmd_submit(args: argparse.Namespace) -> int:
             log_obj = f"{logs_obj_prefix}/log-{build_id}.txt"
             log_offset = 0
             status_url = f"https://cloudbuild.googleapis.com/v1/projects/{project}/locations/{region}/builds/{build_id}"
+            transient_exc = (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError)
             while not cancelled_by_signal:
-                st, bdoc = rest_client.json_request("GET", status_url, timeout=30)
+                try:
+                    st, bdoc = rest_client.json_request("GET", status_url, timeout=30)
+                except transient_exc as exc:
+                    poll_errors += 1
+                    log_err(f"transient REST status poll error ({poll_errors}/{max_poll_errors}) for {build_id}: {exc}")
+                    if poll_errors >= max_poll_errors:
+                        log_err(f"aborting wait after {poll_errors} consecutive REST poll errors; cancelling {build_id}")
+                        cancel_build_rest(rest_client, build_id, project, region)
+                        final_status = "POLL_ERROR"
+                        break
+                    if time.time() - start_ts >= args.max_wait:
+                        log_err(f"wait timeout ({args.max_wait}s) exceeded for build {build_id}; cancelling")
+                        cancel_build_rest(rest_client, build_id, project, region)
+                        final_status = "WAIT_TIMEOUT"
+                        break
+                    time.sleep(min(args.poll_interval * poll_errors, 30))
+                    continue
+
                 if st == 200:
+                    poll_errors = 0
                     final_status = str(bdoc.get("status") or "")
-                rst, chunk = rest_client.gcs_read_range(staging_bucket, log_obj, log_offset)
-                if rst == 200 and log_offset > 0:
-                    chunk = chunk[log_offset:]
-                if rst in (200, 206) and chunk:
-                    sys.stdout.buffer.write(chunk)
-                    sys.stdout.buffer.flush()
-                    log_offset += len(chunk)
+                elif st in (429, 500, 502, 503, 504):
+                    poll_errors += 1
+                    log_err(f"transient HTTP {st} polling build {build_id} ({poll_errors}/{max_poll_errors})")
+                    if poll_errors >= max_poll_errors:
+                        log_err(f"aborting wait after {poll_errors} consecutive HTTP errors; cancelling {build_id}")
+                        cancel_build_rest(rest_client, build_id, project, region)
+                        final_status = "POLL_ERROR"
+                        break
+                else:
+                    log_err(f"unexpected HTTP {st} polling build {build_id}; cancelling")
+                    cancel_build_rest(rest_client, build_id, project, region)
+                    final_status = "POLL_ERROR"
+                    break
+
+                try:
+                    rst, chunk = rest_client.gcs_read_range(staging_bucket, log_obj, log_offset)
+                    if rst == 200 and log_offset > 0:
+                        chunk = chunk[log_offset:]
+                    if rst in (200, 206) and chunk:
+                        sys.stdout.buffer.write(chunk)
+                        sys.stdout.buffer.flush()
+                        log_offset += len(chunk)
+                except transient_exc as exc:
+                    log_err(f"transient GCS log poll error for {build_id}: {exc}")
+
                 if final_status in TERMINAL_STATUSES:
                     # One final log drain after terminal status.
-                    rst2, chunk2 = rest_client.gcs_read_range(staging_bucket, log_obj, log_offset)
-                    if rst2 == 200 and log_offset > 0:
-                        chunk2 = chunk2[log_offset:]
-                    if rst2 in (200, 206) and chunk2:
-                        sys.stdout.buffer.write(chunk2)
-                        sys.stdout.buffer.flush()
+                    try:
+                        rst2, chunk2 = rest_client.gcs_read_range(staging_bucket, log_obj, log_offset)
+                        if rst2 == 200 and log_offset > 0:
+                            chunk2 = chunk2[log_offset:]
+                        if rst2 in (200, 206) and chunk2:
+                            sys.stdout.buffer.write(chunk2)
+                            sys.stdout.buffer.flush()
+                    except transient_exc:
+                        pass
                     break
                 if time.time() - start_ts >= args.max_wait:
                     log_err(f"wait timeout ({args.max_wait}s) exceeded for build {build_id}; cancelling")
@@ -1112,17 +1194,20 @@ def cmd_submit(args: argparse.Namespace) -> int:
                 )
             else:
                 assert rest_client is not None
-                art_bucket, art_prefix = parse_gcs_uri(artifacts_uri)
-                prefix_slash = f"{art_prefix.rstrip('/')}/" if art_prefix else ""
-                art_root = os.path.realpath(args.artifacts_dir)
-                for obj in rest_client.gcs_list_prefix(art_bucket, prefix_slash):
-                    rel = obj[len(prefix_slash) :] if prefix_slash and obj.startswith(prefix_slash) else obj
-                    if not rel or rel.endswith("/"):
-                        continue
-                    dst = os.path.realpath(os.path.join(art_root, rel))
-                    if not dst.startswith(art_root + os.sep):
-                        continue
-                    rest_client.gcs_download_object(art_bucket, obj, dst)
+                try:
+                    art_bucket, art_prefix = parse_gcs_uri(artifacts_uri)
+                    prefix_slash = f"{art_prefix.rstrip('/')}/" if art_prefix else ""
+                    art_root = os.path.realpath(args.artifacts_dir)
+                    for obj in rest_client.gcs_list_prefix(art_bucket, prefix_slash):
+                        rel = obj[len(prefix_slash) :] if prefix_slash and obj.startswith(prefix_slash) else obj
+                        if not rel or rel.endswith("/"):
+                            continue
+                        dst = os.path.realpath(os.path.join(art_root, rel))
+                        if not dst.startswith(art_root + os.sep):
+                            continue
+                        rest_client.gcs_download_object(art_bucket, obj, dst)
+                except Exception as exc:
+                    log_err(f"best-effort GCS artifact download failed: {exc}")
 
         gh_summary = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()
         if gh_summary:

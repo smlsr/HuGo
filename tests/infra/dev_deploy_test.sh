@@ -692,7 +692,7 @@ assert "secrets." not in yaml.safe_dump(val_job), "validate job must never refer
 
 job = doc["jobs"]["dev-deploy"]
 assert job.get("needs") == "validate" or "validate" in (job.get("needs") or []), "dev-deploy must depend on validate"
-assert job["timeout-minutes"] == 60, f"timeout-minutes={job.get('timeout-minutes')}"
+assert job["timeout-minutes"] >= 70, f"timeout-minutes={job.get('timeout-minutes')} must exceed 3720s Cloud Build wait"
 conc = job["concurrency"]
 assert conc["group"] == "dev-deploy-hugo-517401", f"concurrency.group={conc.get('group')}"
 assert conc["cancel-in-progress"] is False, "cancel-in-progress must be false"
@@ -701,6 +701,8 @@ env = job["env"]
 assert env["TF_VAR_edge_manage_dns_zone"] == "false"
 assert env["TF_VAR_edge_enable_adaptive_protection"] == "false"
 assert "RUN_LIVE_COMPANION_E2E" in env
+run_e2e_expr = str(env["RUN_LIVE_COMPANION_E2E"])
+assert "workflow_dispatch" in run_e2e_expr, f"RUN_LIVE_COMPANION_E2E must guard workflow_dispatch so push/PR default to 1: {run_e2e_expr}"
 
 auth_steps = [s for s in job["steps"] if str(s.get("uses", "")).startswith("google-github-actions/auth@")]
 assert len(auth_steps) == 1, "expected exactly one google-github-actions/auth step"
@@ -1779,6 +1781,7 @@ SEAL_PUBKEY_OUT="$CB_SEAL_OUT" \
     --poll-interval 1 >/dev/null 2>&1; then
   assert_contains "AC14 submits staged tarball to Cloud Build" "$CB_FAKE_LOG" "builds submit gs://hugo-517401-hugo-ci-cache/staging/"
   assert_contains "AC14 uses custom delimiter for comma-separated _PLATFORMS" "$CB_FAKE_LOG" "--substitutions=^|^"
+  assert_contains "AC14 sets default CACHE_PREFIX to /caches matching CI lifecycle" "$CB_FAKE_LOG" "_CACHE_PREFIX=gs://hugo-517401-hugo-ci-cache/caches"
   assert_contains "AC14 sets non-compute serviceAccount" "$CB_FAKE_LOG" "--service-account=projects/hugo-517401/serviceAccounts/deployer@hugo-517401.iam.gserviceaccount.com"
   assert_contains "AC14 cleans up staged source tarball after build" "$CB_FAKE_LOG" "storage rm --quiet gs://hugo-517401-hugo-ci-cache/staging/"
   assert_contains "AC14 copies downloaded seal-pubkey.pem to SEAL_PUBKEY_OUT" "$CB_SEAL_OUT" "BEGIN PUBLIC KEY"
@@ -1787,10 +1790,35 @@ else
   bad "AC14 fake-gcloud dev-deploy submit failed"
 fi
 
+assert_contains "AC14 dev-deploy worker installs tflint in shared tools-infra cache" \
+  "${ROOT_DIR}/scripts/cloud/cloudbuild-dev-deploy-worker.sh" "tflint_linux_amd64.zip"
+assert_not_contains "AC14 dev-deploy worker does not fall back to stale playwright-chromium-v1-latest cache" \
+  "${ROOT_DIR}/scripts/cloud/cloudbuild-dev-deploy-worker.sh" "playwright-chromium-v1-latest"
+
 : > "$CB_FAKE_LOG"
 TEST_CB_FAKE_LOG="$CB_FAKE_LOG" TEST_CB_BUILD_STATUS="WORKING" GCLOUD_BIN="${CB_FAKE_BIN}/gcloud" \
   bash "$GCP_DEV_SCRIPT" --cancel-from-state --state-file "$CB_DEV_STATE" >/dev/null 2>&1
 assert_contains "AC14 --cancel-from-state cancels WORKING Cloud Build" "$CB_FAKE_LOG" "builds cancel cb-dev-deploy-4242 --project=hugo-517401 --region=us-central1"
+
+# AC14b: unauthenticated gcloud with no GCP_SA must fail closed on --cancel-from-state (not silently return 0)
+CB_UNAUTH_BIN="${TMP_DIR}/cb-unauth-bin"
+mkdir -p "$CB_UNAUTH_BIN"
+cat > "${CB_UNAUTH_BIN}/gcloud" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+chmod +x "${CB_UNAUTH_BIN}/gcloud"
+set +e
+GCP_SA="" GOOGLE_APPLICATION_CREDENTIALS="" CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE="" \
+  GCLOUD_BIN="${CB_UNAUTH_BIN}/gcloud" \
+  bash "$GCP_DEV_SCRIPT" --cancel-from-state --state-file "$CB_DEV_STATE" >/dev/null 2>&1
+rc_unauth_cancel=$?
+set -e
+if [ "$rc_unauth_cancel" -ne 0 ]; then
+  ok "AC14b --cancel-from-state fails closed when gcloud has no active account and GCP_SA is unset"
+else
+  bad "AC14b --cancel-from-state fails closed when gcloud has no active account and GCP_SA is unset"
+fi
 
 set +e
 TEST_CB_FAKE_LOG="$CB_FAKE_LOG" GCLOUD_BIN="${CB_FAKE_BIN}/gcloud" \
