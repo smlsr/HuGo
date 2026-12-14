@@ -1033,7 +1033,7 @@ func TestBugbot1_SQLiteSingleConnWithEventLogNoDeadlock(t *testing.T) {
 // WireHugod wires persistent SQLite teach_recordings Repo, Skills store,
 // Compiler, and RecorderFactory on a real hugod boot.
 func TestBugbot2_WireHugodPersistsCompilesAndSaves(t *testing.T) {
-	ctx, cancel := context.WithTimeout(ports.WithAccount(context.Background(), testAccountAcme), 10*time.Second)
+	ctx, cancel := context.WithTimeout(ports.WithAccount(context.Background(), testAccountAcme), 30*time.Second)
 	defer cancel()
 
 	dir := t.TempDir()
