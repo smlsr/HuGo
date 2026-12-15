@@ -49,6 +49,8 @@ class PlatformUser {
 
      this.accountBlocked,
 
+     this.personalPlanBlocked,
+
      this.inviteId,
 
      this.invitedPlanId,
@@ -220,7 +222,7 @@ class PlatformUser {
 
 
 
-      /// True when the user's primary account is on the `blocked` plan or the user status is `blocked` (`CR-049`).
+      /// True when the user is blocked via user status (`status == 'blocked'`), a personal workspace on the `blocked` plan, or any shared organization workspace on the `blocked` plan (`CR-049`).
   @JsonKey(
     
     name: r'account_blocked',
@@ -230,6 +232,19 @@ class PlatformUser {
 
 
   final bool? accountBlocked;
+
+
+
+      /// True only when the user has a personal workspace whose assigned plan is the system-protected `blocked` plan (`CR-049`).
+  @JsonKey(
+    
+    name: r'personal_plan_blocked',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final bool? personalPlanBlocked;
 
 
 
@@ -327,6 +342,7 @@ class PlatformUser {
       other.primaryPlanId == primaryPlanId &&
       other.primaryPlanName == primaryPlanName &&
       other.accountBlocked == accountBlocked &&
+      other.personalPlanBlocked == personalPlanBlocked &&
       other.inviteId == inviteId &&
       other.invitedPlanId == invitedPlanId &&
       other.invitedPlanName == invitedPlanName &&
@@ -350,6 +366,7 @@ class PlatformUser {
         primaryPlanId.hashCode +
         primaryPlanName.hashCode +
         accountBlocked.hashCode +
+        personalPlanBlocked.hashCode +
         inviteId.hashCode +
         invitedPlanId.hashCode +
         invitedPlanName.hashCode +

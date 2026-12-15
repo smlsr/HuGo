@@ -37,6 +37,8 @@ abstract class _$PlatformUserCWProxy {
 
   PlatformUser accountBlocked(bool? accountBlocked);
 
+  PlatformUser personalPlanBlocked(bool? personalPlanBlocked);
+
   PlatformUser inviteId(String? inviteId);
 
   PlatformUser invitedPlanId(String? invitedPlanId);
@@ -70,6 +72,7 @@ abstract class _$PlatformUserCWProxy {
     String? primaryPlanId,
     String? primaryPlanName,
     bool? accountBlocked,
+    bool? personalPlanBlocked,
     String? inviteId,
     String? invitedPlanId,
     String? invitedPlanName,
@@ -139,6 +142,10 @@ class _$PlatformUserCWProxyImpl implements _$PlatformUserCWProxy {
       this(accountBlocked: accountBlocked);
 
   @override
+  PlatformUser personalPlanBlocked(bool? personalPlanBlocked) =>
+      this(personalPlanBlocked: personalPlanBlocked);
+
+  @override
   PlatformUser inviteId(String? inviteId) => this(inviteId: inviteId);
 
   @override
@@ -181,6 +188,7 @@ class _$PlatformUserCWProxyImpl implements _$PlatformUserCWProxy {
     Object? primaryPlanId = const $CopyWithPlaceholder(),
     Object? primaryPlanName = const $CopyWithPlaceholder(),
     Object? accountBlocked = const $CopyWithPlaceholder(),
+    Object? personalPlanBlocked = const $CopyWithPlaceholder(),
     Object? inviteId = const $CopyWithPlaceholder(),
     Object? invitedPlanId = const $CopyWithPlaceholder(),
     Object? invitedPlanName = const $CopyWithPlaceholder(),
@@ -245,6 +253,10 @@ class _$PlatformUserCWProxyImpl implements _$PlatformUserCWProxy {
           ? _value.accountBlocked
           // ignore: cast_nullable_to_non_nullable
           : accountBlocked as bool?,
+      personalPlanBlocked: personalPlanBlocked == const $CopyWithPlaceholder()
+          ? _value.personalPlanBlocked
+          // ignore: cast_nullable_to_non_nullable
+          : personalPlanBlocked as bool?,
       inviteId: inviteId == const $CopyWithPlaceholder()
           ? _value.inviteId
           // ignore: cast_nullable_to_non_nullable
@@ -336,6 +348,10 @@ PlatformUser _$PlatformUserFromJson(
         (v) => v as String?,
       ),
       accountBlocked: $checkedConvert('account_blocked', (v) => v as bool?),
+      personalPlanBlocked: $checkedConvert(
+        'personal_plan_blocked',
+        (v) => v as bool?,
+      ),
       inviteId: $checkedConvert('invite_id', (v) => v as String?),
       invitedPlanId: $checkedConvert('invited_plan_id', (v) => v as String?),
       invitedPlanName: $checkedConvert(
@@ -373,6 +389,7 @@ PlatformUser _$PlatformUserFromJson(
     'primaryPlanId': 'primary_plan_id',
     'primaryPlanName': 'primary_plan_name',
     'accountBlocked': 'account_blocked',
+    'personalPlanBlocked': 'personal_plan_blocked',
     'inviteId': 'invite_id',
     'invitedPlanId': 'invited_plan_id',
     'invitedPlanName': 'invited_plan_name',
@@ -400,6 +417,7 @@ Map<String, dynamic> _$PlatformUserToJson(
   'primary_plan_id': ?instance.primaryPlanId,
   'primary_plan_name': ?instance.primaryPlanName,
   'account_blocked': ?instance.accountBlocked,
+  'personal_plan_blocked': ?instance.personalPlanBlocked,
   'invite_id': ?instance.inviteId,
   'invited_plan_id': ?instance.invitedPlanId,
   'invited_plan_name': ?instance.invitedPlanName,

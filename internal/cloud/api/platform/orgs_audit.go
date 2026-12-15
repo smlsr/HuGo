@@ -1552,6 +1552,7 @@ func (h *Handler) loadPlatformUsers(ctx context.Context, mtFilter, orgFilter, se
 			CreatedAt:      u.CreatedAt.UTC(),
 		}
 		accountBlocked := userStatus == corestore.UserStatusBlocked
+		personalPlanBlocked := false
 		if primary != nil {
 			aid := primary.AccountId
 			aname := primary.AccountName
@@ -1577,14 +1578,14 @@ func (h *Handler) loadPlatformUsers(ctx context.Context, mtFilter, orgFilter, se
 				}
 			}
 		}
-		if !accountBlocked {
-			for _, s := range summaries {
-				if s.AccountKind == gen.UserMembershipSummaryAccountKindPersonal {
-					if acct, ok := acctMap[s.AccountId]; ok && corestore.IsBlockedPlanID(acct.PlanID) {
-						accountBlocked = true
-						break
-					}
-				}
+		for _, s := range summaries {
+			acct, ok := acctMap[s.AccountId]
+			if !ok || !corestore.IsBlockedPlanID(acct.PlanID) {
+				continue
+			}
+			accountBlocked = true
+			if s.AccountKind == gen.UserMembershipSummaryAccountKindPersonal {
+				personalPlanBlocked = true
 			}
 		}
 		if inv, hasInv := inviteByUser[uid]; hasInv {
@@ -1602,6 +1603,7 @@ func (h *Handler) loadPlatformUsers(ctx context.Context, mtFilter, orgFilter, se
 			row.InvitedAt = &invAt
 		}
 		row.AccountBlocked = &accountBlocked
+		row.PersonalPlanBlocked = &personalPlanBlocked
 		out = append(out, row)
 	}
 	return out, nil

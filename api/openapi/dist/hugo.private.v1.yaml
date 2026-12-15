@@ -53496,8 +53496,9 @@ components:
         users from Org `member` users (`CR-030`, `CR-049`).
       properties:
         account_blocked:
-          description: True when the user's primary account is on the `blocked` plan
-            or the user status is `blocked` (`CR-049`).
+          description: True when the user is blocked via user status (`status == 'blocked'`),
+            a personal workspace on the `blocked` plan, or any shared organization
+            workspace on the `blocked` plan (`CR-049`).
           type: boolean
         auth_type:
           type: string
@@ -53535,6 +53536,10 @@ components:
           items:
             $ref: '#/components/schemas/UserMembershipSummary'
           type: array
+        personal_plan_blocked:
+          description: True only when the user has a personal workspace whose assigned
+            plan is the system-protected `blocked` plan (`CR-049`).
+          type: boolean
         primary_account_id:
           type: string
         primary_account_kind:

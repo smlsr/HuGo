@@ -16636,8 +16636,10 @@ export interface components {
             primary_plan_id?: string;
             /** @description Display name of the user's primary account plan (`CR-049`). */
             primary_plan_name?: string;
-            /** @description True when the user's primary account is on the `blocked` plan or the user status is `blocked` (`CR-049`). */
+            /** @description True when the user is blocked via user status (`status == 'blocked'`), a personal workspace on the `blocked` plan, or any shared organization workspace on the `blocked` plan (`CR-049`). */
             account_blocked?: boolean;
+            /** @description True only when the user has a personal workspace whose assigned plan is the system-protected `blocked` plan (`CR-049`). */
+            personal_plan_blocked?: boolean;
             /** @description Pending or historical invite ULID when this user was created via platform invite (`CR-049`). */
             invite_id?: string;
             /** @description Plan slug assigned to this invited user for sign-up / JIT claim (`CR-049`). */

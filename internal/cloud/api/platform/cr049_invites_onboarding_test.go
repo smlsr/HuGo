@@ -737,3 +737,216 @@ func TestCR049_ShardB_InvitesAndBlockedPlanGuards(t *testing.T) {
 		}
 	}
 }
+
+// TestCR049_Round3_PersonalPlanBlockedAndStatusBlockedOrgRestore verifies that
+// GET /api/v1/platform/users distinguishes `account_blocked` from
+// `personal_plan_blocked` across status-blocked org-only members, status-blocked
+// dual-membership users with paid personal plans, multi-org members with a
+// blocked secondary org, and active org members whose personal workspace is on
+// `blocked`, and that restoring status-blocked org members with `{"status":"active"}`
+// never auto-provisions a personal workspace or overwrites a paid personal plan.
+func TestCR049_Round3_PersonalPlanBlockedAndStatusBlockedOrgRestore(t *testing.T) {
+	ctx := context.Background()
+	env := setupPlatformAdminTestEnv(t)
+	seedBlockedPlanForTest(t, env)
+
+	if err := env.store.DB().WithContext(ctx).Table("accounts").
+		Where("id = ?", acmeAccountID).
+		Update("plan_id", "team").Error; err != nil {
+		t.Fatalf("set acme plan_id=team: %v", err)
+	}
+
+	getUser := func(uid string) gen.PlatformUser {
+		t.Helper()
+		_, rec := env.do(http.MethodGet, "/api/v1/platform/users", "operator@hugo.test", nil, nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /platform/users status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		var list gen.PlatformUserList
+		if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
+			t.Fatalf("decode PlatformUserList: %v", err)
+		}
+		for _, item := range list.Items {
+			if item.Id == uid {
+				return item
+			}
+		}
+		t.Fatalf("user %s not found in GET /platform/users", uid)
+		return gen.PlatformUser{}
+	}
+
+	// 1. Status-blocked org-only member: GET reports account_blocked=true and
+	// personal_plan_blocked=false; restoring via `{"status":"active"}` does NOT
+	// auto-create a personal workspace.
+	_, recOrgOnly := env.do(http.MethodPost, "/api/v1/platform/users", "operator@hugo.test",
+		map[string]string{"Idempotency-Key": "cr049-r3-orgonly-create"},
+		map[string]any{
+			"email":           "r3.orgonly@acme.test",
+			"display_name":    "R3 Org Only",
+			"membership_type": "member",
+			"account_id":      acmeAccountID,
+			"role":            "member",
+		})
+	if recOrgOnly.Code != http.StatusCreated {
+		t.Fatalf("create org-only status=%d body=%s", recOrgOnly.Code, recOrgOnly.Body.String())
+	}
+	var orgOnly gen.PlatformUser
+	if err := json.Unmarshal(recOrgOnly.Body.Bytes(), &orgOnly); err != nil {
+		t.Fatalf("decode orgOnly: %v", err)
+	}
+	_, recStatusBlock := env.do(http.MethodPatch, "/api/v1/platform/users/"+orgOnly.Id, "operator@hugo.test",
+		map[string]string{"Idempotency-Key": "cr049-r3-orgonly-statusblock"},
+		map[string]any{"status": "blocked"})
+	if recStatusBlock.Code != http.StatusOK {
+		t.Fatalf("status-block org-only status=%d body=%s", recStatusBlock.Code, recStatusBlock.Body.String())
+	}
+	listedOrgOnly := getUser(orgOnly.Id)
+	if listedOrgOnly.AccountBlocked == nil || !*listedOrgOnly.AccountBlocked {
+		t.Fatalf("expected account_blocked=true for status-blocked org-only member, got %+v", listedOrgOnly)
+	}
+	if listedOrgOnly.PersonalPlanBlocked == nil || *listedOrgOnly.PersonalPlanBlocked {
+		t.Fatalf("expected personal_plan_blocked=false for status-blocked org-only member, got %+v", listedOrgOnly)
+	}
+
+	_, recRestoreOrgOnly := env.do(http.MethodPatch, "/api/v1/platform/users/"+orgOnly.Id, "operator@hugo.test",
+		map[string]string{"Idempotency-Key": "cr049-r3-orgonly-restore"},
+		map[string]any{"status": "active"})
+	if recRestoreOrgOnly.Code != http.StatusOK {
+		t.Fatalf("restore status-blocked org-only status=%d body=%s", recRestoreOrgOnly.Code, recRestoreOrgOnly.Body.String())
+	}
+	restoredOrgOnly := getUser(orgOnly.Id)
+	if restoredOrgOnly.Status != corestore.UserStatusActive ||
+		restoredOrgOnly.AccountBlocked == nil || *restoredOrgOnly.AccountBlocked ||
+		restoredOrgOnly.PersonalPlanBlocked == nil || *restoredOrgOnly.PersonalPlanBlocked {
+		t.Fatalf("unexpected restored org-only user: %+v", restoredOrgOnly)
+	}
+	if len(restoredOrgOnly.Memberships) != 1 || restoredOrgOnly.Memberships[0].AccountKind != gen.UserMembershipSummaryAccountKindOrg {
+		t.Fatalf("restoring status-blocked org-only member must not auto-create a personal workspace, got memberships=%+v", restoredOrgOnly.Memberships)
+	}
+
+	// 2. Status-blocked dual-membership user (org=acme team + personal=pro):
+	// GET reports account_blocked=true and personal_plan_blocked=false;
+	// restoring via `{"status":"active"}` preserves personal plan `pro`.
+	_, recDual := env.do(http.MethodPost, "/api/v1/platform/users", "operator@hugo.test",
+		map[string]string{"Idempotency-Key": "cr049-r3-dual-create"},
+		map[string]any{
+			"email":           "r3.dual@acme.test",
+			"display_name":    "R3 Dual Member",
+			"membership_type": "individual",
+			"plan_id":         "pro",
+		})
+	if recDual.Code != http.StatusCreated {
+		t.Fatalf("create dual status=%d body=%s", recDual.Code, recDual.Body.String())
+	}
+	var dual gen.PlatformUser
+	if err := json.Unmarshal(recDual.Body.Bytes(), &dual); err != nil {
+		t.Fatalf("decode dual: %v", err)
+	}
+	dualPersonalAcctID := *dual.PrimaryAccountId
+	_, recAssign := env.do(http.MethodPut, "/api/v1/platform/users/"+dual.Id+"/membership", "operator@hugo.test",
+		map[string]string{"Idempotency-Key": "cr049-r3-dual-assign"},
+		map[string]any{
+			"membership_type": "member",
+			"account_id":      acmeAccountID,
+			"role":            "member",
+		})
+	if recAssign.Code != http.StatusOK {
+		t.Fatalf("assign dual to acme status=%d body=%s", recAssign.Code, recAssign.Body.String())
+	}
+	_, recDualBlock := env.do(http.MethodPatch, "/api/v1/platform/users/"+dual.Id, "operator@hugo.test",
+		map[string]string{"Idempotency-Key": "cr049-r3-dual-statusblock"},
+		map[string]any{"status": "blocked"})
+	if recDualBlock.Code != http.StatusOK {
+		t.Fatalf("status-block dual status=%d body=%s", recDualBlock.Code, recDualBlock.Body.String())
+	}
+	listedDual := getUser(dual.Id)
+	if listedDual.AccountBlocked == nil || !*listedDual.AccountBlocked {
+		t.Fatalf("expected account_blocked=true for status-blocked dual user, got %+v", listedDual)
+	}
+	if listedDual.PersonalPlanBlocked == nil || *listedDual.PersonalPlanBlocked {
+		t.Fatalf("expected personal_plan_blocked=false for status-blocked dual user with pro personal plan, got %+v", listedDual)
+	}
+	_, recDualRestore := env.do(http.MethodPatch, "/api/v1/platform/users/"+dual.Id, "operator@hugo.test",
+		map[string]string{"Idempotency-Key": "cr049-r3-dual-restore"},
+		map[string]any{"status": "active"})
+	if recDualRestore.Code != http.StatusOK {
+		t.Fatalf("restore status-blocked dual status=%d body=%s", recDualRestore.Code, recDualRestore.Body.String())
+	}
+	personalAcct, err := env.store.Accounts().Get(ctx, dualPersonalAcctID)
+	if err != nil || personalAcct.PlanID != "pro" {
+		t.Fatalf("restoring status-blocked dual member must preserve personal plan=pro, got plan=%q err=%v", personalAcct.PlanID, err)
+	}
+
+	// 3. Active multi-org member whose primary org (acme) is on `team` and whose
+	// secondary org (`zeta-blocked`) is on `blocked` (personal plan NOT blocked):
+	// GET reports account_blocked=true and personal_plan_blocked=false.
+	_, recBlockedOrg := env.do(http.MethodPost, "/api/v1/platform/orgs", "operator@hugo.test",
+		map[string]string{"Idempotency-Key": "cr049-r3-zeta-org"},
+		map[string]any{
+			"name":    "Zeta Blocked Org",
+			"slug":    "zeta-blocked",
+			"plan_id": corestore.BlockedPlanID,
+		})
+	if recBlockedOrg.Code != http.StatusCreated {
+		t.Fatalf("create zeta-blocked org status=%d body=%s", recBlockedOrg.Code, recBlockedOrg.Body.String())
+	}
+	var zetaOrg struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(recBlockedOrg.Body.Bytes(), &zetaOrg); err != nil {
+		t.Fatalf("decode zetaOrg: %v", err)
+	}
+	if err := env.store.DB().WithContext(ctx).Table("memberships").Create(&corestore.Membership{
+		ID:        corestore.NewULID(),
+		AccountID: zetaOrg.ID,
+		UserID:    orgOnly.Id,
+	}).Error; err != nil {
+		t.Fatalf("add orgOnly membership in zeta-blocked: %v", err)
+	}
+	listedMultiOrg := getUser(orgOnly.Id)
+	if listedMultiOrg.PrimaryPlanId == nil || *listedMultiOrg.PrimaryPlanId != "team" {
+		t.Fatalf("expected primary org plan=team (acme sorts before zeta-blocked), got %+v", listedMultiOrg)
+	}
+	if listedMultiOrg.AccountBlocked == nil || !*listedMultiOrg.AccountBlocked {
+		t.Fatalf("expected account_blocked=true when secondary org is on blocked plan, got %+v", listedMultiOrg)
+	}
+	if listedMultiOrg.PersonalPlanBlocked == nil || *listedMultiOrg.PersonalPlanBlocked {
+		t.Fatalf("expected personal_plan_blocked=false when only secondary org is blocked, got %+v", listedMultiOrg)
+	}
+
+	// 4. Active org member whose personal workspace IS on `blocked`:
+	// GET reports account_blocked=true AND personal_plan_blocked=true;
+	// restoring via `{"status":"active","plan_id":"free"}` clears both.
+	_, recDualPersonalBlock := env.do(http.MethodPatch, "/api/v1/platform/users/"+dual.Id, "operator@hugo.test",
+		map[string]string{"Idempotency-Key": "cr049-r3-dual-personalblock"},
+		map[string]any{"plan_id": corestore.BlockedPlanID})
+	if recDualPersonalBlock.Code != http.StatusOK {
+		t.Fatalf("block dual personal plan status=%d body=%s", recDualPersonalBlock.Code, recDualPersonalBlock.Body.String())
+	}
+	listedDualBlocked := getUser(dual.Id)
+	if listedDualBlocked.Status != corestore.UserStatusActive ||
+		listedDualBlocked.AccountBlocked == nil || !*listedDualBlocked.AccountBlocked ||
+		listedDualBlocked.PersonalPlanBlocked == nil || !*listedDualBlocked.PersonalPlanBlocked {
+		t.Fatalf("expected status=active, account_blocked=true, personal_plan_blocked=true; got %+v", listedDualBlocked)
+	}
+	_, recDualPersonalRestore := env.do(http.MethodPatch, "/api/v1/platform/users/"+dual.Id, "operator@hugo.test",
+		map[string]string{"Idempotency-Key": "cr049-r3-dual-personalrestore"},
+		map[string]any{"status": "active", "plan_id": "free"})
+	if recDualPersonalRestore.Code != http.StatusOK {
+		t.Fatalf("restore dual personal plan status=%d body=%s", recDualPersonalRestore.Code, recDualPersonalRestore.Body.String())
+	}
+	listedDualRestored := getUser(dual.Id)
+	if listedDualRestored.AccountBlocked == nil || *listedDualRestored.AccountBlocked ||
+		listedDualRestored.PersonalPlanBlocked == nil || *listedDualRestored.PersonalPlanBlocked {
+		t.Fatalf("expected both blocked flags cleared after restore, got %+v", listedDualRestored)
+	}
+
+	for _, line := range strings.Split(strings.TrimSpace(env.logBuf.String()), "\n") {
+		if line == "" {
+			continue
+		}
+		if strings.Contains(line, `"level":"WARN"`) || strings.Contains(line, `"level":"ERROR"`) {
+			t.Fatalf("unexpected WARN/ERROR log: %s", line)
+		}
+	}
+}

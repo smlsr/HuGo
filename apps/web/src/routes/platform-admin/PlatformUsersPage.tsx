@@ -1194,19 +1194,18 @@ export function PlatformUsersPage({
                       userStatus === 'blocked' ||
                       userStatus === 'suspended' ||
                       userStatus === 'disabled';
+                    const primaryPlanIsBlocked =
+                      (u.primary_plan_id ?? '').toLowerCase() === 'blocked';
+                    const personalPlanIsBlocked =
+                      typeof u.personal_plan_blocked === 'boolean'
+                        ? u.personal_plan_blocked
+                        : u.primary_account_kind === 'personal' && primaryPlanIsBlocked;
                     const isBlocked =
                       !isInvited &&
                       (Boolean(u.account_blocked) ||
                         userStatus === 'blocked' ||
-                        (u.primary_plan_id ?? '').toLowerCase() === 'blocked');
-                    const primaryPlanIsBlocked =
-                      (u.primary_plan_id ?? '').toLowerCase() === 'blocked';
-                    const isOrgPlanBlocked =
-                      u.primary_account_kind === 'org' && primaryPlanIsBlocked;
-                    const personalPlanIsBlocked =
-                      u.primary_account_kind === 'personal'
-                        ? primaryPlanIsBlocked
-                        : Boolean(u.account_blocked) && !isOrgPlanBlocked;
+                        primaryPlanIsBlocked ||
+                        personalPlanIsBlocked);
                     const canRestoreUser = isRestorableNonActive || personalPlanIsBlocked;
                     const displayPlanName = isInvited
                       ? u.invited_plan_name ?? u.invited_plan_id ?? u.primary_plan_name ?? 'Default'
@@ -1386,7 +1385,7 @@ export function PlatformUsersPage({
                                     updateUserMutation.mutate({
                                       userId: u.id,
                                       body: {
-                                        ...(isRestorableNonActive ? { status: 'active' } : {}),
+                                        status: 'active',
                                         ...(personalPlanIsBlocked ? { plan_id: 'free' } : {}),
                                       },
                                     })

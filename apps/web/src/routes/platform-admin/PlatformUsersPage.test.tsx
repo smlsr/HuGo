@@ -465,6 +465,7 @@ describe('CR-034 PlatformUsersPage (S57 /admin/platform/users)', () => {
         primary_plan_id: 'free',
         primary_plan_name: 'Free',
         account_blocked: false,
+        personal_plan_blocked: false,
         memberships: [],
       },
     ];
@@ -525,6 +526,7 @@ describe('CR-034 PlatformUsersPage (S57 /admin/platform/users)', () => {
           primary_plan_id: String(body.plan_id ?? 'pro'),
           primary_plan_name: body.plan_id === 'pro' ? 'Pro' : 'Free',
           account_blocked: false,
+          personal_plan_blocked: false,
           memberships: [],
           ...( {
             invite_id: INVITE_ID,
@@ -588,7 +590,9 @@ describe('CR-034 PlatformUsersPage (S57 /admin/platform/users)', () => {
           target.primary_plan_id = String(body.plan_id ?? target.primary_plan_id);
           target.primary_plan_name =
             target.primary_plan_id === 'blocked' ? 'Blocked / Deactivated' : 'Free';
-          target.account_blocked = target.primary_plan_id === 'blocked';
+          target.personal_plan_blocked = target.primary_plan_id === 'blocked';
+          target.account_blocked =
+            target.status === 'blocked' || target.personal_plan_blocked;
         }
         return new Response(JSON.stringify(target), {
           status: 200,
@@ -663,7 +667,10 @@ describe('CR-034 PlatformUsersPage (S57 /admin/platform/users)', () => {
       );
       expect(screen.getByTestId(`platform-user-plan-${SOLO_USER_ID}`)).toHaveTextContent('Free');
     });
-    expect(userPatches).toEqual([{ plan_id: 'blocked' }, { plan_id: 'free' }]);
+    expect(userPatches).toEqual([
+      { plan_id: 'blocked' },
+      { status: 'active', plan_id: 'free' },
+    ]);
   });
 
   it('CR-049 Bugbot Regressions: org member edits omit plan_id (no 409 / personal plan clobber) and Block/Restore keeps active status', async () => {
@@ -672,6 +679,8 @@ describe('CR-034 PlatformUsersPage (S57 /admin/platform/users)', () => {
     const SUSPENDED_USER_ID = '01J0000000000000000SUSP001';
     const STATUS_BLOCKED_ORG_USER_ID = '01J0000000000000000SBO0001';
     const ORG_PLAN_BLOCKED_USER_ID = '01J0000000000000000OPB0001';
+    const SECONDARY_ORG_BLOCKED_USER_ID = '01J0000000000000000SOB0001';
+    const PERSONAL_BLOCKED_ORG_USER_ID = '01J0000000000000000PBO0001';
 
     type MockUser = {
       id: string;
@@ -687,6 +696,7 @@ describe('CR-034 PlatformUsersPage (S57 /admin/platform/users)', () => {
       primary_plan_id: string;
       primary_plan_name: string;
       account_blocked: boolean;
+      personal_plan_blocked: boolean;
       memberships: Array<{
         account_id: string;
         account_name: string;
@@ -711,6 +721,7 @@ describe('CR-034 PlatformUsersPage (S57 /admin/platform/users)', () => {
         primary_plan_id: 'team',
         primary_plan_name: 'Team',
         account_blocked: false,
+        personal_plan_blocked: false,
         memberships: [
           {
             account_id: ACME_ID,
@@ -735,6 +746,7 @@ describe('CR-034 PlatformUsersPage (S57 /admin/platform/users)', () => {
         primary_plan_id: 'team',
         primary_plan_name: 'Team',
         account_blocked: false,
+        personal_plan_blocked: false,
         memberships: [
           {
             account_id: ACME_ID,
@@ -766,6 +778,7 @@ describe('CR-034 PlatformUsersPage (S57 /admin/platform/users)', () => {
         primary_plan_id: 'blocked',
         primary_plan_name: 'Blocked / Deactivated',
         account_blocked: true,
+        personal_plan_blocked: true,
         memberships: [],
       },
       {
@@ -779,9 +792,10 @@ describe('CR-034 PlatformUsersPage (S57 /admin/platform/users)', () => {
         primary_account_name: 'Acme Robotics',
         primary_account_kind: 'org',
         primary_role: 'member',
-        primary_plan_id: 'team',
-        primary_plan_name: 'Team',
-        account_blocked: false,
+        primary_plan_id: 'enterprise',
+        primary_plan_name: 'Enterprise',
+        account_blocked: true,
+        personal_plan_blocked: false,
         memberships: [
           {
             account_id: ACME_ID,
@@ -806,6 +820,7 @@ describe('CR-034 PlatformUsersPage (S57 /admin/platform/users)', () => {
         primary_plan_id: 'blocked',
         primary_plan_name: 'Blocked / Deactivated',
         account_blocked: true,
+        personal_plan_blocked: false,
         memberships: [
           {
             account_id: '01J0000000000000000BLKO001',
@@ -813,6 +828,70 @@ describe('CR-034 PlatformUsersPage (S57 /admin/platform/users)', () => {
             account_slug: 'blocked-org',
             account_kind: 'org',
             role: 'member',
+          },
+        ],
+      },
+      {
+        id: SECONDARY_ORG_BLOCKED_USER_ID,
+        email: 'secondaryorgblocked@acme.test',
+        display_name: 'Secondary Org Blocked Member',
+        status: 'active',
+        membership_type: 'member',
+        primary_account_id: ACME_ID,
+        primary_account_slug: 'acme',
+        primary_account_name: 'Acme Robotics',
+        primary_account_kind: 'org',
+        primary_role: 'member',
+        primary_plan_id: 'enterprise',
+        primary_plan_name: 'Enterprise',
+        account_blocked: true,
+        personal_plan_blocked: false,
+        memberships: [
+          {
+            account_id: ACME_ID,
+            account_name: 'Acme Robotics',
+            account_slug: 'acme',
+            account_kind: 'org',
+            role: 'member',
+          },
+          {
+            account_id: '01J0000000000000000BLKO001',
+            account_name: 'Blocked Org',
+            account_slug: 'blocked-org',
+            account_kind: 'org',
+            role: 'member',
+          },
+        ],
+      },
+      {
+        id: PERSONAL_BLOCKED_ORG_USER_ID,
+        email: 'personalblockedorg@acme.test',
+        display_name: 'Personal Blocked Org Member',
+        status: 'active',
+        membership_type: 'member',
+        primary_account_id: ACME_ID,
+        primary_account_slug: 'acme',
+        primary_account_name: 'Acme Robotics',
+        primary_account_kind: 'org',
+        primary_role: 'member',
+        primary_plan_id: 'enterprise',
+        primary_plan_name: 'Enterprise',
+        account_blocked: true,
+        personal_plan_blocked: true,
+        memberships: [
+          {
+            account_id: ACME_ID,
+            account_name: 'Acme Robotics',
+            account_slug: 'acme',
+            account_kind: 'org',
+            role: 'member',
+          },
+          {
+            account_id: '01J0000000000000000PBOACC1',
+            account_name: 'Personal Blocked Workspace',
+            account_slug: 'personal-blocked-org',
+            account_kind: 'personal',
+            role: 'owner',
           },
         ],
       },
@@ -887,8 +966,12 @@ describe('CR-034 PlatformUsersPage (S57 /admin/platform/users)', () => {
             target.primary_plan_name =
               body.plan_id === 'blocked' ? 'Blocked / Deactivated' : 'Free';
           }
-          target.account_blocked = body.plan_id === 'blocked';
+          target.personal_plan_blocked = body.plan_id === 'blocked';
         }
+        target.account_blocked =
+          target.status === 'blocked' ||
+          target.personal_plan_blocked ||
+          target.primary_plan_id === 'blocked';
         return new Response(JSON.stringify(target), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
@@ -928,7 +1011,7 @@ describe('CR-034 PlatformUsersPage (S57 /admin/platform/users)', () => {
     expect(patchesByUser[DUAL_USER_ID]?.[0]).toEqual({ display_name: 'Dual Member Updated' });
 
     // 3. Click Block on org-only user -> sends ONLY `{ plan_id: 'blocked' }`, keeps status active,
-    // displays Blocked / Deactivated badge and Restore button; Restore sends `{ plan_id: 'free' }`.
+    // displays Blocked / Deactivated badge and Restore button; Restore sends `{ status: 'active', plan_id: 'free' }`.
     await user.click(screen.getByTestId(`platform-user-block-${OWNER_USER_ID}`));
     await waitFor(() => {
       expect(screen.getByTestId(`platform-user-status-${OWNER_USER_ID}`)).toHaveTextContent(
@@ -946,7 +1029,7 @@ describe('CR-034 PlatformUsersPage (S57 /admin/platform/users)', () => {
       expect(screen.getByTestId(`platform-user-block-${OWNER_USER_ID}`)).toBeInTheDocument();
       expect(screen.getByTestId(`platform-user-plan-${OWNER_USER_ID}`)).toHaveTextContent('Team');
     });
-    expect(patchesByUser[OWNER_USER_ID]?.[2]).toEqual({ plan_id: 'free' });
+    expect(patchesByUser[OWNER_USER_ID]?.[2]).toEqual({ status: 'active', plan_id: 'free' });
 
     // 4. Restoring a previously suspended blocked user restores both status='active' and plan_id='free'.
     await user.click(screen.getByTestId(`platform-user-restore-${SUSPENDED_USER_ID}`));
@@ -958,18 +1041,34 @@ describe('CR-034 PlatformUsersPage (S57 /admin/platform/users)', () => {
       plan_id: 'free',
     });
 
-    // 5. Restoring a status-blocked org member (account_blocked=false) sends ONLY `{ status: 'active' }`
-    // and omits plan_id so no phantom personal workspace is provisioned or clobbered.
+    // 5. Restoring a status-blocked org member (realistic backend payload: status='blocked'
+    // ALWAYS pairs with account_blocked=true, personal_plan_blocked=false) sends ONLY
+    // `{ status: 'active' }` and omits plan_id so no personal workspace is provisioned or clobbered.
     await user.click(screen.getByTestId(`platform-user-restore-${STATUS_BLOCKED_ORG_USER_ID}`));
     await waitFor(() => {
       expect(patchesByUser[STATUS_BLOCKED_ORG_USER_ID]?.length).toBe(1);
     });
     expect(patchesByUser[STATUS_BLOCKED_ORG_USER_ID]?.[0]).toEqual({ status: 'active' });
 
-    // 6. An active org member blocked ONLY by their shared org's plan='blocked' has no per-user
-    // Restore button (org plan must be changed on the Organization, not per-user).
+    // 6. Active org members blocked ONLY by a primary or secondary org workspace on plan='blocked'
+    // (account_blocked=true, personal_plan_blocked=false) have no per-user Restore button.
     expect(
       screen.queryByTestId(`platform-user-restore-${ORG_PLAN_BLOCKED_USER_ID}`),
     ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId(`platform-user-restore-${SECONDARY_ORG_BLOCKED_USER_ID}`),
+    ).not.toBeInTheDocument();
+
+    // 7. An active org member whose personal workspace IS on plan='blocked'
+    // (account_blocked=true, personal_plan_blocked=true) shows Restore and sends
+    // `{ status: 'active', plan_id: 'free' }`.
+    await user.click(screen.getByTestId(`platform-user-restore-${PERSONAL_BLOCKED_ORG_USER_ID}`));
+    await waitFor(() => {
+      expect(patchesByUser[PERSONAL_BLOCKED_ORG_USER_ID]?.length).toBe(1);
+    });
+    expect(patchesByUser[PERSONAL_BLOCKED_ORG_USER_ID]?.[0]).toEqual({
+      status: 'active',
+      plan_id: 'free',
+    });
   });
 });
