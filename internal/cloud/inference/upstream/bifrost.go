@@ -522,10 +522,11 @@ func (c *BifrostClient) ListVirtualKeys(ctx context.Context) ([]LiveVirtualKey, 
 
 	now := c.clock.Now().UTC()
 	var (
-		all    []LiveVirtualKey
-		seenID = make(map[string]struct{})
-		offset = 0
-		limit  = 0
+		all        []LiveVirtualKey
+		seenID     = make(map[string]struct{})
+		offset     = 0
+		limit      = 0
+		totalCount = 0
 	)
 	for page := 0; page < maxGovListPages; page++ {
 		rawQuery := ""
@@ -547,6 +548,9 @@ func (c *BifrostClient) ListVirtualKeys(ctx context.Context) ([]LiveVirtualKey, 
 		if err := json.Unmarshal(respBody, &list); err != nil {
 			return nil, fmt.Errorf("bifrost: decode virtual keys list: %w", ports.ErrUpstreamUnavailable)
 		}
+		if list.TotalCount > totalCount {
+			totalCount = list.TotalCount
+		}
 		added := 0
 		for _, item := range list.VirtualKeys {
 			if item.ID != "" {
@@ -558,11 +562,17 @@ func (c *BifrostClient) ListVirtualKeys(ctx context.Context) ([]LiveVirtualKey, 
 			all = append(all, toLiveVirtualKey(item, now))
 			added++
 		}
-		if added == 0 || len(list.VirtualKeys) == 0 || list.TotalCount <= 0 || len(all) >= list.TotalCount || list.Limit <= 0 {
+		if totalCount <= 0 || len(all) >= totalCount {
+			return all, nil
+		}
+		if added == 0 || len(list.VirtualKeys) == 0 || list.Limit <= 0 {
 			break
 		}
 		limit = list.Limit
 		offset += len(list.VirtualKeys)
+	}
+	if totalCount > 0 && len(all) < totalCount {
+		return nil, fmt.Errorf("bifrost: incomplete virtual keys list (%d of %d): %w", len(all), totalCount, ports.ErrUpstreamUnavailable)
 	}
 	return all, nil
 }
@@ -666,8 +676,10 @@ func (c *BifrostClient) resolveAdminKey(ctx context.Context) (string, error) {
 		if strings.HasPrefix(trimmed, "__GENERATE") {
 			return "", fmt.Errorf("bifrost: admin key unavailable: %w", ports.ErrUpstreamUnavailable)
 		}
-		if strings.HasPrefix(strings.ToLower(trimmed), string(ports.SecretSchemeGSM)+":") {
-			resolved, gsmErr := c.secrets.Get(ctx, trimmed)
+		const gsmPrefix = string(ports.SecretSchemeGSM) + ":"
+		if len(trimmed) >= len(gsmPrefix) && strings.EqualFold(trimmed[:len(gsmPrefix)], gsmPrefix) {
+			gsmRef := gsmPrefix + strings.TrimSpace(trimmed[len(gsmPrefix):])
+			resolved, gsmErr := c.secrets.Get(ctx, gsmRef)
 			gsmTrimmed := strings.TrimSpace(resolved)
 			if gsmErr != nil || gsmTrimmed == "" || strings.HasPrefix(gsmTrimmed, "__GENERATE") {
 				return "", fmt.Errorf("bifrost: admin key unavailable: %w", ports.ErrUpstreamUnavailable)

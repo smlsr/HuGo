@@ -484,7 +484,7 @@ func (m *VirtualKeyManager) Provision(ctx context.Context, accountID string, bud
 				Secret:       secStr,
 			}, nil
 		}
-		provisioned, _, recErr := m.reconcileExistingLocked(acctCtx, acctID, existing, secStr, budgetMicros)
+		provisioned, recErr := m.reconcileExistingLocked(acctCtx, acctID, existing, secStr, budgetMicros)
 		if recErr != nil {
 			return ProvisionedKey{}, recErr
 		}
@@ -552,7 +552,7 @@ func (m *VirtualKeyManager) ensureKey(ctx context.Context, accountID string, for
 		if !forceVerify && (!m.canVerifyUpstream() || m.isVerified(acctID, row.BifrostKeyID, secStr)) {
 			return secStr, nil
 		}
-		provisioned, _, recErr := m.reconcileExistingLocked(acctCtx, acctID, row, secStr, m.defaultBudgetMicros)
+		provisioned, recErr := m.reconcileExistingLocked(acctCtx, acctID, row, secStr, m.defaultBudgetMicros)
 		if recErr != nil {
 			return "", recErr
 		}
@@ -641,37 +641,27 @@ func (m *VirtualKeyManager) SyncBudget(ctx context.Context, accountID string, bu
 	}
 
 	row, err := m.repo.Get(acctCtx, acctID)
-	if errors.Is(err, ports.ErrNotFound) {
+	var keyID string
+	switch {
+	case errors.Is(err, ports.ErrNotFound):
 		provisioned, provErr := m.Provision(acctCtx, acctID, budgetMicros)
 		if provErr != nil {
 			return provErr
 		}
-		if reset != m.defaultResetPeriod {
-			return m.upstream.SetBudget(acctCtx, ports.VirtualKeyBudgetRequest{
-				KeyID:        provisioned.BifrostKeyID,
-				AccountID:    acctID,
-				BudgetMicros: budgetMicros,
-				ResetPeriod:  reset,
-			})
-		}
-		return nil
-	}
-	if err != nil {
+		keyID = provisioned.BifrostKeyID
+	case err != nil:
 		return err
-	}
-
-	keyID := row.BifrostKeyID
-	if m.canVerifyUpstream() && !m.isKeyIDVerified(acctID, keyID) {
-		unlock := m.lockAccount(acctID)
-		reconciledKeyID, mintedFresh, recErr := m.reconcileForBudgetLocked(acctCtx, acctID, budgetMicros)
-		unlock()
-		if recErr != nil {
-			return recErr
+	default:
+		keyID = row.BifrostKeyID
+		if m.canVerifyUpstream() && !m.isKeyIDVerified(acctID, keyID) {
+			unlock := m.lockAccount(acctID)
+			reconciledKeyID, recErr := m.reconcileForBudgetLocked(acctCtx, acctID, budgetMicros)
+			unlock()
+			if recErr != nil {
+				return recErr
+			}
+			keyID = reconciledKeyID
 		}
-		if mintedFresh && reset == m.defaultResetPeriod {
-			return nil
-		}
-		keyID = reconciledKeyID
 	}
 
 	setErr := m.upstream.SetBudget(acctCtx, ports.VirtualKeyBudgetRequest{
@@ -687,13 +677,10 @@ func (m *VirtualKeyManager) SyncBudget(ctx context.Context, accountID string, bu
 	// Bifrost restarted mid-TTL and dropped the key: invalidate, reconcile, and retry budget update.
 	m.InvalidateKey(acctID)
 	unlock := m.lockAccount(acctID)
-	reconciledKeyID, mintedFresh, recErr := m.reconcileForBudgetLocked(acctCtx, acctID, budgetMicros)
+	reconciledKeyID, recErr := m.reconcileForBudgetLocked(acctCtx, acctID, budgetMicros)
 	unlock()
 	if recErr != nil {
 		return recErr
-	}
-	if mintedFresh && reset == m.defaultResetPeriod {
-		return nil
 	}
 	return m.upstream.SetBudget(acctCtx, ports.VirtualKeyBudgetRequest{
 		KeyID:        reconciledKeyID,
@@ -876,30 +863,30 @@ func (m *VirtualKeyManager) markVerified(accountID, keyID, secret string) {
 	m.verifiedMu.Unlock()
 }
 
-func (m *VirtualKeyManager) reconcileForBudgetLocked(acctCtx context.Context, acctID string, budgetMicros int64) (string, bool, error) {
+func (m *VirtualKeyManager) reconcileForBudgetLocked(acctCtx context.Context, acctID string, budgetMicros int64) (string, error) {
 	row, err := m.repo.Get(acctCtx, acctID)
 	if errors.Is(err, ports.ErrNotFound) {
 		provisioned, mintErr := m.mintAndStoreLocked(acctCtx, acctID, defaultVirtualKeyName(acctID), budgetMicros, "vk-budget-"+acctID)
 		if mintErr != nil {
-			return "", false, mintErr
+			return "", mintErr
 		}
 		m.logEvent(acctCtx, slog.LevelInfo, acctID, "", "vk_lazy_minted")
-		return provisioned.BifrostKeyID, true, nil
+		return provisioned.BifrostKeyID, nil
 	}
 	if err != nil {
-		return "", false, err
+		return "", err
 	}
 	secret, decErr := m.cipher.Open(acctCtx, acctID, row.Ciphertext)
 	if decErr != nil {
-		return "", false, decErr
+		return "", decErr
 	}
 	secStr := string(secret)
 	zeroBytes(secret)
-	provisioned, mintedFresh, recErr := m.reconcileExistingLocked(acctCtx, acctID, row, secStr, budgetMicros)
+	provisioned, recErr := m.reconcileExistingLocked(acctCtx, acctID, row, secStr, budgetMicros)
 	if recErr != nil {
-		return "", false, recErr
+		return "", recErr
 	}
-	return provisioned.BifrostKeyID, mintedFresh, nil
+	return provisioned.BifrostKeyID, nil
 }
 
 // reconcileExistingLocked verifies a persisted virtual_keys row against
@@ -913,7 +900,7 @@ func (m *VirtualKeyManager) reconcileExistingLocked(
 	row billing.VirtualKey,
 	currentSecret string,
 	budgetMicros int64,
-) (ProvisionedKey, bool, error) {
+) (ProvisionedKey, error) {
 	lister, ok := m.upstream.(VirtualKeyLister)
 	if !ok {
 		return ProvisionedKey{
@@ -921,12 +908,12 @@ func (m *VirtualKeyManager) reconcileExistingLocked(
 			BifrostKeyID: row.BifrostKeyID,
 			CreatedAt:    row.CreatedAt,
 			Secret:       currentSecret,
-		}, false, nil
+		}, nil
 	}
 
 	liveKeys, err := lister.ListVirtualKeys(acctCtx)
 	if err != nil {
-		return ProvisionedKey{}, false, err
+		return ProvisionedKey{}, err
 	}
 
 	exactName := defaultVirtualKeyName(acctID)
@@ -950,7 +937,7 @@ func (m *VirtualKeyManager) reconcileExistingLocked(
 				BudgetMicros: k.BudgetMicros,
 				CreatedAt:    row.CreatedAt,
 				Secret:       currentSecret,
-			}, false, nil
+			}, nil
 		}
 		if !k.IsActive || k.ID == "" || k.Secret == "" {
 			continue
@@ -967,7 +954,7 @@ func (m *VirtualKeyManager) reconcileExistingLocked(
 		adopted := bestActive
 		ciphertext, sealErr := m.cipher.Seal(acctCtx, acctID, []byte(adopted.Secret))
 		if sealErr != nil {
-			return ProvisionedKey{}, false, sealErr
+			return ProvisionedKey{}, sealErr
 		}
 		createdAt := adopted.CreatedAt.UTC()
 		if createdAt.IsZero() {
@@ -979,7 +966,7 @@ func (m *VirtualKeyManager) reconcileExistingLocked(
 			BifrostKeyID: adopted.ID,
 			CreatedAt:    createdAt,
 		}); putErr != nil {
-			return ProvisionedKey{}, false, putErr
+			return ProvisionedKey{}, putErr
 		}
 		m.markVerified(acctID, adopted.ID, adopted.Secret)
 		m.logEvent(acctCtx, slog.LevelInfo, acctID, "", "vk_reconciled_existing")
@@ -989,7 +976,7 @@ func (m *VirtualKeyManager) reconcileExistingLocked(
 			BudgetMicros: adopted.BudgetMicros,
 			CreatedAt:    createdAt,
 			Secret:       adopted.Secret,
-		}, false, nil
+		}, nil
 	}
 
 	keyName := exactName
@@ -1002,10 +989,10 @@ func (m *VirtualKeyManager) reconcileExistingLocked(
 	}
 	provisioned, mintErr := m.mintAndStoreLocked(acctCtx, acctID, keyName, budgetMicros, "vk-reconcile-"+syncToken)
 	if mintErr != nil {
-		return ProvisionedKey{}, false, mintErr
+		return ProvisionedKey{}, mintErr
 	}
 	m.logEvent(acctCtx, slog.LevelInfo, acctID, "", "vk_reconciled_reminted")
-	return provisioned, true, nil
+	return provisioned, nil
 }
 
 func (m *VirtualKeyManager) cleanupOrphanedKey(ctx context.Context, acctID, keyName, keyID string) {

@@ -1641,3 +1641,160 @@ func TestCR047_ListVirtualKeysPaginationAndGSMAdminKeyFallback(t *testing.T) {
 		t.Fatalf("ListVirtualKeys(placeholder gsm) err = %v, want ErrUpstreamUnavailable", err)
 	}
 }
+
+type strictSchemeSecrets struct {
+	vals map[string]string
+}
+
+func (s strictSchemeSecrets) Get(_ context.Context, ref string) (string, error) {
+	if _, err := ports.ParseSecretRef(ref); err != nil {
+		return "", err
+	}
+	if v, ok := s.vals[ref]; ok {
+		return v, nil
+	}
+	return "", ports.ErrNotFound
+}
+
+func (s strictSchemeSecrets) Put(_ context.Context, ref, value string) error {
+	if _, err := ports.ParseSecretRef(ref); err != nil {
+		return err
+	}
+	s.vals[ref] = value
+	return nil
+}
+
+// TestCR047_BugbotR1_TruncatedPaginationSyncBudget409AndUppercaseGSM verifies
+// all three Round 1 Bugbot findings:
+//  1. ListVirtualKeys fails closed with ports.ErrUpstreamUnavailable instead of
+//     returning truncated partial results when total_count > len(all).
+//  2. SyncBudget enforces the requested spending cap via SetBudget even when
+//     CreateVirtualKey hits 409 Conflict and reuses a concurrently minted key
+//     carrying a different budget.
+//  3. resolveAdminKey normalizes uppercase/mixed-case GSM: secret indirection
+//     before calling secrets.Get (which enforces lowercase ports.ParseSecretRef).
+func TestCR047_BugbotR1_TruncatedPaginationSyncBudget409AndUppercaseGSM(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("TruncatedPaginationFailsClosed", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			resp bifrostListVKResponse
+		}{
+			{
+				name: "missing_limit_with_more_items",
+				resp: bifrostListVKResponse{
+					VirtualKeys: []bifrostVKObject{{ID: "vk-1", Name: "n1", Value: "v1", IsActive: true}},
+					Count:       1,
+					TotalCount:  5,
+					Limit:       0,
+				},
+			},
+			{
+				name: "duplicate_page_ignores_offset",
+				resp: bifrostListVKResponse{
+					VirtualKeys: []bifrostVKObject{{ID: "vk-1", Name: "n1", Value: "v1", IsActive: true}},
+					Count:       1,
+					TotalCount:  5,
+					Limit:       1,
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					_ = json.NewEncoder(w).Encode(tc.resp)
+				}))
+				defer srv.Close()
+
+				client, err := NewBifrostClient(Config{
+					BaseURL:  srv.URL,
+					AdminKey: testAdminKey,
+				})
+				if err != nil {
+					t.Fatalf("NewBifrostClient: %v", err)
+				}
+				if _, err := client.ListVirtualKeys(ctx); !errors.Is(err, ports.ErrUpstreamUnavailable) {
+					t.Fatalf("ListVirtualKeys(%s) err = %v, want ErrUpstreamUnavailable", tc.name, err)
+				}
+			})
+		}
+	})
+
+	t.Run("SyncBudgetEnforcesCapOn409ConcurrentReuse", func(t *testing.T) {
+		fb := newFakeBifrostServer(t, testAdminKey, DefaultVKHeader)
+		store := openTestBillingStore(t)
+		secrets, ciph := newTestSecretsAndCipher(t)
+		acmeCtx := ports.WithAccount(ctx, testAcmeAccountID)
+
+		// Pre-create a key in Bifrost with a $100 budget while local virtual_keys
+		// has no row yet, simulating a concurrent replica minting the default name
+		// so Provision's CreateVirtualKey hits 409 Conflict and reuses it.
+		fb.mu.Lock()
+		concurrent := &fakeBifrostKey{
+			ID:        "vk-concurrent-100",
+			Name:      defaultVirtualKeyName(testAcmeAccountID),
+			Value:     "sk-bf-concurrent-100",
+			IsActive:  true,
+			AllowAll:  true,
+			Budgets:   []bifrostBudget{{ID: "bgt-orig", MaxLimit: 100.0, ResetDuration: "1M"}},
+			CreatedAt: time.Now().UTC(),
+		}
+		fb.keysByID[concurrent.ID] = concurrent
+		fb.keysByVal[concurrent.Value] = concurrent
+		fb.keysByName[concurrent.Name] = concurrent
+		fb.mu.Unlock()
+
+		client, err := NewBifrostClient(Config{
+			BaseURL:     fb.URL(),
+			VKHeader:    DefaultVKHeader,
+			Secrets:     secrets,
+			AdminKeyRef: DefaultAdminKeySecretRef,
+		})
+		if err != nil {
+			t.Fatalf("NewBifrostClient: %v", err)
+		}
+		mgr, err := NewVirtualKeyManager(VirtualKeyManagerConfig{
+			Upstream: client,
+			Repo:     store.VirtualKeys(),
+			Cipher:   ciph,
+		})
+		if err != nil {
+			t.Fatalf("NewVirtualKeyManager: %v", err)
+		}
+
+		// Request $25 cap with default reset period: SyncBudget MUST call SetBudget
+		// even though CreateVirtualKey reused vk-concurrent-100 on 409.
+		if err := mgr.SyncBudget(acmeCtx, testAcmeAccountID, 25_000_000, DefaultBudgetResetPeriod); err != nil {
+			t.Fatalf("SyncBudget on 409 concurrent key: %v", err)
+		}
+		fb.mu.Lock()
+		gotBudgets := fb.keysByID["vk-concurrent-100"].Budgets
+		gotBudgetCalls := fb.budgetCalls
+		fb.mu.Unlock()
+		if gotBudgetCalls != 1 || len(gotBudgets) != 1 || gotBudgets[0].MaxLimit != 25.0 || gotBudgets[0].ResetDuration != DefaultBudgetResetPeriod {
+			t.Fatalf("expected SetBudget to enforce $25/1M on reused key: calls=%d budgets=%+v", gotBudgetCalls, gotBudgets)
+		}
+	})
+
+	t.Run("ResolveAdminKeyNormalizesUppercaseGSMScheme", func(t *testing.T) {
+		fb := newFakeBifrostServer(t, testAdminKey, DefaultVKHeader)
+		strictSec := strictSchemeSecrets{
+			vals: map[string]string{
+				DefaultAdminKeySecretRef:         "GSM:dev-hugo-bifrost-admin-key",
+				"gsm:dev-hugo-bifrost-admin-key": testAdminKey,
+			},
+		}
+		client, err := NewBifrostClient(Config{
+			BaseURL:     fb.URL(),
+			Secrets:     strictSec,
+			AdminKeyRef: DefaultAdminKeySecretRef,
+		})
+		if err != nil {
+			t.Fatalf("NewBifrostClient: %v", err)
+		}
+		if _, err := client.ListVirtualKeys(ctx); err != nil {
+			t.Fatalf("ListVirtualKeys with uppercase GSM: indirection failed: %v", err)
+		}
+	})
+}
