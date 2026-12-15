@@ -697,7 +697,7 @@ async function sendTaskAndWaitForReply(
       if (assistantMessages.length > priorAssistantCount) {
         const latest = assistantMessages[assistantMessages.length - 1];
         const candidate = latest ? extractMessageText(latest) : '';
-        if (candidate && (!runId || lastRunStatus === 'done' || lastRunStatus === '')) {
+        if (candidate && (!runId || lastRunStatus === 'done')) {
           replyText = candidate;
           break;
         }
@@ -993,7 +993,7 @@ test.describe.serial('0- LIVE E2E: Individual Companion + HuGo Inference AUTO Mo
       '1. Research & Baseline: State your exact bot display name from your system identity, summarize the workspace service configuration and metrics below (service name, region, SLO availability target, total requests), and calculate baseline end-to-end latency sum (145 + 280 + 75 ms) and observed success rate ((1197 / 1200) * 100%).',
       '2. Evaluate & Decide: Compare these two candidate deployment plans against the hard policy rule (p95 latency <= 450 ms AND monthly cost <= $2,500) and explicitly decide which plan qualifies and why the other is disqualified:',
       '   - Plan Alpha: 3 regions, 4 nodes per region, $180 per node per month, p95 latency 390 ms, throughput 600 req/min per node.',
-      '   - Plan Beta: 2 regions, 8 nodes per region, $190 per node per month, p95 latency 340 ms, throughput 550 req/min per node.',
+      '   - Plan Beta: 2 regions, 8 nodes per region, $190 per node per month, p95 latency 350 ms, throughput 550 req/min per node.',
       '3. Execute Rollout Figures: For the winning plan only, calculate and report exact numbers for: total nodes, total monthly cost ($), remaining monthly budget headroom under the $2,500 cap ($), and total throughput capacity (req/min).',
       '',
       '```yaml',

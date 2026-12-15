@@ -898,30 +898,49 @@ func (f *assessmentStreamFilter) Flush() string {
 	return out
 }
 
-// messageHasNonEmptyContent reports whether msg has at least one non-empty text
-// block or any non-text block (such as tool calls or images).
-func messageHasNonEmptyContent(msg *ports.Message) bool {
+// messageHasSerializableContent reports whether msg has at least one block that
+// all LLM provider drivers serialize into assistant conversation history.
+// BlockKindThinking alone is NOT sufficient because anthropic, openai,
+// openaicompat, xai, and hugoinference drivers omit thinking blocks when
+// serializing prior assistant turns (and google drops empty thinking blocks).
+func messageHasSerializableContent(msg *ports.Message) bool {
 	if msg == nil {
 		return false
 	}
 	for _, blk := range msg.Blocks {
-		if blk.Kind != ports.BlockKindText {
-			return true
-		}
-		if strings.TrimSpace(blk.Text) != "" {
-			return true
+		switch blk.Kind {
+		case ports.BlockKindText:
+			if strings.TrimSpace(blk.Text) != "" {
+				return true
+			}
+		case ports.BlockKindThinking:
+			// Omitted by most provider serializers; cannot carry turn separation alone.
+			continue
+		case ports.BlockKindImage:
+			if len(blk.Data) > 0 || strings.TrimSpace(blk.URL) != "" {
+				return true
+			}
+		case ports.BlockKindToolCall:
+			if blk.ToolCall != nil {
+				return true
+			}
+		case ports.BlockKindToolResult:
+			if blk.ToolOutput != nil {
+				return true
+			}
 		}
 	}
 	return false
 }
 
-// stripTextBlocksForEvent returns a copy of blocks omitting text blocks while
-// keeping tool_call / non-text blocks intact (used when intermediate multi-step
-// turns invoke tools so scratchpad prose is never emitted as a user message).
+// stripTextBlocksForEvent returns a copy of blocks omitting text and thinking
+// blocks while keeping tool_call / non-prose blocks intact (used when
+// intermediate multi-step turns invoke tools so scratchpad prose and thinking
+// traces are never emitted as user-facing messages).
 func stripTextBlocksForEvent(blocks []ports.ContentBlock) []ports.ContentBlock {
 	out := make([]ports.ContentBlock, 0, len(blocks))
 	for _, blk := range blocks {
-		if blk.Kind == ports.BlockKindText {
+		if blk.Kind == ports.BlockKindText || blk.Kind == ports.BlockKindThinking {
 			continue
 		}
 		out = append(out, blk)

@@ -997,3 +997,105 @@ func TestCR048_Bugbot_AssessmentOnlyIntermediateTurnKeepsNonEmptyAssistantMessag
 	}
 	assertZeroWarnErrorLogs(t, parseJSONLogLines(t, &logBuf))
 }
+
+type thinkingAssessmentOnlyDriver struct {
+	*enginefake.Driver
+	mu   sync.Mutex
+	reqs []ports.TurnRequest
+}
+
+func (d *thinkingAssessmentOnlyDriver) Stream(_ context.Context, req ports.TurnRequest, out chan<- ports.Delta) (*ports.Message, error) {
+	d.mu.Lock()
+	idx := len(d.reqs)
+	reqCopy := req
+	reqCopy.Messages = append([]ports.Message(nil), req.Messages...)
+	d.reqs = append(d.reqs, reqCopy)
+	d.mu.Unlock()
+
+	if idx == 0 {
+		if out != nil {
+			close(out)
+		}
+		return &ports.Message{
+			Role: ports.RoleAssistant,
+			Blocks: []ports.ContentBlock{
+				{Kind: ports.BlockKindThinking, Text: "Internal reasoning about capacity options."},
+				{Kind: ports.BlockKindText, Text: `<hugo_assessment>{"stage":"research","percent_complete":40,"confidence_pct":65,"next_action":"compute_final"}</hugo_assessment>`},
+			},
+			Usage:      ports.TokenUsage{InputTokens: 12, OutputTokens: 8},
+			StopReason: ports.StopReasonEndTurn,
+			Model:      req.Model,
+		}, nil
+	}
+	finalTxt := "Final answer after thinking step.\n" +
+		`<hugo_assessment>{"stage":"execute","percent_complete":100,"confidence_pct":96,"next_action":"conclude"}</hugo_assessment>`
+	if out != nil {
+		out <- ports.Delta{Kind: ports.DeltaText, Index: 0, Text: finalTxt}
+		close(out)
+	}
+	return &ports.Message{
+		Role:       ports.RoleAssistant,
+		Blocks:     []ports.ContentBlock{{Kind: ports.BlockKindText, Text: finalTxt}},
+		Usage:      ports.TokenUsage{InputTokens: 18, OutputTokens: 12},
+		StopReason: ports.StopReasonEndTurn,
+		Model:      req.Model,
+	}, nil
+}
+
+func TestCR048_Bugbot_ThinkingPlusAssessmentOnlyTurnSynthesizesAssistantText(t *testing.T) {
+	ctx := ports.WithAccount(context.Background(), acctAcme)
+	clk := fakes.NewFakeClock(time.Date(2026, 12, 15, 9, 35, 0, 0, time.UTC))
+	var logBuf bytes.Buffer
+	providers, _ := newTestTelemetryProviders(t, &logBuf)
+	evLog := openTestEventLog(t, clk, providers)
+
+	drv := &thinkingAssessmentOnlyDriver{Driver: enginefake.New()}
+	runner, err := loop.NewRunner(loop.RunnerConfig{
+		Events:    evLog,
+		Registry:  newRegistryWithFakeDriver(t, drv),
+		Clock:     clk,
+		Telemetry: providers,
+		Pipeline: loop.MultiStepConfig{
+			Mode:             loop.MultiStepEnabled,
+			MaxPipelineSteps: 2,
+			TargetConfidence: 85,
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewRunner: %v", err)
+	}
+
+	res, err := runner.Execute(ctx, &loop.Run{
+		ID:             "run_cr048_thinking_only",
+		AccountID:      acctAcme,
+		BotID:          botAtlas,
+		ConversationID: convOne,
+		Models:         fakeModels(),
+		History: []ports.Message{
+			{Role: ports.RoleUser, Blocks: []ports.ContentBlock{{Kind: ports.BlockKindText, Text: "1. Research options\n2. Compute final answer"}}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if res.Status != loop.StatusDone || res.Pipeline.StepsTaken != 2 {
+		t.Fatalf("unexpected result: status=%q pipeline=%+v", res.Status, res.Pipeline)
+	}
+
+	drv.mu.Lock()
+	reqs := append([]ports.TurnRequest(nil), drv.reqs...)
+	drv.mu.Unlock()
+	if len(reqs) != 2 || len(reqs[1].Messages) != 3 {
+		t.Fatalf("expected 2 requests with 3 alternating messages on step 2, got reqs=%d", len(reqs))
+	}
+	hasTextBlock := false
+	for _, blk := range reqs[1].Messages[1].Blocks {
+		if blk.Kind == ports.BlockKindText && strings.TrimSpace(blk.Text) != "" {
+			hasTextBlock = true
+		}
+	}
+	if !hasTextBlock {
+		t.Fatalf("thinking-only intermediate turn must synthesize a serializable non-empty text block, got %+v", reqs[1].Messages[1].Blocks)
+	}
+	assertZeroWarnErrorLogs(t, parseJSONLogLines(t, &logBuf))
+}

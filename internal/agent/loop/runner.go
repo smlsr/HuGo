@@ -987,20 +987,26 @@ func (r *Runner) Execute(ctx context.Context, run *Run) (*RunResult, error) {
 			// assistant text as a final user-facing message.created event, and never
 			// appending an empty assistant turn that Vertex/Anthropic reject with 400).
 			workingMsg := *cleanMsg
-			if !messageHasNonEmptyContent(&workingMsg) {
-				workingMsg.Blocks = []ports.ContentBlock{
-					{
-						Kind: ports.BlockKindText,
-						Text: fmt.Sprintf(
-							"Step %d (%s) recorded: %d%% complete, %d%% confidence; proceeding to %s.",
-							pipelineStepIdx,
-							reportedStage,
-							assessment.PercentComplete,
-							assessment.ConfidencePct,
-							assessment.NextAction,
-						),
-					},
+			if !messageHasSerializableContent(&workingMsg) {
+				workingBlocks := make([]ports.ContentBlock, 0, len(workingMsg.Blocks)+1)
+				for _, blk := range workingMsg.Blocks {
+					if blk.Kind == ports.BlockKindText && strings.TrimSpace(blk.Text) == "" {
+						continue
+					}
+					workingBlocks = append(workingBlocks, blk)
 				}
+				workingBlocks = append(workingBlocks, ports.ContentBlock{
+					Kind: ports.BlockKindText,
+					Text: fmt.Sprintf(
+						"Step %d (%s) recorded: %d%% complete, %d%% confidence; proceeding to %s.",
+						pipelineStepIdx,
+						reportedStage,
+						assessment.PercentComplete,
+						assessment.ConfidencePct,
+						assessment.NextAction,
+					),
+				})
+				workingMsg.Blocks = workingBlocks
 			}
 			if err := tc.Append(ctx, workingMsg); err != nil {
 				return finalize(StatusFailed, "context_error", "context_error", err.Error(), nil, fmt.Errorf("loop: append intermediate step message: %w", err))
