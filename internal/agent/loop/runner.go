@@ -1262,11 +1262,14 @@ func (r *Runner) streamTurnWithOptions(
 
 	go func() {
 		var firstErr error
-		var filter assessmentStreamFilter
+		var textFilter assessmentStreamFilter
+		var thinkingFilter assessmentStreamFilter
 		var lastTextBlockIdx int32
+		var lastThinkingBlockIdx int32
 		hasTextBlock := false
+		hasThinkingBlock := false
 
-		emitText := func(blockIdx int32, text string) {
+		emitFilteredDelta := func(kind ports.DeltaKind, blockIdx int32, text string) {
 			if firstErr != nil || text == "" {
 				return
 			}
@@ -1274,7 +1277,7 @@ func (r *Runner) streamTurnWithOptions(
 			deltaEv := gen.RunDeltaEvent{
 				RunID:      run.ID,
 				Status:     string(StatusRunning),
-				Kind:       string(ports.DeltaText),
+				Kind:       string(kind),
 				BlockIndex: &idx,
 				Text:       scrub(text),
 			}
@@ -1296,14 +1299,22 @@ func (r *Runner) streamTurnWithOptions(
 				// Keep draining until Driver.Stream closes deltas so Stream never deadlocks.
 				continue
 			}
-			if !emitTextDeltas && d.Kind == ports.DeltaText {
+			if !emitTextDeltas && (d.Kind == ports.DeltaText || d.Kind == ports.DeltaThinking) {
 				continue
 			}
 			idx := clampInt32(d.Index)
 			if filterAssessment && d.Kind == ports.DeltaText {
 				hasTextBlock = true
 				lastTextBlockIdx = idx
-				safeChunk := filter.Push(d.Text)
+				safeChunk := textFilter.Push(d.Text)
+				if safeChunk == "" {
+					continue
+				}
+				d.Text = safeChunk
+			} else if filterAssessment && d.Kind == ports.DeltaThinking {
+				hasThinkingBlock = true
+				lastThinkingBlockIdx = idx
+				safeChunk := thinkingFilter.Push(d.Text)
 				if safeChunk == "" {
 					continue
 				}
@@ -1335,9 +1346,16 @@ func (r *Runner) streamTurnWithOptions(
 				stepCancel()
 			}
 		}
-		if emitTextDeltas && filterAssessment && hasTextBlock && firstErr == nil {
-			if rem := filter.Flush(); rem != "" {
-				emitText(lastTextBlockIdx, rem)
+		if emitTextDeltas && filterAssessment && firstErr == nil {
+			if hasThinkingBlock {
+				if rem := thinkingFilter.Flush(); rem != "" {
+					emitFilteredDelta(ports.DeltaThinking, lastThinkingBlockIdx, rem)
+				}
+			}
+			if hasTextBlock {
+				if rem := textFilter.Flush(); rem != "" {
+					emitFilteredDelta(ports.DeltaText, lastTextBlockIdx, rem)
+				}
 			}
 		}
 		forwardDone <- firstErr

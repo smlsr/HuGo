@@ -1066,12 +1066,36 @@ test.describe.serial('0- LIVE E2E: Individual Companion + HuGo Inference AUTO Mo
         'Task 1 final_confidence_pct must be recorded (> 0)',
       ).toBeGreaterThan(0);
 
-      const hasIntermediateProgress =
-        t1.pipeline.stages.some((st) => st.percent_complete < 100) ||
-        t1.pipeline.stages.length >= 2;
+      const intermediateStages = t1.pipeline.stages.slice(0, -1);
+      const initialStage = t1.pipeline.stages[0];
+      const finalStage = t1.pipeline.stages[t1.pipeline.stages.length - 1];
+      expect(initialStage, 'Task 1 must record initial stage trace').toBeDefined();
+      expect(finalStage, 'Task 1 must record final stage trace').toBeDefined();
+      const hasIntermediateProgress = intermediateStages.some(
+        (st) =>
+          st.percent_complete < 100 ||
+          st.confidence_pct < 85 ||
+          (st.next_action !== '' && st.next_action !== 'conclude'),
+      );
       expect(
         hasIntermediateProgress,
-        'Task 1 must record multi-step completion/confidence progression across stages',
+        'Task 1 must record at least one intermediate stage with percent_complete < 100, confidence_pct < 85, or a non-conclude next_action',
+      ).toBe(true);
+      if (initialStage && finalStage) {
+        expect(
+          finalStage.percent_complete,
+          'Task 1 final stage percent_complete must progress >= initial stage percent_complete',
+        ).toBeGreaterThanOrEqual(initialStage.percent_complete);
+      }
+      expect(
+        t1.pipeline.stages.every(
+          (st) =>
+            st.percent_complete >= 0 &&
+            st.percent_complete <= 100 &&
+            st.confidence_pct >= 0 &&
+            st.confidence_pct <= 100,
+        ),
+        'Every Task 1 stage must report percent_complete and confidence_pct within 0..100',
       ).toBe(true);
       evidence.checks.multi_step_verified = true;
       evidence.checks.confidence_verified = true;

@@ -1099,3 +1099,139 @@ func TestCR048_Bugbot_ThinkingPlusAssessmentOnlyTurnSynthesizesAssistantText(t *
 	}
 	assertZeroWarnErrorLogs(t, parseJSONLogLines(t, &logBuf))
 }
+
+type thinkingStreamLeakDriver struct {
+	*enginefake.Driver
+	mu    sync.Mutex
+	calls int
+}
+
+func (d *thinkingStreamLeakDriver) Stream(_ context.Context, req ports.TurnRequest, out chan<- ports.Delta) (*ports.Message, error) {
+	d.mu.Lock()
+	idx := d.calls
+	d.calls++
+	d.mu.Unlock()
+
+	if idx == 0 {
+		if out != nil {
+			out <- ports.Delta{Kind: ports.DeltaThinking, Index: 0, Text: `INTERMEDIATE_SCRATCHPAD <hugo_assessment>{"stage":"research","percent_complete":40}</hugo_assessment>`}
+			out <- ports.Delta{Kind: ports.DeltaText, Index: 1, Text: `Intermediate text <hugo_assessment>{"stage":"research","percent_complete":40,"confidence_pct":65,"next_action":"compute_final"}</hugo_assessment>`}
+			close(out)
+		}
+		return &ports.Message{
+			Role: ports.RoleAssistant,
+			Blocks: []ports.ContentBlock{
+				{Kind: ports.BlockKindThinking, Text: `INTERMEDIATE_SCRATCHPAD <hugo_assessment>{"stage":"research","percent_complete":40}</hugo_assessment>`},
+				{Kind: ports.BlockKindText, Text: `Intermediate text <hugo_assessment>{"stage":"research","percent_complete":40,"confidence_pct":65,"next_action":"compute_final"}</hugo_assessment>`},
+			},
+			Usage:      ports.TokenUsage{InputTokens: 12, OutputTokens: 8},
+			StopReason: ports.StopReasonEndTurn,
+			Model:      req.Model,
+		}, nil
+	}
+
+	finalThinking := `Final reasoning <hugo_assessment>{"stage":"execute","percent_complete":100}</hugo_assessment> complete.`
+	finalText := "Final answer.\n" + `<hugo_assessment>{"stage":"execute","percent_complete":100,"confidence_pct":96,"next_action":"conclude"}</hugo_assessment>`
+	if out != nil {
+		out <- ports.Delta{Kind: ports.DeltaThinking, Index: 0, Text: `Final reasoning <hugo_ass`}
+		out <- ports.Delta{Kind: ports.DeltaThinking, Index: 0, Text: `essment>{"stage":"execute","percent_complete":100}</hugo_assessment> complete.`}
+		out <- ports.Delta{Kind: ports.DeltaText, Index: 1, Text: finalText}
+		close(out)
+	}
+	return &ports.Message{
+		Role: ports.RoleAssistant,
+		Blocks: []ports.ContentBlock{
+			{Kind: ports.BlockKindThinking, Text: finalThinking},
+			{Kind: ports.BlockKindText, Text: finalText},
+		},
+		Usage:      ports.TokenUsage{InputTokens: 18, OutputTokens: 14},
+		StopReason: ports.StopReasonEndTurn,
+		Model:      req.Model,
+	}, nil
+}
+
+func TestCR048_Bugbot_ThinkingDeltasSuppressedIntermediateAndStrippedFinal(t *testing.T) {
+	ctx := ports.WithAccount(context.Background(), acctAcme)
+	clk := fakes.NewFakeClock(time.Date(2026, 12, 15, 9, 40, 0, 0, time.UTC))
+	var logBuf bytes.Buffer
+	providers, _ := newTestTelemetryProviders(t, &logBuf)
+	evLog := openTestEventLog(t, clk, providers)
+
+	drv := &thinkingStreamLeakDriver{Driver: enginefake.New()}
+	runner, err := loop.NewRunner(loop.RunnerConfig{
+		Events:    evLog,
+		Registry:  newRegistryWithFakeDriver(t, drv),
+		Clock:     clk,
+		Telemetry: providers,
+		Pipeline: loop.MultiStepConfig{
+			Mode:             loop.MultiStepEnabled,
+			MaxPipelineSteps: 2,
+			TargetConfidence: 85,
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewRunner: %v", err)
+	}
+
+	res, err := runner.Execute(ctx, &loop.Run{
+		ID:             "run_cr048_thinking_stream_filter",
+		AccountID:      acctAcme,
+		BotID:          botAtlas,
+		ConversationID: convOne,
+		Models:         fakeModels(),
+		History: []ports.Message{
+			{Role: ports.RoleUser, Blocks: []ports.ContentBlock{{Kind: ports.BlockKindText, Text: "1. Research options\n2. Compute final answer"}}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if res.Status != loop.StatusDone || res.Pipeline.StepsTaken != 2 {
+		t.Fatalf("unexpected result: status=%q pipeline=%+v", res.Status, res.Pipeline)
+	}
+
+	var streamedThinking strings.Builder
+	var sawFinalMessage bool
+	for _, rec := range listAllEvents(t, ctx, evLog, botAtlas, convOne) {
+		raw, err := json.Marshal(rec.Data)
+		if err != nil {
+			t.Fatalf("marshal event data: %v", err)
+		}
+		switch rec.Type {
+		case "run.delta":
+			var delta gen.RunDeltaEvent
+			if err := json.Unmarshal(raw, &delta); err != nil {
+				t.Fatalf("unmarshal run.delta: %v", err)
+			}
+			if strings.Contains(delta.Text, "INTERMEDIATE_SCRATCHPAD") {
+				t.Fatalf("intermediate DeltaThinking leaked into stream: %q", delta.Text)
+			}
+			if strings.Contains(strings.ToLower(delta.Text), "<hugo_assessment") || strings.Contains(strings.ToLower(delta.Text), "</hugo_assessment") {
+				t.Fatalf("assessment tag leaked into %s delta: %q", delta.Kind, delta.Text)
+			}
+			if delta.Kind == string(ports.DeltaThinking) {
+				streamedThinking.WriteString(delta.Text)
+			}
+		case "message.created":
+			sawFinalMessage = true
+			if strings.Contains(strings.ToLower(string(raw)), "<hugo_assessment") || strings.Contains(strings.ToLower(string(raw)), "</hugo_assessment") {
+				t.Fatalf("assessment tag leaked into message.created payload: %s", string(raw))
+			}
+		}
+	}
+	if !sawFinalMessage {
+		t.Fatalf("expected final message.created event")
+	}
+	if res.FinalMessage == nil || len(res.FinalMessage.Blocks) == 0 {
+		t.Fatalf("expected FinalMessage blocks, got %+v", res.FinalMessage)
+	}
+	for _, blk := range res.FinalMessage.Blocks {
+		if strings.Contains(strings.ToLower(blk.Text), "<hugo_assessment") || strings.Contains(strings.ToLower(blk.Text), "</hugo_assessment") {
+			t.Fatalf("assessment tag leaked into FinalMessage %s block: %q", blk.Kind, blk.Text)
+		}
+	}
+	if got := streamedThinking.String(); !strings.Contains(got, "Final reasoning") || !strings.Contains(got, "complete.") {
+		t.Fatalf("expected final thinking delta to keep cleaned reasoning text, got %q", got)
+	}
+	assertZeroWarnErrorLogs(t, parseJSONLogLines(t, &logBuf))
+}

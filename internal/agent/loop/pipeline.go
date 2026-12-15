@@ -752,7 +752,8 @@ func extractAssistantText(msg *ports.Message) string {
 }
 
 // stripAssessmentFromMessage clones msg with all <hugo_assessment> blocks
-// removed from text blocks while preserving non-text blocks and usage metadata.
+// removed from both text and thinking blocks while preserving other block
+// types and usage metadata.
 func stripAssessmentFromMessage(msg *ports.Message) *ports.Message {
 	if msg == nil {
 		return nil
@@ -760,7 +761,7 @@ func stripAssessmentFromMessage(msg *ports.Message) *ports.Message {
 	cp := *msg
 	cp.Blocks = make([]ports.ContentBlock, 0, len(msg.Blocks))
 	for _, blk := range msg.Blocks {
-		if blk.Kind == ports.BlockKindText {
+		if blk.Kind == ports.BlockKindText || blk.Kind == ports.BlockKindThinking {
 			cleaned := StripAssessmentBlock(blk.Text)
 			if cleaned == "" && len(msg.Blocks) > 1 {
 				continue
