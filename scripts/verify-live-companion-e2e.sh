@@ -850,6 +850,14 @@ enrolled_or_connected = False
 heartbeat_or_ready = False
 warn_lines = []
 error_lines = []
+pipeline_stage_events = 0
+pipeline_complete_events = 0
+pipeline_stage_hits = {}
+pipeline_max_steps_taken = 0
+pipeline_followup_seen = False
+pipeline_confidence_seen = False
+pipeline_intermediate_pct_seen = False
+pipeline_final_100_seen = False
 
 for idx, line in enumerate(lines, start=1):
     stripped = line.strip()
@@ -874,6 +882,7 @@ for idx, line in enumerate(lines, start=1):
         "serving",
         "run.finished",
         "message.created",
+        "agent.pipeline.complete",
     )):
         heartbeat_or_ready = True
 
@@ -892,14 +901,66 @@ for idx, line in enumerate(lines, start=1):
             warn_lines.append({"line": idx, "level": lvl, "text": stripped[:240]})
         elif lvl in ("ERROR", "FATAL", "CRITICAL", "PANIC"):
             error_lines.append({"line": idx, "level": lvl, "text": stripped[:240]})
+
+        msg = str(parsed.get("msg") or parsed.get("message") or "").strip()
+        if msg == "agent.pipeline.stage":
+            pipeline_stage_events += 1
+            st = str(parsed.get("stage") or "").strip().lower()
+            if st:
+                pipeline_stage_hits[st] = pipeline_stage_hits.get(st, 0) + 1
+            if bool(parsed.get("is_followup")) or st == "followup":
+                pipeline_followup_seen = True
+            pct = int(parsed.get("percent_complete") or 0)
+            conf = int(parsed.get("confidence_pct") or 0)
+            if conf > 0:
+                pipeline_confidence_seen = True
+            if 0 < pct < 100:
+                pipeline_intermediate_pct_seen = True
+            if pct >= 100:
+                pipeline_final_100_seen = True
+        elif msg == "agent.pipeline.complete":
+            pipeline_complete_events += 1
+            steps = int(parsed.get("steps_taken") or 0)
+            if steps > pipeline_max_steps_taken:
+                pipeline_max_steps_taken = steps
+            if bool(parsed.get("is_followup")):
+                pipeline_followup_seen = True
+            final_conf = int(parsed.get("final_confidence_pct") or 0)
+            final_pct = int(parsed.get("final_percent_complete") or 0)
+            if final_conf > 0:
+                pipeline_confidence_seen = True
+            if final_pct >= 100:
+                pipeline_final_100_seen = True
     else:
         if re.search(r"\b(ERROR|FATAL|CRITICAL)\b", stripped) or "panic:" in stripped:
             error_lines.append({"line": idx, "level": "ERROR", "text": stripped[:240]})
         elif re.search(r"\b(WARN|WARNING)\b", stripped):
             warn_lines.append({"line": idx, "level": "WARN", "text": stripped[:240]})
 
+pipeline_logs_present = (pipeline_stage_events > 0 or pipeline_complete_events > 0)
+pipeline_exec_hits = (
+    pipeline_stage_hits.get("research", 0)
+    + pipeline_stage_hits.get("decide", 0)
+    + pipeline_stage_hits.get("execute", 0)
+)
+pipeline_multi_step_ok = (
+    pipeline_max_steps_taken >= 2
+    and pipeline_stage_hits.get("plan", 0) >= 1
+    and pipeline_exec_hits >= 2
+    and pipeline_stage_hits.get("evaluate", 0) >= 2
+    and pipeline_stage_hits.get("conclude", 0) >= 1
+)
+pipeline_percent_progression_seen = (
+    pipeline_intermediate_pct_seen and pipeline_final_100_seen
+)
+
 problems = error_lines + warn_lines
-passed = enrolled_or_connected and heartbeat_or_ready and len(problems) == 0
+passed = (
+    enrolled_or_connected
+    and heartbeat_or_ready
+    and len(problems) == 0
+    and (not pipeline_logs_present or pipeline_multi_step_ok)
+)
 res = {
     "log_file": log_path,
     "line_count": len(lines),
@@ -910,6 +971,15 @@ res = {
     "problem_count": len(problems),
     "warnings": warn_lines[:20],
     "errors": error_lines[:20],
+    "pipeline_logs_present": pipeline_logs_present,
+    "pipeline_stage_events": pipeline_stage_events,
+    "pipeline_complete_events": pipeline_complete_events,
+    "pipeline_stage_hits": pipeline_stage_hits,
+    "pipeline_max_steps_taken": pipeline_max_steps_taken,
+    "pipeline_multi_step_ok": pipeline_multi_step_ok,
+    "pipeline_followup_seen": pipeline_followup_seen,
+    "pipeline_confidence_seen": pipeline_confidence_seen,
+    "pipeline_percent_progression_seen": pipeline_percent_progression_seen,
     "passed": passed,
 }
 with open(out_path, "w", encoding="utf-8") as fh:
@@ -933,6 +1003,7 @@ leak_patterns = [
     re.compile(r"<no value>", re.I),
     re.compile(r"\{\{[^{}]+\}\}"),
     re.compile(r"\{(?:bot_name|display_name|user_name|owner_name|org_name|account_name|companion_name|routing_mode|current_time)\}", re.I),
+    re.compile(r"</?hugo_assessment>", re.I),
 ]
 
 def check_leaks(text, label):
@@ -958,14 +1029,28 @@ check_leaks(combined, "prompt-preview")
 
 if bot_name not in t1:
     raise AssertionError(f"Task 1 output missing bot display name {bot_name!r}")
-for needle in ("hugo-companion-service", "us-central1", "99.95"):
+for needle in ("hugo-companion-service", "us-central1", "99.95", "500", "99.75"):
     if needle not in t1:
         raise AssertionError(f"Task 1 output missing expected workspace fact {needle!r}")
+for label, pat in (
+    ("winning plan (Plan Alpha)", r"plan\s+alpha"),
+    ("Plan Alpha monthly cost ($2,160)", r"2,?160"),
+    ("Plan Alpha budget headroom ($340)", r"\b340\b"),
+    ("Plan Alpha throughput capacity (7,200 req/min)", r"7,?200"),
+):
+    if not re.search(pat, t1, re.I):
+        raise AssertionError(f"Task 1 output missing {label}")
 check_leaks(t1, "task1")
 
-for num in ("500", "99.75", "408"):
-    if num not in t2:
-        raise AssertionError(f"Task 2 output missing expected deterministic value {num!r}")
+for label, pat in (
+    ("required peak capacity with 20% margin (10,800)", r"10,?800"),
+    ("scaled total nodes (18)", r"\b18\b"),
+    ("additional nodes (6)", r"\b6\b"),
+    ("new monthly cost ($3,240)", r"3,?240"),
+    ("budget delta ($740)", r"\b740\b"),
+):
+    if not re.search(pat, t2, re.I):
+        raise AssertionError(f"Task 2 follow-up output missing {label}")
 if not re.search(r"(^|\n)\s*([-*]|\d+\.)\s+", t2):
     raise AssertionError("Task 2 output missing structured markdown checklist")
 check_leaks(t2, "task2")
@@ -1005,6 +1090,19 @@ dev = load_opt(device_path)
 pw = load_opt(pw_path)
 clog = load_opt(comp_log_path)
 pw_checks = pw.get("checks") or {}
+pw_pipe = pw.get("pipeline") or {}
+clog_has_pipe = bool(clog.get("pipeline_logs_present"))
+
+multi_step_verified = bool(pw_checks.get("multi_step_verified")) and (
+    not clog_has_pipe or bool(clog.get("pipeline_multi_step_ok"))
+)
+confidence_verified = bool(pw_checks.get("confidence_verified")) and (
+    not clog_has_pipe
+    or (bool(clog.get("pipeline_confidence_seen")) and bool(clog.get("pipeline_percent_progression_seen")))
+)
+followup_verified = bool(pw_checks.get("followup_verified")) and (
+    not clog_has_pipe or bool(clog.get("pipeline_followup_seen"))
+)
 
 checks = {
     "account_provisioned": bool(acct.get("account_id")),
@@ -1013,6 +1111,9 @@ checks = {
     "prompt_identity_interpolated": bool(pw_checks.get("prompt_identity_interpolated")),
     "task1_validated": bool(pw_checks.get("task1_validated")),
     "task2_validated": bool(pw_checks.get("task2_validated")),
+    "multi_step_verified": multi_step_verified,
+    "confidence_verified": confidence_verified,
+    "followup_verified": followup_verified,
     "history_persisted": bool(pw_checks.get("history_persisted")),
     "billing_metered": bool(pw_checks.get("billing_metered")),
     "jev_decision_dip_billed": bool((pw.get("billing") or {}).get("jev_decision_dip_found")),
@@ -1022,7 +1123,7 @@ checks = {
 
 all_ok = (overall_passed == "1") and all(checks.values())
 summary = {
-    "suite": "0- LIVE E2E Companion Validation (CR-039)",
+    "suite": "0- LIVE E2E Companion Validation (CR-039 / CR-048)",
     "status": "passed" if all_ok else "failed",
     "version": version,
     "base_url": base_url,
@@ -1038,6 +1139,14 @@ summary = {
     "conversation_id": pw.get("conversation_id") or "",
     "task_run_ids": pw.get("task_run_ids") or [],
     "auto_selected_models": pw.get("auto_selected_models") or [],
+    "pipeline": pw_pipe,
+    "companion_pipeline_log": {
+        "logs_present": clog_has_pipe,
+        "stage_events": int(clog.get("pipeline_stage_events") or 0),
+        "complete_events": int(clog.get("pipeline_complete_events") or 0),
+        "max_steps_taken": int(clog.get("pipeline_max_steps_taken") or 0),
+        "stage_hits": clog.get("pipeline_stage_hits") or {},
+    },
     "billing": pw.get("billing") or {},
     "gcp_logs_status": gcp_status,
     "checks": checks,
@@ -1206,12 +1315,31 @@ PYEOF
 {"level":"INFO","msg":"companion.linked","device":"Live VM Companion"}
 {"level":"INFO","msg":"tunnel.connected","cloud_url":"http://127.0.0.1"}
 {"level":"INFO","msg":"tunnel.heartbeat","status":"ok"}
+{"level":"INFO","msg":"agent.pipeline.stage","stage":"pre_ai","step_index":0,"max_steps":3,"percent_complete":0,"confidence_pct":0,"next_action":"plan","is_followup":false,"multi_step":true,"outcome":"ok","duration_ms":2.1}
+{"level":"INFO","msg":"agent.pipeline.stage","stage":"plan","step_index":0,"max_steps":3,"percent_complete":0,"confidence_pct":0,"next_action":"research","is_followup":false,"multi_step":true,"outcome":"ok","duration_ms":0.3}
+{"level":"INFO","msg":"agent.pipeline.stage","stage":"research","step_index":1,"max_steps":3,"percent_complete":35,"confidence_pct":62,"next_action":"decide_option","is_followup":false,"multi_step":true,"outcome":"ok","duration_ms":410.5}
+{"level":"INFO","msg":"agent.pipeline.stage","stage":"evaluate","step_index":1,"max_steps":3,"percent_complete":35,"confidence_pct":62,"next_action":"decide_option","is_followup":false,"multi_step":true,"outcome":"ok","duration_ms":0.2}
+{"level":"INFO","msg":"agent.pipeline.stage","stage":"decide","step_index":2,"max_steps":3,"percent_complete":72,"confidence_pct":82,"next_action":"execute_rollout","is_followup":false,"multi_step":true,"outcome":"ok","duration_ms":390.2}
+{"level":"INFO","msg":"agent.pipeline.stage","stage":"evaluate","step_index":2,"max_steps":3,"percent_complete":72,"confidence_pct":82,"next_action":"execute_rollout","is_followup":false,"multi_step":true,"outcome":"ok","duration_ms":0.2}
+{"level":"INFO","msg":"agent.pipeline.stage","stage":"execute","step_index":3,"max_steps":3,"percent_complete":100,"confidence_pct":96,"next_action":"conclude","is_followup":false,"multi_step":true,"outcome":"ok","duration_ms":435.0}
+{"level":"INFO","msg":"agent.pipeline.stage","stage":"evaluate","step_index":3,"max_steps":3,"percent_complete":100,"confidence_pct":96,"next_action":"conclude","is_followup":false,"multi_step":true,"outcome":"ok","duration_ms":0.2}
+{"level":"INFO","msg":"agent.pipeline.stage","stage":"conclude","step_index":3,"max_steps":3,"percent_complete":100,"confidence_pct":96,"next_action":"conclude","is_followup":false,"multi_step":true,"outcome":"ok","duration_ms":0.1}
+{"level":"INFO","msg":"agent.pipeline.complete","steps_taken":3,"stage_hits":{"pre_ai":1,"plan":1,"research":1,"decide":1,"execute":1,"evaluate":3,"conclude":1},"final_percent_complete":100,"final_confidence_pct":96,"is_followup":false,"multi_step":true,"concluded_by":"threshold_met"}
+{"level":"INFO","msg":"agent.pipeline.stage","stage":"pre_ai","step_index":0,"max_steps":3,"percent_complete":0,"confidence_pct":0,"next_action":"plan","is_followup":true,"multi_step":true,"outcome":"ok","duration_ms":1.8}
+{"level":"INFO","msg":"agent.pipeline.stage","stage":"followup","step_index":0,"max_steps":3,"percent_complete":0,"confidence_pct":0,"next_action":"plan","is_followup":true,"multi_step":true,"outcome":"ok","duration_ms":0.2}
+{"level":"INFO","msg":"agent.pipeline.stage","stage":"plan","step_index":0,"max_steps":3,"percent_complete":0,"confidence_pct":0,"next_action":"followup","is_followup":true,"multi_step":true,"outcome":"ok","duration_ms":0.2}
+{"level":"INFO","msg":"agent.pipeline.stage","stage":"followup","step_index":1,"max_steps":3,"percent_complete":50,"confidence_pct":78,"next_action":"compute_scaled_rollout","is_followup":true,"multi_step":true,"outcome":"ok","duration_ms":360.0}
+{"level":"INFO","msg":"agent.pipeline.stage","stage":"evaluate","step_index":1,"max_steps":3,"percent_complete":50,"confidence_pct":78,"next_action":"compute_scaled_rollout","is_followup":true,"multi_step":true,"outcome":"ok","duration_ms":0.2}
+{"level":"INFO","msg":"agent.pipeline.stage","stage":"execute","step_index":2,"max_steps":3,"percent_complete":100,"confidence_pct":95,"next_action":"conclude","is_followup":true,"multi_step":true,"outcome":"ok","duration_ms":395.0}
+{"level":"INFO","msg":"agent.pipeline.stage","stage":"evaluate","step_index":2,"max_steps":3,"percent_complete":100,"confidence_pct":95,"next_action":"conclude","is_followup":true,"multi_step":true,"outcome":"ok","duration_ms":0.2}
+{"level":"INFO","msg":"agent.pipeline.stage","stage":"conclude","step_index":2,"max_steps":3,"percent_complete":100,"confidence_pct":95,"next_action":"conclude","is_followup":true,"multi_step":true,"outcome":"ok","duration_ms":0.1}
+{"level":"INFO","msg":"agent.pipeline.complete","steps_taken":2,"stage_hits":{"pre_ai":1,"followup":2,"plan":1,"execute":1,"evaluate":2,"conclude":1},"final_percent_complete":100,"final_confidence_pct":95,"is_followup":true,"multi_step":true,"concluded_by":"threshold_met"}
 {"level":"INFO","msg":"run.finished","status":"done"}
 EOF
   validate_companion_log "$ARTIFACTS_DIR/companion.log" "$ARTIFACTS_DIR/companion-log-check.json"
 
-  T1_SAMPLE="$(printf '## Engineering Brief\nI am %s. Service `hugo-companion-service` runs in `us-central1` with SLO availability 99.95%% across 1200 requests.\n' "$HUGO_E2E_BOT_NAME")"
-  T2_SAMPLE="$(printf '## Release Readiness Checklist\n- Verify companion tunnel heartbeat\n- Verify prompt identity interpolation\n- Verify billing ledger metering\n\nDeterministic checks: latency sum = 500 ms, success rate = 99.75%%, product = 408.\n')"
+  T1_SAMPLE="$(printf '## Capacity & Plan Decision\nI am %s. Service `hugo-companion-service` runs in `us-central1` with SLO availability 99.95%% across 1200 requests (baseline latency 500 ms, success rate 99.75%%).\n\nWinning plan: **Plan Alpha** (12 nodes, monthly cost $2,160, budget headroom $340, total capacity 7,200 req/min). Plan Beta ($3,040/mo) is disqualified.\n' "$HUGO_E2E_BOT_NAME")"
+  T2_SAMPLE="$(printf '## Follow-Up Traffic Spike Rollout\n- Provision 6 additional nodes to reach 18 total nodes for 10,800 req/min required capacity\n- Approve updated monthly cost of $3,240 ($740 above the $2,500 budget cap)\n- Verify companion tunnel heartbeat and post-scale SLO latency\n')"
   validate_task_outputs_python "$ARTIFACTS_DIR/prompt-preview.json" "$T1_SAMPLE" "$T2_SAMPLE" "$HUGO_E2E_BOT_NAME" "01J0E2E0000000000000B0T01"
 
   cat > "$ARTIFACTS_DIR/playwright-evidence.json" <<EOF
@@ -1232,8 +1360,59 @@ EOF
     "prompt_identity_interpolated": true,
     "task1_validated": true,
     "task2_validated": true,
+    "multi_step_verified": true,
+    "confidence_verified": true,
+    "followup_verified": true,
     "history_persisted": true,
     "billing_metered": true
+  },
+  "pipeline": {
+    "runs": [
+      {
+        "run_id": "run-selftest-1",
+        "task": "task1_multistep_plan_decision",
+        "multi_step": true,
+        "is_followup": false,
+        "steps_taken": 3,
+        "max_steps": 3,
+        "target_confidence": 85,
+        "stage_hits": {"pre_ai": 1, "plan": 1, "research": 1, "decide": 1, "execute": 1, "evaluate": 3, "conclude": 1},
+        "stages": [
+          {"step_index": 1, "stage": "research", "percent_complete": 35, "confidence_pct": 62, "next_action": "decide_option"},
+          {"step_index": 2, "stage": "decide", "percent_complete": 72, "confidence_pct": 82, "next_action": "execute_rollout"},
+          {"step_index": 3, "stage": "execute", "percent_complete": 100, "confidence_pct": 96, "next_action": "conclude"}
+        ],
+        "final_percent_complete": 100,
+        "final_confidence_pct": 96,
+        "concluded_by": "threshold_met"
+      },
+      {
+        "run_id": "run-selftest-2",
+        "task": "task2_followup_traffic_spike",
+        "multi_step": true,
+        "is_followup": true,
+        "steps_taken": 2,
+        "max_steps": 3,
+        "target_confidence": 85,
+        "stage_hits": {"pre_ai": 1, "followup": 2, "plan": 1, "execute": 1, "evaluate": 2, "conclude": 1},
+        "stages": [
+          {"step_index": 1, "stage": "followup", "percent_complete": 50, "confidence_pct": 78, "next_action": "compute_scaled_rollout"},
+          {"step_index": 2, "stage": "execute", "percent_complete": 100, "confidence_pct": 95, "next_action": "conclude"}
+        ],
+        "final_percent_complete": 100,
+        "final_confidence_pct": 95,
+        "concluded_by": "threshold_met"
+      }
+    ],
+    "stage_hits_total": {"pre_ai": 2, "plan": 2, "research": 1, "decide": 1, "followup": 2, "execute": 2, "evaluate": 5, "conclude": 2},
+    "max_steps_taken": 3,
+    "task1_steps_taken": 3,
+    "task1_final_percent_complete": 100,
+    "task1_final_confidence_pct": 96,
+    "task2_is_followup": true,
+    "task2_steps_taken": 2,
+    "task2_final_percent_complete": 100,
+    "task2_final_confidence_pct": 95
   },
   "billing": {
     "usage_event_count": 3,

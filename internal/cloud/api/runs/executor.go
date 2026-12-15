@@ -1059,6 +1059,7 @@ func (e *CloudExecutor) executeRun(
 		MaxSteps:       e.maxSteps,
 		Clock:          e.clock,
 		Telemetry:      e.telemetry,
+		Logger:         e.logger,
 		RuntimeTarget:  "cloud",
 	})
 	if err != nil {
@@ -1131,13 +1132,16 @@ func (e *CloudExecutor) executeRun(
 		usage = &u
 	}
 	var extra map[string]any
-	if len(selectionExtra) > 0 || (errCode != "" && status == loop.StatusFailed) {
-		extra = make(map[string]any, len(selectionExtra)+1)
+	if len(selectionExtra) > 0 || (errCode != "" && status == loop.StatusFailed) || (res != nil && res.Pipeline != nil) {
+		extra = make(map[string]any, len(selectionExtra)+2)
 		for k, v := range selectionExtra {
 			extra[k] = v
 		}
 		if errCode != "" && status == loop.StatusFailed {
 			extra["error_code"] = errCode
+		}
+		if res != nil && res.Pipeline != nil {
+			extra["pipeline"] = res.Pipeline.SummaryMap()
 		}
 	}
 	e.updateRunStatus(context.WithoutCancel(ctx), run.AccountID, run.ID, string(status), usage, extra, &now)

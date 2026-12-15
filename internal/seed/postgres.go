@@ -683,6 +683,12 @@ func (s *PostgresStore) Upsert(ctx context.Context, section Section, record Reco
 		return s.insertRecord(ctx, section, record, colsMeta)
 	}
 
+	// Immutable append-only release history: never overwrite an existing release
+	// version (such as an operator-published custom release) during re-seeding.
+	if section.Entity == "platform_pipeline_prompt_releases" {
+		return false, nil
+	}
+
 	nkSet := make(map[string]bool, len(section.NaturalKey))
 	for _, nk := range section.NaturalKey {
 		nkSet[nk] = true

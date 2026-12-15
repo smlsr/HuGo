@@ -786,6 +786,8 @@ func (a *Activator) ApplyActivate(ctx context.Context, cmd ports.Command) (ports
 		MaxSteps:       a.maxSteps,
 		Clock:          a.clock,
 		Telemetry:      a.telemetry,
+		Logger:         a.logger,
+		RuntimeTarget:  "companion",
 	})
 	if err != nil {
 		return ports.CommandResult{}, fmt.Errorf("companion: init bot run loop: %w", err)
