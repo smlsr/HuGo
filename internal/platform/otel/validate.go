@@ -143,8 +143,9 @@ processors:
     limit_percentage: 75
     spike_limit_percentage: 15
   batch:
-    send_batch_size: 1024
-    timeout: 5s
+    send_batch_size: 200
+    send_batch_max_size: 200
+    timeout: 1s
 
 exporters:
   googlecloud:

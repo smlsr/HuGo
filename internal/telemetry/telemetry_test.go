@@ -2312,3 +2312,63 @@ func TestCR042_OTELSDKDisabledAndWithNoExportSuppressDropWarnings(t *testing.T) 
 		})
 	}
 }
+
+func TestAC2_CR052_DefaultInstanceIDUniquePerBootPreservingExplicitOverride(t *testing.T) {
+	saveBuildInfo(t)
+	buildinfo.Version = "0.1.0.55.deadbeef1"
+	buildinfo.CommitHash = "deadbeef1234567890abcdef1234567890abcdef"
+
+	getInstanceID := func(t *testing.T, opts ...Option) string {
+		t.Helper()
+		base := []Option{
+			WithEnvironment("dev"),
+			WithNoExport(),
+			WithSetGlobal(false),
+		}
+		p, err := Setup(context.Background(), "hugo-cloud-api", append(base, opts...)...)
+		if err != nil {
+			t.Fatalf("Setup: %v", err)
+		}
+		defer func() { _ = p.Shutdown(context.Background()) }()
+		for _, kv := range p.Resource.Attributes() {
+			if kv.Key == "service.instance.id" {
+				return kv.Value.AsString()
+			}
+		}
+		t.Fatalf("service.instance.id attribute missing from resource")
+		return ""
+	}
+
+	id1 := getInstanceID(t)
+	id2 := getInstanceID(t)
+	if id1 == "" || id2 == "" {
+		t.Fatalf("expected non-empty default service.instance.id, got %q and %q", id1, id2)
+	}
+	if id1 == id2 {
+		t.Fatalf("expected distinct default service.instance.id across process boots, both were %q", id1)
+	}
+
+	host := strings.TrimSpace(buildinfo.Hostname())
+	if host != "" && host != "unknown" {
+		prefix := host + "-"
+		for _, id := range []string{id1, id2} {
+			if !strings.HasPrefix(id, prefix) {
+				t.Fatalf("default service.instance.id %q does not start with %q", id, prefix)
+			}
+			suffix := strings.TrimPrefix(id, prefix)
+			if len(suffix) != 8 {
+				t.Fatalf("default service.instance.id %q suffix %q length = %d, want 8", id, suffix, len(suffix))
+			}
+			for _, ch := range suffix {
+				if !((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f')) {
+					t.Fatalf("default service.instance.id %q suffix %q contains non-hex char %q", id, suffix, ch)
+				}
+			}
+		}
+	}
+
+	explicit := getInstanceID(t, WithInstanceID("explicit-pod-42"))
+	if explicit != "explicit-pod-42" {
+		t.Fatalf("explicit service.instance.id = %q, want %q", explicit, "explicit-pod-42")
+	}
+}

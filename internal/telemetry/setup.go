@@ -94,7 +94,9 @@ func WithEnvironment(env string) Option {
 }
 
 // WithInstanceID sets the service.instance.id resource attribute
-// (defaults to buildinfo.Hostname(), or a generated UUID if unavailable).
+// (defaults to a per-boot "<hostname>-<8hex>" identifier, or a generated UUID
+// if the hostname is unavailable, so container restarts inside the same
+// Kubernetes pod never collide on Cloud Monitoring time series; CR-052).
 func WithInstanceID(id string) Option {
 	return func(c *setupConfig) {
 		c.instanceID = strings.TrimSpace(id)
@@ -427,12 +429,7 @@ func Setup(ctx context.Context, service string, opts ...Option) (*Providers, err
 
 	instanceID := cfg.instanceID
 	if instanceID == "" {
-		host := strings.TrimSpace(buildinfo.Hostname())
-		if host != "" && host != "unknown" {
-			instanceID = host
-		} else {
-			instanceID = uuid.NewString()
-		}
+		instanceID = defaultInstanceID()
 	}
 
 	res := buildResource(service, instanceID, env)
@@ -569,6 +566,15 @@ func Setup(ctx context.Context, service string, opts ...Option) (*Providers, err
 		Logger:         logger,
 		warner:         warner,
 	}, nil
+}
+
+func defaultInstanceID() string {
+	bootSuffix := strings.ReplaceAll(uuid.NewString(), "-", "")[:8]
+	host := strings.TrimSpace(buildinfo.Hostname())
+	if host != "" && host != "unknown" {
+		return host + "-" + bootSuffix
+	}
+	return uuid.NewString()
 }
 
 func buildResource(service, instanceID, env string) *resource.Resource {

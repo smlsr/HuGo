@@ -44,6 +44,12 @@ const (
 	// DefaultHeartbeatFreshness is the maximum heartbeat age considered ok (VERSIONING.md V4).
 	DefaultHeartbeatFreshness = 60 * time.Second
 
+	// defaultMinMetricFlushInterval throttles asynchronous ForceFlush calls on
+	// fleet probes well beyond the OTel collector batch timeout (1s) so repeated
+	// /api/v1/healthz probes cannot merge duplicate TimeSeries points into one
+	// Cloud Monitoring CreateTimeSeries RPC (CR-052, D-112).
+	defaultMinMetricFlushInterval = 15 * time.Second
+
 	maxHealthBodyBytes = 256 << 10 // 256 KiB cap on target /healthz response bodies
 )
 
@@ -930,7 +936,7 @@ func (p *Prober) triggerAsyncFlush() {
 		p.mu.Unlock()
 		return
 	}
-	if !p.lastFlush.IsZero() && now.Sub(p.lastFlush) < 2*time.Second {
+	if !p.lastFlush.IsZero() && now.Sub(p.lastFlush) < defaultMinMetricFlushInterval {
 		p.mu.Unlock()
 		return
 	}

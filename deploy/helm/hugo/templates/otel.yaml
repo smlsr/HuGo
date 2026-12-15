@@ -4,6 +4,11 @@
 {{- if .Values.otel.image.digest }}
 {{- $image = printf "%s@%s" .Values.otel.image.repository .Values.otel.image.digest -}}
 {{- end }}
+{{- $otelGoMemLimit := "800MiB" -}}
+{{- if hasKey .Values.otel "goMemLimit" -}}
+{{- $otelGoMemLimit = .Values.otel.goMemLimit -}}
+{{- end -}}
+{{- include "hugo.assertGoMemLimit" (dict "name" "hugo-otel-collector" "limit" $otelGoMemLimit) -}}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -72,6 +77,8 @@ spec:
               containerPort: {{ .Values.otel.ports.health }}
               protocol: TCP
           env:
+            - name: GOMEMLIMIT
+              value: {{ $otelGoMemLimit | quote }}
             - name: HUGO_ENV
               value: {{ .Values.env | quote }}
             - name: LISTEN_ADDR

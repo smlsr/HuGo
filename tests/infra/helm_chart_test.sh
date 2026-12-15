@@ -660,12 +660,97 @@ test_AC3_clean_checkout_lint_and_kubeconform() {
   )
 }
 
+# AC-4 (CR-052): Every Go container sets a valid Go IEC byte-suffix GOMEMLIMIT
+# (rejecting Kubernetes Mi suffixes without trailing B), and hugo-web disables
+# nginx access logging on /healthz while preserving version headers and / logs.
+test_AC4_cr052_gomemlimit_and_web_healthz_access_log_off() {
+  local work="$TMP_DIR/ac4-cr052"
+  mkdir -p "$work"
+
+  helm template hugo "$CHART_DIR" >"$work/rendered.yaml"
+
+  python3 - "$work/rendered.yaml" <<'PY'
+import re, sys, yaml
+
+docs = [d for d in yaml.safe_load_all(open(sys.argv[1])) if d]
+want = {
+    "hugo-cloud-api": "850MiB",
+    "hugo-cloud-hub": "850MiB",
+    "hugo-cloud-scheduler": "425MiB",
+    "hugo-cloud-worker": "850MiB",
+    "hugo-cloud-migrate": "850MiB",
+    "hugo-healthshim": "100MiB",
+    "bifrost": "850MiB",
+    "hugo-otel-collector": "800MiB",
+}
+valid_re = re.compile(r"^[1-9][0-9]*(B|KiB|MiB|GiB|TiB)$")
+seen = {}
+for doc in docs:
+    if doc.get("kind") not in ("Deployment", "Job"):
+        continue
+    containers = doc["spec"]["template"]["spec"].get("containers", [])
+    for c in containers:
+        name = c["name"]
+        env_map = {e["name"]: e.get("value") for e in c.get("env", [])}
+        if name == "hugo-web":
+            assert "GOMEMLIMIT" not in env_map, "nginx hugo-web must not set GOMEMLIMIT"
+            continue
+        if name in want:
+            val = env_map.get("GOMEMLIMIT", "")
+            assert valid_re.match(val or ""), f"{name} invalid GOMEMLIMIT={val!r}"
+            assert val == want[name], f"{name} GOMEMLIMIT={val!r}, want {want[name]!r}"
+            seen[name] = val
+
+assert set(seen) == set(want), f"missing Go containers: {set(want) - set(seen)}"
+PY
+
+  # Kubernetes-style "850Mi" (missing trailing B) MUST be rejected by schema & template guard.
+  cat >"$work/bad-gomemlimit-api.yaml" <<'YAML'
+workloads:
+  api:
+    goMemLimit: "850Mi"
+YAML
+  if helm lint "$CHART_DIR" -f "$work/bad-gomemlimit-api.yaml" >/dev/null 2>&1; then
+    echo "helm lint unexpectedly accepted invalid Go GOMEMLIMIT '850Mi' on workloads.api" >&2
+    return 1
+  fi
+
+  cat >"$work/bad-gomemlimit-otel.yaml" <<'YAML'
+otel:
+  goMemLimit: "800Mi"
+YAML
+  if helm lint "$CHART_DIR" -f "$work/bad-gomemlimit-otel.yaml" >/dev/null 2>&1; then
+    echo "helm lint unexpectedly accepted invalid Go GOMEMLIMIT '800Mi' on otel" >&2
+    return 1
+  fi
+
+  # P3: deploy/docker/web-entrypoint.sh silences nginx access logs on /healthz only.
+  python3 - "$ROOT_DIR/deploy/docker/web-entrypoint.sh" <<'PY'
+import re, sys
+
+text = open(sys.argv[1]).read()
+m = re.search(r"location = /healthz \{(.*?)\n    \}", text, re.S)
+assert m, "missing location = /healthz block in web-entrypoint.sh"
+healthz_block = m.group(1)
+assert "access_log off;" in healthz_block, "missing access_log off; in location = /healthz"
+assert "X-Hugo-Version" in healthz_block, "missing X-Hugo-Version in location = /healthz"
+assert "X-Hugo-Commit" in healthz_block, "missing X-Hugo-Commit in location = /healthz"
+assert 'Cache-Control "no-store"' in healthz_block, "missing Cache-Control no-store in location = /healthz"
+
+m_root = re.search(r"location / \{(.*?)\n    \}", text, re.S)
+assert m_root, "missing location / block in web-entrypoint.sh"
+assert "access_log off;" not in m_root.group(1), "location / must keep normal access logging enabled"
+PY
+}
+
 run_test "AC1: values.sh renders deterministic secret-free values and digest-only manifests" \
   test_AC1_values_render_and_digest_only_manifests
 run_test "AC2: values.schema.json rejects image tags and missing resources (and composes with edge/otel)" \
   test_AC2_schema_rejects_image_tags_and_missing_resources
 run_test "AC3: clean checkout helm lint && helm template | kubeconform -strict -ignore-missing-schemas - exits 0" \
   test_AC3_clean_checkout_lint_and_kubeconform
+run_test "AC4: CR-052 Go GOMEMLIMIT defaults/validation and hugo-web /healthz access_log off" \
+  test_AC4_cr052_gomemlimit_and_web_healthz_access_log_off
 
 echo "Summary: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

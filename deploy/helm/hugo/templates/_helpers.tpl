@@ -66,6 +66,13 @@ app.kubernetes.io/component: {{ .component }}
 {{- end -}}
 {{- end -}}
 
+{{- define "hugo.assertGoMemLimit" -}}
+{{- $limit := .limit | default "" -}}
+{{- if not (regexMatch "^[1-9][0-9]*(B|KiB|MiB|GiB|TiB)$" $limit) -}}
+{{- fail (printf "container %s must declare a valid Go GOMEMLIMIT with an explicit IEC byte suffix (B|KiB|MiB|GiB|TiB), e.g. 850MiB (got %q)" .name $limit) -}}
+{{- end -}}
+{{- end -}}
+
 {{- /* Resolve a GCP Secret Manager resource name ("projects/<proj>/secrets/<id>")
      from secrets.secretNames[<key>], or global.gcpProjectId + secrets.secretIds[<key>]. */ -}}
 {{- define "hugo.resolveSecretResourceName" -}}

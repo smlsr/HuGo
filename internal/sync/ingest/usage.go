@@ -635,7 +635,8 @@ func (ing *Ingestor) projectComputerStateTx(
 			}
 		} else if !sess.Cursor.IsZero() {
 			// Implicit running continuation: slice strictly into complete
-			// ComputeHeartbeat windows matching MeterRunningComputers.
+			// ComputeHeartbeat windows matching MeterRunningComputers, bounded
+			// by maxComputeBackfill and maxComputeStepsPerSweep (CR-052).
 			end := parseOptionalTime(ev.WindowEnd, at).UTC()
 			cur := sess.Cursor.UTC()
 			hbSecs := int64(hb / time.Second)
@@ -643,7 +644,19 @@ func (ing *Ingestor) projectComputerStateTx(
 				hbSecs = 1
 			}
 			step := time.Duration(hbSecs) * time.Second
-			for !cur.Add(step).After(end) {
+			maxBackfill, maxSteps := ing.computeMeterBounds(step)
+			if clamped, wasClamped := clampComputeCursor(cur, end, maxBackfill); wasClamped {
+				ing.logger.InfoContext(ctx, "compute metering cursor clamped to max backfill window",
+					slog.String("account_id", acct),
+					slog.String("computer_id", computerID),
+					slog.Time("original_cursor", cur),
+					slog.Time("clamped_cursor", clamped),
+					slog.Duration("max_backfill", maxBackfill),
+					slog.Bool("had_prior_ledger", sess.L != nil),
+				)
+				cur = clamped
+			}
+			for steps := 0; steps < maxSteps && !cur.Add(step).After(end); steps++ {
 				if rec, ok := buildComputeUsageRecord(acct, compView, cur, hbSecs, env, ev, "heartbeat", time.Time{}); ok {
 					if err := ing.recordUsageItemTx(ctx, tx, acct, now, pendingUsageRecord{Record: rec}, txBilledEnd, post); err != nil {
 						return err
@@ -692,6 +705,38 @@ func (ing *Ingestor) projectComputerStateTx(
 		}
 		return nil
 	}
+}
+
+// computeMeterBounds resolves the backfill horizon and per-sweep heartbeat
+// step cap for compute metering, guaranteeing at least one step can advance
+// when the configured step exceeds the default horizon (CR-052).
+func (ing *Ingestor) computeMeterBounds(step time.Duration) (maxBackfill time.Duration, maxSteps int) {
+	maxBackfill = ing.maxComputeBackfill
+	if maxBackfill <= 0 {
+		maxBackfill = DefaultMaxComputeBackfill
+	}
+	if step > 0 && maxBackfill < step {
+		maxBackfill = step
+	}
+	maxSteps = ing.maxComputeStepsPerSweep
+	if maxSteps <= 0 {
+		maxSteps = DefaultMaxComputeStepsPerSweep
+	}
+	return maxBackfill, maxSteps
+}
+
+// clampComputeCursor bounds a stale compute metering cursor to
+// [end - maxBackfill, end] so multi-month seed timestamps or long worker
+// outages cannot produce unbounded single-transaction usage backfills.
+func clampComputeCursor(cursor, end time.Time, maxBackfill time.Duration) (time.Time, bool) {
+	if cursor.IsZero() || end.IsZero() || maxBackfill <= 0 {
+		return cursor, false
+	}
+	floor := end.UTC().Add(-maxBackfill).Truncate(time.Microsecond)
+	if cursor.UTC().Before(floor) {
+		return floor, true
+	}
+	return cursor.UTC(), false
 }
 
 // MeterRunningComputers scans currently running computers for the account in
@@ -837,16 +882,28 @@ func (ing *Ingestor) MeterRunningComputers(ctx context.Context, now time.Time) (
 			if sErr != nil {
 				return sErr
 			}
-			cursor := sess.Cursor
+			cursor := sess.Cursor.UTC()
 			if cursor.IsZero() || cursor.Add(step).After(now) {
 				continue
+			}
+			maxBackfill, maxSteps := ing.computeMeterBounds(step)
+			if clamped, wasClamped := clampComputeCursor(cursor, now, maxBackfill); wasClamped {
+				ing.logger.InfoContext(ctx, "compute metering cursor clamped to max backfill window",
+					slog.String("account_id", acct),
+					slog.String("computer_id", comp.ID),
+					slog.Time("original_cursor", cursor),
+					slog.Time("clamped_cursor", clamped),
+					slog.Duration("max_backfill", maxBackfill),
+					slog.Bool("had_prior_ledger", sess.L != nil),
+				)
+				cursor = clamped
 			}
 			size := strings.ToLower(strings.TrimSpace(comp.Size))
 			if size == "" {
 				size = defaultComputeSize(entitlements.NormalizeProvider(comp.Provider))
 			}
 			comp.Size = size
-			for !cursor.Add(step).After(now) {
+			for steps := 0; steps < maxSteps && !cursor.Add(step).After(now); steps++ {
 				if rec, ok := buildComputeUsageRecord(acct, comp, cursor, hbSecs, gen.EventEnvelope{At: cursor.Add(step)}, computerStatePayload{}, "heartbeat", time.Time{}); ok {
 					if err := ing.recordUsageItemTx(ctx, tx, acct, now, pendingUsageRecord{Record: rec}, txBilledEnd, &post); err != nil {
 						return err

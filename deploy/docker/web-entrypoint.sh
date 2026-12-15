@@ -39,6 +39,7 @@ server {
     add_header X-Hugo-Commit "${SHORT_HASH}" always;
 
     location = /healthz {
+        access_log off;
         if (\$request_method !~ ^(GET|HEAD)\$) {
             return 405;
         }
