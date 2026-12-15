@@ -160,3 +160,7 @@ Routine, check-back, webhook, board and DM wakes render `run_mode.unattended` pl
 ## 9. Reference slots and gaps
 
 S1..S16 are the reference slots from the audit; each maps to catalog rows above (column "Ref"). G1..G15 are HuGo's current gaps; the fixing ticket for each is listed in `GAP-REPORT.md` (`G-CR018-01`..`G-CR018-15`).
+
+## 10. Multi-step execution planning & self-assessment prompts (`CR-048`, `D-109`)
+
+Platform Pipeline & Prompts (`platform_pipeline_prompt_releases`, `CR-035`) ships immutable release `v3` (`8` stages: `pre_ai_safety`, `context_assembly`, `core_execution`, `task_planning`, `tool_policy`, `step_evaluation`, `compaction`, `reflection`) alongside preserved historical releases `v1` and `v2`. At runtime, `internal/agent/loop` injects step-scoped planning and evaluation directives into the leading `System` prompt (`plan`, `research`, `decide`, `execute`, `followup`) requesting a trailing `<hugo_assessment>{"percent_complete":0..100,"confidence_pct":0..100,"next_action":"...","stage":"..."}</hugo_assessment>` JSON envelope, parses it deterministically with fail-closed fallback, strips the assessment block before user transcript/SSE emission, and advances iterative steps until thresholds (`percent_complete == 100` and `confidence_pct >= targetConfidence`) or bounded caps are reached.

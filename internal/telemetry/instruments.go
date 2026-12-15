@@ -104,6 +104,10 @@ const (
 	MetricWorkerJobs                = "hugo.worker.jobs"
 	MetricWorkerJobDuration         = "hugo.worker.job.duration"
 	MetricRuntimeErrors             = "hugo.runtime.errors"
+	MetricPipelineStageHits         = "hugo.pipeline.stage.hits"
+	MetricPipelineSteps             = "hugo.pipeline.steps"
+	MetricPipelinePercentComplete   = "hugo.pipeline.percent_complete"
+	MetricPipelineConfidencePct     = "hugo.pipeline.confidence_pct"
 )
 
 // Explicit histogram bucket boundaries aligned to HUGO SLA SLOs and latency profiles.
@@ -114,6 +118,8 @@ var (
 	LLMTTFTBucketsMs          = []float64{50, 100, 250, 500, 1000, 2000, 3500, 5000, 10000, 30000}
 	RuntimeRunDurationBuckets = []float64{0.5, 1, 2.5, 5, 10, 30, 60, 120, 300, 600, 1800}
 	PipelineStageBucketsMs    = []float64{5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 15000, 60000}
+	PipelineStepsBuckets      = []float64{1, 2, 3, 4, 6, 8, 12, 20, 50}
+	PipelinePercentBuckets    = []float64{0, 10, 25, 50, 75, 85, 90, 95, 100}
 	ToolDurationBucketsMs     = []float64{5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 15000, 60000}
 	SessionDurationBucketsS   = []float64{5, 30, 60, 300, 900, 1800, 3600, 14400, 43200, 86400}
 	WorkerJobDurationBuckets  = []float64{10, 50, 100, 250, 500, 1000, 2500, 5000, 15000, 60000}
@@ -634,6 +640,37 @@ var instrumentCatalog = []InstrumentSpec{
 		Unit:        "1",
 		Description: "Operational runtime errors across database, cache, hub, upstream, scheduler, auth, and proxy components.",
 		Attributes:  []string{"component", "error_kind"},
+	},
+	{
+		Name:        MetricPipelineStageHits,
+		Kind:        KindCounter,
+		Unit:        "1",
+		Description: "Agent execution pipeline stage hits by stage, outcome, and follow-up flag.",
+		Attributes:  []string{"stage", "outcome", "is_followup"},
+	},
+	{
+		Name:        MetricPipelineSteps,
+		Kind:        KindHistogram,
+		Unit:        "1",
+		Description: "Iterative pipeline steps executed per concluded agent task by mode and conclusion reason.",
+		Attributes:  []string{"mode", "concluded_by"},
+		Buckets:     PipelineStepsBuckets,
+	},
+	{
+		Name:        MetricPipelinePercentComplete,
+		Kind:        KindHistogram,
+		Unit:        "1",
+		Description: "Agent task self-assessed percent complete (0-100) by evaluation phase (step or final).",
+		Attributes:  []string{"phase"},
+		Buckets:     PipelinePercentBuckets,
+	},
+	{
+		Name:        MetricPipelineConfidencePct,
+		Kind:        KindHistogram,
+		Unit:        "1",
+		Description: "Agent task self-assessed confidence percentage (0-100) by evaluation phase (step or final).",
+		Attributes:  []string{"phase"},
+		Buckets:     PipelinePercentBuckets,
 	},
 }
 
@@ -1275,7 +1312,23 @@ func NewRuntimeErrors(meter metric.Meter) (Int64Counter, error) {
 	return newCatalogInt64Counter(meter, MetricRuntimeErrors)
 }
 
-// Instruments bundles all 71 typed instruments defined in
+func NewPipelineStageHits(meter metric.Meter) (Int64Counter, error) {
+	return newCatalogInt64Counter(meter, MetricPipelineStageHits)
+}
+
+func NewPipelineSteps(meter metric.Meter) (Float64Histogram, error) {
+	return newCatalogFloat64Histogram(meter, MetricPipelineSteps)
+}
+
+func NewPipelinePercentComplete(meter metric.Meter) (Float64Histogram, error) {
+	return newCatalogFloat64Histogram(meter, MetricPipelinePercentComplete)
+}
+
+func NewPipelineConfidencePct(meter metric.Meter) (Float64Histogram, error) {
+	return newCatalogFloat64Histogram(meter, MetricPipelineConfidencePct)
+}
+
+// Instruments bundles all 75 typed instruments defined in
 // docs/spec/OBSERVABILITY.md so callers cannot mistype instrument names or units.
 type Instruments struct {
 	HTTPServerDuration        Float64Histogram
@@ -1349,6 +1402,10 @@ type Instruments struct {
 	WorkerJobs                Int64Counter
 	WorkerJobDuration         Float64Histogram
 	RuntimeErrors             Int64Counter
+	PipelineStageHits         Int64Counter
+	PipelineSteps             Float64Histogram
+	PipelinePercentComplete   Float64Histogram
+	PipelineConfidencePct     Float64Histogram
 }
 
 // NewInstruments constructs all catalog instruments on meter.
@@ -1571,6 +1628,18 @@ func NewInstruments(meter metric.Meter) (*Instruments, error) {
 		return nil, err
 	}
 	if inst.RuntimeErrors, err = NewRuntimeErrors(meter); err != nil {
+		return nil, err
+	}
+	if inst.PipelineStageHits, err = NewPipelineStageHits(meter); err != nil {
+		return nil, err
+	}
+	if inst.PipelineSteps, err = NewPipelineSteps(meter); err != nil {
+		return nil, err
+	}
+	if inst.PipelinePercentComplete, err = NewPipelinePercentComplete(meter); err != nil {
+		return nil, err
+	}
+	if inst.PipelineConfidencePct, err = NewPipelineConfidencePct(meter); err != nil {
 		return nil, err
 	}
 	return &inst, nil

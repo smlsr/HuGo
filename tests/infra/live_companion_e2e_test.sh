@@ -35,6 +35,9 @@ for key in (
     "prompt_identity_interpolated",
     "task1_validated",
     "task2_validated",
+    "multi_step_verified",
+    "confidence_verified",
+    "followup_verified",
     "history_persisted",
     "billing_metered",
     "companion_logs_clean",
@@ -42,6 +45,24 @@ for key in (
     assert s["checks"].get(key) is True, f"check {key} was not True: {s['checks']}"
 assert s["billing"]["total_tokens"] > 0
 assert s["billing"]["jev_decision_dip_found"] is True
+assert s["pipeline"]["max_steps_taken"] >= 2
+assert s["pipeline"]["task1_final_percent_complete"] == 100
+assert s["pipeline"]["task1_final_confidence_pct"] > 0
+assert s["pipeline"]["task2_is_followup"] is True
+assert s["companion_pipeline_log"]["logs_present"] is True
+assert s["companion_pipeline_log"]["max_steps_taken"] >= 2
+PYEOF
+
+python3 - "$TMP_OUT/self/companion-log-check.json" <<'PYEOF'
+import json, sys
+with open(sys.argv[1], "r", encoding="utf-8") as fh:
+    c = json.load(fh)
+assert c["passed"] is True, c
+assert c["warn_count"] == 0 and c["error_count"] == 0, c
+assert c["pipeline_multi_step_ok"] is True, c
+assert c["pipeline_confidence_seen"] is True, c
+assert c["pipeline_percent_progression_seen"] is True, c
+assert c["pipeline_followup_seen"] is True, c
 PYEOF
 
 echo "=== AC4: Makefile target verify-live-companion delegates to scripts/verify-live-companion-e2e.sh ==="
@@ -58,9 +79,15 @@ for needle in (
     "runtime-status-trigger",
     "/api/v1/prompt-preview",
     "assertNoTemplateLeaks",
+    "hugo_assessment",
     "hugo-companion-service",
+    "Plan Alpha",
     "99.75",
-    "408",
+    "10,?800",
+    "multi_step_verified",
+    "confidence_verified",
+    "followup_verified",
+    "pipeline-runs.json",
     "/api/v1/billing/usage",
     "jev-decision-dip",
     "playwright-evidence.json",

@@ -105,7 +105,7 @@ const (
 	seedOpsKVCalendarRecords           = 18
 	seedOpsAttachmentsTransfersRecords = 8
 	seedOpsInferenceTiersRecords       = 8
-	seedOpsCR035Records                = 3
+	seedOpsCR035Records                = 4
 	seedOpsTeamPermissionsRecords      = 9
 	seedOpsJevRoutingRecords           = 15
 	// Verbatim parent-FK repeats / no-op column defaults across standalone-runnable

@@ -387,6 +387,51 @@
           "instant": true
         }
       ]
+    },
+    {
+      "id": 15,
+      "type": "timeseries",
+      "title": "Multi-Step Pipeline Stage Hits by Stage & Follow-Up",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "x": 0, "y": 36, "w": 12, "h": 8 },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": { "drawStyle": "bars", "stacking": { "mode": "normal" } }
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (stage, is_followup) (increase(hugo_pipeline_stage_hits_total{env=~\"$env\",service=~\"$service\"}[$__rate_interval]))",
+          "legendFormat": "{{stage}} (followup={{is_followup}})"
+        }
+      ]
+    },
+    {
+      "id": 16,
+      "type": "timeseries",
+      "title": "Pipeline Steps per Task, % Complete & % Confidence",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "x": 12, "y": 36, "w": 12, "h": 8 },
+      "fieldConfig": { "defaults": { "unit": "short", "decimals": 1 } },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le, mode, concluded_by) (rate(hugo_pipeline_steps_bucket{env=~\"$env\",service=~\"$service\"}[$__rate_interval])))",
+          "legendFormat": "steps p95 ({{mode}} / {{concluded_by}})"
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.50, sum by (le, phase) (rate(hugo_pipeline_percent_complete_bucket{env=~\"$env\",service=~\"$service\"}[$__rate_interval])))",
+          "legendFormat": "% complete p50 ({{phase}})"
+        },
+        {
+          "refId": "C",
+          "expr": "histogram_quantile(0.50, sum by (le, phase) (rate(hugo_pipeline_confidence_pct_bucket{env=~\"$env\",service=~\"$service\"}[$__rate_interval])))",
+          "legendFormat": "% confidence p50 ({{phase}})"
+        }
+      ]
     }
   ]
 }

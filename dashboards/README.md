@@ -31,6 +31,10 @@ Every metric referenced in these dashboards corresponds 1:1 to a cataloged instr
 | `hugo.runtime.run.duration` | histogram | `s` | `hugo.runtime.run.duration` | `hugo_runtime_run_duration_seconds_{bucket,sum,count}` |
 | `hugo.runtime.compute.seconds` | counter | `s` | `hugo.runtime.compute.seconds` | `hugo_runtime_compute_seconds_total` |
 | `hugo.pipeline.stage.duration` | histogram | `ms` | `hugo.pipeline.stage.duration` | `hugo_pipeline_stage_duration_milliseconds_{bucket,sum,count}` |
+| `hugo.pipeline.stage.hits` | counter | `1` | `hugo.pipeline.stage.hits` | `hugo_pipeline_stage_hits_total` |
+| `hugo.pipeline.steps` | histogram | `1` | `hugo.pipeline.steps` | `hugo_pipeline_steps_{bucket,sum,count}` |
+| `hugo.pipeline.percent_complete` | histogram | `1` | `hugo.pipeline.percent_complete` | `hugo_pipeline_percent_complete_{bucket,sum,count}` |
+| `hugo.pipeline.confidence_pct` | histogram | `1` | `hugo.pipeline.confidence_pct` | `hugo_pipeline_confidence_pct_{bucket,sum,count}` |
 | `hugo.tool.calls` | counter | `1` | `hugo.tool.calls` | `hugo_tool_calls_total` |
 | `hugo.tool.duration` | histogram | `ms` | `hugo.tool.duration` | `hugo_tool_duration_milliseconds_{bucket,sum,count}` |
 | `hugo.sessions.active` | updowncounter | `1` | `hugo.sessions.active` | `hugo_sessions_active` |
