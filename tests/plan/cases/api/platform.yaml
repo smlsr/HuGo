@@ -1073,3 +1073,136 @@ cases:
       - viewer
       - approver
     cross_tenant: "404"
+
+  - id: platform-get-onboarding-settings
+    name: Read global new-user signup and JIT default plan settings (operator only)
+    operationId: getPlatformOnboardingSettings
+    area: platform
+    tags: [platform, CR-049, AC2]
+    method: GET
+    path: /api/v1/platform/settings/onboarding
+    headers:
+      X-Hugo-Account: acme
+    allow:
+      - operator
+    deny:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    cross_tenant: "404"
+
+  - id: platform-put-onboarding-settings
+    name: Update global new-user signup and JIT default plan settings (operator only)
+    operationId: putPlatformOnboardingSettings
+    area: platform
+    tags: [platform, CR-049, AC2, AC4]
+    method: PUT
+    path: /api/v1/platform/settings/onboarding
+    headers:
+      X-Hugo-Account: acme
+    body:
+      default_signup_plan_id: free
+      default_jit_plan_id: free
+      reason: Contract test verification
+    allow:
+      - operator
+    deny:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    cross_tenant: "404"
+
+  - id: platform-list-user-invites
+    name: List email-tracked user invites with assigned plans (operator only)
+    operationId: listPlatformUserInvites
+    area: platform
+    tags: [platform, CR-049, AC1, AC3]
+    method: GET
+    path: /api/v1/platform/invites
+    headers:
+      X-Hugo-Account: acme
+    allow:
+      - operator
+    deny:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    cross_tenant: "404"
+
+  - id: platform-create-user-invite
+    name: Invite a user by email in INVITED status with explicit plan (operator only)
+    operationId: createPlatformUserInvite
+    area: platform
+    tags: [platform, CR-049, AC1, AC3]
+    method: POST
+    path: /api/v1/platform/invites
+    headers:
+      X-Hugo-Account: acme
+    body:
+      email: contract-invite@acme.test
+      display_name: Contract Invitee
+      plan_id: pro
+      note: Contract test invite
+    expected_statuses: [201, 409]
+    allow:
+      - operator
+    deny:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    cross_tenant: "404"
+
+  - id: platform-update-user-invite
+    name: Update pending invite plan or resend timestamp (operator only)
+    operationId: updatePlatformUserInvite
+    area: platform
+    tags: [platform, CR-049, AC1, AC3]
+    method: PATCH
+    path: /api/v1/platform/invites/{inviteId}
+    headers:
+      X-Hugo-Account: acme
+    path_params:
+      inviteId: 01J0000000000000000000IV01
+    body:
+      plan_id: pro
+      resend: true
+    expected_statuses: [200, 404]
+    allow:
+      - operator
+    deny:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    cross_tenant: "404"
+
+  - id: platform-revoke-user-invite
+    name: Revoke a pending email invite and disable its INVITED user record (operator only)
+    operationId: revokePlatformUserInvite
+    area: platform
+    tags: [platform, CR-049, AC1]
+    method: DELETE
+    path: /api/v1/platform/invites/{inviteId}
+    headers:
+      X-Hugo-Account: acme
+    path_params:
+      inviteId: 01J0000000000000000000IV01
+    expected_statuses: [200, 404]
+    allow:
+      - operator
+    deny:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    cross_tenant: "404"

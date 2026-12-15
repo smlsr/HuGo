@@ -1393,6 +1393,27 @@ function ProtectedShellLayout({
         )}
 
         <main data-testid="shell-main" className="flex-1 p-6">
+          {auth.status === 'authenticated' && auth.user?.accountBlocked && (
+            <div
+              data-testid="shell-account-blocked-banner"
+              role="alert"
+              className="mb-4 flex flex-wrap items-center gap-3 border px-4 py-3 text-sm"
+              style={{
+                borderRadius: 'var(--hugo-radius-md)',
+                borderColor: 'var(--hugo-status-error)',
+                backgroundColor: 'var(--hugo-status-error-surface)',
+                color: 'var(--hugo-ink-primary)',
+              }}
+            >
+              <StatusPill tone="error" label="Blocked / Deactivated" />
+              <span>
+                This workspace is on the{' '}
+                <strong>{auth.user.planName ?? 'Blocked / Deactivated'}</strong> plan. Bot runs,
+                inference, and workspace mutations are disabled until a Platform Admin assigns an
+                active plan. Profile, password settings, and sign-out remain available.
+              </span>
+            </div>
+          )}
           {auth.status === 'authenticated' && activeModeMeta.contextNotice && (
             <div
               data-testid="shell-mode-context-notice"

@@ -52,6 +52,8 @@ class PlatformPlan {
 
     required  this.isPublic,
 
+     this.systemProtected,
+
     required  this.accountCount,
 
     required  this.quotas,
@@ -229,6 +231,19 @@ class PlatformPlan {
 
 
 
+      /// True for immutable system plans (such as `blocked`) that cannot be archived or deleted (`CR-049`).
+  @JsonKey(
+    
+    name: r'system_protected',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final bool? systemProtected;
+
+
+
       /// Live count of accounts currently assigned to this plan.
           // minimum: 0
   @JsonKey(
@@ -333,6 +348,7 @@ class PlatformPlan {
       other.status == status &&
       other.isDefault == isDefault &&
       other.isPublic == isPublic &&
+      other.systemProtected == systemProtected &&
       other.accountCount == accountCount &&
       other.quotas == quotas &&
       other.perMemberLimits == perMemberLimits &&
@@ -356,6 +372,7 @@ class PlatformPlan {
         status.hashCode +
         isDefault.hashCode +
         isPublic.hashCode +
+        systemProtected.hashCode +
         accountCount.hashCode +
         quotas.hashCode +
         perMemberLimits.hashCode +

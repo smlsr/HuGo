@@ -36,6 +36,7 @@ const (
 	CodeInvalidRequest          = "invalid_request"
 	CodeInvalidCredentials      = "invalid_credentials"
 	CodeForbidden               = "forbidden"
+	CodeAccountBlocked          = "account_blocked"
 	CodeNotFound                = "not_found"
 	CodeConflict                = "conflict"
 	CodeValidationFailed        = "validation_failed"
@@ -674,6 +675,13 @@ func WriteJSON(w http.ResponseWriter, status int, v any) error {
 	return err
 }
 
+// ProblemProvider is optionally implemented by domain sentinel errors that
+// declare their canonical RFC 9457 Problem response so httpx.MapError /
+// httpx.FromError map them directly without per-handler boilerplate.
+type ProblemProvider interface {
+	ToProblem() Problem
+}
+
 func extractProblem(err error) (Problem, bool) {
 	var ptr *Problem
 	if errors.As(err, &ptr) && ptr != nil {
@@ -682,6 +690,10 @@ func extractProblem(err error) (Problem, bool) {
 	var val Problem
 	if errors.As(err, &val) {
 		return val, true
+	}
+	var pp ProblemProvider
+	if errors.As(err, &pp) && pp != nil {
+		return pp.ToProblem(), true
 	}
 	return Problem{}, false
 }

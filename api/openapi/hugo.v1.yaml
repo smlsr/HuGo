@@ -500,6 +500,12 @@ paths:
     $ref: paths/platform.yaml#/~1api~1v1~1platform~1users~1{userId}
   /api/v1/platform/users/{userId}/membership:
     $ref: paths/platform.yaml#/~1api~1v1~1platform~1users~1{userId}~1membership
+  /api/v1/platform/invites:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1invites
+  /api/v1/platform/invites/{inviteId}:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1invites~1{inviteId}
+  /api/v1/platform/settings/onboarding:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1settings~1onboarding
   /api/v1/platform/audit/events:
     $ref: paths/platform.yaml#/~1api~1v1~1platform~1audit~1events
   /api/v1/platform/audit/export:
@@ -1421,6 +1427,23 @@ components:
           type: string
           maxLength: 128
           description: Optional human-readable display name for the new user; defaults to the username or email local-part when omitted.
+        firstName:
+          type: string
+          maxLength: 80
+          description: Optional first name collected at sign-up (`CR-049`).
+        lastName:
+          type: string
+          maxLength: 80
+          description: Optional last name collected at sign-up (`CR-049`).
+        age:
+          type: integer
+          minimum: 13
+          maximum: 150
+          description: Optional user age (`13..150`) collected at sign-up (`CR-049`).
+        phoneNumber:
+          type: string
+          maxLength: 32
+          description: Optional phone number (E.164 or standard phone format) collected at sign-up (`CR-049`).
     ChangeMyPasswordRequest:
       type: object
       description: Request payload for `PUT /api/v1/me/password` (CR-022). Sets or rotates the authenticated user's first-party password credential.
@@ -2007,6 +2030,18 @@ components:
           description: All accounts (personal and shared Teams/Orgs) the authenticated user belongs to.
           items:
             $ref: '#/components/schemas/UserMembershipSummary'
+        plan_id:
+          type: string
+          description: Active tenant account subscription plan identifier (e.g. `free`, `pro`, `team`, `blocked`; `CR-049`).
+        plan_name:
+          type: string
+          description: Active tenant account subscription plan display name (`CR-049`).
+        account_blocked:
+          type: boolean
+          description: True when the active account is on the `blocked` (`Blocked / Deactivated`) plan and compute/inference/mutations are disabled (`CR-049`).
+        has_password:
+          type: boolean
+          description: True when the authenticated user has a local Argon2id password credential configured; never exposes hashes (`CR-049`).
     PermissionPair:
       type: object
       description: One Casbin `(obj, act)` capability pair permitted for the authenticated caller.
@@ -7167,6 +7202,9 @@ components:
           type: boolean
         is_public:
           type: boolean
+        system_protected:
+          type: boolean
+          description: True for immutable system plans (such as `blocked`) that cannot be archived or deleted (`CR-049`).
         account_count:
           type: integer
           minimum: 0
@@ -9933,6 +9971,27 @@ components:
           description: Canonical verified account login e-mail (immutable via profile PATCH).
         display_name:
           type: string
+        first_name:
+          type: string
+          maxLength: 80
+          description: Required minimum profile first name (`CR-049`).
+        last_name:
+          type: string
+          maxLength: 80
+          description: Required minimum profile last name (`CR-049`).
+        age:
+          type: integer
+          minimum: 13
+          maximum: 150
+          description: Required minimum profile age (`13..150`, `CR-049`).
+        phone_number:
+          type: string
+          maxLength: 32
+          description: Required minimum profile phone number in E.164 or standard format (`CR-049`).
+        has_password:
+          type: boolean
+          readOnly: true
+          description: True when the user has a password credential configured; false for SSO-only accounts (`CR-049`).
         avatar_url:
           type: string
           format: uri
@@ -9951,11 +10010,28 @@ components:
           format: date-time
     UserProfileUpdateRequest:
       type: object
-      description: Partial update payload for `PATCH /api/v1/me/profile` (`email` cannot be modified).
+      description: Partial update payload for `PATCH /api/v1/me/profile` (`email` cannot be modified). Resulting profile state must satisfy minimum required details (`first_name`, `last_name`, `age`, `phone_number`; `CR-049`).
       properties:
         display_name:
           type: string
           maxLength: 120
+        first_name:
+          type: string
+          maxLength: 80
+          description: Required minimum profile first name (`1..80` characters, `CR-049`).
+        last_name:
+          type: string
+          maxLength: 80
+          description: Required minimum profile last name (`1..80` characters, `CR-049`).
+        age:
+          type: integer
+          minimum: 13
+          maximum: 150
+          description: Required minimum profile age (`13..150`, `CR-049`).
+        phone_number:
+          type: string
+          maxLength: 32
+          description: Required minimum profile phone number (7–15 digits, E.164 or standard format, `CR-049`).
         avatar_url:
           type: string
           maxLength: 2048
@@ -15145,9 +15221,12 @@ components:
           - member
           - viewer
           - approver
+        plan_id:
+          type: string
+          description: Optional subscription plan slug for new standalone `individual` workspaces (defaults to `platform_onboarding_settings.default_signup_plan_id`, `CR-049`).
     PlatformUserUpdateRequest:
       type: object
-      description: Request body to update a platform user's profile or lifecycle status (`CR-034`).
+      description: Request body to update a platform user's profile, lifecycle status, or assigned plan (`CR-034`, `CR-049`).
       properties:
         display_name:
           type: string
@@ -15157,11 +15236,16 @@ components:
           type: string
           enum:
           - active
+          - invited
+          - blocked
           - suspended
           - disabled
+        plan_id:
+          type: string
+          description: Target subscription plan slug (including `blocked` to place an account in Blocked / Deactivated status, or any active plan to restore access; updates pending invite plan when user is `invited`, `CR-049`).
     PlatformUser:
       type: object
-      description: Platform-level directory row distinguishing standalone `individual` users from Org `member` users (`CR-030`).
+      description: Platform-level directory row distinguishing standalone `individual` users from Org `member` users (`CR-030`, `CR-049`).
       required:
       - id
       - email
@@ -15201,6 +15285,31 @@ components:
           - org
         primary_role:
           type: string
+        primary_plan_id:
+          type: string
+          description: Plan slug of the user's primary account (`CR-049`).
+        primary_plan_name:
+          type: string
+          description: Display name of the user's primary account plan (`CR-049`).
+        account_blocked:
+          type: boolean
+          description: True when the user is blocked via user status (`status == 'blocked'`), a personal workspace on the `blocked` plan, or any shared organization workspace on the `blocked` plan (`CR-049`).
+        personal_plan_blocked:
+          type: boolean
+          description: True only when the user has a personal workspace whose assigned plan is the system-protected `blocked` plan (`CR-049`).
+        invite_id:
+          type: string
+          description: Pending or historical invite ULID when this user was created via platform invite (`CR-049`).
+        invited_plan_id:
+          type: string
+          description: Plan slug assigned to this invited user for sign-up / JIT claim (`CR-049`).
+        invited_plan_name:
+          type: string
+          description: Display name of the plan assigned to this invited user (`CR-049`).
+        invited_at:
+          type: string
+          format: date-time
+          description: Timestamp when the invite was created or last resent (`CR-049`).
         memberships:
           type: array
           items:
@@ -15208,6 +15317,165 @@ components:
         created_at:
           type: string
           format: date-time
+    PlatformOnboardingSettings:
+      type: object
+      description: Platform-wide default plans assigned to uninvited new users upon self-service sign-up or OIDC/Google JIT provisioning (`CR-049`).
+      required:
+      - default_signup_plan_id
+      - default_jit_plan_id
+      - updated_by
+      - updated_at
+      - version
+      properties:
+        default_signup_plan_id:
+          type: string
+          description: Plan slug assigned to new uninvited email/password sign-ups (any active plan, including `blocked`).
+        default_signup_plan_name:
+          type: string
+          description: Human-readable display name of `default_signup_plan_id`.
+        default_jit_plan_id:
+          type: string
+          description: Plan slug assigned to new uninvited Google/OIDC JIT sign-ins (any active plan, including `blocked`).
+        default_jit_plan_name:
+          type: string
+          description: Human-readable display name of `default_jit_plan_id`.
+        updated_by:
+          type: string
+        updated_at:
+          type: string
+          format: date-time
+        version:
+          type: integer
+          format: int64
+          minimum: 1
+        audit_id:
+          type: string
+          description: Immutable `platform_admin_audit` row ID recorded for the latest update.
+    PlatformOnboardingSettingsUpdateRequest:
+      type: object
+      description: Request payload for `PUT /api/v1/platform/settings/onboarding` (`CR-049`).
+      required:
+      - default_signup_plan_id
+      - default_jit_plan_id
+      properties:
+        default_signup_plan_id:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: Active plan slug (including `blocked`) for new uninvited self-service sign-ups.
+        default_jit_plan_id:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: Active plan slug (including `blocked`) for new uninvited Google/OIDC JIT logins.
+        reason:
+          type: string
+          maxLength: 500
+          description: Optional audit reason for changing onboarding defaults.
+    PlatformUserInvite:
+      type: object
+      description: Email-tracked invited user record assigning an explicit plan when the invitee signs up or signs in via OIDC JIT (`CR-049`).
+      required:
+      - id
+      - user_id
+      - email
+      - plan_id
+      - status
+      - invited_by
+      - invited_at
+      - updated_at
+      properties:
+        id:
+          type: string
+        user_id:
+          type: string
+        email:
+          type: string
+          format: email
+        display_name:
+          type: string
+        plan_id:
+          type: string
+        plan_name:
+          type: string
+        status:
+          type: string
+          enum:
+          - pending
+          - claimed
+          - revoked
+        note:
+          type: string
+        invited_by:
+          type: string
+        invited_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        claimed_at:
+          type: string
+          format: date-time
+        revoked_at:
+          type: string
+          format: date-time
+        audit_id:
+          type: string
+    PlatformUserInviteList:
+      type: object
+      description: Directory of platform user invites (`CR-049`).
+      required:
+      - items
+      - total
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/PlatformUserInvite'
+        total:
+          type: integer
+          minimum: 0
+    PlatformUserInviteCreateRequest:
+      type: object
+      description: Request payload to invite a user by e-mail with a specific subscription plan (`CR-049`).
+      required:
+      - email
+      - plan_id
+      properties:
+        email:
+          type: string
+          format: email
+          minLength: 3
+          maxLength: 320
+        plan_id:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: Active plan slug (including `blocked`) assigned when this invitee completes sign-up or OIDC JIT.
+        display_name:
+          type: string
+          maxLength: 128
+        note:
+          type: string
+          maxLength: 500
+    PlatformUserInviteUpdateRequest:
+      type: object
+      description: Request payload to update a pending invite's plan, display name, or note, or to resend (`CR-049`).
+      properties:
+        plan_id:
+          type: string
+          minLength: 1
+          maxLength: 64
+        display_name:
+          type: string
+          maxLength: 128
+        note:
+          type: string
+          maxLength: 500
+        resend:
+          type: boolean
+          description: When `true`, refreshes `invited_at` and appends an immutable resend audit row.
     PlatformUserList:
       type: object
       description: Platform user directory response (`CR-030`).

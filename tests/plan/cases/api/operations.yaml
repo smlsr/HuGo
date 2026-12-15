@@ -5137,3 +5137,100 @@ cases:
   - operator
   deny: []
   cross_tenant: n/a
+- operationId: getPlatformOnboardingSettings
+  method: GET
+  path: /api/v1/platform/settings/onboarding
+  allow:
+  - operator
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: putPlatformOnboardingSettings
+  method: PUT
+  path: /api/v1/platform/settings/onboarding
+  allow:
+  - operator
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+  body:
+    default_signup_plan_id: free
+    default_jit_plan_id: free
+    reason: Contract test verification
+- operationId: listPlatformUserInvites
+  method: GET
+  path: /api/v1/platform/invites
+  allow:
+  - operator
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: createPlatformUserInvite
+  method: POST
+  path: /api/v1/platform/invites
+  allow:
+  - operator
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+  expected_statuses:
+  - 201
+  - 409
+  body:
+    email: contract-invite@acme.test
+    display_name: Contract Invitee
+    plan_id: pro
+    note: Contract test invite
+- operationId: updatePlatformUserInvite
+  method: PATCH
+  path: /api/v1/platform/invites/{inviteId}
+  allow:
+  - operator
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+  path_params:
+    inviteId: 01J0000000000000000000IV01
+  expected_statuses:
+  - 200
+  - 404
+  body:
+    plan_id: pro
+    resend: true
+- operationId: revokePlatformUserInvite
+  method: DELETE
+  path: /api/v1/platform/invites/{inviteId}
+  allow:
+  - operator
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+  path_params:
+    inviteId: 01J0000000000000000000IV01
+  expected_statuses:
+  - 200
+  - 404

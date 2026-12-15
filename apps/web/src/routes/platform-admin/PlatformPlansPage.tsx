@@ -22,6 +22,9 @@ type PlatformPlanListResponse = components['schemas']['PlatformPlanListResponse'
 type PlatformPlanKind = components['schemas']['PlatformPlanKind'];
 type PlatformPlanBillingInterval = components['schemas']['PlatformPlanBillingInterval'];
 type PlatformPlanStatus = components['schemas']['PlatformPlanStatus'];
+type PlatformOnboardingSettings = components['schemas']['PlatformOnboardingSettings'];
+type PlatformOnboardingSettingsUpdateRequest =
+  components['schemas']['PlatformOnboardingSettingsUpdateRequest'];
 type PlatformBifrostModel = components['schemas']['PlatformBifrostModel'];
 type PerMemberLimits = components['schemas']['PerMemberLimits'];
 type AggregateTeamLimits = components['schemas']['AggregateTeamLimits'];
@@ -31,6 +34,7 @@ type AllowedSize = PlatformPlan['quotas']['allowed_sizes'][number];
 type AllowedProvider = PlatformPlan['quotas']['allowed_providers'][number];
 
 const PLANS_QUERY_KEY = ['platform', 'plans'] as const;
+const ONBOARDING_QUERY_KEY = ['platform', 'settings', 'onboarding'] as const;
 const BIFROST_MODELS_PICKER_QUERY_KEY = ['platform', 'bifrost', 'models', 'plans-picker'] as const;
 const ALL_SIZES: readonly AllowedSize[] = ['small', 'standard', 'large'];
 const ALL_PROVIDERS: readonly AllowedProvider[] = ['docker', 'e2b', 'fly'];
@@ -350,6 +354,11 @@ export function PlatformPlansPage() {
     text: string;
   } | null>(null);
 
+  const [onboardingSignupPlanId, setOnboardingSignupPlanId] = useState('free');
+  const [onboardingJitPlanId, setOnboardingJitPlanId] = useState('free');
+  const [onboardingReason, setOnboardingReason] = useState('');
+  const [onboardingHydrated, setOnboardingHydrated] = useState(false);
+
   // Revert pinned monospace ID on Escape or outside click (CR-032 invariant).
   useEffect(() => {
     if (!pinnedIdPlanId) {
@@ -388,6 +397,67 @@ export function PlatformPlansPage() {
         throw new Error(extractError(error, 'Unable to load subscription plans.'));
       }
       return data;
+    },
+  });
+
+  const onboardingQuery = useQuery({
+    queryKey: ONBOARDING_QUERY_KEY,
+    enabled: canRead && online,
+    retry: false,
+    queryFn: async (): Promise<PlatformOnboardingSettings | null> => {
+      try {
+        const { data, response } = await api.GET('/api/v1/platform/settings/onboarding');
+        if (!response.ok || !data) {
+          return null;
+        }
+        return data;
+      } catch {
+        return null;
+      }
+    },
+  });
+
+  useEffect(() => {
+    if (onboardingQuery.data && !onboardingHydrated) {
+      setOnboardingSignupPlanId(onboardingQuery.data.default_signup_plan_id);
+      setOnboardingJitPlanId(onboardingQuery.data.default_jit_plan_id);
+      setOnboardingHydrated(true);
+    }
+  }, [onboardingQuery.data, onboardingHydrated]);
+
+  const onboardingMutation = useMutation({
+    mutationFn: async (
+      body: PlatformOnboardingSettingsUpdateRequest,
+    ): Promise<PlatformOnboardingSettings> => {
+      const { data, error, response } = await api.PUT('/api/v1/platform/settings/onboarding', {
+        body,
+      });
+      if (error || !response.ok || !data) {
+        throw new PlanApiError(
+          response.status,
+          extractError(error, 'Unable to update onboarding default plans.'),
+        );
+      }
+      return data;
+    },
+    onSuccess: (updated) => {
+      setOnboardingSignupPlanId(updated.default_signup_plan_id);
+      setOnboardingJitPlanId(updated.default_jit_plan_id);
+      setOnboardingReason('');
+      setOnboardingHydrated(true);
+      queryClient.setQueryData(ONBOARDING_QUERY_KEY, updated);
+      setBanner({
+        tone: 'ok',
+        statusLabel: 'Onboarding updated',
+        text: `Default signup plan set to "${updated.default_signup_plan_name ?? updated.default_signup_plan_id}" and default JIT plan set to "${updated.default_jit_plan_name ?? updated.default_jit_plan_id}".`,
+      });
+    },
+    onError: (err) => {
+      setBanner({
+        tone: 'error',
+        statusLabel: 'Save failed',
+        text: extractError(err, 'Unable to save onboarding default plans.'),
+      });
     },
   });
 
@@ -1000,6 +1070,114 @@ export function PlatformPlansPage() {
           </Card>
         </div>
 
+        {/* CR-049 New-User Onboarding Default Plans */}
+        <Card data-testid="platform-onboarding-card">
+          <CardHeader>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <CardTitle>New-User Onboarding Default Plans</CardTitle>
+                <CardDescription>
+                  Choose the default subscription plan assigned to new self-service sign-ups and
+                  Google/OIDC JIT accounts. Invited users receive their per-invite plan instead.
+                  Selecting <strong>Blocked / Deactivated</strong> places uninvited new accounts
+                  into blocked status until approved.
+                </CardDescription>
+              </div>
+              {onboardingQuery.data && (
+                <StatusPill
+                  tone={
+                    onboardingQuery.data.default_signup_plan_id === 'blocked' ||
+                    onboardingQuery.data.default_jit_plan_id === 'blocked'
+                      ? 'warn'
+                      : 'ok'
+                  }
+                  label={`Signup: ${onboardingQuery.data.default_signup_plan_name ?? onboardingQuery.data.default_signup_plan_id} · JIT: ${onboardingQuery.data.default_jit_plan_name ?? onboardingQuery.data.default_jit_plan_id}`}
+                  style={PILL_STYLE}
+                />
+              )}
+            </div>
+          </CardHeader>
+          <CardContent>
+            <form
+              className="grid grid-cols-1 gap-3 md:grid-cols-4 md:items-end"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!canWrite || !online) return;
+                setBanner(null);
+                onboardingMutation.mutate({
+                  default_signup_plan_id: onboardingSignupPlanId,
+                  default_jit_plan_id: onboardingJitPlanId,
+                  ...(onboardingReason.trim() ? { reason: onboardingReason.trim() } : {}),
+                });
+              }}
+            >
+              <label className="space-y-1 text-xs font-medium">
+                <span>Default Signup Plan</span>
+                <select
+                  aria-label="Default Signup Plan"
+                  data-testid="platform-onboarding-signup-plan"
+                  value={onboardingSignupPlanId}
+                  disabled={!canWrite || !online || onboardingMutation.isPending}
+                  onChange={(e) => setOnboardingSignupPlanId(e.target.value)}
+                  className="hugo-focus-ring w-full border text-sm"
+                  style={SELECT_STYLE}
+                >
+                  {allPlans
+                    .filter((p) => p.status === 'active')
+                    .map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.display_name} ({p.slug})
+                      </option>
+                    ))}
+                </select>
+              </label>
+              <label className="space-y-1 text-xs font-medium">
+                <span>Default OIDC / Google JIT Plan</span>
+                <select
+                  aria-label="Default OIDC / Google JIT Plan"
+                  data-testid="platform-onboarding-jit-plan"
+                  value={onboardingJitPlanId}
+                  disabled={!canWrite || !online || onboardingMutation.isPending}
+                  onChange={(e) => setOnboardingJitPlanId(e.target.value)}
+                  className="hugo-focus-ring w-full border text-sm"
+                  style={SELECT_STYLE}
+                >
+                  {allPlans
+                    .filter((p) => p.status === 'active')
+                    .map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.display_name} ({p.slug})
+                      </option>
+                    ))}
+                </select>
+              </label>
+              <label className="space-y-1 text-xs font-medium">
+                <span>Audit Reason (optional)</span>
+                <Input
+                  type="text"
+                  placeholder="Require admin approval before activating"
+                  data-testid="platform-onboarding-reason"
+                  style={INPUT_STYLE}
+                  disabled={!canWrite || !online || onboardingMutation.isPending}
+                  value={onboardingReason}
+                  onChange={(e) => setOnboardingReason(e.target.value)}
+                />
+              </label>
+              <PermissionGate require={{ obj: 'platform_plan', act: 'write' }}>
+                <Button
+                  type="submit"
+                  variant="primary"
+                  data-testid="platform-onboarding-save"
+                  style={BTN_STANDARD_STYLE}
+                  disabled={!online || onboardingMutation.isPending}
+                >
+                  {onboardingMutation.isPending ? 'Saving…' : 'Save defaults'}
+                </Button>
+              </PermissionGate>
+            </form>
+          </CardContent>
+        </Card>
+
         {/* Filter Bar */}
         <Card>
           <CardHeader>
@@ -1078,6 +1256,14 @@ export function PlatformPlansPage() {
                               label={isArchived ? 'Archived' : 'Active'}
                               style={PILL_STYLE}
                             />
+                            {plan.system_protected && (
+                              <StatusPill
+                                tone="error"
+                                label="System Protected"
+                                data-testid={`platform-plan-protected-${plan.id}`}
+                                style={PILL_STYLE}
+                              />
+                            )}
                             {plan.is_default && (
                               <StatusPill tone="info" label="Default" style={PILL_STYLE} />
                             )}
@@ -1152,7 +1338,12 @@ export function PlatformPlansPage() {
                               size="sm"
                               data-testid={`platform-plan-toggle-status-${plan.id}`}
                               style={BTN_ROW_STYLE}
-                              disabled={!online || isSaving}
+                              disabled={!online || isSaving || Boolean(plan.system_protected)}
+                              title={
+                                plan.system_protected
+                                  ? 'System-protected plans cannot be archived'
+                                  : undefined
+                              }
                               onClick={() => handleToggleStatus(plan)}
                             >
                               {isArchived ? 'Activate' : 'Archive'}

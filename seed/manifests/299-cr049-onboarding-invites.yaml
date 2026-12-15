@@ -1,0 +1,41 @@
+# Platform onboarding default plan settings and email-tracked INVITED user fixtures (CR-049, D-110).
+# Idempotent natural-key upserts (`rowsChanged: 0` on second run).
+version: 1
+name: 299-cr049-onboarding-invites
+depends_on:
+  - 010-plans
+  - 030-users
+  - 270-platform-admin
+sections:
+  - entity: platform_onboarding_settings
+    natural_key: [id]
+    records:
+      - id: default
+        default_signup_plan_id: free
+        default_jit_plan_id: free
+        updated_by: seed
+        updated_at: '2026-12-15T00:00:00Z'
+        version: 1
+  - entity: users
+    natural_key: [email]
+    records:
+      - id: 01J000000000000000000NV001
+        email: invited.pro@acme.test
+        display_name: Invited Pro User
+        auth_type: sso
+        status: invited
+        created_at: '2026-12-15T00:00:00Z'
+        updated_at: '2026-12-15T00:00:00Z'
+  - entity: user_invites
+    natural_key: [email]
+    records:
+      - id: 01J000000000000000000NV002
+        user_id: 01J000000000000000000NV001
+        email: invited.pro@acme.test
+        display_name: Invited Pro User
+        plan_id: pro
+        status: pending
+        note: Seeded invited user assigned to Pro plan
+        invited_by: user:01J00000000000000000PLAT01
+        invited_at: '2026-12-15T00:00:00Z'
+        updated_at: '2026-12-15T00:00:00Z'

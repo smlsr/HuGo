@@ -375,11 +375,16 @@ func (s *Store) now() time.Time {
 	return time.Now().UTC()
 }
 
-// sqliteProfileColumns mirrors db/migrations/0021_user_profiles.sql for SQLite.
+// sqliteProfileColumns mirrors db/migrations/0021_user_profiles.sql and
+// db/migrations/0035_cr049_invites_onboarding_profile.sql for SQLite.
 var sqliteProfileColumns = []struct {
 	name string
 	ddl  string
 }{
+	{name: "first_name", ddl: "ALTER TABLE users ADD COLUMN first_name TEXT"},
+	{name: "last_name", ddl: "ALTER TABLE users ADD COLUMN last_name TEXT"},
+	{name: "age", ddl: "ALTER TABLE users ADD COLUMN age INTEGER"},
+	{name: "phone_number", ddl: "ALTER TABLE users ADD COLUMN phone_number TEXT"},
 	{name: "avatar_url", ddl: "ALTER TABLE users ADD COLUMN avatar_url TEXT"},
 	{name: "locale", ddl: "ALTER TABLE users ADD COLUMN locale TEXT"},
 	{name: "timezone", ddl: "ALTER TABLE users ADD COLUMN timezone TEXT"},
@@ -566,6 +571,22 @@ func (s *Store) UpdateProfile(ctx context.Context, accountID, userID string, pat
 
 		if patch.DisplayName.Set {
 			updates["display_name"] = nullableStringParam(patch.DisplayName.Value)
+		}
+		if patch.FirstName.Set && hasCol(cols, "first_name") {
+			updates["first_name"] = nullableStringParam(patch.FirstName.Value)
+		}
+		if patch.LastName.Set && hasCol(cols, "last_name") {
+			updates["last_name"] = nullableStringParam(patch.LastName.Value)
+		}
+		if patch.Age.Set && hasCol(cols, "age") {
+			if patch.Age.Value == nil {
+				updates["age"] = nil
+			} else {
+				updates["age"] = *patch.Age.Value
+			}
+		}
+		if patch.PhoneNumber.Set && hasCol(cols, "phone_number") {
+			updates["phone_number"] = nullableStringParam(patch.PhoneNumber.Value)
 		}
 		if patch.AvatarURL.Set && hasCol(cols, "avatar_url") {
 			updates["avatar_url"] = nullableStringParam(patch.AvatarURL.Value)
@@ -901,6 +922,10 @@ func (s *Store) readProfileRow(ctx context.Context, tx *gorm.DB, userID string) 
 
 	selectCols := []string{"id", "email", "display_name", "created_at"}
 	for _, optCol := range []string{
+		"first_name",
+		"last_name",
+		"age",
+		"phone_number",
 		"avatar_url",
 		"locale",
 		"timezone",
@@ -954,6 +979,17 @@ func (s *Store) readProfileRow(ctx context.Context, tx *gorm.DB, userID string) 
 			rec.Email = asString(v)
 		case "display_name":
 			rec.DisplayName = asOptionalString(v)
+		case "first_name":
+			rec.FirstName = asOptionalString(v)
+		case "last_name":
+			rec.LastName = asOptionalString(v)
+		case "age":
+			if n, ok := asInt64(v); ok && n > 0 {
+				ageVal := int(n)
+				rec.Age = &ageVal
+			}
+		case "phone_number":
+			rec.PhoneNumber = asOptionalString(v)
 		case "avatar_url":
 			rec.AvatarURL = asOptionalString(v)
 		case "locale":
@@ -995,6 +1031,17 @@ func (s *Store) readProfileRow(ctx context.Context, tx *gorm.DB, userID string) 
 	}
 	if rec.NotificationPreferences == nil {
 		rec.NotificationPreferences = &NotificationPreferencesRecord{}
+	}
+	// Close the row cursor before issuing secondary queries on SQLite
+	// (MaxOpenConns=1 deadlocks if a second query runs while a cursor is open).
+	_ = rows.Close()
+	if corestore.HasTable(tx, "user_password_credentials") {
+		var pwdCount int64
+		if countErr := tx.Table("user_password_credentials").
+			Where("user_id = ?", userID).
+			Count(&pwdCount).Error; countErr == nil && pwdCount > 0 {
+			rec.HasPassword = true
+		}
 	}
 	return rec, nil
 }

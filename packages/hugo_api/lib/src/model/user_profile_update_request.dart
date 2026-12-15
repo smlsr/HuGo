@@ -23,6 +23,14 @@ class UserProfileUpdateRequest {
 
      this.displayName,
 
+     this.firstName,
+
+     this.lastName,
+
+     this.age,
+
+     this.phoneNumber,
+
      this.avatarUrl,
 
      this.locale,
@@ -45,6 +53,60 @@ class UserProfileUpdateRequest {
 
 
   final String? displayName;
+
+
+
+      /// Required minimum profile first name (`1..80` characters, `CR-049`).
+  @JsonKey(
+    
+    name: r'first_name',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? firstName;
+
+
+
+      /// Required minimum profile last name (`1..80` characters, `CR-049`).
+  @JsonKey(
+    
+    name: r'last_name',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? lastName;
+
+
+
+      /// Required minimum profile age (`13..150`, `CR-049`).
+          // minimum: 13
+          // maximum: 150
+  @JsonKey(
+    
+    name: r'age',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final int? age;
+
+
+
+      /// Required minimum profile phone number (7–15 digits, E.164 or standard format, `CR-049`).
+  @JsonKey(
+    
+    name: r'phone_number',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? phoneNumber;
 
 
 
@@ -125,6 +187,10 @@ class UserProfileUpdateRequest {
     @override
     bool operator ==(Object other) => identical(this, other) || other is UserProfileUpdateRequest &&
       other.displayName == displayName &&
+      other.firstName == firstName &&
+      other.lastName == lastName &&
+      other.age == age &&
+      other.phoneNumber == phoneNumber &&
       other.avatarUrl == avatarUrl &&
       other.locale == locale &&
       other.timezone == timezone &&
@@ -135,6 +201,10 @@ class UserProfileUpdateRequest {
     @override
     int get hashCode =>
         displayName.hashCode +
+        firstName.hashCode +
+        lastName.hashCode +
+        age.hashCode +
+        phoneNumber.hashCode +
         avatarUrl.hashCode +
         locale.hashCode +
         timezone.hashCode +

@@ -43,6 +43,14 @@ abstract class _$MeCWProxy {
 
   Me memberships(List<UserMembershipSummary>? memberships);
 
+  Me planId(String? planId);
+
+  Me planName(String? planName);
+
+  Me accountBlocked(bool? accountBlocked);
+
+  Me hasPassword(bool? hasPassword);
+
   /// This function **does support** nullification of nullable fields. All `null` values passed to `non-nullable` fields will be ignored. You can also use `Me(...).copyWith.fieldName(...)` to override fields one at a time with nullification support.
   ///
   /// Usage
@@ -68,6 +76,10 @@ abstract class _$MeCWProxy {
     String? orgSlug,
     String? orgRole,
     List<UserMembershipSummary>? memberships,
+    String? planId,
+    String? planName,
+    bool? accountBlocked,
+    bool? hasPassword,
   });
 }
 
@@ -135,6 +147,19 @@ class _$MeCWProxyImpl implements _$MeCWProxy {
       this(memberships: memberships);
 
   @override
+  Me planId(String? planId) => this(planId: planId);
+
+  @override
+  Me planName(String? planName) => this(planName: planName);
+
+  @override
+  Me accountBlocked(bool? accountBlocked) =>
+      this(accountBlocked: accountBlocked);
+
+  @override
+  Me hasPassword(bool? hasPassword) => this(hasPassword: hasPassword);
+
+  @override
   /// This function **does support** nullification of nullable fields. All `null` values passed to `non-nullable` fields will be ignored. You can also use `Me(...).copyWith.fieldName(...)` to override fields one at a time with nullification support.
   ///
   /// Usage
@@ -160,6 +185,10 @@ class _$MeCWProxyImpl implements _$MeCWProxy {
     Object? orgSlug = const $CopyWithPlaceholder(),
     Object? orgRole = const $CopyWithPlaceholder(),
     Object? memberships = const $CopyWithPlaceholder(),
+    Object? planId = const $CopyWithPlaceholder(),
+    Object? planName = const $CopyWithPlaceholder(),
+    Object? accountBlocked = const $CopyWithPlaceholder(),
+    Object? hasPassword = const $CopyWithPlaceholder(),
   }) {
     return Me(
       id: id == const $CopyWithPlaceholder()
@@ -234,6 +263,22 @@ class _$MeCWProxyImpl implements _$MeCWProxy {
           ? _value.memberships
           // ignore: cast_nullable_to_non_nullable
           : memberships as List<UserMembershipSummary>?,
+      planId: planId == const $CopyWithPlaceholder()
+          ? _value.planId
+          // ignore: cast_nullable_to_non_nullable
+          : planId as String?,
+      planName: planName == const $CopyWithPlaceholder()
+          ? _value.planName
+          // ignore: cast_nullable_to_non_nullable
+          : planName as String?,
+      accountBlocked: accountBlocked == const $CopyWithPlaceholder()
+          ? _value.accountBlocked
+          // ignore: cast_nullable_to_non_nullable
+          : accountBlocked as bool?,
+      hasPassword: hasPassword == const $CopyWithPlaceholder()
+          ? _value.hasPassword
+          // ignore: cast_nullable_to_non_nullable
+          : hasPassword as bool?,
     );
   }
 }
@@ -296,6 +341,10 @@ Me _$MeFromJson(Map<String, dynamic> json) => $checkedCreate(
             )
             .toList(),
       ),
+      planId: $checkedConvert('plan_id', (v) => v as String?),
+      planName: $checkedConvert('plan_name', (v) => v as String?),
+      accountBlocked: $checkedConvert('account_blocked', (v) => v as bool?),
+      hasPassword: $checkedConvert('has_password', (v) => v as bool?),
     );
     return val;
   },
@@ -311,6 +360,10 @@ Me _$MeFromJson(Map<String, dynamic> json) => $checkedCreate(
     'orgName': 'org_name',
     'orgSlug': 'org_slug',
     'orgRole': 'org_role',
+    'planId': 'plan_id',
+    'planName': 'plan_name',
+    'accountBlocked': 'account_blocked',
+    'hasPassword': 'has_password',
   },
 );
 
@@ -333,6 +386,10 @@ Map<String, dynamic> _$MeToJson(Me instance) => <String, dynamic>{
   'org_slug': ?instance.orgSlug,
   'org_role': ?instance.orgRole,
   'memberships': ?instance.memberships?.map((e) => e.toJson()).toList(),
+  'plan_id': ?instance.planId,
+  'plan_name': ?instance.planName,
+  'account_blocked': ?instance.accountBlocked,
+  'has_password': ?instance.hasPassword,
 };
 
 const _$MeAccountKindEnumEnumMap = {

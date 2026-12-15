@@ -43,11 +43,13 @@ const (
 	// CodeSignupDisabled is the RFC 7807 problem code returned when no GCP signup secret is configured.
 	CodeSignupDisabled = "signup_disabled"
 
-	auditActionSignedUp = "user_signed_up"
-	signupDefaultPlanID = "free"
-	signupGrantedBy     = "signup"
-	maxDisplayNameLen   = 128
-	maxSignupSecretLen  = 512
+	auditActionSignedUp      = "user_signed_up"
+	auditActionInviteClaimed = "user_invite_claimed"
+	signupDefaultPlanID      = "free"
+	signupGrantedBy          = "signup"
+	maxDisplayNameLen        = 128
+	maxProfileNameLen        = 80
+	maxSignupSecretLen       = 512
 )
 
 var (
@@ -68,18 +70,24 @@ type SignupInput struct {
 	Username         string
 	ExplicitUsername bool
 	DisplayName      string
+	FirstName        string
+	LastName         string
+	Age              *int
+	PhoneNumber      string
 	PasswordHash     string
 }
 
 // SignupResult captures the newly provisioned user and personal workspace records.
 type SignupResult struct {
-	UserID       string
-	Email        string
-	Username     string
-	DisplayName  string
-	AccountID    string
-	AccountSlug  string
-	MembershipID string
+	UserID        string
+	Email         string
+	Username      string
+	DisplayName   string
+	AccountID     string
+	AccountSlug   string
+	MembershipID  string
+	PlanID        string
+	InviteClaimed bool
 }
 
 // SignUp implements `POST /api/v1/auth/signup` (`gen.ServerInterface`).
@@ -192,6 +200,62 @@ func (h *Handler) SignUp(w http.ResponseWriter, r *http.Request, params gen.Sign
 		displayName = trimmed
 	}
 
+	firstName := ""
+	if req.FirstName != nil {
+		trimmed := strings.TrimSpace(*req.FirstName)
+		if !utf8.ValidString(trimmed) || utf8.RuneCountInString(trimmed) > maxProfileNameLen {
+			h.logOutcome(ctx, slog.LevelInfo, "", "signup", "validation_failed")
+			httpx.ErrorContext(w, ctx, http.StatusBadRequest, httpx.CodeValidationFailed, &httpx.FieldError{
+				Field:   "/firstName",
+				Message: "firstName must be valid UTF-8 of at most 80 characters",
+			})
+			return
+		}
+		firstName = trimmed
+	}
+
+	lastName := ""
+	if req.LastName != nil {
+		trimmed := strings.TrimSpace(*req.LastName)
+		if !utf8.ValidString(trimmed) || utf8.RuneCountInString(trimmed) > maxProfileNameLen {
+			h.logOutcome(ctx, slog.LevelInfo, "", "signup", "validation_failed")
+			httpx.ErrorContext(w, ctx, http.StatusBadRequest, httpx.CodeValidationFailed, &httpx.FieldError{
+				Field:   "/lastName",
+				Message: "lastName must be valid UTF-8 of at most 80 characters",
+			})
+			return
+		}
+		lastName = trimmed
+	}
+
+	var agePtr *int
+	if req.Age != nil {
+		if err := corestore.ValidateProfileAge(*req.Age); err != nil {
+			h.logOutcome(ctx, slog.LevelInfo, "", "signup", "validation_failed")
+			httpx.ErrorContext(w, ctx, http.StatusBadRequest, httpx.CodeValidationFailed, &httpx.FieldError{
+				Field:   "/age",
+				Message: err.Error(),
+			})
+			return
+		}
+		v := *req.Age
+		agePtr = &v
+	}
+
+	phoneNumber := ""
+	if req.PhoneNumber != nil && strings.TrimSpace(*req.PhoneNumber) != "" {
+		normPhone, phoneErr := corestore.NormalizePhoneNumber(*req.PhoneNumber)
+		if phoneErr != nil {
+			h.logOutcome(ctx, slog.LevelInfo, "", "signup", "validation_failed")
+			httpx.ErrorContext(w, ctx, http.StatusBadRequest, httpx.CodeValidationFailed, &httpx.FieldError{
+				Field:   "/phoneNumber",
+				Message: phoneErr.Error(),
+			})
+			return
+		}
+		phoneNumber = normPhone
+	}
+
 	emailKey := hashRateKey("signup_email", email)
 	emailOK, emailRem := h.idLimiter.Allow(emailKey)
 	if emailRem < ipRem {
@@ -223,6 +287,10 @@ func (h *Handler) SignUp(w http.ResponseWriter, r *http.Request, params gen.Sign
 		Username:         username,
 		ExplicitUsername: explicitUsername,
 		DisplayName:      displayName,
+		FirstName:        firstName,
+		LastName:         lastName,
+		Age:              agePtr,
+		PhoneNumber:      phoneNumber,
 		PasswordHash:     passwordHash,
 	}, h.grantSyncer, h.clock.Now())
 	if err != nil {
@@ -517,13 +585,43 @@ func (s *Store) CreateSignupUser(
 			}
 		}
 
-		// 1. Reject duplicate email (case-insensitive).
-		var emailCount int64
-		if err := tx.Table("users").Where("LOWER(email) = ?", in.Email).Count(&emailCount).Error; err != nil {
-			return fmt.Errorf("password: check email uniqueness: %w", err)
+		// 1. Check existing email (case-insensitive). Allow claiming a pending
+		//    email-tracked INVITED user (`CR-049`, `D-110`), overriding global
+		//    default signup plan with the invite's explicit `plan_id`.
+		type existingUserRow struct {
+			ID          string  `gorm:"column:id"`
+			Status      string  `gorm:"column:status"`
+			DisplayName *string `gorm:"column:display_name"`
 		}
-		if emailCount > 0 {
-			return ErrEmailConflict
+		var existingUser existingUserRow
+		findErr := tx.Table("users").
+			Select("id, status, display_name").
+			Where("LOWER(email) = ?", in.Email).
+			Take(&existingUser).Error
+
+		var claimedInvite *corestore.UserInvite
+		planID := signupDefaultPlanID
+		switch {
+		case findErr == nil:
+			if !strings.EqualFold(strings.TrimSpace(existingUser.Status), corestore.UserStatusInvited) {
+				return ErrEmailConflict
+			}
+			inv, foundInv, invErr := corestore.LookupPendingInviteByEmailTx(tx, in.Email)
+			if invErr != nil {
+				return fmt.Errorf("password: lookup pending invite: %w", invErr)
+			}
+			if !foundInv || inv == nil {
+				return ErrEmailConflict
+			}
+			userID = strings.TrimSpace(existingUser.ID)
+			claimedInvite = inv
+			if p := strings.ToLower(strings.TrimSpace(inv.PlanID)); p != "" {
+				planID = p
+			}
+		case errors.Is(findErr, gorm.ErrRecordNotFound):
+			planID = corestore.ResolveDefaultSignupPlanIDTx(tx)
+		default:
+			return fmt.Errorf("password: check email uniqueness: %w", findErr)
 		}
 
 		// 2. Resolve username: lock username namespace for both explicit and
@@ -575,34 +673,90 @@ func (s *Store) CreateSignupUser(
 		}
 
 		displayName := in.DisplayName
+		if displayName == "" && existingUser.DisplayName != nil {
+			displayName = strings.TrimSpace(*existingUser.DisplayName)
+		}
+		if displayName == "" && in.FirstName != "" {
+			displayName = strings.TrimSpace(in.FirstName + " " + in.LastName)
+		}
 		if displayName == "" {
 			displayName = deriveDisplayName(in.Email, chosenUsername)
 		}
 
-		// 3. Insert user row.
-		userRow := map[string]any{
-			"id":           userID,
-			"email":        in.Email,
-			"display_name": displayName,
-			"auth_type":    passwordIDPMarker,
-			"status":       "active",
-			"created_at":   ts,
-		}
-		if err := tx.Table("users").Create(userRow).Error; err != nil {
-			if isUniqueConstraintErr(err) {
+		hasProfileCols := corestore.HasColumn(tx, "users", "first_name")
+
+		// 3. Insert or activate user row.
+		if claimedInvite != nil {
+			updates := map[string]any{
+				"display_name": displayName,
+				"auth_type":    passwordIDPMarker,
+				"status":       corestore.UserStatusActive,
+			}
+			if hasProfileCols {
+				if in.FirstName != "" {
+					updates["first_name"] = in.FirstName
+				}
+				if in.LastName != "" {
+					updates["last_name"] = in.LastName
+				}
+				if in.Age != nil {
+					updates["age"] = *in.Age
+				}
+				if in.PhoneNumber != "" {
+					updates["phone_number"] = in.PhoneNumber
+				}
+			}
+			if corestore.HasColumn(tx, "users", "updated_at") {
+				updates["updated_at"] = ts
+			}
+			res := tx.Table("users").
+				Where("id = ? AND LOWER(status) = ?", userID, corestore.UserStatusInvited).
+				Updates(updates)
+			if res.Error != nil {
+				return fmt.Errorf("password: activate invited user: %w", res.Error)
+			}
+			if res.RowsAffected == 0 {
 				return ErrEmailConflict
 			}
-			return fmt.Errorf("password: insert signup user: %w", err)
+		} else {
+			userRow := map[string]any{
+				"id":           userID,
+				"email":        in.Email,
+				"display_name": displayName,
+				"auth_type":    passwordIDPMarker,
+				"status":       corestore.UserStatusActive,
+				"created_at":   ts,
+			}
+			if hasProfileCols {
+				if in.FirstName != "" {
+					userRow["first_name"] = in.FirstName
+				}
+				if in.LastName != "" {
+					userRow["last_name"] = in.LastName
+				}
+				if in.Age != nil {
+					userRow["age"] = *in.Age
+				}
+				if in.PhoneNumber != "" {
+					userRow["phone_number"] = in.PhoneNumber
+				}
+			}
+			if err := tx.Table("users").Create(userRow).Error; err != nil {
+				if isUniqueConstraintErr(err) {
+					return ErrEmailConflict
+				}
+				return fmt.Errorf("password: insert signup user: %w", err)
+			}
 		}
 
-		// 4. Insert personal account.
+		// 4. Insert personal account with resolved plan (invite override > onboarding default > free).
 		acctSlug := personalAccountSlug(in.Email, accountID)
 		acctName := displayName + "'s Workspace"
 		acct := corestore.Account{
 			ID:        accountID,
 			Name:      acctName,
 			Slug:      acctSlug,
-			PlanID:    signupDefaultPlanID,
+			PlanID:    planID,
 			CreatedAt: ts,
 		}
 		if err := tx.Create(&acct).Error; err != nil {
@@ -665,25 +819,37 @@ func (s *Store) CreateSignupUser(
 			return fmt.Errorf("password: insert signup credential: %w", err)
 		}
 
+		if claimedInvite != nil {
+			if err := corestore.MarkInviteClaimedTx(tx, claimedInvite.ID, userID, ts); err != nil {
+				return err
+			}
+		}
+
 		// 8. Append hash-chained audit event when audit_events exists.
 		hasAudit, auditTblErr := hasTable(tx, s.isPostgres, "audit_events")
 		if auditTblErr != nil {
 			return auditTblErr
 		}
 		if hasAudit {
-			if err := s.appendAuditActionTx(tx, accountID, "user:"+userID, userID, auditActionSignedUp, ts); err != nil {
+			action := auditActionSignedUp
+			if claimedInvite != nil {
+				action = auditActionInviteClaimed
+			}
+			if err := s.appendAuditActionTx(tx, accountID, "user:"+userID, userID, action, ts); err != nil {
 				return err
 			}
 		}
 
 		result = SignupResult{
-			UserID:       userID,
-			Email:        in.Email,
-			Username:     chosenUsername,
-			DisplayName:  displayName,
-			AccountID:    accountID,
-			AccountSlug:  acctSlug,
-			MembershipID: membershipID,
+			UserID:        userID,
+			Email:         in.Email,
+			Username:      chosenUsername,
+			DisplayName:   displayName,
+			AccountID:     accountID,
+			AccountSlug:   acctSlug,
+			MembershipID:  membershipID,
+			PlanID:        planID,
+			InviteClaimed: claimedInvite != nil,
 		}
 		return nil
 	})

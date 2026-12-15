@@ -2370,6 +2370,12 @@ func (s *Server) enforceModelSelectionPolicy(
 		if tiers := s.resolveInferenceTiers(); tiers != nil {
 			if inferencetiers.IsPersonalByokModelRef(sel.ModelRef) {
 				if err := tiers.EvaluatePersonalByokAllowed(ctx, accountID); err != nil {
+					if errors.Is(err, inferencetiers.ErrAccountBlocked) {
+						s.recordPolicyViolationAudit(ctx, accountID, "account_blocked")
+						s.logOutcome(ctx, accountID, botID, "account_blocked")
+						httpx.ErrorContext(w, ctx, http.StatusForbidden, httpx.CodeAccountBlocked, err)
+						return false
+					}
 					if errors.Is(err, inferencetiers.ErrPersonalByokDisabledByOrg) {
 						s.recordPolicyViolationAudit(ctx, accountID, "personal_byok_disabled_by_org")
 						s.logOutcome(ctx, accountID, botID, "model_policy_violation")
@@ -2441,6 +2447,10 @@ func (s *Server) enforceModelSelectionPolicy(
 			} else if !strings.HasPrefix(strings.ToLower(sel.ModelRef), "local:") {
 				if err := tiers.EvaluateOrgInferenceAccess(ctx, accountID, sel.ModelRef, nil); err != nil {
 					switch {
+					case errors.Is(err, inferencetiers.ErrAccountBlocked):
+						s.recordPolicyViolationAudit(ctx, accountID, "account_blocked")
+						s.logOutcome(ctx, accountID, botID, "account_blocked")
+						httpx.ErrorContext(w, ctx, http.StatusForbidden, httpx.CodeAccountBlocked, err)
 					case errors.Is(err, inferencetiers.ErrPlanCloudInferenceDisabled):
 						s.recordPolicyViolationAudit(ctx, accountID, "plan_cloud_inference_disabled")
 						s.logOutcome(ctx, accountID, botID, "model_policy_violation")

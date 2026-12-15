@@ -2434,3 +2434,123 @@ clickables:
   testid: run-task-name
   expect: names the run's task via `setRunTaskName`
   persona: owner@acme.test
+- screen: S44
+  route: /settings/profile
+  testid: profile-first-name
+  expect: edits the user's required first name on the minimum profile details form
+  persona: owner@acme.test
+- screen: S44
+  route: /settings/profile
+  testid: profile-last-name
+  expect: edits the user's required last name on the minimum profile details form
+  persona: owner@acme.test
+- screen: S44
+  route: /settings/profile
+  testid: profile-age
+  expect: edits the user's required age (13..150) on the minimum profile details form
+  persona: owner@acme.test
+- screen: S44
+  route: /settings/profile
+  testid: profile-phone-number
+  expect: edits the user's required phone number (E.164 / standard phone format) on the minimum profile details form
+  persona: owner@acme.test
+- screen: S44
+  route: /settings/profile
+  testid: profile-password-current
+  expect: enters the current password when changing an existing password credential (hidden when `has_password=false`)
+  persona: owner@acme.test
+- screen: S44
+  route: /settings/profile
+  testid: profile-password-new
+  expect: enters a new password (min 12 chars) for email+password sign-in
+  persona: owner@acme.test
+- screen: S44
+  route: /settings/profile
+  testid: profile-password-confirm
+  expect: confirms the new password before submitting
+  persona: owner@acme.test
+- screen: S44
+  route: /settings/profile
+  testid: profile-password-submit
+  expect: sets or updates the user's account password via `changeMyPassword` (`PUT /api/v1/me/password`)
+  persona: owner@acme.test
+- screen: S56
+  route: /admin/platform/plans
+  testid: platform-onboarding-signup-plan
+  expect: selects the default plan assigned to new self-service email/password sign-ups (including `blocked`)
+  persona: operator@hugo.test
+- screen: S56
+  route: /admin/platform/plans
+  testid: platform-onboarding-jit-plan
+  expect: selects the default plan assigned to new Google/OIDC JIT sign-ins (including `blocked`)
+  persona: operator@hugo.test
+- screen: S56
+  route: /admin/platform/plans
+  testid: platform-onboarding-reason
+  expect: enters an optional audit reason for onboarding default plan updates
+  persona: operator@hugo.test
+- screen: S56
+  route: /admin/platform/plans
+  testid: platform-onboarding-save
+  expect: saves default signup and JIT plans via `putPlatformOnboardingSettings`
+  persona: operator@hugo.test
+- screen: S57
+  route: /admin/platform/users
+  testid: platform-users-invite-toggle
+  expect: reveals the Invite User form card
+  persona: operator@hugo.test
+- screen: S57
+  route: /admin/platform/users
+  testid: platform-invite-email
+  expect: enters the invited user's e-mail address
+  persona: operator@hugo.test
+- screen: S57
+  route: /admin/platform/users
+  testid: platform-invite-display-name
+  expect: enters optional display name for the invited user
+  persona: operator@hugo.test
+- screen: S57
+  route: /admin/platform/users
+  testid: platform-invite-plan
+  expect: selects the subscription plan assigned when the invited user signs up or signs in via JIT
+  persona: operator@hugo.test
+- screen: S57
+  route: /admin/platform/users
+  testid: platform-invite-note
+  expect: enters an optional admin note for the invite
+  persona: operator@hugo.test
+- screen: S57
+  route: /admin/platform/users
+  testid: platform-invite-submit
+  expect: creates a locked `INVITED` user and `user_invites` record via `createPlatformUserInvite`
+  persona: operator@hugo.test
+- screen: S57
+  route: /admin/platform/users
+  testid: platform-users-filter-invited
+  expect: filters to locked `INVITED` users awaiting sign-up or JIT claim
+  persona: operator@hugo.test
+- screen: S57
+  route: /admin/platform/users
+  testid: platform-invite-plan-select-<id>
+  expect: changes the assigned plan on a pending invited user via `updatePlatformUserInvite`
+  persona: operator@hugo.test
+- screen: S57
+  route: /admin/platform/users
+  testid: platform-invite-resend-<id>
+  expect: resends a pending invite and refreshes its timestamp via `updatePlatformUserInvite`
+  persona: operator@hugo.test
+- screen: S57
+  route: /admin/platform/users
+  testid: platform-invite-revoke-<id>
+  expect: revokes a pending invite and disables the locked `INVITED` user via `revokePlatformUserInvite`
+  persona: operator@hugo.test
+- screen: S57
+  route: /admin/platform/users
+  testid: platform-user-block-<id>
+  expect: places an active user's account onto the `blocked` (`Blocked / Deactivated`) plan via `updatePlatformUser`
+  persona: operator@hugo.test
+- screen: S57
+  route: /admin/platform/users
+  testid: platform-user-restore-<id>
+  expect: restores a blocked user's account back to an active plan via `updatePlatformUser`
+  persona: operator@hugo.test

@@ -513,29 +513,6 @@ func (s *apiKeysServer) RevokeApiKey(w http.ResponseWriter, r *http.Request, key
 	s.handler.RevokeApiKey(w, r, keyId, params)
 }
 
-type coreAccountLookup struct {
-	accounts *corestore.AccountRepo
-}
-
-func (l coreAccountLookup) ResolveAccountID(ctx context.Context, idOrSlug string) (string, string, bool) {
-	if l.accounts == nil {
-		return "", "", false
-	}
-	trimmed := strings.TrimSpace(idOrSlug)
-	if trimmed == "" {
-		return "", "", false
-	}
-	if corestore.IsValidULID(trimmed) {
-		if acct, err := l.accounts.Get(ctx, trimmed); err == nil {
-			return acct.ID, acct.Slug, true
-		}
-	}
-	if acct, err := l.accounts.GetBySlug(ctx, trimmed); err == nil {
-		return acct.ID, acct.Slug, true
-	}
-	return "", "", false
-}
-
 // WireApp wires the account API keys service, `hugo_sk_…` bearer authenticator,
 // and `listApiKeys`/`createApiKey`/`revokeApiKey` HTTP handlers into
 // `hugo-cloud`'s API App from `cmd/hugo-cloud/wire.go`. It composes API key
@@ -639,7 +616,7 @@ func WireApp(a *app.App) {
 		Enforcer:      enf,
 		Authenticator: compositeAuthn,
 		Spec:          a.PlannedSpec,
-		AccountLookup: coreAccountLookup{accounts: store.Accounts()},
+		AccountLookup: enforcer.NewCoreAccountLookup(store.Accounts()),
 		Auditor:       refusalAuditor,
 		Logger:        a.Logger,
 		Clock:         a.Clock,

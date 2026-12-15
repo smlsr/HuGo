@@ -636,4 +636,114 @@ describe('CR-033 S56 Platform Plans Screen', () => {
       aggregate_team_limits: { enabled: false },
     });
   });
+
+  it('CR-049 AC2/AC4: saves onboarding default signup/JIT plans (including blocked) and protects system_protected blocked plan from archiving', async () => {
+    const user = userEvent.setup();
+    const plans: PlatformPlan[] = [
+      ...makeInitialPlans(),
+      {
+        id: 'blocked',
+        slug: 'blocked',
+        display_name: 'Blocked / Deactivated',
+        description: 'System-protected zero-quota deactivated plan.',
+        kind: 'personal',
+        tier: 'blocked',
+        price_cents: 0,
+        currency: 'USD',
+        billing_interval: 'month',
+        status: 'active',
+        is_default: false,
+        is_public: false,
+        system_protected: true,
+        account_count: 0,
+        quotas: {
+          max_bots: 0,
+          max_seats: 1,
+          max_companions: 0,
+          max_always_on: 0,
+          computer_hours_per_mo: 0,
+          max_routines_per_bot: 0,
+          monthly_token_limit: 0,
+          monthly_spend_limit_usd: 0,
+          inference_credit_usd: 0,
+          storage_gb: 0,
+          allowed_sizes: [],
+          allowed_providers: [],
+          hugo_inference_enabled: false,
+        },
+      },
+    ];
+    let onboarding = {
+      default_signup_plan_id: 'free',
+      default_signup_plan_name: 'Free Starter',
+      default_jit_plan_id: 'free',
+      default_jit_plan_name: 'Free Starter',
+      updated_at: '2026-12-15T12:00:00Z',
+    };
+    const onboardingPuts: Array<Record<string, unknown>> = [];
+    const base = createMockPlansFetch(plans);
+    const customFetch: typeof fetch = async (input, init) => {
+      const req = input instanceof Request ? input : null;
+      const url = new URL(req ? req.url : String(input), 'http://localhost');
+      const method = (init?.method ?? req?.method ?? 'GET').toUpperCase();
+      if (url.pathname === '/api/v1/platform/settings/onboarding' && method === 'GET') {
+        return new Response(JSON.stringify(onboarding), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.pathname === '/api/v1/platform/settings/onboarding' && method === 'PUT') {
+        const body = (req ? await req.json() : JSON.parse(String(init?.body ?? '{}'))) as Record<
+          string,
+          unknown
+        >;
+        onboardingPuts.push(body);
+        onboarding = {
+          ...onboarding,
+          default_signup_plan_id: String(body.default_signup_plan_id ?? 'free'),
+          default_signup_plan_name:
+            body.default_signup_plan_id === 'blocked' ? 'Blocked / Deactivated' : 'Pro Workspace',
+          default_jit_plan_id: String(body.default_jit_plan_id ?? 'free'),
+          default_jit_plan_name:
+            body.default_jit_plan_id === 'blocked' ? 'Blocked / Deactivated' : 'Pro Workspace',
+        };
+        return new Response(JSON.stringify(onboarding), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return base.mockFetch(input, init);
+    };
+
+    renderPlansPage({ permissions: PLAN_PERMS, customFetch });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('platform-onboarding-card')).toBeInTheDocument();
+      expect(screen.getByTestId('platform-plan-protected-blocked')).toHaveTextContent(
+        'System Protected',
+      );
+    });
+
+    // Archive button is disabled for system_protected blocked plan.
+    expect(screen.getByTestId('platform-plan-toggle-status-blocked')).toBeDisabled();
+
+    // Switch default signup & JIT plans to blocked and save.
+    await user.selectOptions(screen.getByTestId('platform-onboarding-signup-plan'), 'blocked');
+    await user.selectOptions(screen.getByTestId('platform-onboarding-jit-plan'), 'blocked');
+    await user.type(
+      screen.getByTestId('platform-onboarding-reason'),
+      'Invite-only launch gating',
+    );
+    await user.click(screen.getByTestId('platform-onboarding-save'));
+
+    await waitFor(() => {
+      expect(onboardingPuts.length).toBe(1);
+      expect(screen.getByTestId('platform-plans-banner')).toHaveTextContent('Blocked / Deactivated');
+    });
+    expect(onboardingPuts[0]).toEqual({
+      default_signup_plan_id: 'blocked',
+      default_jit_plan_id: 'blocked',
+      reason: 'Invite-only launch gating',
+    });
+  });
 });

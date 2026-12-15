@@ -56,6 +56,14 @@ class Me {
      this.orgRole,
 
      this.memberships,
+
+     this.planId,
+
+     this.planName,
+
+     this.accountBlocked,
+
+     this.hasPassword,
   });
 
       /// Canonical user ULID (or subject identifier when unresolved).
@@ -292,6 +300,58 @@ class Me {
 
 
 
+      /// Active tenant account subscription plan identifier (e.g. `free`, `pro`, `team`, `blocked`; `CR-049`).
+  @JsonKey(
+    
+    name: r'plan_id',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? planId;
+
+
+
+      /// Active tenant account subscription plan display name (`CR-049`).
+  @JsonKey(
+    
+    name: r'plan_name',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? planName;
+
+
+
+      /// True when the active account is on the `blocked` (`Blocked / Deactivated`) plan and compute/inference/mutations are disabled (`CR-049`).
+  @JsonKey(
+    
+    name: r'account_blocked',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final bool? accountBlocked;
+
+
+
+      /// True when the authenticated user has a local Argon2id password credential configured; never exposes hashes (`CR-049`).
+  @JsonKey(
+    
+    name: r'has_password',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final bool? hasPassword;
+
+
+
 
 
     @override
@@ -313,7 +373,11 @@ class Me {
       other.orgName == orgName &&
       other.orgSlug == orgSlug &&
       other.orgRole == orgRole &&
-      other.memberships == memberships;
+      other.memberships == memberships &&
+      other.planId == planId &&
+      other.planName == planName &&
+      other.accountBlocked == accountBlocked &&
+      other.hasPassword == hasPassword;
 
     @override
     int get hashCode =>
@@ -334,7 +398,11 @@ class Me {
         orgName.hashCode +
         orgSlug.hashCode +
         orgRole.hashCode +
-        memberships.hashCode;
+        memberships.hashCode +
+        planId.hashCode +
+        planName.hashCode +
+        accountBlocked.hashCode +
+        hasPassword.hashCode;
 
   factory Me.fromJson(Map<String, dynamic> json) => _$MeFromJson(json);
 

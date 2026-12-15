@@ -31,6 +31,22 @@ abstract class _$PlatformUserCWProxy {
 
   PlatformUser primaryRole(String? primaryRole);
 
+  PlatformUser primaryPlanId(String? primaryPlanId);
+
+  PlatformUser primaryPlanName(String? primaryPlanName);
+
+  PlatformUser accountBlocked(bool? accountBlocked);
+
+  PlatformUser personalPlanBlocked(bool? personalPlanBlocked);
+
+  PlatformUser inviteId(String? inviteId);
+
+  PlatformUser invitedPlanId(String? invitedPlanId);
+
+  PlatformUser invitedPlanName(String? invitedPlanName);
+
+  PlatformUser invitedAt(DateTime? invitedAt);
+
   PlatformUser memberships(List<UserMembershipSummary> memberships);
 
   PlatformUser createdAt(DateTime createdAt);
@@ -53,6 +69,14 @@ abstract class _$PlatformUserCWProxy {
     String? primaryAccountSlug,
     PlatformUserPrimaryAccountKindEnum? primaryAccountKind,
     String? primaryRole,
+    String? primaryPlanId,
+    String? primaryPlanName,
+    bool? accountBlocked,
+    bool? personalPlanBlocked,
+    String? inviteId,
+    String? invitedPlanId,
+    String? invitedPlanName,
+    DateTime? invitedAt,
     List<UserMembershipSummary> memberships,
     DateTime createdAt,
   });
@@ -106,6 +130,36 @@ class _$PlatformUserCWProxyImpl implements _$PlatformUserCWProxy {
       this(primaryRole: primaryRole);
 
   @override
+  PlatformUser primaryPlanId(String? primaryPlanId) =>
+      this(primaryPlanId: primaryPlanId);
+
+  @override
+  PlatformUser primaryPlanName(String? primaryPlanName) =>
+      this(primaryPlanName: primaryPlanName);
+
+  @override
+  PlatformUser accountBlocked(bool? accountBlocked) =>
+      this(accountBlocked: accountBlocked);
+
+  @override
+  PlatformUser personalPlanBlocked(bool? personalPlanBlocked) =>
+      this(personalPlanBlocked: personalPlanBlocked);
+
+  @override
+  PlatformUser inviteId(String? inviteId) => this(inviteId: inviteId);
+
+  @override
+  PlatformUser invitedPlanId(String? invitedPlanId) =>
+      this(invitedPlanId: invitedPlanId);
+
+  @override
+  PlatformUser invitedPlanName(String? invitedPlanName) =>
+      this(invitedPlanName: invitedPlanName);
+
+  @override
+  PlatformUser invitedAt(DateTime? invitedAt) => this(invitedAt: invitedAt);
+
+  @override
   PlatformUser memberships(List<UserMembershipSummary> memberships) =>
       this(memberships: memberships);
 
@@ -131,6 +185,14 @@ class _$PlatformUserCWProxyImpl implements _$PlatformUserCWProxy {
     Object? primaryAccountSlug = const $CopyWithPlaceholder(),
     Object? primaryAccountKind = const $CopyWithPlaceholder(),
     Object? primaryRole = const $CopyWithPlaceholder(),
+    Object? primaryPlanId = const $CopyWithPlaceholder(),
+    Object? primaryPlanName = const $CopyWithPlaceholder(),
+    Object? accountBlocked = const $CopyWithPlaceholder(),
+    Object? personalPlanBlocked = const $CopyWithPlaceholder(),
+    Object? inviteId = const $CopyWithPlaceholder(),
+    Object? invitedPlanId = const $CopyWithPlaceholder(),
+    Object? invitedPlanName = const $CopyWithPlaceholder(),
+    Object? invitedAt = const $CopyWithPlaceholder(),
     Object? memberships = const $CopyWithPlaceholder(),
     Object? createdAt = const $CopyWithPlaceholder(),
   }) {
@@ -179,6 +241,38 @@ class _$PlatformUserCWProxyImpl implements _$PlatformUserCWProxy {
           ? _value.primaryRole
           // ignore: cast_nullable_to_non_nullable
           : primaryRole as String?,
+      primaryPlanId: primaryPlanId == const $CopyWithPlaceholder()
+          ? _value.primaryPlanId
+          // ignore: cast_nullable_to_non_nullable
+          : primaryPlanId as String?,
+      primaryPlanName: primaryPlanName == const $CopyWithPlaceholder()
+          ? _value.primaryPlanName
+          // ignore: cast_nullable_to_non_nullable
+          : primaryPlanName as String?,
+      accountBlocked: accountBlocked == const $CopyWithPlaceholder()
+          ? _value.accountBlocked
+          // ignore: cast_nullable_to_non_nullable
+          : accountBlocked as bool?,
+      personalPlanBlocked: personalPlanBlocked == const $CopyWithPlaceholder()
+          ? _value.personalPlanBlocked
+          // ignore: cast_nullable_to_non_nullable
+          : personalPlanBlocked as bool?,
+      inviteId: inviteId == const $CopyWithPlaceholder()
+          ? _value.inviteId
+          // ignore: cast_nullable_to_non_nullable
+          : inviteId as String?,
+      invitedPlanId: invitedPlanId == const $CopyWithPlaceholder()
+          ? _value.invitedPlanId
+          // ignore: cast_nullable_to_non_nullable
+          : invitedPlanId as String?,
+      invitedPlanName: invitedPlanName == const $CopyWithPlaceholder()
+          ? _value.invitedPlanName
+          // ignore: cast_nullable_to_non_nullable
+          : invitedPlanName as String?,
+      invitedAt: invitedAt == const $CopyWithPlaceholder()
+          ? _value.invitedAt
+          // ignore: cast_nullable_to_non_nullable
+          : invitedAt as DateTime?,
       memberships: memberships == const $CopyWithPlaceholder()
           ? _value.memberships
           // ignore: cast_nullable_to_non_nullable
@@ -201,82 +295,108 @@ extension $PlatformUserCopyWith on PlatformUser {
 // JsonSerializableGenerator
 // **************************************************************************
 
-PlatformUser _$PlatformUserFromJson(Map<String, dynamic> json) =>
-    $checkedCreate(
-      'PlatformUser',
+PlatformUser _$PlatformUserFromJson(
+  Map<String, dynamic> json,
+) => $checkedCreate(
+  'PlatformUser',
+  json,
+  ($checkedConvert) {
+    $checkKeys(
       json,
-      ($checkedConvert) {
-        $checkKeys(
-          json,
-          requiredKeys: const [
-            'id',
-            'email',
-            'display_name',
-            'status',
-            'auth_type',
-            'membership_type',
-            'memberships',
-            'created_at',
-          ],
-        );
-        final val = PlatformUser(
-          id: $checkedConvert('id', (v) => v as String),
-          email: $checkedConvert('email', (v) => v as String),
-          displayName: $checkedConvert('display_name', (v) => v as String),
-          status: $checkedConvert('status', (v) => v as String),
-          authType: $checkedConvert('auth_type', (v) => v as String),
-          membershipType: $checkedConvert(
-            'membership_type',
-            (v) => $enumDecode(_$PlatformUserMembershipTypeEnumEnumMap, v),
-          ),
-          primaryAccountId: $checkedConvert(
-            'primary_account_id',
-            (v) => v as String?,
-          ),
-          primaryAccountName: $checkedConvert(
-            'primary_account_name',
-            (v) => v as String?,
-          ),
-          primaryAccountSlug: $checkedConvert(
-            'primary_account_slug',
-            (v) => v as String?,
-          ),
-          primaryAccountKind: $checkedConvert(
-            'primary_account_kind',
-            (v) => $enumDecodeNullable(
-              _$PlatformUserPrimaryAccountKindEnumEnumMap,
-              v,
-            ),
-          ),
-          primaryRole: $checkedConvert('primary_role', (v) => v as String?),
-          memberships: $checkedConvert(
-            'memberships',
-            (v) => (v as List<dynamic>)
-                .map(
-                  (e) =>
-                      UserMembershipSummary.fromJson(e as Map<String, dynamic>),
-                )
-                .toList(),
-          ),
-          createdAt: $checkedConvert(
-            'created_at',
-            (v) => DateTime.parse(v as String),
-          ),
-        );
-        return val;
-      },
-      fieldKeyMap: const {
-        'displayName': 'display_name',
-        'authType': 'auth_type',
-        'membershipType': 'membership_type',
-        'primaryAccountId': 'primary_account_id',
-        'primaryAccountName': 'primary_account_name',
-        'primaryAccountSlug': 'primary_account_slug',
-        'primaryAccountKind': 'primary_account_kind',
-        'primaryRole': 'primary_role',
-        'createdAt': 'created_at',
-      },
+      requiredKeys: const [
+        'id',
+        'email',
+        'display_name',
+        'status',
+        'auth_type',
+        'membership_type',
+        'memberships',
+        'created_at',
+      ],
     );
+    final val = PlatformUser(
+      id: $checkedConvert('id', (v) => v as String),
+      email: $checkedConvert('email', (v) => v as String),
+      displayName: $checkedConvert('display_name', (v) => v as String),
+      status: $checkedConvert('status', (v) => v as String),
+      authType: $checkedConvert('auth_type', (v) => v as String),
+      membershipType: $checkedConvert(
+        'membership_type',
+        (v) => $enumDecode(_$PlatformUserMembershipTypeEnumEnumMap, v),
+      ),
+      primaryAccountId: $checkedConvert(
+        'primary_account_id',
+        (v) => v as String?,
+      ),
+      primaryAccountName: $checkedConvert(
+        'primary_account_name',
+        (v) => v as String?,
+      ),
+      primaryAccountSlug: $checkedConvert(
+        'primary_account_slug',
+        (v) => v as String?,
+      ),
+      primaryAccountKind: $checkedConvert(
+        'primary_account_kind',
+        (v) =>
+            $enumDecodeNullable(_$PlatformUserPrimaryAccountKindEnumEnumMap, v),
+      ),
+      primaryRole: $checkedConvert('primary_role', (v) => v as String?),
+      primaryPlanId: $checkedConvert('primary_plan_id', (v) => v as String?),
+      primaryPlanName: $checkedConvert(
+        'primary_plan_name',
+        (v) => v as String?,
+      ),
+      accountBlocked: $checkedConvert('account_blocked', (v) => v as bool?),
+      personalPlanBlocked: $checkedConvert(
+        'personal_plan_blocked',
+        (v) => v as bool?,
+      ),
+      inviteId: $checkedConvert('invite_id', (v) => v as String?),
+      invitedPlanId: $checkedConvert('invited_plan_id', (v) => v as String?),
+      invitedPlanName: $checkedConvert(
+        'invited_plan_name',
+        (v) => v as String?,
+      ),
+      invitedAt: $checkedConvert(
+        'invited_at',
+        (v) => v == null ? null : DateTime.parse(v as String),
+      ),
+      memberships: $checkedConvert(
+        'memberships',
+        (v) => (v as List<dynamic>)
+            .map(
+              (e) => UserMembershipSummary.fromJson(e as Map<String, dynamic>),
+            )
+            .toList(),
+      ),
+      createdAt: $checkedConvert(
+        'created_at',
+        (v) => DateTime.parse(v as String),
+      ),
+    );
+    return val;
+  },
+  fieldKeyMap: const {
+    'displayName': 'display_name',
+    'authType': 'auth_type',
+    'membershipType': 'membership_type',
+    'primaryAccountId': 'primary_account_id',
+    'primaryAccountName': 'primary_account_name',
+    'primaryAccountSlug': 'primary_account_slug',
+    'primaryAccountKind': 'primary_account_kind',
+    'primaryRole': 'primary_role',
+    'primaryPlanId': 'primary_plan_id',
+    'primaryPlanName': 'primary_plan_name',
+    'accountBlocked': 'account_blocked',
+    'personalPlanBlocked': 'personal_plan_blocked',
+    'inviteId': 'invite_id',
+    'invitedPlanId': 'invited_plan_id',
+    'invitedPlanName': 'invited_plan_name',
+    'invitedAt': 'invited_at',
+    'createdAt': 'created_at',
+  },
+);
 
 Map<String, dynamic> _$PlatformUserToJson(
   PlatformUser instance,
@@ -294,6 +414,14 @@ Map<String, dynamic> _$PlatformUserToJson(
   'primary_account_kind':
       ?_$PlatformUserPrimaryAccountKindEnumEnumMap[instance.primaryAccountKind],
   'primary_role': ?instance.primaryRole,
+  'primary_plan_id': ?instance.primaryPlanId,
+  'primary_plan_name': ?instance.primaryPlanName,
+  'account_blocked': ?instance.accountBlocked,
+  'personal_plan_blocked': ?instance.personalPlanBlocked,
+  'invite_id': ?instance.inviteId,
+  'invited_plan_id': ?instance.invitedPlanId,
+  'invited_plan_name': ?instance.invitedPlanName,
+  'invited_at': ?instance.invitedAt?.toIso8601String(),
   'memberships': instance.memberships.map((e) => e.toJson()).toList(),
   'created_at': instance.createdAt.toIso8601String(),
 };

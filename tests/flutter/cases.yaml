@@ -415,6 +415,9 @@ screens:
   - offline
   ready: root test id visible and no error state
   screenshot_slug: s21-system-health-build-versions
+  alternate_routes:
+  - /admin/system/health
+  - /admin/health
   integration_test: apps/hugo_app/integration_test/health_test.dart
 - id: S22
   title: Account and settings
@@ -673,18 +676,48 @@ clickables:
 - screen: S01
   route: /login
   testid: login-identifier-input
-  expect: accepts username or email for first-party password sign-in (`CR-022`)
+  expect: accepts username or email for first-party password sign-in (`CR-022`), or requires a valid email
+    when `s01-sso-checkbox` is checked (`CR-026`)
   persona: owner@acme.test
 - screen: S01
   route: /login
   testid: login-password-input
-  expect: accepts password for first-party password sign-in (`CR-022`)
+  expect: accepts password for first-party password sign-in (`CR-022`); removed from DOM when `s01-sso-checkbox`
+    is checked (`CR-026`)
   persona: owner@acme.test
 - screen: S01
   route: /login
   testid: login-password-submit
-  expect: submits `POST /api/v1/auth/password/login`, issuing a session (`200`) or multi-account chooser
-    (`202`) without refreshing on `401` (`CR-022`)
+  expect: submits `POST /api/v1/auth/password/login` when unchecked (`CR-022`), or validates email and
+    redirects to the active OIDC SSO provider with `login_hint` when `s01-sso-checkbox` is checked (`CR-026`)
+  persona: owner@acme.test
+- screen: S01
+  route: /login
+  testid: s01-sso-checkbox
+  expect: 'toggles SSO Login mode: checking hides `login-password-input` and requires a valid email in
+    `login-identifier-input`; unchecking restores password sign-in (`CR-026`)'
+  persona: owner@acme.test
+- screen: S01
+  route: /login
+  testid: s01-forgot-password-link
+  expect: opens the accessible password reset confirmation modal (`s01-reset-modal`, `role="dialog"`,
+    `aria-modal="true"`) pre-filled with the typed email when present (`CR-026`)
+  persona: owner@acme.test
+- screen: S01
+  route: /login
+  testid: s01-reset-email-input
+  expect: accepts or edits the email address inside the password reset confirmation modal (`CR-026`)
+  persona: owner@acme.test
+- screen: S01
+  route: /login
+  testid: s01-reset-submit-btn
+  expect: validates the modal email and shows an in-modal confirmation message without backend mutation
+    (`CR-026`)
+  persona: owner@acme.test
+- screen: S01
+  route: /login
+  testid: s01-reset-cancel-btn
+  expect: closes the password reset confirmation modal cleanly with no side effects (`CR-026`)
   persona: owner@acme.test
 - screen: S01
   route: /login
@@ -768,7 +801,8 @@ clickables:
 - screen: S02
   route: /
   testid: roster-new-bot
-  expect: opens the create-bot flow
+  expect: opens the create-bot flow when at least one Bot Server is connected; disabled with `"Connect
+    a Bot Server first to create a new bot"` when `connectedBotServers === 0` (`CR-028`)
   persona: owner@acme.test
 - screen: S02
   route: /
@@ -784,6 +818,32 @@ clickables:
   route: /
   testid: cmdk-open
   expect: opens the command palette
+  persona: owner@acme.test
+- screen: S02
+  route: /
+  testid: runtime-status-trigger
+  expect: opens the upper-right Bot Server & Companion Status popover listing connected local `hugod`
+    Bot Servers (with named bots), connected Companions, pairing shortcuts, and secondary Platform Event
+    Stream state (`CR-028`)
+  persona: owner@acme.test
+- screen: S02
+  route: /
+  testid: mode-switcher-trigger
+  expect: opens the upward-positioned bottom-left workspace mode selector (`Platform Admin`, `Team / Org
+    Admin`, `User`) when the user is eligible for 2+ modes (`CR-028`)
+  persona: owner@acme.test
+- screen: S02
+  route: /
+  testid: user-settings-gear
+  expect: enters User Settings Mode from the lower-left User box (hiding workspace items above `Skills`,
+    showing `← Back` + `Skills` downward governed by Team Permissions; hidden in Org Admin and Platform
+    Admin modes) (`CR-028`, `CR-036`)
+  persona: owner@acme.test
+- screen: S02
+  route: /
+  testid: user-settings-back
+  expect: exits User Settings Mode from the top of the Settings sidebar menu and returns to Normal User
+    Workspace Mode (`CR-036`)
   persona: owner@acme.test
 - screen: S03
   route: /bots/:botId/c/:conversationId
@@ -1360,12 +1420,18 @@ clickables:
 - screen: S20
   route: /audit
   testid: audit-filter
-  expect: rows filtered
+  expect: rows filtered by search, actor, action, resource kind, outcome, bot, or date range
   persona: owner@acme.test
 - screen: S20
   route: /audit
   testid: audit-export
-  expect: CSV downloads
+  expect: CSV or JSON downloads with active filters
+  persona: owner@acme.test
+- screen: S20
+  route: /audit
+  testid: audit-row-<id>
+  expect: opens `audit-detail-drawer` displaying full metadata, actor, request/IP context, timestamp,
+    and chain hashes
   persona: owner@acme.test
 - screen: S21
   route: /health
@@ -1727,6 +1793,26 @@ clickables:
   persona: owner@acme.test
 - screen: S44
   route: /settings/profile
+  testid: profile-first-name
+  expect: edits required first name (`1..80` chars, minimum profile detail, `CR-049`)
+  persona: owner@acme.test
+- screen: S44
+  route: /settings/profile
+  testid: profile-last-name
+  expect: edits required last name (`1..80` chars, minimum profile detail, `CR-049`)
+  persona: owner@acme.test
+- screen: S44
+  route: /settings/profile
+  testid: profile-age
+  expect: edits required age (`13..150`, minimum profile detail, `CR-049`)
+  persona: owner@acme.test
+- screen: S44
+  route: /settings/profile
+  testid: profile-phone-number
+  expect: edits required phone number (E.164 / standard phone format, minimum profile detail, `CR-049`)
+  persona: owner@acme.test
+- screen: S44
+  route: /settings/profile
   testid: profile-display-name
   expect: edits user display name
   persona: owner@acme.test
@@ -1758,8 +1844,30 @@ clickables:
 - screen: S44
   route: /settings/profile
   testid: profile-save
-  expect: persists changes via `updateMyProfile` and displays visible confirmation with updated timestamp
-    (hidden without `self:write`)
+  expect: validates required minimum profile fields and persists changes via `updateMyProfile`, displaying
+    visible confirmation with updated timestamp (hidden without `self:write`)
+  persona: owner@acme.test
+- screen: S44
+  route: /settings/profile
+  testid: profile-password-current
+  expect: enters current password when `has_password` is `true` (omitted for SSO/JIT accounts setting
+    their first password, `CR-049`)
+  persona: owner@acme.test
+- screen: S44
+  route: /settings/profile
+  testid: profile-password-new
+  expect: enters new password (`>= 12` chars) to set or rotate local e-mail/password sign-in (`CR-049`)
+  persona: owner@acme.test
+- screen: S44
+  route: /settings/profile
+  testid: profile-password-confirm
+  expect: confirms new password prior to calling `changeMyPassword` (`CR-049`)
+  persona: owner@acme.test
+- screen: S44
+  route: /settings/profile
+  testid: profile-password-submit
+  expect: sets or rotates the user's password via `changeMyPassword` (`PUT /api/v1/me/password`, hidden
+    without `profile:write`) and updates the password status pill (`CR-049`)
   persona: owner@acme.test
 - screen: S44
   route: /settings/profile
@@ -2113,177 +2221,4 @@ clickables:
   testid: routine-attachments-save
   expect: merges uploaded files with existing standing files (max 20) and saves via `putRoutineAttachments`
     (gated on `attachment:write`)
-  persona: owner@acme.test
-- screen: S51
-  route: /runs/:runId
-  testid: roster-row
-  expect: selects the bot and shows active transport status (`ext-selected-bot`)
-  persona: owner@acme.test
-- screen: S51
-  route: /runs/:runId
-  testid: ext-refresh
-  expect: re-probes native messaging / cloud fallback and reloads bots
-  persona: owner@acme.test
-- screen: S51
-  route: /runs/:runId
-  testid: ext-pair-start
-  expect: requests origin host permission for `ext-cloud-url`, starts one-time code pairing via `startDeviceLink`,
-    persists session in `chrome.storage.session`, and displays `ext-pair-code`
-  persona: owner@acme.test
-- screen: S51
-  route: /runs/:runId
-  testid: ext-pair-open-link
-  expect: opens `<cloudBaseUrl>/link?code=<user_code>` in a browser tab (session survives popup close)
-  persona: owner@acme.test
-- screen: S51
-  route: /runs/:runId
-  testid: ext-pair-poll
-  expect: signs `hugo-device-link-v1:<device_code>`, polls `pollDeviceLink`, persists device credential,
-    wipes session key material, and lists bots
-  persona: owner@acme.test
-- screen: S51
-  route: /runs/:runId
-  testid: ext-pair-cancel
-  expect: cancels the active pending pairing session and wipes session key material
-  persona: owner@acme.test
-- screen: S51
-  route: /runs/:runId
-  testid: ext-grant-permission
-  expect: requests revoked host permission for the paired cloud origin and reloads bots
-  persona: owner@acme.test
-- screen: S51
-  route: /runs/:runId
-  testid: ext-unpair
-  expect: clears the paired cloud credential (available in `ready`, `empty`, `offline`, and `error` cloud
-    states) and returns to `ext-pairing-flow` with zero bot rows
-  persona: owner@acme.test
-- screen: S51
-  route: /runs/:runId
-  testid: ui-version
-  expect: opens `/health`
-  persona: owner@acme.test
-- screen: S51
-  route: /runs/:runId
-  testid: conv-new
-  expect: creates a new conversation for the selected bot (`Idempotency-Key`) and clears the message list
-  persona: owner@acme.test
-- screen: S51
-  route: /runs/:runId
-  testid: ext-use-this-page
-  expect: checks the non-overridable site blocklist (`ext-page-refused` on banking, password manager,
-    health, or restricted scheme), attaches the active tab URL & title as untrusted context (`ext-attached-page`)
-  persona: owner@acme.test
-- screen: S51
-  route: /runs/:runId
-  testid: ext-detach-page
-  expect: clears the attached active page context
-  persona: owner@acme.test
-- screen: S51
-  route: /runs/:runId
-  testid: composer-send
-  expect: sends the typed message (plus optional tainted page context) with `Idempotency-Key`, disabling
-    while pending and rendering the user bubble (`message-bubble`)
-  persona: owner@acme.test
-- screen: S51
-  route: /runs/:runId
-  testid: run-cancel
-  expect: cancels the active bot run with `Idempotency-Key`
-  persona: owner@acme.test
-- screen: S51
-  route: /runs/:runId
-  testid: ui-version
-  expect: renders stamped 5-part extension version from `tooling/buildinfo.mjs`
-  persona: owner@acme.test
-- screen: S51
-  route: /runs/:runId
-  testid: ext-consent-allow
-  expect: checks non-overridable site blocklist (`ext-consent-blocked` on banking, password manager, health,
-    or restricted scheme) and grants per-origin, per-session consent for the requested tab & bot
-  persona: owner@acme.test
-- screen: S51
-  route: /runs/:runId
-  testid: ext-consent-deny
-  expect: declines the pending consent request and leaves zero consent rows stored
-  persona: owner@acme.test
-- screen: S51
-  route: /runs/:runId
-  testid: ext-consent-revoke
-  expect: revokes one active tab consent immediately, removes the page banner, and blocks subsequent tab
-    actions with `consent_required`
-  persona: owner@acme.test
-- screen: S51
-  route: /runs/:runId
-  testid: ext-consent-revoke-all
-  expect: revokes every active tab consent in the session and removes all banners
-  persona: owner@acme.test
-- screen: S51
-  route: /runs/:runId
-  testid: ext-tab-banner-revoke
-  expect: in-page banner button that revokes the active tab consent immediately
-  persona: owner@acme.test
-- screen: S51
-  route: /runs/:runId
-  testid: ext-consent-retry
-  expect: reloads permissions and consent state from `error` or `offline` state
-  persona: owner@acme.test
-- screen: S51
-  route: /runs/:runId
-  testid: ui-version
-  expect: renders stamped 5-part extension version from `tooling/buildinfo.mjs`
-  persona: owner@acme.test
-- screen: S51
-  route: /runs/:runId
-  testid: ext-teach-start
-  expect: 'checks non-overridable site blocklist and starts a Teach recording session (`target_mode: extension`,
-    `Idempotency-Key`, 10-minute cap)'
-  persona: owner@acme.test
-- screen: S51
-  route: /runs/:runId
-  testid: ext-teach-protected-toggle
-  expect: toggles Protected Input mode so sensitive keystrokes pass straight to the page without being
-    recorded
-  persona: owner@acme.test
-- screen: S51
-  route: /runs/:runId
-  testid: ext-teach-stop
-  expect: stops recording, uploads scrubbed events matching Go `internal/teach/recorder.Event`, and displays
-    compiled draft metadata (`ext-teach-draft`)
-  persona: owner@acme.test
-- screen: S51
-  route: /runs/:runId
-  testid: ext-teach-save
-  expect: saves the compiled draft as a reusable skill (`saveTeachDraft`, `Idempotency-Key`)
-  persona: owner@acme.test
-- screen: S51
-  route: /runs/:runId
-  testid: ext-teach-run-skill
-  expect: starts a conversation turn running the saved skill by name
-  persona: owner@acme.test
-- screen: S51
-  route: /runs/:runId
-  testid: ext-oauth-connect-<serverId>
-  expect: runs `startMcpOAuth` -> `chrome.identity.launchWebAuthFlow` -> `mcpOAuthCallback` via `hugod`/cloud
-    without storing tokens in extension storage; closing the window leaves the server `Signed out`
-  persona: owner@acme.test
-- screen: S51
-  route: /runs/:runId
-  testid: ext-rule-run-<ruleId>
-  expect: runs a matching page rule's offered skill explicitly (rules never auto-execute or match blocked
-    sites)
-  persona: owner@acme.test
-- screen: S51
-  route: /runs/:runId
-  testid: ext-watch-page
-  expect: 'sanitizes the current tab URL, enforces blocklist and 5m..24h bounds, and creates a `watch`
-    routine (`source: url`, `Idempotency-Key`)'
-  persona: owner@acme.test
-- screen: S51
-  route: /runs/:runId
-  testid: ext-extras-retry
-  expect: reloads permissions and page rules from `error` or `offline` state
-  persona: owner@acme.test
-- screen: S51
-  route: /runs/:runId
-  testid: ui-version
-  expect: renders stamped 5-part extension version from `tooling/buildinfo.mjs`
   persona: owner@acme.test

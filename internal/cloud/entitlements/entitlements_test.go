@@ -1552,13 +1552,13 @@ func TestAC6_Seed010PlansIdempotentAndUsable(t *testing.T) {
 		t.Fatalf("seed.NewRunner: %v", err)
 	}
 
-	// Run 1 (--reset): loads free, pro, team.
+	// Run 1 (--reset): loads free, pro, team, blocked.
 	r1, err := runner.Run(ctx, seed.RunOptions{Reset: true})
 	if err != nil {
 		t.Fatalf("seed run 1 (--reset): %v", err)
 	}
-	if r1.RowsChanged != 3 {
-		t.Fatalf("run 1 RowsChanged = %d, want 3", r1.RowsChanged)
+	if r1.RowsChanged != 4 {
+		t.Fatalf("run 1 RowsChanged = %d, want 4", r1.RowsChanged)
 	}
 
 	// Run 2 (idempotent): 0 rows changed.

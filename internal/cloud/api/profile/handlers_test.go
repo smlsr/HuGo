@@ -90,12 +90,12 @@ func newTestHarness(t *testing.T, authz profileapi.Authorizer) *testHarness {
 			[]any{"01J00000000000000000000A01", "Acme", "acme", "team", now}},
 		{`INSERT INTO accounts (id, name, slug, plan_id, created_at) VALUES (?, ?, ?, ?, ?)`,
 			[]any{"01J00000000000000000000A02", "Globex", "globex", "team", now}},
-		{`INSERT INTO users (id, email, display_name, auth_type, idp, idp_subject, status, avatar_url, locale, timezone, bio, job_title, notification_preferences, profile_version, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			[]any{"01J00000000000000000000001", "owner@acme.test", "Acme Owner", "sso", "google", "SECRET-GOOGLE-SUB-001", "active", "https://hugo.localtest.me/assets/avatars/owner.png", "en-US", "America/New_York", "Platform owner", "Founder", `{"reauth_alerts":true,"approval_alerts":true,"system_alerts":true}`, 1, now.Add(-time.Hour), now.Add(-time.Hour)}},
-		{`INSERT INTO users (id, email, display_name, auth_type, idp, idp_subject, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			[]any{"01J00000000000000000000003", "member@acme.test", "Acme Member", "sso", "fake", "SECRET-FAKE-SUB-003", "active", now.Add(-time.Hour), now.Add(-time.Hour)}},
-		{`INSERT INTO users (id, email, display_name, auth_type, idp, idp_subject, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			[]any{"01J00000000000000000000006", "owner@globex.test", "Globex Owner", "sso", "fake", "SECRET-FAKE-SUB-006", "active", now.Add(-time.Hour), now.Add(-time.Hour)}},
+		{`INSERT INTO users (id, email, display_name, first_name, last_name, age, phone_number, auth_type, idp, idp_subject, status, avatar_url, locale, timezone, bio, job_title, notification_preferences, profile_version, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			[]any{"01J00000000000000000000001", "owner@acme.test", "Acme Owner", "Acme", "Owner", 35, "+14155550101", "sso", "google", "SECRET-GOOGLE-SUB-001", "active", "https://hugo.localtest.me/assets/avatars/owner.png", "en-US", "America/New_York", "Platform owner", "Founder", `{"reauth_alerts":true,"approval_alerts":true,"system_alerts":true}`, 1, now.Add(-time.Hour), now.Add(-time.Hour)}},
+		{`INSERT INTO users (id, email, display_name, first_name, last_name, age, phone_number, auth_type, idp, idp_subject, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			[]any{"01J00000000000000000000003", "member@acme.test", "Acme Member", "Acme", "Member", 28, "+14155550103", "sso", "fake", "SECRET-FAKE-SUB-003", "active", now.Add(-time.Hour), now.Add(-time.Hour)}},
+		{`INSERT INTO users (id, email, display_name, first_name, last_name, age, phone_number, auth_type, idp, idp_subject, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			[]any{"01J00000000000000000000006", "owner@globex.test", "Globex Owner", "Globex", "Owner", 41, "+14155550106", "sso", "fake", "SECRET-FAKE-SUB-006", "active", now.Add(-time.Hour), now.Add(-time.Hour)}},
 		{`INSERT INTO memberships (id, account_id, user_id, created_at) VALUES (?, ?, ?, ?)`,
 			[]any{"01J0000000000000000000M001", "01J00000000000000000000A01", "01J00000000000000000000001", now}},
 		{`INSERT INTO memberships (id, account_id, user_id, created_at) VALUES (?, ?, ?, ?)`,
@@ -726,7 +726,7 @@ func TestHugodWireHugodProfileEndpoints(t *testing.T) {
 			}
 
 			// 2. PATCH /api/v1/me/profile with Idempotency-Key -> 200 OK
-			resp = doHugod(http.MethodPatch, "/api/v1/me/profile", `{"display_name":"Local Daemon Owner","bio":"Updated on hugod"}`, map[string]string{
+			resp = doHugod(http.MethodPatch, "/api/v1/me/profile", `{"display_name":"Local Daemon Owner","first_name":"Local","last_name":"Owner","age":34,"phone_number":"+14155550199","bio":"Updated on hugod"}`, map[string]string{
 				"Idempotency-Key": "hugod-idem-1",
 			})
 			raw, _ = io.ReadAll(resp.Body)
@@ -981,7 +981,7 @@ func TestWireAppDefaultIdempotencyFallback(t *testing.T) {
 	}
 
 	const key = "cloud-wired-idem-001"
-	const payload = `{"display_name":"Wired Owner"}`
+	const payload = `{"display_name":"Wired Owner","first_name":"Wired","last_name":"Owner","age":35,"phone_number":"+14155550101"}`
 
 	status, body1 := sendPatch(payload, key)
 	if status != http.StatusOK {

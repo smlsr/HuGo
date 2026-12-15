@@ -583,6 +583,22 @@ func (s *Store) ResolveOrProvisionGoogleUser(ctx context.Context, in GoogleLogin
 			Where("LOWER(TRIM(email)) = ?", email).
 			Take(&userRow).Error
 		if emailErr == nil {
+			if strings.EqualFold(strings.TrimSpace(userRow.Status), corestore.UserStatusInvited) {
+				inv, foundInv, invErr := corestore.LookupPendingInviteByEmailTx(tx, email)
+				if invErr != nil {
+					return fmt.Errorf("googlejit: lookup pending invite: %w", invErr)
+				}
+				if !foundInv || inv == nil {
+					return ErrNoActiveAccount
+				}
+				res, err := s.claimInvitedUserTx(tx, userRow, inv, idp, issuer, subject, email, preset, in, now)
+				if err != nil {
+					return err
+				}
+				result = res
+				needNotify = true
+				return nil
+			}
 			res, err := s.resolveExistingUserTx(tx, userRow, idp, issuer, subject, email, preset, in, now)
 			if err != nil {
 				return err
@@ -602,8 +618,11 @@ func (s *Store) ResolveOrProvisionGoogleUser(ctx context.Context, in GoogleLogin
 			return ErrUnknownUser
 		}
 
-		// 5. Atomically JIT-provision user + personal free account + membership + owner grant + Casbin + identity + audit.
-		res, err := s.provisionNewUserTx(tx, idp, issuer, subject, email, preset, planID, in, now)
+		// 5. Atomically JIT-provision user + personal account (using Platform onboarding
+		//    default JIT plan when configured, falling back to provider planID / free)
+		//    + membership + owner grant + Casbin + identity + audit.
+		resolvedPlanID := corestore.ResolveDefaultJITPlanIDTx(tx, planID)
+		res, err := s.provisionNewUserTx(tx, idp, issuer, subject, email, preset, resolvedPlanID, in, now)
 		if err != nil {
 			return err
 		}
@@ -851,6 +870,158 @@ func (s *Store) resolveExistingUserTx(
 		Provisioned: false,
 		Accounts:    accounts,
 		Identity:    issuerIdent,
+	}, nil
+}
+
+func (s *Store) claimInvitedUserTx(
+	tx *gorm.DB,
+	userRow userFullRow,
+	inv *corestore.UserInvite,
+	idp, issuer, subject, email, preset string,
+	in GoogleLoginInput,
+	now time.Time,
+) (GoogleLoginResult, error) {
+	userID := strings.TrimSpace(userRow.ID)
+	boundIDP := derefTrim(userRow.IDP)
+	boundSub := derefTrim(userRow.IDPSubject)
+	if boundIDP != "" && boundIDP != idp {
+		return GoogleLoginResult{}, ErrIdentityConflict
+	}
+	if boundSub != "" && boundSub != subject {
+		return GoogleLoginResult{}, ErrBindConflict
+	}
+
+	planID := strings.ToLower(strings.TrimSpace(inv.PlanID))
+	if planID == "" {
+		planID = corestore.DefaultOnboardingPlanID
+	}
+
+	displayName := derefTrim(userRow.DisplayName)
+	if displayName == "" {
+		displayName = strings.TrimSpace(in.DisplayName)
+	}
+	if displayName == "" {
+		displayName = fallbackDisplayNameFromEmail(email)
+	}
+
+	updates := map[string]any{
+		"status":            statusActive,
+		"auth_type":         authTypeSSO,
+		"idp":               idp,
+		"idp_subject":       subject,
+		"email_verified_at": now,
+		"display_name":      displayName,
+	}
+	if avatarURL := strings.TrimSpace(in.AvatarURL); avatarURL != "" && derefTrim(userRow.AvatarURL) == "" {
+		updates["avatar_url"] = avatarURL
+	}
+	if locale := strings.TrimSpace(in.Locale); locale != "" && derefTrim(userRow.Locale) == "" {
+		updates["locale"] = locale
+	}
+	if corestore.HasColumn(tx, "users", "updated_at") {
+		updates["updated_at"] = now
+	}
+
+	res := tx.Table("users").
+		Where("id = ? AND LOWER(status) = ?", userID, corestore.UserStatusInvited).
+		Updates(updates)
+	if res.Error != nil {
+		return GoogleLoginResult{}, fmt.Errorf("googlejit: activate invited user: %w", res.Error)
+	}
+	if res.RowsAffected == 0 {
+		return GoogleLoginResult{}, ErrBindConflict
+	}
+
+	accountID := corestore.NewULID()
+	membershipID := corestore.NewULID()
+	grantID := corestore.NewULID()
+	identityID := corestore.NewULID()
+
+	accountName := personalWorkspaceName(displayName)
+	accountSlug := personalWorkspaceSlug(email, accountID)
+	account := corestore.Account{
+		ID:        accountID,
+		Name:      accountName,
+		Slug:      accountSlug,
+		PlanID:    planID,
+		CreatedAt: now,
+	}
+	if err := tx.Create(&account).Error; err != nil {
+		return GoogleLoginResult{}, fmt.Errorf("googlejit: insert invited personal account: %w", err)
+	}
+
+	membership := corestore.Membership{
+		ID:        membershipID,
+		AccountID: accountID,
+		UserID:    userID,
+		CreatedAt: now,
+	}
+	if err := tx.Create(&membership).Error; err != nil {
+		return GoogleLoginResult{}, fmt.Errorf("googlejit: insert invited membership: %w", err)
+	}
+
+	grant := corestore.Grant{
+		ID:        grantID,
+		AccountID: accountID,
+		UserID:    userID,
+		Role:      roleOwner,
+		ScopeType: scopeTypeAcct,
+		ScopeID:   accountID,
+		GrantedBy: "invite:" + idp,
+		CreatedAt: now,
+	}
+	if _, err := s.grantSyncer.Apply(tx, grants.Change{
+		Grant:  grant,
+		Action: grants.ActionGrant,
+	}); err != nil {
+		return GoogleLoginResult{}, fmt.Errorf("googlejit: apply invited owner grant + casbin sync: %w", err)
+	}
+
+	ident := Identity{
+		ID:             identityID,
+		UserID:         userID,
+		IDP:            idp,
+		Issuer:         issuer,
+		Subject:        subject,
+		Email:          email,
+		EmailVerified:  true,
+		ProviderPreset: preset,
+		LinkedAt:       now,
+		LastUsedAt:     &now,
+	}
+	if err := tx.Create(&ident).Error; err != nil {
+		if isUniqueConstraintError(err) {
+			return GoogleLoginResult{}, ErrBindConflict
+		}
+		return GoogleLoginResult{}, fmt.Errorf("googlejit: insert invited identity: %w", err)
+	}
+
+	if err := corestore.MarkInviteClaimedTx(tx, inv.ID, userID, now); err != nil {
+		return GoogleLoginResult{}, err
+	}
+
+	if err := s.appendAuditTx(tx, accountID, now, "user:"+userID, ActionJITProvisioned, "user:"+userID, "idp:"+idp, "allow"); err != nil {
+		return GoogleLoginResult{}, err
+	}
+
+	binding := AccountBinding{
+		MembershipID: membershipID,
+		AccountID:    accountID,
+		AccountSlug:  accountSlug,
+		UserID:       userID,
+		Email:        email,
+		DisplayName:  displayName,
+		AuthType:     authTypeSSO,
+		Status:       statusActive,
+		IDP:          idp,
+		Subject:      subject,
+		Grants:       []corestore.Grant{grant},
+	}
+	return GoogleLoginResult{
+		UserID:      userID,
+		Provisioned: true,
+		Accounts:    []AccountBinding{binding},
+		Identity:    ident,
 	}, nil
 }
 
