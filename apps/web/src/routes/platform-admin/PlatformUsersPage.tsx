@@ -432,9 +432,19 @@ export function PlatformUsersPage({
     },
     onSuccess: async (updated) => {
       setEditingUserId(null);
-      const planLabel = updated.account_blocked
+      const updatedUserBlocked =
+        (updated.status ?? '').toLowerCase() === 'blocked' ||
+        Boolean(updated.personal_plan_blocked);
+      const updatedOrgBlocked =
+        updated.primary_account_kind === 'org' &&
+        (updated.primary_plan_id ?? '').toLowerCase() === 'blocked';
+      const planLabel = updatedUserBlocked
         ? 'Blocked / Deactivated'
-        : updated.primary_plan_name ?? updated.primary_plan_id;
+        : updatedOrgBlocked
+          ? 'Org Blocked / Deactivated'
+          : updated.account_blocked
+            ? 'Blocked / Deactivated'
+            : updated.primary_plan_name ?? updated.primary_plan_id;
       setBanner({
         tone: 'ok',
         statusLabel: 'Updated',
@@ -1196,22 +1206,32 @@ export function PlatformUsersPage({
                       userStatus === 'disabled';
                     const primaryPlanIsBlocked =
                       (u.primary_plan_id ?? '').toLowerCase() === 'blocked';
+                    const isOrgPlanBlocked =
+                      u.primary_account_kind === 'org' && primaryPlanIsBlocked;
                     const personalPlanIsBlocked =
                       typeof u.personal_plan_blocked === 'boolean'
                         ? u.personal_plan_blocked
                         : u.primary_account_kind === 'personal' && primaryPlanIsBlocked;
+                    const isUserLevelBlocked =
+                      !isInvited && (userStatus === 'blocked' || personalPlanIsBlocked);
                     const isBlocked =
                       !isInvited &&
                       (Boolean(u.account_blocked) ||
-                        userStatus === 'blocked' ||
-                        primaryPlanIsBlocked ||
-                        personalPlanIsBlocked);
-                    const canRestoreUser = isRestorableNonActive || personalPlanIsBlocked;
+                        isUserLevelBlocked ||
+                        primaryPlanIsBlocked);
+                    const canRestoreUser =
+                      !isInvited && (isRestorableNonActive || personalPlanIsBlocked) && isBlocked;
+                    const canBlockUser =
+                      !isInvited && userStatus === 'active' && !personalPlanIsBlocked;
                     const displayPlanName = isInvited
                       ? u.invited_plan_name ?? u.invited_plan_id ?? u.primary_plan_name ?? 'Default'
-                      : isBlocked
+                      : isUserLevelBlocked
                         ? 'Blocked / Deactivated'
-                        : u.primary_plan_name ?? u.primary_plan_id ?? '—';
+                        : isOrgPlanBlocked
+                          ? 'Org Blocked / Deactivated'
+                          : isBlocked
+                            ? 'Blocked / Deactivated'
+                            : u.primary_plan_name ?? u.primary_plan_id ?? '—';
                     const defaultOrgId =
                       u.primary_account_kind === 'org' && u.primary_account_id
                         ? u.primary_account_id
@@ -1357,7 +1377,7 @@ export function PlatformUsersPage({
                                   </Button>
                                 </>
                               )}
-                              {canWrite && !isInvited && !isBlocked && (
+                              {canWrite && canBlockUser && (
                                 <Button
                                   type="button"
                                   variant="danger"
@@ -1374,7 +1394,7 @@ export function PlatformUsersPage({
                                   Block
                                 </Button>
                               )}
-                              {canWrite && !isInvited && isBlocked && canRestoreUser && (
+                              {canWrite && canRestoreUser && (
                                 <Button
                                   type="button"
                                   variant="outline"

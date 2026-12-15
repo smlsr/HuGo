@@ -1579,13 +1579,13 @@ func (h *Handler) loadPlatformUsers(ctx context.Context, mtFilter, orgFilter, se
 			}
 		}
 		for _, s := range summaries {
-			acct, ok := acctMap[s.AccountId]
-			if !ok || !corestore.IsBlockedPlanID(acct.PlanID) {
+			if s.AccountKind != gen.UserMembershipSummaryAccountKindPersonal {
 				continue
 			}
-			accountBlocked = true
-			if s.AccountKind == gen.UserMembershipSummaryAccountKindPersonal {
+			if acct, ok := acctMap[s.AccountId]; ok && corestore.IsBlockedPlanID(acct.PlanID) {
 				personalPlanBlocked = true
+				accountBlocked = true
+				break
 			}
 		}
 		if inv, hasInv := inviteByUser[uid]; hasInv {

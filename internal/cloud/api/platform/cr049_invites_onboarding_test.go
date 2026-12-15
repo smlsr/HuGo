@@ -878,8 +878,10 @@ func TestCR049_Round3_PersonalPlanBlockedAndStatusBlockedOrgRestore(t *testing.T
 	}
 
 	// 3. Active multi-org member whose primary org (acme) is on `team` and whose
-	// secondary org (`zeta-blocked`) is on `blocked` (personal plan NOT blocked):
-	// GET reports account_blocked=true and personal_plan_blocked=false.
+	// non-primary secondary org (`zeta-blocked`) is on `blocked` (personal plan NOT blocked):
+	// user retains full runtime access in primary org, so GET reports account_blocked=false
+	// and personal_plan_blocked=false. Meanwhile an active member whose PRIMARY org is
+	// `zeta-blocked` reports account_blocked=true and personal_plan_blocked=false.
 	_, recBlockedOrg := env.do(http.MethodPost, "/api/v1/platform/orgs", "operator@hugo.test",
 		map[string]string{"Idempotency-Key": "cr049-r3-zeta-org"},
 		map[string]any{
@@ -907,11 +909,38 @@ func TestCR049_Round3_PersonalPlanBlockedAndStatusBlockedOrgRestore(t *testing.T
 	if listedMultiOrg.PrimaryPlanId == nil || *listedMultiOrg.PrimaryPlanId != "team" {
 		t.Fatalf("expected primary org plan=team (acme sorts before zeta-blocked), got %+v", listedMultiOrg)
 	}
-	if listedMultiOrg.AccountBlocked == nil || !*listedMultiOrg.AccountBlocked {
-		t.Fatalf("expected account_blocked=true when secondary org is on blocked plan, got %+v", listedMultiOrg)
+	if listedMultiOrg.AccountBlocked == nil || *listedMultiOrg.AccountBlocked {
+		t.Fatalf("expected account_blocked=false when only a non-primary secondary org is blocked, got %+v", listedMultiOrg)
 	}
 	if listedMultiOrg.PersonalPlanBlocked == nil || *listedMultiOrg.PersonalPlanBlocked {
 		t.Fatalf("expected personal_plan_blocked=false when only secondary org is blocked, got %+v", listedMultiOrg)
+	}
+
+	_, recPrimaryBlockedOrgUser := env.do(http.MethodPost, "/api/v1/platform/users", "operator@hugo.test",
+		map[string]string{"Idempotency-Key": "cr049-r3-zeta-only-user"},
+		map[string]any{
+			"email":           "r3.zetaonly@acme.test",
+			"display_name":    "R3 Primary Org Blocked",
+			"membership_type": "member",
+			"account_id":      zetaOrg.ID,
+			"role":            "member",
+		})
+	if recPrimaryBlockedOrgUser.Code != http.StatusCreated {
+		t.Fatalf("create primary-org-blocked user status=%d body=%s", recPrimaryBlockedOrgUser.Code, recPrimaryBlockedOrgUser.Body.String())
+	}
+	var primaryBlockedUser gen.PlatformUser
+	if err := json.Unmarshal(recPrimaryBlockedOrgUser.Body.Bytes(), &primaryBlockedUser); err != nil {
+		t.Fatalf("decode primaryBlockedUser: %v", err)
+	}
+	listedPrimaryBlocked := getUser(primaryBlockedUser.Id)
+	if listedPrimaryBlocked.PrimaryPlanId == nil || *listedPrimaryBlocked.PrimaryPlanId != corestore.BlockedPlanID {
+		t.Fatalf("expected primary org plan=blocked, got %+v", listedPrimaryBlocked)
+	}
+	if listedPrimaryBlocked.AccountBlocked == nil || !*listedPrimaryBlocked.AccountBlocked {
+		t.Fatalf("expected account_blocked=true when primary org is on blocked plan, got %+v", listedPrimaryBlocked)
+	}
+	if listedPrimaryBlocked.PersonalPlanBlocked == nil || *listedPrimaryBlocked.PersonalPlanBlocked {
+		t.Fatalf("expected personal_plan_blocked=false when only primary org is on blocked plan, got %+v", listedPrimaryBlocked)
 	}
 
 	// 4. Active org member whose personal workspace IS on `blocked`:

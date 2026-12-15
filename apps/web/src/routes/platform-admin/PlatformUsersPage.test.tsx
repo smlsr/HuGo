@@ -844,7 +844,7 @@ describe('CR-034 PlatformUsersPage (S57 /admin/platform/users)', () => {
         primary_role: 'member',
         primary_plan_id: 'enterprise',
         primary_plan_name: 'Enterprise',
-        account_blocked: true,
+        account_blocked: false,
         personal_plan_blocked: false,
         memberships: [
           {
@@ -1050,16 +1050,42 @@ describe('CR-034 PlatformUsersPage (S57 /admin/platform/users)', () => {
     });
     expect(patchesByUser[STATUS_BLOCKED_ORG_USER_ID]?.[0]).toEqual({ status: 'active' });
 
-    // 6. Active org members blocked ONLY by a primary or secondary org workspace on plan='blocked'
-    // (account_blocked=true, personal_plan_blocked=false) have no per-user Restore button.
+    // 6. Active org member whose PRIMARY org is on plan='blocked' (account_blocked=true,
+    // personal_plan_blocked=false) clearly shows 'Org Blocked / Deactivated', hides per-user
+    // Restore, and STILL exposes per-user Block so an admin can block them personally.
+    expect(screen.getByTestId(`platform-user-plan-${ORG_PLAN_BLOCKED_USER_ID}`)).toHaveTextContent(
+      'Org Blocked / Deactivated',
+    );
     expect(
       screen.queryByTestId(`platform-user-restore-${ORG_PLAN_BLOCKED_USER_ID}`),
     ).not.toBeInTheDocument();
+    expect(screen.getByTestId(`platform-user-block-${ORG_PLAN_BLOCKED_USER_ID}`)).toBeInTheDocument();
+    await user.click(screen.getByTestId(`platform-user-block-${ORG_PLAN_BLOCKED_USER_ID}`));
+    await waitFor(() => {
+      expect(patchesByUser[ORG_PLAN_BLOCKED_USER_ID]?.length).toBe(1);
+      expect(
+        screen.getByTestId(`platform-user-restore-${ORG_PLAN_BLOCKED_USER_ID}`),
+      ).toBeInTheDocument();
+    });
+    expect(patchesByUser[ORG_PLAN_BLOCKED_USER_ID]?.[0]).toEqual({ plan_id: 'blocked' });
+    expect(screen.getByTestId(`platform-user-plan-${ORG_PLAN_BLOCKED_USER_ID}`)).toHaveTextContent(
+      /^Blocked \/ Deactivated$/,
+    );
+
+    // 7. Active multi-org member whose non-primary secondary org is on plan='blocked'
+    // (account_blocked=false, personal_plan_blocked=false) keeps primary plan display
+    // ('Enterprise'), hides Restore, and exposes Block.
+    expect(
+      screen.getByTestId(`platform-user-plan-${SECONDARY_ORG_BLOCKED_USER_ID}`),
+    ).toHaveTextContent('Enterprise');
     expect(
       screen.queryByTestId(`platform-user-restore-${SECONDARY_ORG_BLOCKED_USER_ID}`),
     ).not.toBeInTheDocument();
+    expect(
+      screen.getByTestId(`platform-user-block-${SECONDARY_ORG_BLOCKED_USER_ID}`),
+    ).toBeInTheDocument();
 
-    // 7. An active org member whose personal workspace IS on plan='blocked'
+    // 8. An active org member whose personal workspace IS on plan='blocked'
     // (account_blocked=true, personal_plan_blocked=true) shows Restore and sends
     // `{ status: 'active', plan_id: 'free' }`.
     await user.click(screen.getByTestId(`platform-user-restore-${PERSONAL_BLOCKED_ORG_USER_ID}`));
