@@ -52,6 +52,7 @@ const (
 	microsPerUSD      = 1_000_000.0
 	maxJSONPeekBytes  = 20 << 20 // 20 MiB cap for non-streaming usage peek
 	maxGovBodyBytes   = 4 << 20  // 4 MiB cap for governance responses
+	maxGovListPages   = 50       // safety cap on paginated governance list calls
 	defaultAdminTime  = 10 * time.Second
 	defaultDialTime   = 5 * time.Second
 	defaultHeaderTime = 30 * time.Second
@@ -121,7 +122,11 @@ type BifrostClient struct {
 	serviceName     string
 }
 
-var _ ports.InferenceUpstream = (*BifrostClient)(nil)
+var (
+	_ ports.InferenceUpstream = (*BifrostClient)(nil)
+	_ VirtualKeyRevoker       = (*BifrostClient)(nil)
+	_ VirtualKeyLister        = (*BifrostClient)(nil)
+)
 
 // NewBifrostClient constructs a validated BifrostClient.
 func NewBifrostClient(cfg Config) (*BifrostClient, error) {
@@ -502,22 +507,80 @@ func (c *BifrostClient) RevokeVirtualKey(ctx context.Context, accountID, keyID s
 	return nil
 }
 
+// ListVirtualKeys returns all virtual keys currently registered in Bifrost's
+// governance store via GET /api/governance/virtual-keys (which always answers
+// HTTP 200 without emitting 401/404 governance warnings). When Bifrost returns
+// a paginated response (total_count > len and limit > 0), subsequent pages are
+// fetched deterministically up to maxGovListPages.
+func (c *BifrostClient) ListVirtualKeys(ctx context.Context) ([]LiveVirtualKey, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	now := c.clock.Now().UTC()
+	var (
+		all    []LiveVirtualKey
+		seenID = make(map[string]struct{})
+		offset = 0
+		limit  = 0
+	)
+	for page := 0; page < maxGovListPages; page++ {
+		rawQuery := ""
+		if page > 0 && limit > 0 {
+			q := url.Values{}
+			q.Set("limit", fmt.Sprintf("%d", limit))
+			q.Set("offset", fmt.Sprintf("%d", offset))
+			rawQuery = q.Encode()
+		}
+		status, respBody, err := c.doGovernanceJSONQuery(ctx, http.MethodGet, c.govVKPath, rawQuery, nil, nil)
+		if err != nil {
+			return nil, err
+		}
+		if status != http.StatusOK {
+			return nil, mapGovernanceStatus(status, "list virtual keys")
+		}
+
+		var list bifrostListVKResponse
+		if err := json.Unmarshal(respBody, &list); err != nil {
+			return nil, fmt.Errorf("bifrost: decode virtual keys list: %w", ports.ErrUpstreamUnavailable)
+		}
+		added := 0
+		for _, item := range list.VirtualKeys {
+			if item.ID != "" {
+				if _, dup := seenID[item.ID]; dup {
+					continue
+				}
+				seenID[item.ID] = struct{}{}
+			}
+			all = append(all, toLiveVirtualKey(item, now))
+			added++
+		}
+		if added == 0 || len(list.VirtualKeys) == 0 || list.TotalCount <= 0 || len(all) >= list.TotalCount || list.Limit <= 0 {
+			break
+		}
+		limit = list.Limit
+		offset += len(list.VirtualKeys)
+	}
+	return all, nil
+}
+
 func (c *BifrostClient) findVirtualKeyByName(ctx context.Context, name, accountID string) (ports.VirtualKey, error) {
-	status, respBody, err := c.doGovernanceJSON(ctx, http.MethodGet, c.govVKPath, nil, nil)
+	liveKeys, err := c.ListVirtualKeys(ctx)
 	if err != nil {
 		return ports.VirtualKey{}, err
 	}
-	if status != http.StatusOK {
-		return ports.VirtualKey{}, mapGovernanceStatus(status, "list virtual keys")
-	}
-
-	var list bifrostListVKResponse
-	if err := json.Unmarshal(respBody, &list); err != nil {
-		return ports.VirtualKey{}, fmt.Errorf("bifrost: decode virtual keys list: %w", ports.ErrUpstreamUnavailable)
-	}
-	for _, item := range list.VirtualKeys {
-		if item.Name == name && item.IsActive && item.ID != "" && item.Value != "" {
-			return toPortsVirtualKey(item, accountID, 0, c.clock.Now().UTC()), nil
+	for _, item := range liveKeys {
+		if item.Name == name && item.IsActive && item.ID != "" && item.Secret != "" {
+			return ports.VirtualKey{
+				ID:           item.ID,
+				AccountID:    accountID,
+				Secret:       item.Secret,
+				BudgetMicros: item.BudgetMicros,
+				CreatedAt:    item.CreatedAt,
+			}, nil
 		}
 	}
 	return ports.VirtualKey{}, ports.ErrConflict
@@ -530,6 +593,17 @@ func (c *BifrostClient) doGovernanceJSON(
 	body []byte,
 	extraHeaders http.Header,
 ) (int, []byte, error) {
+	return c.doGovernanceJSONQuery(ctx, method, endpointPath, "", body, extraHeaders)
+}
+
+func (c *BifrostClient) doGovernanceJSONQuery(
+	ctx context.Context,
+	method string,
+	endpointPath string,
+	rawQuery string,
+	body []byte,
+	extraHeaders http.Header,
+) (int, []byte, error) {
 	adminKey, err := c.resolveAdminKey(ctx)
 	if err != nil {
 		return 0, nil, err
@@ -539,7 +613,7 @@ func (c *BifrostClient) doGovernanceJSON(
 	if len(body) > 0 {
 		bodyReader = bytes.NewReader(body)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, c.endpointURL(endpointPath), bodyReader)
+	req, err := http.NewRequestWithContext(ctx, method, c.endpointURLWithQuery(endpointPath, rawQuery), bodyReader)
 	if err != nil {
 		return 0, nil, fmt.Errorf("%w: build governance request", ports.ErrInvalidInput)
 	}
@@ -588,15 +662,38 @@ func (c *BifrostClient) resolveAdminKey(ctx context.Context) (string, error) {
 	}
 	val, err := c.secrets.Get(ctx, c.adminKeyRef)
 	trimmed := strings.TrimSpace(val)
-	if err != nil || trimmed == "" || strings.HasPrefix(trimmed, "__GENERATE") {
-		return "", fmt.Errorf("bifrost: admin key unavailable: %w", ports.ErrUpstreamUnavailable)
+	if err == nil && trimmed != "" {
+		if strings.HasPrefix(trimmed, "__GENERATE") {
+			return "", fmt.Errorf("bifrost: admin key unavailable: %w", ports.ErrUpstreamUnavailable)
+		}
+		if strings.HasPrefix(strings.ToLower(trimmed), string(ports.SecretSchemeGSM)+":") {
+			resolved, gsmErr := c.secrets.Get(ctx, trimmed)
+			gsmTrimmed := strings.TrimSpace(resolved)
+			if gsmErr != nil || gsmTrimmed == "" || strings.HasPrefix(gsmTrimmed, "__GENERATE") {
+				return "", fmt.Errorf("bifrost: admin key unavailable: %w", ports.ErrUpstreamUnavailable)
+			}
+			return gsmTrimmed, nil
+		}
+		return trimmed, nil
 	}
-	return trimmed, nil
+	if c.adminKeyRef == DefaultAdminKeySecretRef {
+		if resolved, gsmErr := c.secrets.Get(ctx, string(ports.SecretSchemeGSM)+":BIFROST_ADMIN_KEY"); gsmErr == nil {
+			if gsmTrimmed := strings.TrimSpace(resolved); gsmTrimmed != "" && !strings.HasPrefix(gsmTrimmed, "__GENERATE") {
+				return gsmTrimmed, nil
+			}
+		}
+	}
+	return "", fmt.Errorf("bifrost: admin key unavailable: %w", ports.ErrUpstreamUnavailable)
 }
 
 func (c *BifrostClient) endpointURL(relPath string) string {
+	return c.endpointURLWithQuery(relPath, "")
+}
+
+func (c *BifrostClient) endpointURLWithQuery(relPath, rawQuery string) string {
 	u := *c.baseURL
 	u.Path = c.baseURL.Path + relPath
+	u.RawQuery = rawQuery
 	return u.String()
 }
 
@@ -810,6 +907,27 @@ func decodeVirtualKeyResponse(raw []byte, accountID string, requestedBudget int6
 	return toPortsVirtualKey(obj, accountID, requestedBudget, fallbackNow), nil
 }
 
+func toLiveVirtualKey(obj bifrostVKObject, fallbackNow time.Time) LiveVirtualKey {
+	createdAt := fallbackNow.UTC()
+	if obj.CreatedAt != "" {
+		if parsed, err := time.Parse(time.RFC3339Nano, obj.CreatedAt); err == nil {
+			createdAt = parsed.UTC()
+		}
+	}
+	var budgetMicros int64
+	if len(obj.Budgets) > 0 && obj.Budgets[0].MaxLimit > 0 {
+		budgetMicros = usdToMicros(obj.Budgets[0].MaxLimit)
+	}
+	return LiveVirtualKey{
+		ID:           strings.TrimSpace(obj.ID),
+		Name:         strings.TrimSpace(obj.Name),
+		Secret:       strings.TrimSpace(obj.Value),
+		IsActive:     obj.IsActive,
+		BudgetMicros: budgetMicros,
+		CreatedAt:    createdAt,
+	}
+}
+
 func toPortsVirtualKey(obj bifrostVKObject, accountID string, fallbackBudget int64, fallbackNow time.Time) ports.VirtualKey {
 	createdAt := fallbackNow.UTC()
 	if obj.CreatedAt != "" {
@@ -873,4 +991,8 @@ type bifrostVKObject struct {
 
 type bifrostListVKResponse struct {
 	VirtualKeys []bifrostVKObject `json:"virtual_keys"`
+	Count       int               `json:"count,omitempty"`
+	TotalCount  int               `json:"total_count,omitempty"`
+	Limit       int               `json:"limit,omitempty"`
+	Offset      int               `json:"offset,omitempty"`
 }

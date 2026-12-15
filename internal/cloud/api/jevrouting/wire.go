@@ -258,6 +258,10 @@ type virtualKeyEnsurer interface {
 	EnsureKey(ctx context.Context, accountID string) (string, error)
 }
 
+type virtualKeyRefresher interface {
+	RefreshKey(ctx context.Context, accountID string) (string, error)
+}
+
 func wireBifrostClassifier(a *app.App, coreDB *gorm.DB, billDialect storebilling.Dialect) jev.ClassifierFunc {
 	if a == nil {
 		return nil
@@ -285,15 +289,16 @@ func wireBifrostClassifier(a *app.App, coreDB *gorm.DB, billDialect storebilling
 		return nil
 	}
 
-	vkResolver, staticVK := resolveClassifierVirtualKeys(a, adminSecrets, bfClient, coreDB, billDialect, silentLogger)
+	vkResolver, vkRefresher, staticVK := resolveClassifierVirtualKeys(a, adminSecrets, bfClient, coreDB, billDialect, silentLogger)
 	envRouterModel, _ := lookupWireConfig(a, selector.EnvRouterModel)
 
 	return NewBifrostClassifier(BifrostClassifierConfig{
-		Upstream:           bfClient,
-		VirtualKey:         staticVK,
-		VirtualKeyResolver: vkResolver,
-		EnvRouterModel:     envRouterModel,
-		Timeout:            DefaultClassifierTimeout,
+		Upstream:            bfClient,
+		VirtualKey:          staticVK,
+		VirtualKeyResolver:  vkResolver,
+		VirtualKeyRefresher: vkRefresher,
+		EnvRouterModel:      envRouterModel,
+		Timeout:             DefaultClassifierTimeout,
 	})
 }
 
@@ -409,7 +414,7 @@ func resolveClassifierVirtualKeys(
 	coreDB *gorm.DB,
 	billDialect storebilling.Dialect,
 	silentLogger *slog.Logger,
-) (VirtualKeyResolver, string) {
+) (VirtualKeyResolver, VirtualKeyResolver, string) {
 	staticVK := ""
 	for _, key := range []string{"INFERENCE_ROUTER_VK", "BIFROST_LOCAL_DEV_VK"} {
 		if val, ok := lookupWireConfig(a, key); ok && strings.TrimSpace(val) != "" {
@@ -420,21 +425,25 @@ func resolveClassifierVirtualKeys(
 
 	if a != nil && a.Repos != nil {
 		if raw, ok := a.Repos.Lookup("inference.router_vk_resolver"); ok && raw != nil {
+			var ref VirtualKeyResolver
+			if r, ok := raw.(virtualKeyRefresher); ok {
+				ref = r.RefreshKey
+			}
 			switch v := raw.(type) {
 			case VirtualKeyResolver:
-				return v, staticVK
+				return v, ref, staticVK
 			case selector.VirtualKeyResolver:
-				return VirtualKeyResolver(v), staticVK
+				return VirtualKeyResolver(v), ref, staticVK
 			case func(context.Context, string) (string, error):
-				return VirtualKeyResolver(v), staticVK
+				return VirtualKeyResolver(v), ref, staticVK
 			case virtualKeyEnsurer:
-				return v.EnsureKey, staticVK
+				return v.EnsureKey, ref, staticVK
 			}
 		}
 	}
 
 	if a == nil || bfClient == nil || adminSecrets == nil {
-		return nil, staticVK
+		return nil, nil, staticVK
 	}
 
 	var vkRepo ports.VirtualKeyRepo[storebilling.VirtualKey]
@@ -457,16 +466,16 @@ func resolveClassifierVirtualKeys(
 		}
 	}
 	if vkRepo == nil {
-		return nil, staticVK
+		return nil, nil, staticVK
 	}
 
 	wrapper, err := upstream.NewSecretKMSWrapper(adminSecrets, upstream.DefaultKMSKeySecretRef)
 	if err != nil {
-		return nil, staticVK
+		return nil, nil, staticVK
 	}
 	envCipher, err := upstream.NewEnvelopeCipher(wrapper)
 	if err != nil {
-		return nil, staticVK
+		return nil, nil, staticVK
 	}
 	vkMgr, err := upstream.NewVirtualKeyManager(upstream.VirtualKeyManagerConfig{
 		Upstream:    bfClient,
@@ -477,9 +486,9 @@ func resolveClassifierVirtualKeys(
 		ServiceName: a.Config.ServiceName,
 	})
 	if err != nil {
-		return nil, staticVK
+		return nil, nil, staticVK
 	}
-	return vkMgr.EnsureKey, staticVK
+	return vkMgr.EnsureKey, vkMgr.RefreshKey, staticVK
 }
 
 func lookupWireConfig(a *app.App, key string) (string, bool) {

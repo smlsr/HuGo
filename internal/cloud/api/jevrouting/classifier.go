@@ -45,9 +45,10 @@ type VirtualKeyResolver func(ctx context.Context, accountID string) (string, err
 // BifrostClassifierConfig configures the Cloud Bifrost Gemini Flash classifier
 // wired into jev.Engine (CR-044, D-107).
 type BifrostClassifierConfig struct {
-	Upstream           ports.InferenceUpstream
-	VirtualKey         string
-	VirtualKeyResolver VirtualKeyResolver
+	Upstream            ports.InferenceUpstream
+	VirtualKey          string
+	VirtualKeyResolver  VirtualKeyResolver
+	VirtualKeyRefresher VirtualKeyResolver
 	// EnvRouterModel optionally overrides the default classifier model when set
 	// (e.g. INFERENCE_ROUTER_MODEL=hugo/router-fast in local/fake compose stacks).
 	EnvRouterModel string
@@ -96,20 +97,38 @@ func NewBifrostClassifier(cfg BifrostClassifierConfig) jev.ClassifierFunc {
 			return jev.ClassifierOutput{}, err
 		}
 
-		resp, err := cfg.Upstream.Do(clsCtx, ports.InferenceRequest{
-			AccountID:  accountID,
-			VirtualKey: vk,
-			Method:     http.MethodPost,
-			Path:       classifierChatPath,
-			Model:      bifrostModel,
-			Stream:     false,
-			Body:       payload,
-			Headers: http.Header{
-				"Content-Type": []string{"application/json"},
-			},
-		})
+		doRequest := func(key string) (ports.InferenceResponse, error) {
+			return cfg.Upstream.Do(clsCtx, ports.InferenceRequest{
+				AccountID:  accountID,
+				VirtualKey: key,
+				Method:     http.MethodPost,
+				Path:       classifierChatPath,
+				Model:      bifrostModel,
+				Stream:     false,
+				Body:       payload,
+				Headers: http.Header{
+					"Content-Type": []string{"application/json"},
+				},
+			})
+		}
+
+		resp, err := doRequest(vk)
 		if err != nil {
 			return jev.ClassifierOutput{}, err
+		}
+		if resp.StatusCode == http.StatusUnauthorized && cfg.VirtualKeyRefresher != nil && strings.TrimSpace(accountID) != "" {
+			if freshVK, refErr := cfg.VirtualKeyRefresher(clsCtx, accountID); refErr == nil {
+				freshVK = strings.TrimSpace(freshVK)
+				if freshVK != "" && freshVK != vk {
+					if resp.Body != nil {
+						_ = resp.Body.Close()
+					}
+					resp, err = doRequest(freshVK)
+					if err != nil {
+						return jev.ClassifierOutput{}, err
+					}
+				}
+			}
 		}
 
 		var respBytes []byte
