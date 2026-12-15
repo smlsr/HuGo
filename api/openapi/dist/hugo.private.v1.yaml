@@ -32834,7 +32834,7 @@ paths:
   /api/v1/prompt-preview:
     post:
       description: |
-        Renders every enabled slot for a bot and scenario (`chat`, `channel`, `board`, `direct_message`, `routine`, `check_back`, `webhook`, `assignment`), optionally including draft overrides, with layer provenance, token estimates, truncation and redaction counts and the would-be `pack_sha`. Secrets render as `[secret:<name>]`; no model is called and nothing is persisted.
+        Renders every enabled slot for a scenario (`chat`, `channel`, `board`, `direct_message`, `routine`, `check_back`, `webhook`, `assignment`) using either a specific workspace bot (`bot_id` ULID) or generic default assistant context when `bot_id` is omitted, empty, or `"generic"`, optionally including draft overrides, with layer provenance, token estimates, truncation and redaction counts and the would-be `pack_sha`. Secrets render as `[secret:<name>]`; no model is called and nothing is persisted.
       operationId: previewPromptAssembly
       requestBody:
         content:
@@ -53893,7 +53893,9 @@ components:
           pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
           type: string
         bot_id:
-          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Optional workspace bot ULID, or "generic" (or omitted/empty)
+            to preview prompts with generic default assistant context without requiring
+            a bot.
           type: string
         channel_id:
           pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
@@ -53917,7 +53919,6 @@ components:
         timezone:
           type: string
       required:
-        - bot_id
         - scenario
       type: object
     PromptPreviewResponse:

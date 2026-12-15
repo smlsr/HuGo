@@ -563,4 +563,173 @@ describe('CAP-COLLAB-UI-01 Prompt Studio & Prompt Pack Inspector (S46)', () => {
       Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
     });
   });
+
+  it('CR-050 AC1: Given a workspace with 0 bots, when Prompts loads, then Generic (Default) is first and selected by default and previews immediately without error', async () => {
+    const user = userEvent.setup();
+    const previewPayloads: Array<Record<string, unknown>> = [];
+
+    const fetchMock = vi.fn(async (input: Request) => {
+      const url = new URL(input.url, 'http://localhost');
+      if (url.pathname === '/api/v1/bots') return jsonResponse({ items: [] });
+      if (url.pathname === '/api/v1/prompt-slots') return jsonResponse({ items: SLOTS });
+      if (url.pathname.endsWith('/effective')) {
+        return jsonResponse({
+          slot_id: 'sys.role',
+          placement: 'system_stable',
+          locked: false,
+          layers: [],
+          template: 'You are {{.BotName}}.',
+          checksum: 'abc1234567890',
+        });
+      }
+      if (url.pathname === '/api/v1/prompt-overrides') return jsonResponse({ items: [] });
+      if (url.pathname === '/api/v1/prompt-preview' && input.method === 'POST') {
+        const body = (await input.json()) as Record<string, unknown>;
+        previewPayloads.push(body);
+        return jsonResponse({
+          pack_sha: 'sha256_generic_0bots_123456',
+          timezone: 'UTC',
+          total_estimated_tokens: 185,
+          blocks: [
+            {
+              slot_id: 'core.identity',
+              placement: 'system_stable',
+              bytes: 82,
+              estimated_tokens: 21,
+              text: 'You are Generic Assistant (@generic) for Fresh Workspace (individual) on HuGo.',
+            },
+          ],
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    renderWithProviders(<PromptStudioScreen />, {
+      fetchImpl: fetchMock as unknown as typeof fetch,
+      permissions: [
+        { obj: 'bot', act: 'read' },
+        { obj: 'prompt', act: 'read' },
+      ],
+    });
+
+    expect(await screen.findByTestId('screen-prompts')).toBeInTheDocument();
+    const select = (await screen.findByTestId('prompt-preview-bot-select')) as HTMLSelectElement;
+    expect(select.options[0]?.value).toBe('generic');
+    expect(select.options[0]?.textContent).toBe('Generic (Default)');
+    expect(select.value).toBe('generic');
+
+    const runButton = screen.getByTestId('prompt-preview-run');
+    expect(runButton).toBeEnabled();
+
+    await user.click(runButton);
+
+    const output = await screen.findByTestId('prompt-preview-output');
+    expect(output).toHaveTextContent('sha256_gener');
+    expect(output).toHaveTextContent('You are Generic Assistant (@generic)');
+    expect(screen.queryByTestId('prompt-validation-error')).not.toBeInTheDocument();
+    expect(previewPayloads).toEqual([
+      expect.objectContaining({ bot_id: 'generic', scenario: 'chat' }),
+    ]);
+  });
+
+  it('CR-050 AC2: Given a workspace with bots, then Generic (Default) is listed first and selected by default, with workspace bots underneath, and switching updates preview output', async () => {
+    const user = userEvent.setup();
+    const previewPayloads: Array<Record<string, unknown>> = [];
+
+    const fetchMock = vi.fn(async (input: Request) => {
+      const url = new URL(input.url, 'http://localhost');
+      if (url.pathname === '/api/v1/bots') return jsonResponse({ items: BOTS_LIST });
+      if (url.pathname === '/api/v1/prompt-slots') return jsonResponse({ items: SLOTS });
+      if (url.pathname.endsWith('/effective')) {
+        return jsonResponse({
+          slot_id: 'sys.role',
+          placement: 'system_stable',
+          locked: false,
+          layers: [],
+          template: 'You are {{.BotName}}.',
+          checksum: 'abc1234567890',
+        });
+      }
+      if (url.pathname === '/api/v1/prompt-overrides') return jsonResponse({ items: [] });
+      if (url.pathname === '/api/v1/prompt-preview' && input.method === 'POST') {
+        const body = (await input.json()) as Record<string, unknown>;
+        previewPayloads.push(body);
+        if (body.bot_id === BOT_SCOUT_ID) {
+          return jsonResponse({
+            pack_sha: 'sha256_scout_999999',
+            timezone: 'America/New_York',
+            total_estimated_tokens: 240,
+            blocks: [
+              {
+                slot_id: 'core.identity',
+                placement: 'system_stable',
+                bytes: 54,
+                estimated_tokens: 14,
+                text: 'You are Scout (@scout) for Acme Corp (member) on HuGo.',
+              },
+            ],
+          });
+        }
+        return jsonResponse({
+          pack_sha: 'sha256_generic_111111',
+          timezone: 'UTC',
+          total_estimated_tokens: 190,
+          blocks: [
+            {
+              slot_id: 'core.identity',
+              placement: 'system_stable',
+              bytes: 66,
+              estimated_tokens: 17,
+              text: 'You are Generic Assistant (@generic) for Acme Corp (member) on HuGo.',
+            },
+          ],
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    renderWithProviders(<PromptStudioScreen />, {
+      fetchImpl: fetchMock as unknown as typeof fetch,
+      permissions: [
+        { obj: 'bot', act: 'read' },
+        { obj: 'prompt', act: 'read' },
+      ],
+    });
+
+    const select = (await screen.findByTestId('prompt-preview-bot-select')) as HTMLSelectElement;
+    await waitFor(() => {
+      expect(select.options).toHaveLength(3);
+    });
+    expect(select.options[0]?.value).toBe('generic');
+    expect(select.options[0]?.textContent).toBe('Generic (Default)');
+    expect(select.options[1]?.value).toBe(BOT_ATLAS_ID);
+    expect(select.options[2]?.value).toBe(BOT_SCOUT_ID);
+    expect(select.value).toBe('generic');
+
+    // Preview default Generic (Default)
+    await user.click(screen.getByTestId('prompt-preview-run'));
+    expect(await screen.findByTestId('prompt-preview-output')).toHaveTextContent(
+      'You are Generic Assistant (@generic)',
+    );
+
+    // Switch to Scout and preview
+    await user.selectOptions(select, BOT_SCOUT_ID);
+    await user.click(screen.getByTestId('prompt-preview-run'));
+    await waitFor(() => {
+      expect(screen.getByTestId('prompt-preview-output')).toHaveTextContent(
+        'You are Scout (@scout)',
+      );
+    });
+
+    // Switch back to Generic (Default) and preview again
+    await user.selectOptions(select, 'generic');
+    await user.click(screen.getByTestId('prompt-preview-run'));
+    await waitFor(() => {
+      expect(screen.getByTestId('prompt-preview-output')).toHaveTextContent(
+        'You are Generic Assistant (@generic)',
+      );
+    });
+
+    expect(previewPayloads.map((p) => p.bot_id)).toEqual(['generic', BOT_SCOUT_ID, 'generic']);
+  });
 });

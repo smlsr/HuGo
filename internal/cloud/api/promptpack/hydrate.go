@@ -13,6 +13,35 @@ import (
 	"gorm.io/gorm"
 )
 
+const (
+	// GenericPreviewBotID is the explicit sentinel accepted by
+	// POST /api/v1/prompt-preview (in addition to an omitted/empty bot_id)
+	// to render prompt packs with clean generic assistant defaults when no
+	// workspace bot is selected or the workspace has 0 bots (CR-050).
+	GenericPreviewBotID = "generic"
+
+	genericBotDisplayName  = "Generic Assistant"
+	genericBotHandle       = "generic"
+	genericBotDescription  = "General-purpose HuGo workspace assistant."
+	genericBotInstructions = "Assist workspace members clearly, accurately, and safely within workspace policy."
+)
+
+func isGenericBotID(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	return trimmed == "" || strings.EqualFold(trimmed, GenericPreviewBotID)
+}
+
+func resolvePreviewBotID(raw *string) (scopeBotID string, generic bool) {
+	if raw == nil {
+		return "", true
+	}
+	trimmed := strings.TrimSpace(*raw)
+	if isGenericBotID(trimmed) {
+		return "", true
+	}
+	return trimmed, false
+}
+
 type hydratedPreview struct {
 	vars            map[string]any
 	botTimezone     string
@@ -23,7 +52,9 @@ type hydratedPreview struct {
 // optional channel_id / board_id / routine_id / task_slug) from db so
 // POST /api/v1/prompt-preview populates real bot display names, roles, owners,
 // tenancy mode, companion names, routing mode, and instructions instead of
-// empty template variables (CR-039).
+// empty template variables (CR-039), or clean generic assistant defaults
+// alongside real workspace account/caller metadata when bot_id is omitted or
+// "generic" (CR-050).
 //
 // Missing optional tables or columns in minimal unit-test schemas degrade
 // gracefully while preserving strict account_id isolation.
@@ -31,6 +62,8 @@ func (h *Handler) hydratePreviewContext(
 	ctx context.Context,
 	principal authzenforcer.Principal,
 	req gen.PromptPreviewRequest,
+	botID string,
+	isGeneric bool,
 ) hydratedPreview {
 	out := hydratedPreview{
 		vars: map[string]any{
@@ -38,6 +71,25 @@ func (h *Handler) hydratePreviewContext(
 				"Name": interpolate.DefaultPlatformName,
 			},
 		},
+	}
+	if isGeneric {
+		out.vars["Bot"] = map[string]any{
+			"ID":           "",
+			"Name":         genericBotDisplayName,
+			"DisplayName":  genericBotDisplayName,
+			"Handle":       genericBotHandle,
+			"Description":  genericBotDescription,
+			"Instructions": genericBotInstructions,
+		}
+		out.vars["ApprovalMode"] = "normal"
+		out.vars["RunMode"] = "interactive"
+		if slug := strings.TrimSpace(principal.AccountSlug); slug != "" {
+			out.vars["Account"] = map[string]any{
+				"ID":   strings.TrimSpace(principal.AccountID),
+				"Name": slug,
+				"Slug": slug,
+			}
+		}
 	}
 	if h == nil || h.db == nil {
 		return out
@@ -47,8 +99,7 @@ func (h *Handler) hydratePreviewContext(
 	if ctxAcct, ok := ports.AccountFromContext(ctx); ok && strings.TrimSpace(ctxAcct) != "" {
 		accountID = strings.TrimSpace(ctxAcct)
 	}
-	botID := strings.TrimSpace(req.BotId)
-	if accountID == "" || botID == "" {
+	if accountID == "" {
 		return out
 	}
 
@@ -75,7 +126,7 @@ func (h *Handler) hydratePreviewContext(
 			}
 		}
 
-		// 2. Bot metadata (base columns always present; optional CR-018/CR-010 columns queried via savepoint).
+		// 2. Bot metadata (skipped in generic preview mode where no bot record is required).
 		var (
 			foundBotID    string
 			botName       sql.NullString
@@ -85,7 +136,7 @@ func (h *Handler) hydratePreviewContext(
 			botPlacement  sql.NullString
 			botApproval   sql.NullString
 		)
-		if scanOptionalRow(tx,
+		if !isGeneric && scanOptionalRow(tx,
 			`SELECT id, name, instructions, models, computer_id, placement, approval_mode
 			 FROM bots
 			 WHERE account_id = ? AND (id = ? OR LOWER(name) = LOWER(?)) AND deleted_at IS NULL
@@ -179,6 +230,12 @@ func (h *Handler) hydratePreviewContext(
 				out.vars["Owner"] = map[string]any{
 					"Name":  ownerName,
 					"Email": strings.TrimSpace(ownerEmail.String),
+				}
+				if isGeneric {
+					out.vars["User"] = map[string]any{
+						"Name":  ownerName,
+						"Email": strings.TrimSpace(ownerEmail.String),
+					}
 				}
 			}
 		}

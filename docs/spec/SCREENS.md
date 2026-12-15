@@ -777,10 +777,10 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | `token-policy-save` | saves the class policy via `putTokenPolicy` (hidden without `token_policy:admin`) and shows confirmation or inline validation error |
 | `token-policy-reset` | reverts unsaved edits for the selected token class (hidden without `token_policy:admin`) |
 
-## S46 Prompt Studio & Prompt Pack Inspector (`CR-018`, `D-077`..`D-079`)
+## S46 Prompt Studio & Prompt Pack Inspector (`CR-018`, `D-077`..`D-079`, `CR-050`, `D-110`)
 
-- Route: `/settings/prompts`, `/bots/:botId/prompts`, `/runs/:runId/prompt-pack` · Clients: W · Tickets: COLLAB-UI-01 (contracts `PIPELINE-02`, `PIPELINE-04`)
-- Job: Browse the slot catalog by stage and placement, see the effective chain for a bot, channel, board, routine or task, draft, validate, preview, activate and revert overrides, and inspect the redacted prompt pack a past run actually sent. Locked slots show a lock badge with text and offer only append.
+- Route: `/settings/prompts`, `/bots/:botId/prompts`, `/runs/:runId/prompt-pack` · Clients: W · Tickets: COLLAB-UI-01 (contracts `PIPELINE-02`, `PIPELINE-04`, `CR-050`)
+- Job: Browse the slot catalog by stage and placement, see the effective chain for a bot, channel, board, routine or task, draft, validate, preview (defaulting to `"Generic (Default)"` so prompt outputs can be inspected even with zero bots in the workspace, or switching to any workspace bot), activate and revert overrides, and inspect the redacted prompt pack a past run actually sent. Locked slots show a lock badge with text and offer only append.
 - Binds to: `listPromptSlots`, `getEffectivePromptSlot`, `listPromptOverrides`, `createPromptOverride`, `getPromptOverride`, `updatePromptOverride`, `archivePromptOverride`, `activatePromptOverride`, `listPromptOverrideRevisions`, `revertPromptOverride`, `previewPromptAssembly`, `getRunPromptPack`, `listPlatformPromptOverrides`, `putPlatformPromptOverride`, `getMyPermissions`
 - States: loading, empty, error, ready, offline
 
@@ -791,7 +791,8 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | `prompt-override-new` | opens a draft editor for the selected slot and scope (hidden without `prompt:write`; account scope and locked slots need `prompt:admin`) |
 | `prompt-override-mode` | selects `replace`, `append`, `prepend` or `disable` (locked slots offer `append` only) |
 | `prompt-override-save` | saves the draft via `updatePromptOverride` and shows validation errors with line and column |
-| `prompt-preview-run` | renders the selected scenario via `previewPromptAssembly` and lists blocks by placement with bytes, tokens and pack sha |
+| `prompt-preview-bot-select` | selects `"Generic (Default)"` (first option, selected by default on load even with 0 workspace bots) or a specific workspace bot for prompt assembly preview |
+| `prompt-preview-run` | renders the selected scenario via `previewPromptAssembly` (using `"Generic (Default)"` or the chosen workspace bot) and lists blocks by placement with bytes, tokens and pack sha |
 | `prompt-override-activate` | activates the draft via `activatePromptOverride` and shows the new version |
 | `prompt-override-revert` | reverts to the selected revision via `revertPromptOverride` |
 | `prompt-override-archive` | archives the override via `archivePromptOverride` after confirmation |

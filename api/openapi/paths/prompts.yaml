@@ -850,7 +850,7 @@
     - prompts
     summary: Preview the assembled prompt pack
     description: |
-      Renders every enabled slot for a bot and scenario (`chat`, `channel`, `board`, `direct_message`, `routine`, `check_back`, `webhook`, `assignment`), optionally including draft overrides, with layer provenance, token estimates, truncation and redaction counts and the would-be `pack_sha`. Secrets render as `[secret:<name>]`; no model is called and nothing is persisted.
+      Renders every enabled slot for a scenario (`chat`, `channel`, `board`, `direct_message`, `routine`, `check_back`, `webhook`, `assignment`) using either a specific workspace bot (`bot_id` ULID) or generic default assistant context when `bot_id` is omitted, empty, or `"generic"`, optionally including draft overrides, with layer provenance, token estimates, truncation and redaction counts and the would-be `pack_sha`. Secrets render as `[secret:<name>]`; no model is called and nothing is persisted.
     x-audience: external
     x-status: implemented
     x-ticket: CAP-AGENT-PIPELINE-04

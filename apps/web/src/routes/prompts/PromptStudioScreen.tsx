@@ -41,6 +41,8 @@ const PLACEMENT_ORDER: readonly PromptPlacement[] = [
   'side_user',
 ];
 
+export const GENERIC_PREVIEW_BOT_ID = 'generic';
+
 const SCOPE_OPTIONS: readonly PromptScopeKind[] = [
   'account',
   'bot',
@@ -145,7 +147,9 @@ export function PromptStudioScreen({
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
   const [previewScenario, setPreviewScenario] = useState<PromptScenario>('chat');
-  const [previewBotId, setPreviewBotId] = useState<string>(initialBotId ?? '');
+  const [previewBotId, setPreviewBotId] = useState<string>(
+    initialBotId && isUlid(initialBotId) ? initialBotId : GENERIC_PREVIEW_BOT_ID,
+  );
   const [previewResult, setPreviewResult] = useState<PromptPreviewResponse | null>(null);
 
   const [archiveConfirmOpen, setArchiveConfirmOpen] = useState<boolean>(false);
@@ -472,13 +476,15 @@ export function PromptStudioScreen({
   const previewMutation = useMutation({
     mutationFn: async () => {
       setValidationError(null);
-      if (!isUlid(previewBotId)) {
-        throw new Error('Select a valid bot ULID to preview.');
+      const trimmedBotId = previewBotId.trim();
+      const useGeneric = trimmedBotId === '' || trimmedBotId === GENERIC_PREVIEW_BOT_ID;
+      if (!useGeneric && !isUlid(trimmedBotId)) {
+        throw new Error('Select Generic (Default) or a valid workspace bot to preview.');
       }
       const draftIds = currentOverride?.status === 'draft' ? [currentOverride.id] : undefined;
       const { data, error, response } = await api.POST('/api/v1/prompt-preview', {
         body: {
-          bot_id: previewBotId.trim(),
+          bot_id: useGeneric ? GENERIC_PREVIEW_BOT_ID : trimmedBotId,
           scenario: previewScenario,
           channel_id: effectiveScopeParams.channel_id,
           board_id: effectiveScopeParams.board_id,
@@ -612,7 +618,9 @@ export function PromptStudioScreen({
     lifecycle = 'empty';
   }
 
-  const previewBotInList = bots.some((b) => b.id === previewBotId);
+  const isGenericPreview = previewBotId === GENERIC_PREVIEW_BOT_ID;
+  const canRunPreview = isGenericPreview || isUlid(previewBotId);
+  const previewBotInList = isGenericPreview || bots.some((b) => b.id === previewBotId);
 
   return (
     <section data-testid="screen-prompts" className="space-y-4">
@@ -1187,7 +1195,7 @@ export function PromptStudioScreen({
                         borderRadius: 'var(--hugo-radius-sm)',
                       }}
                     >
-                      <option value="">Select bot…</option>
+                      <option value={GENERIC_PREVIEW_BOT_ID}>Generic (Default)</option>
                       {previewBotId && !previewBotInList && (
                         <option value={previewBotId}>{previewBotId}</option>
                       )}
@@ -1219,7 +1227,7 @@ export function PromptStudioScreen({
                       data-testid="prompt-preview-run"
                       variant="primary"
                       size="sm"
-                      disabled={!isUlid(previewBotId) || previewMutation.isPending}
+                      disabled={!canRunPreview || previewMutation.isPending}
                       onClick={() => previewMutation.mutate()}
                     >
                       {previewMutation.isPending ? 'Rendering…' : 'Preview assembly'}
