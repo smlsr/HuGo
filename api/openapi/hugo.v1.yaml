@@ -12545,12 +12545,11 @@ components:
       type: object
       description: Preview inputs.
       required:
-      - bot_id
       - scenario
       properties:
         bot_id:
           type: string
-          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Optional workspace bot ULID, or "generic" (or omitted/empty) to preview prompts with generic default assistant context without requiring a bot.
         scenario:
           $ref: '#/components/schemas/PromptScenario'
         channel_id:

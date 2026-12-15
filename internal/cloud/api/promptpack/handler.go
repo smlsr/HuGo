@@ -118,17 +118,14 @@ func (h *Handler) PreviewPromptAssembly(w http.ResponseWriter, r *http.Request) 
 	if !h.decodeJSON(w, r, &req) {
 		return
 	}
-	if strings.TrimSpace(req.BotId) == "" {
-		httpx.FromError(w, r, &httpx.FieldError{Field: "/bot_id", Message: "bot_id is required"})
-		return
-	}
+	scopeBotID, isGeneric := resolvePreviewBotID(req.BotId)
 
 	at := h.clock.Now().UTC()
 	if req.At != nil && !req.At.IsZero() {
 		at = req.At.UTC()
 	}
 
-	hydrated := h.hydratePreviewContext(ctx, principal, req)
+	hydrated := h.hydratePreviewContext(ctx, principal, req, scopeBotID, isGeneric)
 	var sampleVars map[string]any
 	if req.SampleVars != nil {
 		sampleVars = *req.SampleVars
@@ -153,7 +150,7 @@ func (h *Handler) PreviewPromptAssembly(w http.ResponseWriter, r *http.Request) 
 	pack, err := h.assembler.Assemble(ctx, assemble.Request{
 		Scenario: assemble.Scenario(strings.TrimSpace(string(req.Scenario))),
 		Scope: collab.PromptScope{
-			BotID:     strings.TrimSpace(req.BotId),
+			BotID:     scopeBotID,
 			BoardID:   derefStr(req.BoardId),
 			ChannelID: derefStr(req.ChannelId),
 			RoutineID: derefStr(req.RoutineId),

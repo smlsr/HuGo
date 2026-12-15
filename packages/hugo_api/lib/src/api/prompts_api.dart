@@ -922,7 +922,7 @@ _responseData = rawData == null ? null : deserialize<PromptSlotList, PromptSlotL
   }
 
   /// Preview the assembled prompt pack
-  /// Renders every enabled slot for a bot and scenario (&#x60;chat&#x60;, &#x60;channel&#x60;, &#x60;board&#x60;, &#x60;direct_message&#x60;, &#x60;routine&#x60;, &#x60;check_back&#x60;, &#x60;webhook&#x60;, &#x60;assignment&#x60;), optionally including draft overrides, with layer provenance, token estimates, truncation and redaction counts and the would-be &#x60;pack_sha&#x60;. Secrets render as &#x60;[secret:&lt;name&gt;]&#x60;; no model is called and nothing is persisted. 
+  /// Renders every enabled slot for a scenario (&#x60;chat&#x60;, &#x60;channel&#x60;, &#x60;board&#x60;, &#x60;direct_message&#x60;, &#x60;routine&#x60;, &#x60;check_back&#x60;, &#x60;webhook&#x60;, &#x60;assignment&#x60;) using either a specific workspace bot (&#x60;bot_id&#x60; ULID) or generic default assistant context when &#x60;bot_id&#x60; is omitted, empty, or &#x60;\&quot;generic\&quot;&#x60;, optionally including draft overrides, with layer provenance, token estimates, truncation and redaction counts and the would-be &#x60;pack_sha&#x60;. Secrets render as &#x60;[secret:&lt;name&gt;]&#x60;; no model is called and nothing is persisted. 
   ///
   /// Parameters:
   /// * [promptPreviewRequest] 

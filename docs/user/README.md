@@ -299,7 +299,7 @@ echo "Current build version: $(make version)"
 
 - **Route:** `/settings/prompts`, `/bots/:botId/prompts`, `/runs/:runId/prompt-pack` · **Clients:** Web (`W`)
 - **Screenshot (current build):** `verification/screenshots/s46-prompt-studio-<hash>.png` (indexed in `verification/report.html`)
-- **What you can do:** Browse the 45-slot prompt catalog (`prompt-slot-row`), switch effective scopes across account, bot, channel, board, routine, and task (`prompt-scope-select`), draft, validate, preview, activate, and revert prompt overrides (`prompt-override-new`, `prompt-override-mode`, `prompt-override-save`, `prompt-preview-run`, `prompt-override-activate`), and inspect the redacted prompt pack metadata sent by any run.
+- **What you can do:** Browse the 45-slot prompt catalog (`prompt-slot-row`), switch effective scopes across account, bot, channel, board, routine, and task (`prompt-scope-select`), draft, validate, preview using `"Generic (Default)"` (no bot required, even in a 0-bot workspace) or any workspace bot (`prompt-preview-bot-select`, `prompt-preview-run`), activate, and revert prompt overrides (`prompt-override-new`, `prompt-override-mode`, `prompt-override-save`, `prompt-override-activate`), and inspect the redacted prompt pack metadata sent by any run.
 
 ### S47 Message Boards
 
