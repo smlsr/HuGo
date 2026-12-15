@@ -758,3 +758,266 @@ func TestCR046_DefaultClassifierModelAndTimeout(t *testing.T) {
 		t.Fatalf("DefaultClassifierTimeout = %v, want >= 10s to avoid mid-flight 499/context canceled under cold VK provisioning + Vertex RTT", jevroutingapi.DefaultClassifierTimeout)
 	}
 }
+
+// TestCR047_WireAppReconcilesStaleBifrostVKWithZero401sAndMidTTLRefresh verifies
+// CR-047 end-to-end through jevrouting.WireApp:
+//  1. When Postgres virtual_keys holds a stale VK from before a hugo-bifrost pod
+//     rollout (Bifrost starts with 0 VKs), Decide reconciles via GET
+//     /api/governance/virtual-keys (200 OK), re-mints, and classifies via Gemini
+//     Flash with ZERO 401 requests to /v1/chat/completions and ZERO WARN/ERROR logs.
+//  2. When hugo-bifrost restarts mid-VerifyTTL while hugo-cloud-api is warm, the
+//     classifier catches 401, calls VirtualKeyRefresher (RefreshKey), retries once,
+//     and succeeds via live Gemini Flash with ZERO WARN/ERROR logs.
+func TestCR047_WireAppReconcilesStaleBifrostVKWithZero401sAndMidTTLRefresh(t *testing.T) {
+	ctx := context.Background()
+	clk := fixedClock{t: time.Date(2026, 12, 14, 22, 30, 0, 0, time.UTC)}
+
+	cs, err := corestore.Open(ctx, corestore.Config{
+		Dialect: corestore.DialectSQLite,
+		DSN:     filepath.Join(t.TempDir(), "wire-jev-cr047.db"),
+		Clock:   clk,
+	})
+	if err != nil {
+		t.Fatalf("corestore.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = cs.Close() })
+	if err := cs.Migrate(ctx); err != nil {
+		t.Fatalf("corestore.Migrate: %v", err)
+	}
+	if err := cs.DB().Exec(
+		`INSERT INTO accounts (id, slug, name, kind, plan_id, created_at) VALUES (?, 'acme', 'Acme Corp', 'org', 'pro', '2026-12-14T00:00:00Z')`,
+		acmeAcctID,
+	).Error; err != nil {
+		t.Fatalf("insert account: %v", err)
+	}
+	if err := cs.DB().Exec(
+		`INSERT INTO users (id, email, display_name, auth_type, status, created_at) VALUES (?, 'owner@acme.test', 'Owner', 'oidc', 'active', '2026-12-14T00:00:00Z')`,
+		acmeOwnerID,
+	).Error; err != nil {
+		t.Fatalf("insert user: %v", err)
+	}
+
+	bs, err := storebilling.New(storebilling.DialectSQLite, cs.DB(), storebilling.WithClock(clk))
+	if err != nil {
+		t.Fatalf("storebilling.New: %v", err)
+	}
+	if err := bs.MigrateSQLite(ctx); err != nil {
+		t.Fatalf("bs.MigrateSQLite: %v", err)
+	}
+	if err := meter.ApplySQLiteSchema(ctx, cs.DB()); err != nil {
+		t.Fatalf("meter.ApplySQLiteSchema: %v", err)
+	}
+	actx := ports.WithAccount(ctx, acmeAcctID)
+	if err := bs.CreditBalances().Put(actx, storebilling.CreditBalance{
+		AccountID:     acmeAcctID,
+		BalanceMicros: 50_000_000,
+		UpdatedAt:     clk.Now(),
+	}); err != nil {
+		t.Fatalf("seed credit balance: %v", err)
+	}
+
+	secrets := fakeSecrets{
+		"gsm:dev-hugo-bifrost-admin-key": "gsm-bifrost-admin-secret",
+		"env:KMS_KEY_DATA":               "projects/hugo-517401/locations/us-central1/keyRings/hugo/cryptoKeys/data",
+	}
+
+	// Pre-populate virtual_keys with an encrypted stale VK from before a
+	// hugo-bifrost pod rollout (reproducing run 49454179299).
+	wrapper, err := upstream.NewSecretKMSWrapper(secrets, upstream.DefaultKMSKeySecretRef)
+	if err != nil {
+		t.Fatalf("NewSecretKMSWrapper: %v", err)
+	}
+	envCipher, err := upstream.NewEnvelopeCipher(wrapper)
+	if err != nil {
+		t.Fatalf("NewEnvelopeCipher: %v", err)
+	}
+	staleCT, err := envCipher.Seal(actx, acmeAcctID, []byte("bf-vk-stale-before-rollout"))
+	if err != nil {
+		t.Fatalf("envCipher.Seal stale: %v", err)
+	}
+	if err := bs.VirtualKeys().Put(actx, storebilling.VirtualKey{
+		AccountID:    acmeAcctID,
+		Ciphertext:   staleCT,
+		BifrostKeyID: "01M9TWHH41F300RSGWZD1AZ256",
+		CreatedAt:    clk.Now().Add(-time.Hour),
+	}); err != nil {
+		t.Fatalf("seed stale virtual_keys row: %v", err)
+	}
+
+	type liveVK struct {
+		ID       string `json:"id"`
+		Name     string `json:"name"`
+		Value    string `json:"value"`
+		IsActive bool   `json:"is_active"`
+	}
+	var (
+		mu              sync.Mutex
+		liveKeys        []liveVK
+		seq             int
+		listCalls       int
+		mintCalls       int
+		chatCalls       int
+		unauthChatCalls int
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case upstream.DefaultGovernanceVirtualKeysPath:
+			user, pass, ok := r.BasicAuth()
+			if !ok || user != upstream.DefaultAdminUsername || pass != "gsm-bifrost-admin-secret" {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			switch r.Method {
+			case http.MethodGet:
+				mu.Lock()
+				listCalls++
+				snapshot := append([]liveVK(nil), liveKeys...)
+				mu.Unlock()
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{"virtual_keys": snapshot})
+			case http.MethodPost:
+				var req struct {
+					Name string `json:"name"`
+				}
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				mu.Lock()
+				mintCalls++
+				seq++
+				created := liveVK{
+					ID:       "vk_live_" + string(rune('0'+seq)),
+					Name:     req.Name,
+					Value:    "bf-vk-live-" + string(rune('0'+seq)),
+					IsActive: true,
+				}
+				liveKeys = append(liveKeys, created)
+				mu.Unlock()
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusCreated)
+				_ = json.NewEncoder(w).Encode(map[string]any{"virtual_key": created})
+			default:
+				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			}
+
+		case "/v1/chat/completions":
+			gotVK := r.Header.Get("x-bf-vk")
+			mu.Lock()
+			valid := false
+			for _, k := range liveKeys {
+				if k.IsActive && k.Value == gotVK {
+					valid = true
+					break
+				}
+			}
+			if !valid {
+				unauthChatCalls++
+				mu.Unlock()
+				http.Error(w, "invalid virtual key", http.StatusUnauthorized)
+				return
+			}
+			chatCalls++
+			mu.Unlock()
+
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{
+				"choices": [{"message": {"content": "{\"reasoning_tier\":\"high\",\"note\":\"CR-047 reconciled VK Gemini Flash.\"}"}}],
+				"usage": {"prompt_tokens": 110, "completion_tokens": 22}
+			}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	logSpy := &warnErrorSpyHandler{}
+	repos := app.NewRepos()
+	repos.Register("core.store", cs)
+
+	a := &app.App{
+		Config: app.Config{
+			Role:            app.RoleAPI,
+			Env:             "dev",
+			GCPProject:      "hugo-517401",
+			ServiceName:     "hugo-cloud-api",
+			BifrostURL:      srv.URL,
+			BifrostVKHeader: "x-bf-vk",
+			SecretIDs: map[string]string{
+				"BIFROST_ADMIN_KEY": "dev-hugo-bifrost-admin-key",
+			},
+		},
+		Secrets: secrets,
+		Clock:   clk,
+		Logger:  slog.New(logSpy),
+		Repos:   repos,
+	}
+
+	jevroutingapi.WireApp(a)
+
+	rawStore, _ := repos.Lookup(jevroutingapi.RepoKeyStore)
+	js := rawStore.(*jevstore.Store)
+	if _, err := js.UpsertPlatformSettings(ctx, jevstore.UpsertPlatformSettingsInput{
+		Enabled:                 true,
+		ClassifierModel:         "gemini-3-flash-preview",
+		DipFeeMicros:            500,
+		IncludeClassifierTokens: ptrBool(true),
+		UpdatedBy:               acmeOwnerID,
+	}); err != nil {
+		t.Fatalf("UpsertPlatformSettings: %v", err)
+	}
+
+	rawEng, _ := repos.Lookup(jevroutingapi.RepoKeyEngine)
+	eng := rawEng.(*jev.Engine)
+
+	// 1. Cold pod after hugo-bifrost rollout: stale Postgres VK is reconciled via
+	// GET /api/governance/virtual-keys before POST /v1/chat/completions -> ZERO 401s!
+	res1, err := eng.Decide(ctx, jev.DecideInput{
+		AccountID:      acmeAcctID,
+		UserID:         acmeOwnerID,
+		SelectionMode:  jev.SelectionModeAuto,
+		Prompt:         "hi",
+		IdempotencyKey: "cr047-cold-1",
+	})
+	if err != nil {
+		t.Fatalf("Decide 1: %v", err)
+	}
+	if res1.ReasoningTier != jev.ReasoningTierHigh || !strings.Contains(res1.Rationale, "CR-047 reconciled VK") {
+		t.Fatalf("unexpected Decide 1 result: %+v", res1)
+	}
+	mu.Lock()
+	gotList1, gotMint1, gotChat1, gotUnauth1 := listCalls, mintCalls, chatCalls, unauthChatCalls
+	mu.Unlock()
+	if gotUnauth1 != 0 {
+		t.Fatalf("expected ZERO 401 requests on cold post-rollout classification, got %d", gotUnauth1)
+	}
+	if gotList1 != 1 || gotMint1 != 1 || gotChat1 != 1 {
+		t.Fatalf("after Decide 1: list=%d mint=%d chat=%d, want 1/1/1", gotList1, gotMint1, gotChat1)
+	}
+
+	// 2. Mid-TTL Bifrost pod wipe while cloud-api stays warm: classifier catches
+	// 401, calls VirtualKeyRefresher, re-mints, retries once -> live Gemini Flash!
+	mu.Lock()
+	liveKeys = nil
+	mu.Unlock()
+
+	res2, err := eng.Decide(ctx, jev.DecideInput{
+		AccountID:      acmeAcctID,
+		UserID:         acmeOwnerID,
+		SelectionMode:  jev.SelectionModeAuto,
+		Prompt:         "hi again",
+		IdempotencyKey: "cr047-midttl-2",
+	})
+	if err != nil {
+		t.Fatalf("Decide 2: %v", err)
+	}
+	if res2.ReasoningTier != jev.ReasoningTierHigh || !strings.Contains(res2.Rationale, "CR-047 reconciled VK") {
+		t.Fatalf("expected live Gemini Flash classification after mid-TTL refresh, got: %+v", res2)
+	}
+	mu.Lock()
+	gotMint2, gotChat2, gotUnauth2 := mintCalls, chatCalls, unauthChatCalls
+	mu.Unlock()
+	if gotMint2 != 2 || gotChat2 != 2 || gotUnauth2 != 1 {
+		t.Fatalf("after Decide 2: mint=%d chat=%d unauth=%d, want 2/2/1", gotMint2, gotChat2, gotUnauth2)
+	}
+	if logSpy.Count() != 0 {
+		t.Fatalf("expected ZERO WARN/ERROR logs, got %d", logSpy.Count())
+	}
+}

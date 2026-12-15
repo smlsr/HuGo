@@ -1689,3 +1689,141 @@ func TestBugbotR1_OperatorSelfReadAllowedOwnAccountDeniedCrossTenant404(t *testi
 		t.Fatalf("plansCalls = %d, want 1", plansCalls.Load())
 	}
 }
+
+// TestCR047_CanceledContextAuthenticationFailsClosedAndDetachedRefusalAuditPersists
+// verifies CR-047:
+//  1. When a client disconnects / cancels r.Context() during JWTAuthenticator
+//     store resolution, Authenticate fails closed with ErrUnauthenticated instead
+//     of returning an unresolved slug principal (e.g. AccountID="acme") that
+//     would fail Casbin and try to audit an invalid account_id.
+//  2. When a client disconnects / cancels r.Context() before or during refusal
+//     audit persistence (recordRefusalAudit / RejectCrossTenant), the audit write
+//     uses a bounded context.WithoutCancel context so the hash-chained audit row
+//     persists cleanly with ZERO `audit_record_failed` WARN logs.
+func TestCR047_CanceledContextAuthenticationFailsClosedAndDetachedRefusalAuditPersists(t *testing.T) {
+	fx := setupSeededFixture(t, nil)
+	viewerToken := mintTestToken(t, "viewer@acme.test", "acme")
+
+	t.Run("JWTAuthenticator_CanceledContextFailsClosedNoRawSlugLeak", func(t *testing.T) {
+		canceledCtx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/bots", nil).WithContext(canceledCtx)
+		req.Header.Set("Authorization", "Bearer "+viewerToken)
+		if _, err := fx.authenticator.Authenticate(canceledCtx, req); err == nil {
+			t.Fatalf("expected ErrUnauthenticated when request context is already canceled")
+		}
+
+		fx.logBuf.Reset()
+		mw, err := enforcer.NewMiddleware(enforcer.MiddlewareConfig{
+			Enforcer:      fx.enforcer,
+			Authenticator: fx.authenticator,
+			Auditor:       multiAuditRecorder{recorders: []enforcer.AuditRecorder{fx.auditor, enforcer.NewAuditChainAdapter(fx.auditChain)}},
+			Logger:        fx.logger,
+		})
+		if err != nil {
+			t.Fatalf("NewMiddleware: %v", err)
+		}
+		r := chi.NewRouter()
+		r.Use(mw.Handler)
+		r.Post("/api/v1/bots", func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusCreated)
+		})
+
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("canceled-context POST /api/v1/bots status = %d, want 401", rec.Code)
+		}
+		if len(fx.auditor.Events()) != 0 {
+			t.Fatalf("expected 0 refusal audit events for canceled-context unauthenticated request, got %+v", fx.auditor.Events())
+		}
+		if strings.Contains(fx.logBuf.String(), "audit_record_failed") {
+			t.Fatalf("unexpected audit_record_failed WARN log:\n%s", fx.logBuf.String())
+		}
+	})
+
+	t.Run("CanceledContextRefusalAuditStillPersistsWithZeroWarnLogs", func(t *testing.T) {
+		fx.logBuf.Reset()
+
+		// Simulate client disconnect right after authentication completes (as in
+		// Playwright closing the browser context while a forbidden request is in flight).
+		reqCtx, cancelReq := context.WithCancel(context.Background())
+		cancelAfterAuth := enforcer.AuthenticatorFunc(func(ctx context.Context, r *http.Request) (enforcer.Principal, error) {
+			p, err := fx.authenticator.Authenticate(ctx, r)
+			cancelReq()
+			return p, err
+		})
+
+		mw, err := enforcer.NewMiddleware(enforcer.MiddlewareConfig{
+			Enforcer:      fx.enforcer,
+			Authenticator: cancelAfterAuth,
+			Auditor:       enforcer.NewAuditChainAdapter(fx.auditChain),
+			Logger:        fx.logger,
+		})
+		if err != nil {
+			t.Fatalf("NewMiddleware: %v", err)
+		}
+
+		r := chi.NewRouter()
+		r.Use(mw.Handler)
+		r.Post("/api/v1/bots", func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusCreated)
+		})
+
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/bots", strings.NewReader(`{"name":"canceled-audit"}`)).WithContext(reqCtx)
+		req.Header.Set("Authorization", "Bearer "+viewerToken)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("status = %d, want 403", rec.Code)
+		}
+
+		// Also exercise RejectCrossTenant with an already-canceled request context.
+		canceledCrossCtx, cancelCross := context.WithCancel(context.Background())
+		cancelCross()
+		recCross := httptest.NewRecorder()
+		enforcer.RejectCrossTenant(
+			recCross,
+			httptest.NewRequest(http.MethodGet, "/api/v1/bots/bot_other", nil).WithContext(canceledCrossCtx),
+			enforcer.Principal{Subject: enforcer.SubjectForUser(acmeViewerID), AccountID: acmeAccountID},
+			"bot",
+			"read",
+			enforcer.NewAuditChainAdapter(fx.auditChain),
+			fx.enforcer,
+			fx.logger,
+		)
+		if recCross.Code != http.StatusNotFound {
+			t.Fatalf("RejectCrossTenant status = %d, want 404", recCross.Code)
+		}
+
+		// Verify BOTH refusal audit rows persisted cleanly in acme's hash-chained audit_events.
+		acmeCtx := ports.WithAccount(context.Background(), acmeAccountID)
+		if err := fx.auditChain.Verify(acmeCtx, acmeAccountID); err != nil {
+			t.Fatalf("AuditChain.Verify(acme) failed: %v", err)
+		}
+		var rows []approvals.AuditEvent
+		if err := fx.store.DB().Table("audit_events").Where("account_id = ?", acmeAccountID).Order("id ASC").Find(&rows).Error; err != nil {
+			t.Fatalf("query audit_events: %v", err)
+		}
+		if len(rows) != 2 {
+			t.Fatalf("expected 2 persisted refusal audit rows under canceled request context, got %d", len(rows))
+		}
+
+		// Verify ZERO WARN / audit_record_failed logs were emitted.
+		for _, line := range strings.Split(strings.TrimSpace(fx.logBuf.String()), "\n") {
+			if strings.TrimSpace(line) == "" {
+				continue
+			}
+			var logRec map[string]any
+			if err := json.Unmarshal([]byte(line), &logRec); err != nil {
+				continue
+			}
+			if lvl, _ := logRec["level"].(string); lvl == "WARN" || lvl == "ERROR" {
+				t.Fatalf("unexpected %s log on canceled-context refusal audit: %s", lvl, line)
+			}
+		}
+	})
+}

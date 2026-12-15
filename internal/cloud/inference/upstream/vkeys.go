@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -31,6 +32,11 @@ const (
 	// applied when lazily minting a virtual key for an account without an
 	// explicit cap.
 	DefaultAccountBudgetMicros int64 = 100_000_000
+
+	// DefaultVirtualKeyVerifyTTL bounds how long a persisted account virtual key
+	// remains trusted in memory before VirtualKeyManager re-verifies it against
+	// Bifrost's live governance list (GET /api/governance/virtual-keys).
+	DefaultVirtualKeyVerifyTTL = 30 * time.Second
 
 	envelopeVersion1 byte = 0x01
 	dekSizeBytes          = 32
@@ -295,6 +301,25 @@ type VirtualKeyRevoker interface {
 	RevokeVirtualKey(ctx context.Context, accountID, keyID string) error
 }
 
+// LiveVirtualKey summarizes a virtual key currently held in the upstream
+// inference gateway's governance store.
+type LiveVirtualKey struct {
+	ID           string
+	Name         string
+	Secret       string
+	IsActive     bool
+	BudgetMicros int64
+	CreatedAt    time.Time
+}
+
+// VirtualKeyLister is an optional capability implemented by BifrostClient to
+// list live virtual keys via GET /api/governance/virtual-keys (which always
+// returns HTTP 200 without emitting 401/404 governance warnings) so persisted
+// virtual_keys rows can be reconciled before forwarding inference requests.
+type VirtualKeyLister interface {
+	ListVirtualKeys(ctx context.Context) ([]LiveVirtualKey, error)
+}
+
 // VirtualKeyManagerConfig configures a VirtualKeyManager.
 type VirtualKeyManagerConfig struct {
 	Upstream            ports.InferenceUpstream
@@ -302,9 +327,16 @@ type VirtualKeyManagerConfig struct {
 	Cipher              EnvelopeCipher
 	DefaultBudgetMicros int64
 	DefaultResetPeriod  string
+	VerifyTTL           time.Duration
 	Clock               ports.Clock
 	Logger              *slog.Logger
 	ServiceName         string
+}
+
+type verifiedKeyEntry struct {
+	keyID      string
+	secret     string
+	verifiedAt time.Time
 }
 
 // ProvisionedKey summarizes a provisioned or rotated account virtual key.
@@ -318,19 +350,23 @@ type ProvisionedKey struct {
 }
 
 // VirtualKeyManager manages the lifecycle of per-account Bifrost virtual keys:
-// minting on account creation, lazy minting on first inference call, envelope
-// encryption at rest in virtual_keys, rotation, budget synchronization, and
-// reservation-safe forwarding.
+// minting on account creation, lazy minting on first inference call, live
+// upstream reconciliation across Bifrost restarts, envelope encryption at rest
+// in virtual_keys, rotation, budget synchronization, and reservation-safe
+// forwarding.
 type VirtualKeyManager struct {
 	upstream            ports.InferenceUpstream
 	repo                ports.VirtualKeyRepo[billing.VirtualKey]
 	cipher              EnvelopeCipher
 	defaultBudgetMicros int64
 	defaultResetPeriod  string
+	verifyTTL           time.Duration
 	clock               ports.Clock
 	logger              *slog.Logger
 	serviceName         string
 	acctLocks           sync.Map // map[string]*sync.Mutex
+	verifiedMu          sync.RWMutex
+	verified            map[string]verifiedKeyEntry
 }
 
 // NewVirtualKeyManager constructs a validated VirtualKeyManager.
@@ -352,6 +388,10 @@ func NewVirtualKeyManager(cfg VirtualKeyManagerConfig) (*VirtualKeyManager, erro
 	if reset == "" {
 		reset = DefaultBudgetResetPeriod
 	}
+	verifyTTL := cfg.VerifyTTL
+	if verifyTTL <= 0 {
+		verifyTTL = DefaultVirtualKeyVerifyTTL
+	}
 	clk := cfg.Clock
 	if clk == nil {
 		clk = ports.RealClock{}
@@ -370,17 +410,49 @@ func NewVirtualKeyManager(cfg VirtualKeyManagerConfig) (*VirtualKeyManager, erro
 		cipher:              cfg.Cipher,
 		defaultBudgetMicros: budget,
 		defaultResetPeriod:  reset,
+		verifyTTL:           verifyTTL,
 		clock:               clk,
 		logger:              log,
 		serviceName:         svc,
+		verified:            make(map[string]verifiedKeyEntry),
 	}, nil
+}
+
+// InvalidateKey drops the in-memory verification cache entry for accountID so
+// the next EnsureKey/Provision/SyncBudget call re-verifies the persisted row
+// against Bifrost's live governance list.
+func (m *VirtualKeyManager) InvalidateKey(accountID string) {
+	acctID := strings.TrimSpace(accountID)
+	if acctID == "" {
+		return
+	}
+	m.verifiedMu.Lock()
+	delete(m.verified, acctID)
+	m.verifiedMu.Unlock()
+}
+
+// RefreshKey invalidates any cached verification for accountID and forces a
+// live reconciliation against Bifrost's governance store before returning the
+// active virtual key secret.
+func (m *VirtualKeyManager) RefreshKey(ctx context.Context, accountID string) (string, error) {
+	acctID, err := resolveAccountID(ctx, accountID)
+	if err != nil {
+		return "", err
+	}
+	m.InvalidateKey(acctID)
+	return m.ensureKey(ctx, acctID, true)
 }
 
 // Provision mints and envelope-encrypts a virtual key for accountID (intended
 // to be called on account creation). It is idempotent: if an encrypted key row
-// already exists for accountID, it decrypts and returns that key without
-// creating a duplicate in Bifrost.
+// already exists for accountID and is active in Bifrost, it decrypts and
+// returns that key without creating a duplicate. If the persisted key is
+// missing or inactive in Bifrost (for example after an ephemeral SQLite
+// Bifrost pod rollout), it reconciles and updates virtual_keys before returning.
 func (m *VirtualKeyManager) Provision(ctx context.Context, accountID string, budgetMicros int64) (ProvisionedKey, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	acctID, err := resolveAccountID(ctx, accountID)
 	if err != nil {
 		return ProvisionedKey{}, err
@@ -402,12 +474,21 @@ func (m *VirtualKeyManager) Provision(ctx context.Context, accountID string, bud
 		if decErr != nil {
 			return ProvisionedKey{}, decErr
 		}
-		return ProvisionedKey{
-			AccountID:    acctID,
-			BifrostKeyID: existing.BifrostKeyID,
-			CreatedAt:    existing.CreatedAt,
-			Secret:       string(secret),
-		}, nil
+		secStr := string(secret)
+		zeroBytes(secret)
+		if !m.canVerifyUpstream() || m.isVerified(acctID, existing.BifrostKeyID, secStr) {
+			return ProvisionedKey{
+				AccountID:    acctID,
+				BifrostKeyID: existing.BifrostKeyID,
+				CreatedAt:    existing.CreatedAt,
+				Secret:       secStr,
+			}, nil
+		}
+		provisioned, recErr := m.reconcileExistingLocked(acctCtx, acctID, existing, secStr, budgetMicros)
+		if recErr != nil {
+			return ProvisionedKey{}, recErr
+		}
+		return provisioned, nil
 	}
 	if !errors.Is(err, ports.ErrNotFound) {
 		return ProvisionedKey{}, err
@@ -418,52 +499,85 @@ func (m *VirtualKeyManager) Provision(ctx context.Context, accountID string, bud
 
 // EnsureKey returns the decrypted virtual key secret for accountID, lazily
 // minting and storing an envelope-encrypted virtual key when none exists yet
-// (AC-1).
+// (AC-1) and reconciling persisted rows against Bifrost's live governance store
+// on cold start or verification TTL expiry so inference calls never forward a
+// stale x-bf-vk after a Bifrost pod rollout.
 func (m *VirtualKeyManager) EnsureKey(ctx context.Context, accountID string) (string, error) {
+	return m.ensureKey(ctx, accountID, false)
+}
+
+func (m *VirtualKeyManager) ensureKey(ctx context.Context, accountID string, forceVerify bool) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	acctID, err := resolveAccountID(ctx, accountID)
 	if err != nil {
 		return "", err
 	}
 	acctCtx := ports.WithAccount(ctx, acctID)
 
-	// Fast path without taking the per-account mint lock.
-	if row, err := m.repo.Get(acctCtx, acctID); err == nil {
-		secret, decErr := m.cipher.Open(acctCtx, acctID, row.Ciphertext)
-		if decErr != nil {
-			return "", decErr
+	// Fast path without taking the per-account lock when the persisted row
+	// matches a recently verified live Bifrost key (or when upstream does not
+	// expose VirtualKeyLister).
+	if !forceVerify {
+		if row, err := m.repo.Get(acctCtx, acctID); err == nil {
+			secret, decErr := m.cipher.Open(acctCtx, acctID, row.Ciphertext)
+			if decErr != nil {
+				return "", decErr
+			}
+			secStr := string(secret)
+			zeroBytes(secret)
+			if !m.canVerifyUpstream() || m.isVerified(acctID, row.BifrostKeyID, secStr) {
+				return secStr, nil
+			}
+		} else if !errors.Is(err, ports.ErrNotFound) {
+			return "", err
 		}
-		return string(secret), nil
-	} else if !errors.Is(err, ports.ErrNotFound) {
-		return "", err
 	}
 
-	// Slow path: serialize lazy minting per account so concurrent first calls
-	// create at most one virtual key in Bifrost.
+	// Slow path: serialize lazy minting and upstream reconciliation per account
+	// so concurrent requests create or re-mint at most one virtual key.
 	unlock := m.lockAccount(acctID)
 	defer unlock()
 
-	if row, err := m.repo.Get(acctCtx, acctID); err == nil {
+	row, err := m.repo.Get(acctCtx, acctID)
+	switch {
+	case err == nil:
 		secret, decErr := m.cipher.Open(acctCtx, acctID, row.Ciphertext)
 		if decErr != nil {
 			return "", decErr
 		}
-		return string(secret), nil
-	} else if !errors.Is(err, ports.ErrNotFound) {
-		return "", err
-	}
+		secStr := string(secret)
+		zeroBytes(secret)
+		if !forceVerify && (!m.canVerifyUpstream() || m.isVerified(acctID, row.BifrostKeyID, secStr)) {
+			return secStr, nil
+		}
+		provisioned, recErr := m.reconcileExistingLocked(acctCtx, acctID, row, secStr, m.defaultBudgetMicros)
+		if recErr != nil {
+			return "", recErr
+		}
+		return provisioned.Secret, nil
 
-	provisioned, err := m.mintAndStoreLocked(acctCtx, acctID, defaultVirtualKeyName(acctID), m.defaultBudgetMicros, "vk-lazy-"+acctID)
-	if err != nil {
+	case errors.Is(err, ports.ErrNotFound):
+		provisioned, mintErr := m.mintAndStoreLocked(acctCtx, acctID, defaultVirtualKeyName(acctID), m.defaultBudgetMicros, "vk-lazy-"+acctID)
+		if mintErr != nil {
+			return "", mintErr
+		}
+		m.logEvent(acctCtx, slog.LevelInfo, acctID, "", "vk_lazy_minted")
+		return provisioned.Secret, nil
+
+	default:
 		return "", err
 	}
-	m.logEvent(acctCtx, slog.LevelInfo, acctID, "", "vk_lazy_minted")
-	return provisioned.Secret, nil
 }
 
 // Rotate mints a fresh virtual key in Bifrost, envelope-encrypts and atomically
 // replaces the account's virtual_keys row, and deactivates the superseded
 // Bifrost virtual key if the upstream supports revocation.
 func (m *VirtualKeyManager) Rotate(ctx context.Context, accountID string, budgetMicros int64) (ProvisionedKey, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	acctID, err := resolveAccountID(ctx, accountID)
 	if err != nil {
 		return ProvisionedKey{}, err
@@ -477,6 +591,8 @@ func (m *VirtualKeyManager) Rotate(ctx context.Context, accountID string, budget
 
 	unlock := m.lockAccount(acctID)
 	defer unlock()
+
+	m.InvalidateKey(acctID)
 
 	acctCtx := ports.WithAccount(ctx, acctID)
 	var oldKeyID string
@@ -506,8 +622,11 @@ func (m *VirtualKeyManager) Rotate(ctx context.Context, accountID string, budget
 }
 
 // SyncBudget updates the hard spending cap on the account's Bifrost virtual key,
-// provisioning one first if absent.
+// provisioning or reconciling one first if absent or stale in Bifrost.
 func (m *VirtualKeyManager) SyncBudget(ctx context.Context, accountID string, budgetMicros int64, resetPeriod string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	acctID, err := resolveAccountID(ctx, accountID)
 	if err != nil {
 		return err
@@ -516,30 +635,70 @@ func (m *VirtualKeyManager) SyncBudget(ctx context.Context, accountID string, bu
 		return fmt.Errorf("%w: budget_micros must be > 0", ports.ErrInvalidInput)
 	}
 	acctCtx := ports.WithAccount(ctx, acctID)
-
-	row, err := m.repo.Get(acctCtx, acctID)
-	if errors.Is(err, ports.ErrNotFound) {
-		_, provErr := m.Provision(acctCtx, acctID, budgetMicros)
-		return provErr
-	}
-	if err != nil {
-		return err
-	}
 	reset := strings.TrimSpace(resetPeriod)
 	if reset == "" {
 		reset = m.defaultResetPeriod
 	}
+
+	row, err := m.repo.Get(acctCtx, acctID)
+	var keyID string
+	switch {
+	case errors.Is(err, ports.ErrNotFound):
+		provisioned, provErr := m.Provision(acctCtx, acctID, budgetMicros)
+		if provErr != nil {
+			return provErr
+		}
+		keyID = provisioned.BifrostKeyID
+	case err != nil:
+		return err
+	default:
+		keyID = row.BifrostKeyID
+		if m.canVerifyUpstream() && !m.isKeyIDVerified(acctID, keyID) {
+			unlock := m.lockAccount(acctID)
+			reconciledKeyID, recErr := m.reconcileForBudgetLocked(acctCtx, acctID, budgetMicros)
+			unlock()
+			if recErr != nil {
+				return recErr
+			}
+			keyID = reconciledKeyID
+		}
+	}
+
+	setErr := m.upstream.SetBudget(acctCtx, ports.VirtualKeyBudgetRequest{
+		KeyID:        keyID,
+		AccountID:    acctID,
+		BudgetMicros: budgetMicros,
+		ResetPeriod:  reset,
+	})
+	if !errors.Is(setErr, ports.ErrNotFound) || !m.canVerifyUpstream() {
+		return setErr
+	}
+
+	// Bifrost restarted mid-TTL and dropped the key: invalidate, reconcile, and retry budget update.
+	m.InvalidateKey(acctID)
+	unlock := m.lockAccount(acctID)
+	reconciledKeyID, recErr := m.reconcileForBudgetLocked(acctCtx, acctID, budgetMicros)
+	unlock()
+	if recErr != nil {
+		return recErr
+	}
 	return m.upstream.SetBudget(acctCtx, ports.VirtualKeyBudgetRequest{
-		KeyID:        row.BifrostKeyID,
+		KeyID:        reconciledKeyID,
 		AccountID:    acctID,
 		BudgetMicros: budgetMicros,
 		ResetPeriod:  reset,
 	})
 }
 
-// DoForAccount resolves (or lazily mints) the account's virtual key and
-// forwards req to the upstream gateway.
+// DoForAccount resolves (or lazily mints/reconciles) the account's virtual
+// key and forwards req to the upstream gateway. If Bifrost unexpectedly
+// returns HTTP 401 (for example after a mid-TTL Bifrost pod restart), it
+// invalidates the cached verification, reconciles against Bifrost governance,
+// and retries once when a fresh key was provisioned.
 func (m *VirtualKeyManager) DoForAccount(ctx context.Context, req ports.InferenceRequest) (ports.InferenceResponse, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	acctID, err := resolveAccountID(ctx, req.AccountID)
 	if err != nil {
 		return ports.InferenceResponse{}, err
@@ -554,6 +713,20 @@ func (m *VirtualKeyManager) DoForAccount(ctx context.Context, req ports.Inferenc
 	fwd := req
 	fwd.AccountID = acctID
 	fwd.VirtualKey = vkSecret
+	resp, err := m.upstream.Do(acctCtx, fwd)
+	if err != nil || resp.StatusCode != http.StatusUnauthorized || !m.canVerifyUpstream() {
+		return resp, err
+	}
+
+	m.InvalidateKey(acctID)
+	freshSecret, recErr := m.ensureKey(acctCtx, acctID, true)
+	if recErr != nil || freshSecret == "" || freshSecret == vkSecret {
+		return resp, nil
+	}
+	if resp.Body != nil {
+		_ = resp.Body.Close()
+	}
+	fwd.VirtualKey = freshSecret
 	return m.upstream.Do(acctCtx, fwd)
 }
 
@@ -636,6 +809,7 @@ func (m *VirtualKeyManager) mintAndStoreLocked(
 		m.cleanupOrphanedKey(acctCtx, acctID, keyName, vk.ID)
 		return ProvisionedKey{}, err
 	}
+	m.markVerified(acctID, vk.ID, vk.Secret)
 	return ProvisionedKey{
 		AccountID:    acctID,
 		BifrostKeyID: vk.ID,
@@ -643,6 +817,182 @@ func (m *VirtualKeyManager) mintAndStoreLocked(
 		CreatedAt:    createdAt,
 		Secret:       vk.Secret,
 	}, nil
+}
+
+func (m *VirtualKeyManager) canVerifyUpstream() bool {
+	_, ok := m.upstream.(VirtualKeyLister)
+	return ok
+}
+
+func (m *VirtualKeyManager) isVerified(accountID, keyID, secret string) bool {
+	if keyID == "" || secret == "" {
+		return false
+	}
+	m.verifiedMu.RLock()
+	entry, ok := m.verified[accountID]
+	m.verifiedMu.RUnlock()
+	if !ok || entry.keyID != keyID || entry.secret != secret {
+		return false
+	}
+	return m.clock.Now().UTC().Sub(entry.verifiedAt) < m.verifyTTL
+}
+
+func (m *VirtualKeyManager) isKeyIDVerified(accountID, keyID string) bool {
+	if keyID == "" {
+		return false
+	}
+	m.verifiedMu.RLock()
+	entry, ok := m.verified[accountID]
+	m.verifiedMu.RUnlock()
+	if !ok || entry.keyID != keyID {
+		return false
+	}
+	return m.clock.Now().UTC().Sub(entry.verifiedAt) < m.verifyTTL
+}
+
+func (m *VirtualKeyManager) markVerified(accountID, keyID, secret string) {
+	if accountID == "" || keyID == "" || secret == "" {
+		return
+	}
+	m.verifiedMu.Lock()
+	m.verified[accountID] = verifiedKeyEntry{
+		keyID:      keyID,
+		secret:     secret,
+		verifiedAt: m.clock.Now().UTC(),
+	}
+	m.verifiedMu.Unlock()
+}
+
+func (m *VirtualKeyManager) reconcileForBudgetLocked(acctCtx context.Context, acctID string, budgetMicros int64) (string, error) {
+	row, err := m.repo.Get(acctCtx, acctID)
+	if errors.Is(err, ports.ErrNotFound) {
+		provisioned, mintErr := m.mintAndStoreLocked(acctCtx, acctID, defaultVirtualKeyName(acctID), budgetMicros, "vk-budget-"+acctID)
+		if mintErr != nil {
+			return "", mintErr
+		}
+		m.logEvent(acctCtx, slog.LevelInfo, acctID, "", "vk_lazy_minted")
+		return provisioned.BifrostKeyID, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	secret, decErr := m.cipher.Open(acctCtx, acctID, row.Ciphertext)
+	if decErr != nil {
+		return "", decErr
+	}
+	secStr := string(secret)
+	zeroBytes(secret)
+	provisioned, recErr := m.reconcileExistingLocked(acctCtx, acctID, row, secStr, budgetMicros)
+	if recErr != nil {
+		return "", recErr
+	}
+	return provisioned.BifrostKeyID, nil
+}
+
+// reconcileExistingLocked verifies a persisted virtual_keys row against
+// Bifrost's live governance list (GET /api/governance/virtual-keys) while the
+// per-account lock is held. If the persisted key is missing or inactive in
+// Bifrost, it adopts an active key already minted for the account (for example
+// by a sibling replica) or mints a fresh live key and updates virtual_keys.
+func (m *VirtualKeyManager) reconcileExistingLocked(
+	acctCtx context.Context,
+	acctID string,
+	row billing.VirtualKey,
+	currentSecret string,
+	budgetMicros int64,
+) (ProvisionedKey, error) {
+	lister, ok := m.upstream.(VirtualKeyLister)
+	if !ok {
+		return ProvisionedKey{
+			AccountID:    acctID,
+			BifrostKeyID: row.BifrostKeyID,
+			CreatedAt:    row.CreatedAt,
+			Secret:       currentSecret,
+		}, nil
+	}
+
+	liveKeys, err := lister.ListVirtualKeys(acctCtx)
+	if err != nil {
+		return ProvisionedKey{}, err
+	}
+
+	exactName := defaultVirtualKeyName(acctID)
+	rotPrefix := exactName + "-rot-"
+	syncPrefix := exactName + "-sync-"
+
+	var (
+		defaultNameOccupied bool
+		bestActive          *LiveVirtualKey
+	)
+	for i := range liveKeys {
+		k := liveKeys[i]
+		if k.Name == exactName {
+			defaultNameOccupied = true
+		}
+		if k.IsActive && k.ID != "" && k.ID == row.BifrostKeyID && k.Secret == currentSecret {
+			m.markVerified(acctID, row.BifrostKeyID, currentSecret)
+			return ProvisionedKey{
+				AccountID:    acctID,
+				BifrostKeyID: row.BifrostKeyID,
+				BudgetMicros: k.BudgetMicros,
+				CreatedAt:    row.CreatedAt,
+				Secret:       currentSecret,
+			}, nil
+		}
+		if !k.IsActive || k.ID == "" || k.Secret == "" {
+			continue
+		}
+		if k.Name == exactName || strings.HasPrefix(k.Name, rotPrefix) || strings.HasPrefix(k.Name, syncPrefix) {
+			if bestActive == nil || k.CreatedAt.After(bestActive.CreatedAt) || (k.CreatedAt.Equal(bestActive.CreatedAt) && k.ID > bestActive.ID) {
+				cp := k
+				bestActive = &cp
+			}
+		}
+	}
+
+	if bestActive != nil {
+		adopted := bestActive
+		ciphertext, sealErr := m.cipher.Seal(acctCtx, acctID, []byte(adopted.Secret))
+		if sealErr != nil {
+			return ProvisionedKey{}, sealErr
+		}
+		createdAt := adopted.CreatedAt.UTC()
+		if createdAt.IsZero() {
+			createdAt = m.clock.Now().UTC()
+		}
+		if putErr := m.repo.Put(acctCtx, billing.VirtualKey{
+			AccountID:    acctID,
+			Ciphertext:   ciphertext,
+			BifrostKeyID: adopted.ID,
+			CreatedAt:    createdAt,
+		}); putErr != nil {
+			return ProvisionedKey{}, putErr
+		}
+		m.markVerified(acctID, adopted.ID, adopted.Secret)
+		m.logEvent(acctCtx, slog.LevelInfo, acctID, "", "vk_reconciled_existing")
+		return ProvisionedKey{
+			AccountID:    acctID,
+			BifrostKeyID: adopted.ID,
+			BudgetMicros: adopted.BudgetMicros,
+			CreatedAt:    createdAt,
+			Secret:       adopted.Secret,
+		}, nil
+	}
+
+	keyName := exactName
+	syncToken := strings.ToLower(billing.NewULID(m.clock.Now().UTC()))
+	if defaultNameOccupied {
+		keyName = fmt.Sprintf("hugo-acct-%s-sync-%s", acctID, syncToken)
+	}
+	if budgetMicros <= 0 {
+		budgetMicros = m.defaultBudgetMicros
+	}
+	provisioned, mintErr := m.mintAndStoreLocked(acctCtx, acctID, keyName, budgetMicros, "vk-reconcile-"+syncToken)
+	if mintErr != nil {
+		return ProvisionedKey{}, mintErr
+	}
+	m.logEvent(acctCtx, slog.LevelInfo, acctID, "", "vk_reconciled_reminted")
+	return provisioned, nil
 }
 
 func (m *VirtualKeyManager) cleanupOrphanedKey(ctx context.Context, acctID, keyName, keyID string) {

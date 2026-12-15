@@ -13,6 +13,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -36,22 +38,26 @@ const (
 // (/api/governance/virtual-keys with Basic Auth + budgets[]) and OpenAI-compatible
 // inference endpoint (/v1/chat/completions with configurable virtual-key header).
 type fakeBifrostServer struct {
-	mu          sync.Mutex
-	adminKey    string
-	vkHeader    string
-	seq         int
-	keysByID    map[string]*fakeBifrostKey
-	keysByVal   map[string]*fakeBifrostKey
-	keysByName  map[string]*fakeBifrostKey
-	createCalls int
-	budgetCalls int
-	revokeCalls int
-	infCalls    int
-	lastModel   string
-	lastVKUsed  string
-	lastHeaders http.Header
-	forceStatus int
-	srv         *httptest.Server
+	mu             sync.Mutex
+	adminKey       string
+	vkHeader       string
+	seq            int
+	pageSize       int
+	keysByID       map[string]*fakeBifrostKey
+	keysByVal      map[string]*fakeBifrostKey
+	keysByName     map[string]*fakeBifrostKey
+	listCalls      int
+	createCalls    int
+	budgetCalls    int
+	revokeCalls    int
+	infCalls       int
+	unauthInfCalls int
+	forceInfStatus int
+	lastModel      string
+	lastVKUsed     string
+	lastHeaders    http.Header
+	forceStatus    int
+	srv            *httptest.Server
 }
 
 type fakeBifrostKey struct {
@@ -83,6 +89,14 @@ func newFakeBifrostServer(t *testing.T, adminKey, vkHeader string) *fakeBifrostS
 }
 
 func (f *fakeBifrostServer) URL() string { return f.srv.URL }
+
+func (f *fakeBifrostServer) resetKeys() {
+	f.mu.Lock()
+	f.keysByID = make(map[string]*fakeBifrostKey)
+	f.keysByVal = make(map[string]*fakeBifrostKey)
+	f.keysByName = make(map[string]*fakeBifrostKey)
+	f.mu.Unlock()
+}
 
 func (f *fakeBifrostServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
@@ -119,13 +133,47 @@ func (f *fakeBifrostServer) handleGovCollection(w http.ResponseWriter, r *http.R
 	switch r.Method {
 	case http.MethodGet:
 		f.mu.Lock()
+		f.listCalls++
 		items := make([]bifrostVKObject, 0, len(f.keysByID))
 		for _, k := range f.keysByID {
 			items = append(items, k.toWire())
 		}
+		sort.Slice(items, func(i, j int) bool { return items[i].ID < items[j].ID })
+		pageSize := f.pageSize
 		f.mu.Unlock()
+
+		resp := bifrostListVKResponse{VirtualKeys: items, Count: len(items), TotalCount: len(items)}
+		if pageSize > 0 {
+			limit := pageSize
+			if rawLim := r.URL.Query().Get("limit"); rawLim != "" {
+				if parsed, err := strconv.Atoi(rawLim); err == nil && parsed > 0 {
+					limit = parsed
+				}
+			}
+			offset := 0
+			if rawOff := r.URL.Query().Get("offset"); rawOff != "" {
+				if parsed, err := strconv.Atoi(rawOff); err == nil && parsed >= 0 {
+					offset = parsed
+				}
+			}
+			end := offset + limit
+			if offset > len(items) {
+				offset = len(items)
+			}
+			if end > len(items) {
+				end = len(items)
+			}
+			page := items[offset:end]
+			resp = bifrostListVKResponse{
+				VirtualKeys: page,
+				Count:       len(page),
+				TotalCount:  len(items),
+				Limit:       limit,
+				Offset:      offset,
+			}
+		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(bifrostListVKResponse{VirtualKeys: items})
+		_ = json.NewEncoder(w).Encode(resp)
 
 	case http.MethodPost:
 		var req bifrostCreateVKPayload
@@ -240,6 +288,9 @@ func (f *fakeBifrostServer) handleGovItem(w http.ResponseWriter, r *http.Request
 func (f *fakeBifrostServer) handleInference(w http.ResponseWriter, r *http.Request) {
 	vk := r.Header.Get(f.vkHeader)
 	if vk == "" {
+		f.mu.Lock()
+		f.unauthInfCalls++
+		f.mu.Unlock()
 		w.WriteHeader(http.StatusUnauthorized)
 		_, _ = w.Write([]byte(`{"error":{"code":"virtual_key_required"}}`))
 		return
@@ -247,10 +298,19 @@ func (f *fakeBifrostServer) handleInference(w http.ResponseWriter, r *http.Reque
 	f.mu.Lock()
 	k, ok := f.keysByVal[vk]
 	active := ok && k.IsActive
+	forcedInf := f.forceInfStatus
+	if !active || forcedInf == http.StatusUnauthorized {
+		f.unauthInfCalls++
+	}
 	f.mu.Unlock()
 	if !active {
 		w.WriteHeader(http.StatusUnauthorized)
 		_, _ = w.Write([]byte(`{"error":{"code":"invalid_virtual_key"}}`))
+		return
+	}
+	if forcedInf != 0 {
+		w.WriteHeader(forcedInf)
+		_, _ = w.Write([]byte(`{"error":{"code":"forced_inference_status"}}`))
 		return
 	}
 
@@ -935,4 +995,806 @@ func TestAC3_CleanCheckoutContractsXAIProviderAndNoSecretLeakage(t *testing.T) {
 	if rec["version"] != buildinfo.FullVersion() || rec["commit"] != buildinfo.ShortHash() {
 		t.Fatalf("log buildinfo mismatch: version=%v commit=%v", rec["version"], rec["commit"])
 	}
+}
+
+type stepClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func newStepClock(t time.Time) *stepClock { return &stepClock{now: t.UTC()} }
+
+func (c *stepClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *stepClock) After(d time.Duration) <-chan time.Time {
+	return time.After(d)
+}
+
+func (c *stepClock) Advance(d time.Duration) {
+	c.mu.Lock()
+	c.now = c.now.Add(d)
+	c.mu.Unlock()
+}
+
+type syncLogBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncLogBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncLogBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func (b *syncLogBuffer) Reset() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.buf.Reset()
+}
+
+// TestCR047_ReconcilesStaleVirtualKeyAfterBifrostPodRolloutWithZero401sAndZeroWarnLogs
+// verifies CR-047: after a hugo-bifrost pod rollout clears ephemeral sqlite VKs
+// while Cloud SQL virtual_keys still holds the previous encrypted VK, cold-pod
+// VirtualKeyManager reconciles via GET /api/governance/virtual-keys (200 OK),
+// re-mints once across concurrent callers, updates virtual_keys, and completes
+// inference with ZERO 401 responses to /v1/chat/completions and ZERO WARN logs.
+func TestCR047_ReconcilesStaleVirtualKeyAfterBifrostPodRolloutWithZero401sAndZeroWarnLogs(t *testing.T) {
+	ctx := context.Background()
+	fb := newFakeBifrostServer(t, testAdminKey, DefaultVKHeader)
+	store := openTestBillingStore(t)
+	secrets, ciph := newTestSecretsAndCipher(t)
+	logBuf := &syncLogBuffer{}
+	logger := slog.New(slog.NewJSONHandler(logBuf, &slog.HandlerOptions{Level: slog.LevelInfo}))
+
+	client, err := NewBifrostClient(Config{
+		BaseURL:     fb.URL(),
+		VKHeader:    DefaultVKHeader,
+		Secrets:     secrets,
+		AdminKeyRef: DefaultAdminKeySecretRef,
+		Logger:      logger,
+	})
+	if err != nil {
+		t.Fatalf("NewBifrostClient: %v", err)
+	}
+	mgr1, err := NewVirtualKeyManager(VirtualKeyManagerConfig{
+		Upstream:            client,
+		Repo:                store.VirtualKeys(),
+		Cipher:              ciph,
+		DefaultBudgetMicros: 50_000_000,
+		Logger:              logger,
+	})
+	if err != nil {
+		t.Fatalf("NewVirtualKeyManager 1: %v", err)
+	}
+
+	acmeCtx := ports.WithAccount(ctx, testAcmeAccountID)
+	resp1, err := mgr1.DoForAccount(acmeCtx, ports.InferenceRequest{
+		AccountID: testAcmeAccountID,
+		Path:      "/v1/chat/completions",
+		Model:     "vertex/gemini-3-flash-preview",
+		Body:      []byte(`{"model":"vertex/gemini-3-flash-preview","messages":[{"role":"user","content":"before rollout"}]}`),
+	})
+	if err != nil {
+		t.Fatalf("initial DoForAccount: %v", err)
+	}
+	_ = resp1.Body.Close()
+	if resp1.StatusCode != http.StatusOK {
+		t.Fatalf("initial status = %d, want 200", resp1.StatusCode)
+	}
+	staleRow, err := store.VirtualKeys().Get(acmeCtx, testAcmeAccountID)
+	if err != nil {
+		t.Fatalf("VirtualKeys.Get before rollout: %v", err)
+	}
+
+	// Simulate hugo-bifrost pod rollout (ephemeral sqlite wiped to 0 VKs) + fresh
+	// hugo-cloud-api pod (new VirtualKeyManager sharing the persisted virtual_keys table).
+	fb.resetKeys()
+	logBuf.Reset()
+
+	mgr2, err := NewVirtualKeyManager(VirtualKeyManagerConfig{
+		Upstream:            client,
+		Repo:                store.VirtualKeys(),
+		Cipher:              ciph,
+		DefaultBudgetMicros: 50_000_000,
+		Logger:              logger,
+	})
+	if err != nil {
+		t.Fatalf("NewVirtualKeyManager 2: %v", err)
+	}
+
+	const workers = 5
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			resp, callErr := mgr2.DoForAccount(acmeCtx, ports.InferenceRequest{
+				AccountID: testAcmeAccountID,
+				Path:      "/v1/chat/completions",
+				Model:     "vertex/gemini-3-flash-preview",
+				Body:      []byte(`{"model":"vertex/gemini-3-flash-preview","messages":[{"role":"user","content":"after rollout"}]}`),
+			})
+			if callErr != nil {
+				errs <- callErr
+				return
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				errs <- fmt.Errorf("post-rollout status = %d, want 200", resp.StatusCode)
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("post-rollout concurrent DoForAccount failed: %v", err)
+	}
+
+	fb.mu.Lock()
+	unauthCalls := fb.unauthInfCalls
+	createCalls := fb.createCalls
+	listCalls := fb.listCalls
+	usedSecret := fb.lastVKUsed
+	fb.mu.Unlock()
+
+	if unauthCalls != 0 {
+		t.Fatalf("expected ZERO 401 unauthorized inference requests on Bifrost, got %d", unauthCalls)
+	}
+	if createCalls != 2 {
+		t.Fatalf("expected exactly 2 CreateVirtualKey calls total (1 initial + 1 post-rollout re-mint), got %d", createCalls)
+	}
+	if listCalls < 1 {
+		t.Fatalf("expected at least 1 GET /api/governance/virtual-keys reconciliation call, got %d", listCalls)
+	}
+
+	freshRow, err := store.VirtualKeys().Get(acmeCtx, testAcmeAccountID)
+	if err != nil {
+		t.Fatalf("VirtualKeys.Get after rollout: %v", err)
+	}
+	if freshRow.BifrostKeyID == staleRow.BifrostKeyID {
+		t.Fatalf("expected virtual_keys row to be replaced with new BifrostKeyID, still %q", freshRow.BifrostKeyID)
+	}
+
+	// Verify ZERO WARN/ERROR logs, INFO vk_reconciled_reminted recorded, and ZERO secret leakage.
+	logs := logBuf.String()
+	if strings.Contains(logs, usedSecret) || strings.Contains(logs, testAdminKey) {
+		t.Fatalf("logs leaked secret material")
+	}
+	foundReminted := false
+	for _, line := range strings.Split(strings.TrimSpace(logs), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		var rec map[string]any
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			t.Fatalf("unmarshal log line %q: %v", line, err)
+		}
+		if lvl, _ := rec["level"].(string); lvl == "WARN" || lvl == "ERROR" {
+			t.Fatalf("unexpected %s log during post-rollout VK reconciliation: %s", lvl, line)
+		}
+		if rec["outcome"] == "vk_reconciled_reminted" {
+			foundReminted = true
+		}
+	}
+	if !foundReminted {
+		t.Fatalf("expected INFO outcome=vk_reconciled_reminted in logs:\n%s", logs)
+	}
+}
+
+// TestCR047_AdoptsLiveSiblingKeyAndHandlesInactiveDefaultNameCollision verifies
+// that reconciliation adopts an active key already minted for the account (e.g.
+// by a sibling replica) without creating a duplicate, and avoids 409 Conflict
+// by using a -sync- suffix when an inactive key holds the default account name.
+func TestCR047_AdoptsLiveSiblingKeyAndHandlesInactiveDefaultNameCollision(t *testing.T) {
+	ctx := context.Background()
+	secrets, ciph := newTestSecretsAndCipher(t)
+	acmeCtx := ports.WithAccount(ctx, testAcmeAccountID)
+
+	t.Run("AdoptsLiveSiblingKey", func(t *testing.T) {
+		fb := newFakeBifrostServer(t, testAdminKey, DefaultVKHeader)
+		store := openTestBillingStore(t)
+		logBuf := &syncLogBuffer{}
+		logger := slog.New(slog.NewJSONHandler(logBuf, nil))
+
+		// Seed stale DB row pointing to a key Bifrost no longer has.
+		staleCT, err := ciph.Seal(acmeCtx, testAcmeAccountID, []byte("sk-bf-stale-db-secret"))
+		if err != nil {
+			t.Fatalf("ciph.Seal: %v", err)
+		}
+		if err := store.VirtualKeys().Put(acmeCtx, billing.VirtualKey{
+			AccountID:    testAcmeAccountID,
+			Ciphertext:   staleCT,
+			BifrostKeyID: "vk-stale-0",
+			CreatedAt:    time.Now().UTC().Add(-time.Hour),
+		}); err != nil {
+			t.Fatalf("VirtualKeys.Put stale: %v", err)
+		}
+
+		// Seed live active key in Bifrost as if minted by a sibling cloud-api replica.
+		fb.mu.Lock()
+		sib := &fakeBifrostKey{
+			ID:        "vk-sibling-99",
+			Name:      defaultVirtualKeyName(testAcmeAccountID),
+			Value:     "sk-bf-sibling-live-secret",
+			IsActive:  true,
+			AllowAll:  true,
+			CreatedAt: time.Now().UTC(),
+		}
+		fb.keysByID[sib.ID] = sib
+		fb.keysByVal[sib.Value] = sib
+		fb.keysByName[sib.Name] = sib
+		fb.mu.Unlock()
+
+		client, err := NewBifrostClient(Config{
+			BaseURL:     fb.URL(),
+			VKHeader:    DefaultVKHeader,
+			Secrets:     secrets,
+			AdminKeyRef: DefaultAdminKeySecretRef,
+			Logger:      logger,
+		})
+		if err != nil {
+			t.Fatalf("NewBifrostClient: %v", err)
+		}
+		mgr, err := NewVirtualKeyManager(VirtualKeyManagerConfig{
+			Upstream: client,
+			Repo:     store.VirtualKeys(),
+			Cipher:   ciph,
+			Logger:   logger,
+		})
+		if err != nil {
+			t.Fatalf("NewVirtualKeyManager: %v", err)
+		}
+
+		resp, err := mgr.DoForAccount(acmeCtx, ports.InferenceRequest{
+			AccountID: testAcmeAccountID,
+			Path:      "/v1/chat/completions",
+			Model:     "vertex/gemini-3-flash-preview",
+			Body:      []byte(`{"model":"vertex/gemini-3-flash-preview","messages":[{"role":"user","content":"adopt"}]}`),
+		})
+		if err != nil {
+			t.Fatalf("DoForAccount adopt: %v", err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("status = %d, want 200", resp.StatusCode)
+		}
+
+		fb.mu.Lock()
+		creates, unauths, usedVK := fb.createCalls, fb.unauthInfCalls, fb.lastVKUsed
+		fb.mu.Unlock()
+		if creates != 0 {
+			t.Fatalf("expected 0 CreateVirtualKey calls when adopting live sibling key, got %d", creates)
+		}
+		if unauths != 0 {
+			t.Fatalf("expected 0 401s on inference, got %d", unauths)
+		}
+		if usedVK != "sk-bf-sibling-live-secret" {
+			t.Fatalf("used wrong VK secret")
+		}
+		row, err := store.VirtualKeys().Get(acmeCtx, testAcmeAccountID)
+		if err != nil || row.BifrostKeyID != "vk-sibling-99" {
+			t.Fatalf("virtual_keys row = (%+v, %v), want BifrostKeyID=vk-sibling-99", row, err)
+		}
+		if !strings.Contains(logBuf.String(), "vk_reconciled_existing") {
+			t.Fatalf("expected vk_reconciled_existing INFO log, got:\n%s", logBuf.String())
+		}
+	})
+
+	t.Run("InactiveDefaultNameMintsSyncKey", func(t *testing.T) {
+		fb := newFakeBifrostServer(t, testAdminKey, DefaultVKHeader)
+		store := openTestBillingStore(t)
+
+		// DB holds a key whose exact default name exists in Bifrost but is deactivated.
+		inactiveCT, err := ciph.Seal(acmeCtx, testAcmeAccountID, []byte("sk-bf-inactive-secret"))
+		if err != nil {
+			t.Fatalf("ciph.Seal: %v", err)
+		}
+		if err := store.VirtualKeys().Put(acmeCtx, billing.VirtualKey{
+			AccountID:    testAcmeAccountID,
+			Ciphertext:   inactiveCT,
+			BifrostKeyID: "vk-inactive-1",
+			CreatedAt:    time.Now().UTC().Add(-time.Hour),
+		}); err != nil {
+			t.Fatalf("VirtualKeys.Put: %v", err)
+		}
+		fb.mu.Lock()
+		inactive := &fakeBifrostKey{
+			ID:        "vk-inactive-1",
+			Name:      defaultVirtualKeyName(testAcmeAccountID),
+			Value:     "sk-bf-inactive-secret",
+			IsActive:  false,
+			AllowAll:  true,
+			CreatedAt: time.Now().UTC().Add(-time.Hour),
+		}
+		fb.keysByID[inactive.ID] = inactive
+		fb.keysByVal[inactive.Value] = inactive
+		fb.keysByName[inactive.Name] = inactive
+		fb.mu.Unlock()
+
+		client, err := NewBifrostClient(Config{
+			BaseURL:     fb.URL(),
+			VKHeader:    DefaultVKHeader,
+			Secrets:     secrets,
+			AdminKeyRef: DefaultAdminKeySecretRef,
+		})
+		if err != nil {
+			t.Fatalf("NewBifrostClient: %v", err)
+		}
+		mgr, err := NewVirtualKeyManager(VirtualKeyManagerConfig{
+			Upstream: client,
+			Repo:     store.VirtualKeys(),
+			Cipher:   ciph,
+		})
+		if err != nil {
+			t.Fatalf("NewVirtualKeyManager: %v", err)
+		}
+
+		resp, err := mgr.DoForAccount(acmeCtx, ports.InferenceRequest{
+			AccountID: testAcmeAccountID,
+			Path:      "/v1/chat/completions",
+			Model:     "vertex/gemini-3-flash-preview",
+			Body:      []byte(`{"model":"vertex/gemini-3-flash-preview","messages":[{"role":"user","content":"sync"}]}`),
+		})
+		if err != nil {
+			t.Fatalf("DoForAccount after inactive default key: %v", err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("status = %d, want 200", resp.StatusCode)
+		}
+
+		row, err := store.VirtualKeys().Get(acmeCtx, testAcmeAccountID)
+		if err != nil {
+			t.Fatalf("VirtualKeys.Get: %v", err)
+		}
+		fb.mu.Lock()
+		newKey := fb.keysByID[row.BifrostKeyID]
+		unauths := fb.unauthInfCalls
+		fb.mu.Unlock()
+		if unauths != 0 {
+			t.Fatalf("expected 0 401 inference requests, got %d", unauths)
+		}
+		if newKey == nil || !newKey.IsActive || !strings.HasPrefix(newKey.Name, defaultVirtualKeyName(testAcmeAccountID)+"-sync-") {
+			t.Fatalf("expected active -sync- key minted, got %+v", newKey)
+		}
+	})
+}
+
+// TestCR047_MidTTLRestart401SelfHealsAndGenuine401DoesNotRetry verifies both
+// TTL expiry proactive reconciliation, single-retry recovery on mid-TTL Bifrost
+// pod restart, and non-retry behavior when Bifrost still considers the VK valid
+// (preventing retry storms on genuine upstream 401s).
+func TestCR047_MidTTLRestart401SelfHealsAndGenuine401DoesNotRetry(t *testing.T) {
+	ctx := context.Background()
+	clk := newStepClock(time.Date(2026, 12, 14, 22, 0, 0, 0, time.UTC))
+	fb := newFakeBifrostServer(t, testAdminKey, DefaultVKHeader)
+	store := openTestBillingStore(t)
+	secrets, ciph := newTestSecretsAndCipher(t)
+	acmeCtx := ports.WithAccount(ctx, testAcmeAccountID)
+
+	client, err := NewBifrostClient(Config{
+		BaseURL:     fb.URL(),
+		VKHeader:    DefaultVKHeader,
+		Secrets:     secrets,
+		AdminKeyRef: DefaultAdminKeySecretRef,
+		Clock:       clk,
+	})
+	if err != nil {
+		t.Fatalf("NewBifrostClient: %v", err)
+	}
+	mgr, err := NewVirtualKeyManager(VirtualKeyManagerConfig{
+		Upstream:  client,
+		Repo:      store.VirtualKeys(),
+		Cipher:    ciph,
+		VerifyTTL: 30 * time.Second,
+		Clock:     clk,
+	})
+	if err != nil {
+		t.Fatalf("NewVirtualKeyManager: %v", err)
+	}
+
+	callChat := func(tag string) (ports.InferenceResponse, error) {
+		return mgr.DoForAccount(acmeCtx, ports.InferenceRequest{
+			AccountID: testAcmeAccountID,
+			Path:      "/v1/chat/completions",
+			Model:     "vertex/gemini-3-flash-preview",
+			Body:      []byte(fmt.Sprintf(`{"model":"vertex/gemini-3-flash-preview","messages":[{"role":"user","content":%q}]}`, tag)),
+		})
+	}
+
+	// 1. Initial call lazily mints and caches verification at t0.
+	r1, err := callChat("t0")
+	if err != nil {
+		t.Fatalf("t0 call: %v", err)
+	}
+	_ = r1.Body.Close()
+	if r1.StatusCode != http.StatusOK {
+		t.Fatalf("t0 status = %d, want 200", r1.StatusCode)
+	}
+
+	// 2. Mid-TTL Bifrost restart at t0+5s: DoForAccount catches 401, invalidates,
+	// reconciles, re-mints, and retries once transparently -> 200 OK.
+	clk.Advance(5 * time.Second)
+	fb.resetKeys()
+	r2, err := callChat("mid-ttl")
+	if err != nil {
+		t.Fatalf("mid-ttl call: %v", err)
+	}
+	_ = r2.Body.Close()
+	if r2.StatusCode != http.StatusOK {
+		t.Fatalf("mid-ttl status = %d, want 200", r2.StatusCode)
+	}
+	fb.mu.Lock()
+	unauthAfterMidTTL := fb.unauthInfCalls
+	fb.mu.Unlock()
+	if unauthAfterMidTTL != 1 {
+		t.Fatalf("expected exactly 1 401 before mid-TTL self-heal retry, got %d", unauthAfterMidTTL)
+	}
+
+	// 3. After VerifyTTL expires (t0+40s), another Bifrost restart is detected
+	// proactively via GET /api/governance/virtual-keys -> ZERO new 401s.
+	clk.Advance(35 * time.Second)
+	fb.resetKeys()
+	r3, err := callChat("post-ttl")
+	if err != nil {
+		t.Fatalf("post-ttl call: %v", err)
+	}
+	_ = r3.Body.Close()
+	if r3.StatusCode != http.StatusOK {
+		t.Fatalf("post-ttl status = %d, want 200", r3.StatusCode)
+	}
+	fb.mu.Lock()
+	unauthAfterPostTTL := fb.unauthInfCalls
+	fb.mu.Unlock()
+	if unauthAfterPostTTL != unauthAfterMidTTL {
+		t.Fatalf("expected ZERO new 401s after VerifyTTL expiry, got %d new", unauthAfterPostTTL-unauthAfterMidTTL)
+	}
+
+	// 4. Genuine upstream 401 while the VK is still active in Bifrost: must NOT
+	// re-mint or retry /v1/chat/completions a second time.
+	fb.mu.Lock()
+	fb.forceInfStatus = http.StatusUnauthorized
+	createsBefore := fb.createCalls
+	unauthBefore := fb.unauthInfCalls
+	fb.mu.Unlock()
+
+	r4, err := callChat("genuine-401")
+	if err != nil {
+		t.Fatalf("genuine-401 call error: %v", err)
+	}
+	_ = r4.Body.Close()
+	if r4.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("genuine-401 status = %d, want 401", r4.StatusCode)
+	}
+	fb.mu.Lock()
+	createsAfter := fb.createCalls
+	unauthAfter := fb.unauthInfCalls
+	fb.forceInfStatus = 0
+	fb.mu.Unlock()
+	if createsAfter != createsBefore {
+		t.Fatalf("genuine upstream 401 must not re-mint active VK: creates %d -> %d", createsBefore, createsAfter)
+	}
+	if unauthAfter-unauthBefore != 1 {
+		t.Fatalf("genuine upstream 401 must not retry /v1/chat/completions: got %d calls, want 1", unauthAfter-unauthBefore)
+	}
+}
+
+// TestCR047_SyncBudgetSelfHealsAfterBifrostRestart verifies SyncBudget handles
+// both cold-pod unverified stale keys and mid-TTL 404 responses after a Bifrost
+// pod restart without failing.
+func TestCR047_SyncBudgetSelfHealsAfterBifrostRestart(t *testing.T) {
+	ctx := context.Background()
+	fb := newFakeBifrostServer(t, testAdminKey, DefaultVKHeader)
+	store := openTestBillingStore(t)
+	secrets, ciph := newTestSecretsAndCipher(t)
+	acmeCtx := ports.WithAccount(ctx, testAcmeAccountID)
+
+	client, err := NewBifrostClient(Config{
+		BaseURL:     fb.URL(),
+		VKHeader:    DefaultVKHeader,
+		Secrets:     secrets,
+		AdminKeyRef: DefaultAdminKeySecretRef,
+	})
+	if err != nil {
+		t.Fatalf("NewBifrostClient: %v", err)
+	}
+	mgr1, err := NewVirtualKeyManager(VirtualKeyManagerConfig{
+		Upstream: client,
+		Repo:     store.VirtualKeys(),
+		Cipher:   ciph,
+	})
+	if err != nil {
+		t.Fatalf("NewVirtualKeyManager 1: %v", err)
+	}
+	if _, err := mgr1.Provision(acmeCtx, testAcmeAccountID, 10_000_000); err != nil {
+		t.Fatalf("Provision: %v", err)
+	}
+
+	// Cold-pod restart: SyncBudget reconciles proactively before PUT.
+	fb.resetKeys()
+	mgr2, err := NewVirtualKeyManager(VirtualKeyManagerConfig{
+		Upstream: client,
+		Repo:     store.VirtualKeys(),
+		Cipher:   ciph,
+	})
+	if err != nil {
+		t.Fatalf("NewVirtualKeyManager 2: %v", err)
+	}
+	if err := mgr2.SyncBudget(acmeCtx, testAcmeAccountID, 42_000_000, DefaultBudgetResetPeriod); err != nil {
+		t.Fatalf("cold-pod SyncBudget after Bifrost restart: %v", err)
+	}
+	rowAfterCold, err := store.VirtualKeys().Get(acmeCtx, testAcmeAccountID)
+	if err != nil {
+		t.Fatalf("Get after cold SyncBudget: %v", err)
+	}
+	fb.mu.Lock()
+	coldKey := fb.keysByID[rowAfterCold.BifrostKeyID]
+	fb.mu.Unlock()
+	if coldKey == nil || len(coldKey.Budgets) != 1 || coldKey.Budgets[0].MaxLimit != 42.0 {
+		t.Fatalf("unexpected key/budget after cold SyncBudget: %+v", coldKey)
+	}
+
+	// Mid-TTL restart: PUT hits 404, SyncBudget invalidates, re-mints, and updates custom reset period.
+	fb.resetKeys()
+	if err := mgr2.SyncBudget(acmeCtx, testAcmeAccountID, 99_500_000, "7d"); err != nil {
+		t.Fatalf("mid-TTL SyncBudget after Bifrost restart: %v", err)
+	}
+	rowAfterMid, err := store.VirtualKeys().Get(acmeCtx, testAcmeAccountID)
+	if err != nil {
+		t.Fatalf("Get after mid-TTL SyncBudget: %v", err)
+	}
+	fb.mu.Lock()
+	midKey := fb.keysByID[rowAfterMid.BifrostKeyID]
+	fb.mu.Unlock()
+	if midKey == nil || len(midKey.Budgets) != 1 || midKey.Budgets[0].MaxLimit != 99.5 || midKey.Budgets[0].ResetDuration != "7d" {
+		t.Fatalf("unexpected key/budget after mid-TTL SyncBudget: %+v", midKey)
+	}
+}
+
+// TestCR047_ListVirtualKeysPaginationAndGSMAdminKeyFallback verifies paginated
+// GET /api/governance/virtual-keys traversal plus BifrostClient's transparent
+// gsm:BIFROST_ADMIN_KEY fallback and placeholder rejection.
+func TestCR047_ListVirtualKeysPaginationAndGSMAdminKeyFallback(t *testing.T) {
+	ctx := context.Background()
+	fb := newFakeBifrostServer(t, testAdminKey, DefaultVKHeader)
+	fb.mu.Lock()
+	fb.pageSize = 2
+	for i := 1; i <= 5; i++ {
+		k := &fakeBifrostKey{
+			ID:        fmt.Sprintf("vk-page-%d", i),
+			Name:      fmt.Sprintf("hugo-acct-page-%d", i),
+			Value:     fmt.Sprintf("sk-bf-page-%d", i),
+			IsActive:  true,
+			CreatedAt: time.Now().UTC(),
+		}
+		fb.keysByID[k.ID] = k
+		fb.keysByVal[k.Value] = k
+		fb.keysByName[k.Name] = k
+	}
+	fb.mu.Unlock()
+
+	// 1. Default env:BIFROST_ADMIN_KEY missing -> transparent fallback to gsm:BIFROST_ADMIN_KEY.
+	gsmOnly := corefakes.NewMemorySecrets()
+	_ = gsmOnly.Put(ctx, "gsm:BIFROST_ADMIN_KEY", testAdminKey)
+	client, err := NewBifrostClient(Config{
+		BaseURL:     fb.URL(),
+		Secrets:     gsmOnly,
+		AdminKeyRef: DefaultAdminKeySecretRef,
+	})
+	if err != nil {
+		t.Fatalf("NewBifrostClient(gsm fallback): %v", err)
+	}
+	keys, err := client.ListVirtualKeys(ctx)
+	if err != nil {
+		t.Fatalf("ListVirtualKeys(paginated, gsm fallback): %v", err)
+	}
+	if len(keys) != 5 {
+		t.Fatalf("ListVirtualKeys returned %d keys, want 5", len(keys))
+	}
+	fb.mu.Lock()
+	pages := fb.listCalls
+	fb.mu.Unlock()
+	if pages != 3 {
+		t.Fatalf("expected 3 paginated GET calls for 5 keys @ pageSize=2, got %d", pages)
+	}
+
+	// 2. Explicit gsm: indirection stored in env:BIFROST_ADMIN_KEY.
+	indirect := corefakes.NewMemorySecrets()
+	_ = indirect.Put(ctx, DefaultAdminKeySecretRef, "gsm:dev-hugo-bifrost-admin-key")
+	_ = indirect.Put(ctx, "gsm:dev-hugo-bifrost-admin-key", testAdminKey)
+	indirectClient, err := NewBifrostClient(Config{
+		BaseURL:     fb.URL(),
+		Secrets:     indirect,
+		AdminKeyRef: DefaultAdminKeySecretRef,
+	})
+	if err != nil {
+		t.Fatalf("NewBifrostClient(gsm indirection): %v", err)
+	}
+	if got, err := indirectClient.ListVirtualKeys(ctx); err != nil || len(got) != 5 {
+		t.Fatalf("ListVirtualKeys(gsm indirection) = (%d, %v), want (5, nil)", len(got), err)
+	}
+
+	// 3. Reject __GENERATE*__ placeholder in gsm:BIFROST_ADMIN_KEY.
+	badGSM := corefakes.NewMemorySecrets()
+	_ = badGSM.Put(ctx, "gsm:BIFROST_ADMIN_KEY", "__GENERATE_HEX32__")
+	badClient, err := NewBifrostClient(Config{
+		BaseURL:     fb.URL(),
+		Secrets:     badGSM,
+		AdminKeyRef: DefaultAdminKeySecretRef,
+	})
+	if err != nil {
+		t.Fatalf("NewBifrostClient(bad gsm): %v", err)
+	}
+	if _, err := badClient.ListVirtualKeys(ctx); !errors.Is(err, ports.ErrUpstreamUnavailable) {
+		t.Fatalf("ListVirtualKeys(placeholder gsm) err = %v, want ErrUpstreamUnavailable", err)
+	}
+}
+
+type strictSchemeSecrets struct {
+	vals map[string]string
+}
+
+func (s strictSchemeSecrets) Get(_ context.Context, ref string) (string, error) {
+	if _, err := ports.ParseSecretRef(ref); err != nil {
+		return "", err
+	}
+	if v, ok := s.vals[ref]; ok {
+		return v, nil
+	}
+	return "", ports.ErrNotFound
+}
+
+func (s strictSchemeSecrets) Put(_ context.Context, ref, value string) error {
+	if _, err := ports.ParseSecretRef(ref); err != nil {
+		return err
+	}
+	s.vals[ref] = value
+	return nil
+}
+
+// TestCR047_BugbotR1_TruncatedPaginationSyncBudget409AndUppercaseGSM verifies
+// all three Round 1 Bugbot findings:
+//  1. ListVirtualKeys fails closed with ports.ErrUpstreamUnavailable instead of
+//     returning truncated partial results when total_count > len(all).
+//  2. SyncBudget enforces the requested spending cap via SetBudget even when
+//     CreateVirtualKey hits 409 Conflict and reuses a concurrently minted key
+//     carrying a different budget.
+//  3. resolveAdminKey normalizes uppercase/mixed-case GSM: secret indirection
+//     before calling secrets.Get (which enforces lowercase ports.ParseSecretRef).
+func TestCR047_BugbotR1_TruncatedPaginationSyncBudget409AndUppercaseGSM(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("TruncatedPaginationFailsClosed", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			resp bifrostListVKResponse
+		}{
+			{
+				name: "missing_limit_with_more_items",
+				resp: bifrostListVKResponse{
+					VirtualKeys: []bifrostVKObject{{ID: "vk-1", Name: "n1", Value: "v1", IsActive: true}},
+					Count:       1,
+					TotalCount:  5,
+					Limit:       0,
+				},
+			},
+			{
+				name: "duplicate_page_ignores_offset",
+				resp: bifrostListVKResponse{
+					VirtualKeys: []bifrostVKObject{{ID: "vk-1", Name: "n1", Value: "v1", IsActive: true}},
+					Count:       1,
+					TotalCount:  5,
+					Limit:       1,
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					_ = json.NewEncoder(w).Encode(tc.resp)
+				}))
+				defer srv.Close()
+
+				client, err := NewBifrostClient(Config{
+					BaseURL:  srv.URL,
+					AdminKey: testAdminKey,
+				})
+				if err != nil {
+					t.Fatalf("NewBifrostClient: %v", err)
+				}
+				if _, err := client.ListVirtualKeys(ctx); !errors.Is(err, ports.ErrUpstreamUnavailable) {
+					t.Fatalf("ListVirtualKeys(%s) err = %v, want ErrUpstreamUnavailable", tc.name, err)
+				}
+			})
+		}
+	})
+
+	t.Run("SyncBudgetEnforcesCapOn409ConcurrentReuse", func(t *testing.T) {
+		fb := newFakeBifrostServer(t, testAdminKey, DefaultVKHeader)
+		store := openTestBillingStore(t)
+		secrets, ciph := newTestSecretsAndCipher(t)
+		acmeCtx := ports.WithAccount(ctx, testAcmeAccountID)
+
+		// Pre-create a key in Bifrost with a $100 budget while local virtual_keys
+		// has no row yet, simulating a concurrent replica minting the default name
+		// so Provision's CreateVirtualKey hits 409 Conflict and reuses it.
+		fb.mu.Lock()
+		concurrent := &fakeBifrostKey{
+			ID:        "vk-concurrent-100",
+			Name:      defaultVirtualKeyName(testAcmeAccountID),
+			Value:     "sk-bf-concurrent-100",
+			IsActive:  true,
+			AllowAll:  true,
+			Budgets:   []bifrostBudget{{ID: "bgt-orig", MaxLimit: 100.0, ResetDuration: "1M"}},
+			CreatedAt: time.Now().UTC(),
+		}
+		fb.keysByID[concurrent.ID] = concurrent
+		fb.keysByVal[concurrent.Value] = concurrent
+		fb.keysByName[concurrent.Name] = concurrent
+		fb.mu.Unlock()
+
+		client, err := NewBifrostClient(Config{
+			BaseURL:     fb.URL(),
+			VKHeader:    DefaultVKHeader,
+			Secrets:     secrets,
+			AdminKeyRef: DefaultAdminKeySecretRef,
+		})
+		if err != nil {
+			t.Fatalf("NewBifrostClient: %v", err)
+		}
+		mgr, err := NewVirtualKeyManager(VirtualKeyManagerConfig{
+			Upstream: client,
+			Repo:     store.VirtualKeys(),
+			Cipher:   ciph,
+		})
+		if err != nil {
+			t.Fatalf("NewVirtualKeyManager: %v", err)
+		}
+
+		// Request $25 cap with default reset period: SyncBudget MUST call SetBudget
+		// even though CreateVirtualKey reused vk-concurrent-100 on 409.
+		if err := mgr.SyncBudget(acmeCtx, testAcmeAccountID, 25_000_000, DefaultBudgetResetPeriod); err != nil {
+			t.Fatalf("SyncBudget on 409 concurrent key: %v", err)
+		}
+		fb.mu.Lock()
+		gotBudgets := fb.keysByID["vk-concurrent-100"].Budgets
+		gotBudgetCalls := fb.budgetCalls
+		fb.mu.Unlock()
+		if gotBudgetCalls != 1 || len(gotBudgets) != 1 || gotBudgets[0].MaxLimit != 25.0 || gotBudgets[0].ResetDuration != DefaultBudgetResetPeriod {
+			t.Fatalf("expected SetBudget to enforce $25/1M on reused key: calls=%d budgets=%+v", gotBudgetCalls, gotBudgets)
+		}
+	})
+
+	t.Run("ResolveAdminKeyNormalizesUppercaseGSMScheme", func(t *testing.T) {
+		fb := newFakeBifrostServer(t, testAdminKey, DefaultVKHeader)
+		strictSec := strictSchemeSecrets{
+			vals: map[string]string{
+				DefaultAdminKeySecretRef:         "GSM:dev-hugo-bifrost-admin-key",
+				"gsm:dev-hugo-bifrost-admin-key": testAdminKey,
+			},
+		}
+		client, err := NewBifrostClient(Config{
+			BaseURL:     fb.URL(),
+			Secrets:     strictSec,
+			AdminKeyRef: DefaultAdminKeySecretRef,
+		})
+		if err != nil {
+			t.Fatalf("NewBifrostClient: %v", err)
+		}
+		if _, err := client.ListVirtualKeys(ctx); err != nil {
+			t.Fatalf("ListVirtualKeys with uppercase GSM: indirection failed: %v", err)
+		}
+	})
 }

@@ -654,7 +654,8 @@ func RejectCrossTenant(
 		)
 	}
 	if auditor != nil {
-		_ = auditor.RecordAuthzRefusal(ctx, RefusalAuditEvent{
+		auditCtx, cancel := detachedAuditContext(ctx)
+		_ = auditor.RecordAuthzRefusal(auditCtx, RefusalAuditEvent{
 			At:        time.Now().UTC(),
 			AccountID: principal.AccountID,
 			Actor:     sanitizeAuditActor(principal.Subject),
@@ -665,6 +666,7 @@ func RejectCrossTenant(
 			Reason:    "cross_tenant",
 			Status:    http.StatusNotFound,
 		})
+		cancel()
 	}
 	if logger != nil {
 		logger.LogAttrs(ctx, slog.LevelInfo, "auth.auth_enforcer",
@@ -714,6 +716,16 @@ func (m *Middleware) sameTenant(ctx context.Context, principal Principal, target
 	return false
 }
 
+const refusalAuditTimeout = 5 * time.Second
+
+func detachedAuditContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	base := ctx
+	if base == nil {
+		base = context.Background()
+	}
+	return context.WithTimeout(context.WithoutCancel(base), refusalAuditTimeout)
+}
+
 func (m *Middleware) recordRefusalAudit(ctx context.Context, principal Principal, op OperationAuth, reason string, status int) {
 	if m.auditor == nil {
 		return
@@ -730,8 +742,10 @@ func (m *Middleware) recordRefusalAudit(ctx context.Context, principal Principal
 		Reason:    reason,
 		Status:    status,
 	}
-	if err := m.auditor.RecordAuthzRefusal(ctx, ev); err != nil && m.logger != nil {
-		m.logger.LogAttrs(ctx, slog.LevelWarn, "auth.auth_enforcer",
+	auditCtx, cancel := detachedAuditContext(ctx)
+	defer cancel()
+	if err := m.auditor.RecordAuthzRefusal(auditCtx, ev); err != nil && m.logger != nil {
+		m.logger.LogAttrs(auditCtx, slog.LevelWarn, "auth.auth_enforcer",
 			slog.String("account_id", principal.AccountID),
 			slog.String("bot_id", ""),
 			slog.String("run_id", ""),
@@ -893,9 +907,14 @@ func (a *JWTAuthenticator) Authenticate(ctx context.Context, r *http.Request) (P
 	// so `hugo dev token --user owner@acme.test --account acme` maps seamlessly
 	// to seeded `casbin_rule` rows (`g, user:<ulid>, role:<role>, acct:<ulid>`).
 	if a.store != nil {
+		if ctx != nil && ctx.Err() != nil {
+			return Principal{}, ErrUnauthenticated
+		}
 		if acct, ok := resolveAccountFromStore(ctx, a.store, accountRef); ok {
 			principal.AccountID = acct.ID
 			principal.AccountSlug = acct.Slug
+		} else if ctx != nil && ctx.Err() != nil {
+			return Principal{}, ErrUnauthenticated
 		}
 		if user, ok := resolveUserFromStore(ctx, a.store, principal.UserID, email); ok {
 			if st := strings.TrimSpace(user.Status); st != "" && !strings.EqualFold(st, "active") {
@@ -907,6 +926,8 @@ func (a *JWTAuthenticator) Authenticate(ctx context.Context, r *http.Request) (P
 			if user.DisplayName != nil {
 				principal.DisplayName = strings.TrimSpace(*user.DisplayName)
 			}
+		} else if ctx != nil && ctx.Err() != nil {
+			return Principal{}, ErrUnauthenticated
 		}
 	}
 
