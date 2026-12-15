@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/authz/enforcer"
 	"github.com/hugo-ai/hugo/internal/httpx"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
+	"github.com/hugo-ai/hugo/pkg/ports"
 )
 
 // TestCR049_AC4_MeEnrichmentAndBlockedPlanEnforcement verifies CR-049 AC4 & AC5 metadata:
@@ -173,5 +175,213 @@ func TestCR049_AC4_MeEnrichmentAndBlockedPlanEnforcement(t *testing.T) {
 	}
 	if strings.Contains(recMe2.Body.String(), "fake-argon2-hash") {
 		t.Fatalf("password hash leaked in /api/v1/me response")
+	}
+}
+
+// TestCR049_AC4_OrgMemberBlockedPersonalPlanKeepsAuthAndIsolatesOrg verifies that
+// blocking an org member via their personal workspace (`plan_id = 'blocked'`) while
+// keeping `users.status = 'active'`:
+//   - allows the blocked user to authenticate (`200 /api/v1/me` with `account_blocked: true`,
+//     NOT `401`), manage profile/password, and read views;
+//   - returns `403 account_blocked` (`0 WARN`/`0 ERROR`) on workspace mutations & inference
+//     even when their active session is the shared org (`acme`, `plan_id = 'pro'`);
+//   - leaves sibling org members on `acme` completely unaffected;
+//   - immediately restores access once their personal workspace returns to an active plan.
+func TestCR049_AC4_OrgMemberBlockedPersonalPlanKeepsAuthAndIsolatesOrg(t *testing.T) {
+	ctx := context.Background()
+	fx := setupSeededFixture(t, nil)
+
+	// Mark Acme as kind=org on `pro` plan, and add a sibling org owner (`sibling@acme.test`)
+	// so we can confirm blocking `owner@acme.test` does NOT block other org members.
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	_ = fx.store.DB().Exec(`ALTER TABLE accounts ADD COLUMN kind TEXT NOT NULL DEFAULT 'personal'`).Error
+	if err := fx.store.SetAccountKind(ctx, acmeAccountID, corestore.AccountKindOrg); err != nil {
+		t.Fatalf("SetAccountKind(acme=org): %v", err)
+	}
+	if err := fx.store.Memberships().Put(ports.WithAccount(ctx, acmeAccountID), corestore.Membership{
+		ID:        corestore.NewULID(),
+		AccountID: acmeAccountID,
+		UserID:    acmeOwnerID,
+		CreatedAt: now,
+	}); err != nil {
+		t.Fatalf("insert owner acme membership: %v", err)
+	}
+	siblingID := "01J00000000000000000SIBL01"
+	siblingName := "Acme Sibling"
+	if err := fx.store.Users().Put(ctx, corestore.User{
+		ID:          siblingID,
+		Email:       "sibling@acme.test",
+		DisplayName: &siblingName,
+		AuthType:    "sso",
+		Status:      "active",
+		CreatedAt:   now,
+	}); err != nil {
+		t.Fatalf("create sibling user: %v", err)
+	}
+	if err := fx.store.Memberships().Put(ports.WithAccount(ctx, acmeAccountID), corestore.Membership{
+		ID:        corestore.NewULID(),
+		AccountID: acmeAccountID,
+		UserID:    siblingID,
+		CreatedAt: now,
+	}); err != nil {
+		t.Fatalf("insert sibling membership: %v", err)
+	}
+	if err := fx.store.Grants().Put(ports.WithAccount(ctx, acmeAccountID), corestore.Grant{
+		ID:        corestore.NewULID(),
+		AccountID: acmeAccountID,
+		UserID:    siblingID,
+		Role:      "owner",
+		ScopeType: "acct",
+		ScopeID:   acmeAccountID,
+		GrantedBy: "seed",
+		CreatedAt: now,
+	}); err != nil {
+		t.Fatalf("insert sibling grant: %v", err)
+	}
+	if _, err := fx.enforcer.AddGroupingPolicy(ctx, enforcer.SubjectForUser(siblingID), "role:owner", enforcer.DomainForAccount(acmeAccountID)); err != nil {
+		t.Fatalf("AddGroupingPolicy(sibling): %v", err)
+	}
+
+	// Provision a personal workspace for owner@acme.test on the `blocked` plan while
+	// keeping users.status = "active" and acme.plan_id = "pro".
+	ownerPersonalID := "01J00000000000000000PER001"
+	if err := fx.store.Accounts().Put(ctx, corestore.Account{
+		ID:        ownerPersonalID,
+		Name:      "Owner Personal",
+		Slug:      "owner-personal",
+		PlanID:    corestore.BlockedPlanID,
+		CreatedAt: now,
+	}); err != nil {
+		t.Fatalf("create owner personal account: %v", err)
+	}
+	if err := fx.store.SetAccountKind(ctx, ownerPersonalID, corestore.AccountKindPersonal); err != nil {
+		t.Fatalf("SetAccountKind(personal): %v", err)
+	}
+	if err := fx.store.Memberships().Put(ports.WithAccount(ctx, ownerPersonalID), corestore.Membership{
+		ID:        corestore.NewULID(),
+		AccountID: ownerPersonalID,
+		UserID:    acmeOwnerID,
+		CreatedAt: now,
+	}); err != nil {
+		t.Fatalf("insert owner personal membership: %v", err)
+	}
+
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	auditor := enforcer.NewMemoryAuditRecorder()
+
+	mw, err := enforcer.NewMiddleware(enforcer.MiddlewareConfig{
+		Enforcer:      fx.enforcer,
+		Authenticator: fx.authenticator,
+		AccountLookup: enforcer.NewCoreAccountLookup(fx.store.Accounts()),
+		Auditor:       auditor,
+		Logger:        logger,
+	})
+	if err != nil {
+		t.Fatalf("NewMiddleware: %v", err)
+	}
+
+	meH := enforcer.NewMeHandler(fx.enforcer, logger)
+	meH.SetStore(fx.store)
+
+	r := chi.NewRouter()
+	r.Use(mw.Handler)
+	r.Get("/api/v1/me", meH.GetMe)
+	r.Put("/api/v1/me/password", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	r.Get("/api/v1/bots", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	r.Post("/api/v1/bots", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+	})
+	r.Post("/api/v1/inference/chat/completions", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+
+	ownerTok := mintTestToken(t, "owner@acme.test", "acme")
+	siblingTok := mintTestToken(t, "sibling@acme.test", "acme")
+
+	callAs := func(tok, method, path string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, nil)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Blocked org member can still authenticate (200 /me with account_blocked=true),
+	// manage password, and read views, NOT 401 locked out.
+	recMe := callAs(ownerTok, http.MethodGet, "/api/v1/me")
+	if recMe.Code != http.StatusOK {
+		t.Fatalf("blocked org member GET /api/v1/me status=%d want 200 body=%s", recMe.Code, recMe.Body.String())
+	}
+	var me gen.Me
+	if err := json.Unmarshal(recMe.Body.Bytes(), &me); err != nil {
+		t.Fatalf("decode me: %v", err)
+	}
+	if me.AccountBlocked == nil || !*me.AccountBlocked || me.PlanId == nil || *me.PlanId != corestore.BlockedPlanID {
+		t.Fatalf("expected account_blocked=true & plan_id=blocked, got %+v", me)
+	}
+	if rec := callAs(ownerTok, http.MethodPut, "/api/v1/me/password"); rec.Code != http.StatusOK {
+		t.Fatalf("blocked org member PUT /api/v1/me/password status=%d want 200", rec.Code)
+	}
+	if rec := callAs(ownerTok, http.MethodGet, "/api/v1/bots"); rec.Code != http.StatusOK {
+		t.Fatalf("blocked org member GET /api/v1/bots status=%d want 200", rec.Code)
+	}
+
+	// Mutations & inference on shared org `acme` fail closed with 403 account_blocked.
+	for _, path := range []string{"/api/v1/bots", "/api/v1/inference/chat/completions"} {
+		rec := callAs(ownerTok, http.MethodPost, path)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("blocked org member POST %s status=%d want 403 body=%s", path, rec.Code, rec.Body.String())
+		}
+		var prob httpx.Problem
+		if err := json.Unmarshal(rec.Body.Bytes(), &prob); err != nil || prob.Code != httpx.CodeAccountBlocked {
+			t.Fatalf("blocked org member POST %s problem=%+v want code=%q", path, prob, httpx.CodeAccountBlocked)
+		}
+	}
+
+	// Sibling org member on `acme` remains completely unaffected.
+	recSibMe := callAs(siblingTok, http.MethodGet, "/api/v1/me")
+	if recSibMe.Code != http.StatusOK {
+		t.Fatalf("sibling GET /api/v1/me status=%d want 200", recSibMe.Code)
+	}
+	var sibMe gen.Me
+	if err := json.Unmarshal(recSibMe.Body.Bytes(), &sibMe); err != nil {
+		t.Fatalf("decode sibling me: %v", err)
+	}
+	if sibMe.AccountBlocked != nil && *sibMe.AccountBlocked {
+		t.Fatalf("expected sibling account_blocked=false, got %+v", sibMe)
+	}
+	if rec := callAs(siblingTok, http.MethodPost, "/api/v1/bots"); rec.Code != http.StatusCreated {
+		t.Fatalf("sibling POST /api/v1/bots status=%d want 201 body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Zero WARN/ERROR logs emitted.
+	for _, line := range strings.Split(strings.TrimSpace(logBuf.String()), "\n") {
+		if line == "" {
+			continue
+		}
+		if strings.Contains(line, `"level":"WARN"`) || strings.Contains(line, `"level":"ERROR"`) {
+			t.Fatalf("unexpected WARN/ERROR log: %s", line)
+		}
+	}
+
+	// Restoring owner's personal workspace to `free` restores org access immediately.
+	if err := fx.store.DB().WithContext(ctx).Table("accounts").Where("id = ?", ownerPersonalID).Update("plan_id", "free").Error; err != nil {
+		t.Fatalf("restore personal plan: %v", err)
+	}
+	recRestoredMe := callAs(ownerTok, http.MethodGet, "/api/v1/me")
+	var restoredMe gen.Me
+	if err := json.Unmarshal(recRestoredMe.Body.Bytes(), &restoredMe); err != nil {
+		t.Fatalf("decode restored me: %v", err)
+	}
+	if restoredMe.AccountBlocked == nil || *restoredMe.AccountBlocked {
+		t.Fatalf("expected account_blocked=false after restore, got %+v", restoredMe)
+	}
+	if rec := callAs(ownerTok, http.MethodPost, "/api/v1/bots"); rec.Code != http.StatusCreated {
+		t.Fatalf("restored org member POST /api/v1/bots status=%d want 201", rec.Code)
 	}
 }

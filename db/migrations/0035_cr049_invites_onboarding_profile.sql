@@ -10,6 +10,7 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS last_name text;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS age integer;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS phone_number text;
 
+-- +goose StatementBegin
 DO $$
 BEGIN
   IF NOT EXISTS (
@@ -19,7 +20,9 @@ BEGIN
       ADD CONSTRAINT users_age_range_check
       CHECK (age IS NULL OR (age >= 13 AND age <= 150));
   END IF;
-END $$;
+END
+$$;
+-- +goose StatementEnd
 
 INSERT INTO plans (id, name, entitlements)
 VALUES (

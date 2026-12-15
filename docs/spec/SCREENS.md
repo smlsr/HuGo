@@ -1030,8 +1030,8 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | `platform-invite-revoke-<id>` | revokes a pending invite and disables the locked `INVITED` user (`revokePlatformUserInvite`, `CR-049`) |
 | `platform-users-org-filter` | filters users belonging to a specific Organization (`org_id=<id>`) |
 | `platform-user-edit-<id>` | opens inline edit form to update display name, status, or personal plan via `updatePlatformUser` |
-| `platform-user-block-<id>` | places an active user's account onto the `blocked` (`Blocked / Deactivated`) plan via `updatePlatformUser` (`CR-049`) |
-| `platform-user-restore-<id>` | restores a blocked user's account back to an active plan via `updatePlatformUser` (`CR-049`) |
+| `platform-user-block-<id>` | places an active user onto the `blocked` (`Blocked / Deactivated`) plan via `updatePlatformUser` (`{ plan_id: 'blocked' }`, keeping `users.status = 'active'` so `shell-account-blocked-banner`, profile/password self-service, and sign-out stay reachable while workspace mutations return `403 account_blocked`, `CR-049`) |
+| `platform-user-restore-<id>` | restores a blocked user back to an active plan via `updatePlatformUser` (restoring `status: 'active'` when previously blocked/suspended/disabled without unlocking `INVITED` accounts, `CR-049`) |
 | `platform-user-assign-save-<id>` | assigns or updates the user's Organization membership and Casbin role via `assignPlatformUserMembership` |
 | `platform-user-set-individual-<id>` | reverts an Organization Member to a standalone Individual account via `assignPlatformUserMembership` |
 

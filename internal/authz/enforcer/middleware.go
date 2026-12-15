@@ -421,6 +421,15 @@ type AccountPlanLookup interface {
 	ResolveAccountPlanID(ctx context.Context, accountID string) (planID string, ok bool)
 }
 
+// UserBlockedPlanLookup optionally reports whether an authenticated user's
+// personal workspace is assigned to the system-protected `blocked` plan so
+// blocking an individual user enforces `403 account_blocked` across all of
+// their sessions (including shared org sessions) without mutating shared
+// organization plans or locking them out of authentication (`CR-049`).
+type UserBlockedPlanLookup interface {
+	IsUserPersonalPlanBlocked(ctx context.Context, userID string) bool
+}
+
 // NewCoreAccountLookup adapts a `*corestore.AccountRepo` to AccountLookup.
 func NewCoreAccountLookup(accounts *corestore.AccountRepo) AccountLookup {
 	return coreAccountLookup{accounts: accounts}
@@ -459,6 +468,13 @@ func (l coreAccountLookup) ResolveAccountPlanID(ctx context.Context, accountID s
 		return strings.ToLower(strings.TrimSpace(acct.PlanID)), true
 	}
 	return "", false
+}
+
+func (l coreAccountLookup) IsUserPersonalPlanBlocked(ctx context.Context, userID string) bool {
+	if l.accounts == nil {
+		return false
+	}
+	return l.accounts.HasBlockedPersonalAccount(ctx, userID)
 }
 
 // MiddlewareConfig configures the OpenAPI `x-authz` HTTP authorization
@@ -646,17 +662,26 @@ func (m *Middleware) Handler(next http.Handler) http.Handler {
 		// permitting Platform Admin management, `/api/v1/me`, `/api/v1/me/profile`,
 		// `/api/v1/me/password`, and non-execution read views so the UI renders
 		// cleanly without WARN/ERROR log spam.
+		accountBlocked := false
 		if strings.TrimSpace(principal.AccountID) != "" {
 			if planLookup, ok := m.accountLookup.(AccountPlanLookup); ok {
 				if planID, found := planLookup.ResolveAccountPlanID(r.Context(), principal.AccountID); found && corestore.IsBlockedPlanID(planID) {
-					if !isAllowedOnBlockedAccount(op, r.Method) {
-						m.recordRefusalAudit(r.Context(), principal, op, "account_blocked", http.StatusForbidden)
-						m.logRefusal(r.Context(), principal.AccountID, "account_blocked", op.Obj, op.Act)
-						httpx.ErrorContext(w, r.Context(), http.StatusForbidden, httpx.CodeAccountBlocked, errors.New("account is blocked or deactivated"))
-						return
-					}
+					accountBlocked = true
 				}
 			}
+		}
+		if !accountBlocked && strings.TrimSpace(principal.UserID) != "" {
+			if userLookup, ok := m.accountLookup.(UserBlockedPlanLookup); ok {
+				if userLookup.IsUserPersonalPlanBlocked(r.Context(), principal.UserID) {
+					accountBlocked = true
+				}
+			}
+		}
+		if accountBlocked && !isAllowedOnBlockedAccount(op, r.Method) {
+			m.recordRefusalAudit(r.Context(), principal, op, "account_blocked", http.StatusForbidden)
+			m.logRefusal(r.Context(), principal.AccountID, "account_blocked", op.Obj, op.Act)
+			httpx.ErrorContext(w, r.Context(), http.StatusForbidden, httpx.CodeAccountBlocked, errors.New("account is blocked or deactivated"))
+			return
 		}
 
 		ctx := WithPrincipal(r.Context(), principal)

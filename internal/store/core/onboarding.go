@@ -414,3 +414,87 @@ func MarkInviteClaimedTx(tx *gorm.DB, inviteID, userID string, now time.Time) er
 	}
 	return nil
 }
+
+// HasBlockedPersonalAccount reports whether userID holds a membership in any
+// personal workspace (`kind = 'personal'`) currently assigned to the
+// system-protected `blocked` plan. Uses a fast-path query on `accounts` so
+// normal unblocked traffic returns in one query and stays PostgreSQL RLS-safe.
+func (s *Store) HasBlockedPersonalAccount(ctx context.Context, userID string) bool {
+	if s == nil || s.db == nil {
+		return false
+	}
+	uid := strings.TrimSpace(userID)
+	if uid == "" {
+		return false
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	db := s.dbFromCtx(ctx)
+	if !HasTable(db, "accounts") || !HasTable(db, "memberships") {
+		return false
+	}
+	var rawBlockedIDs []string
+	if err := db.Table("accounts").
+		Where("LOWER(plan_id) = ?", BlockedPlanID).
+		Pluck("id", &rawBlockedIDs).Error; err != nil || len(rawBlockedIDs) == 0 {
+		return false
+	}
+	cleanBlockedIDs := make([]string, 0, len(rawBlockedIDs))
+	for _, rawID := range rawBlockedIDs {
+		if aid := trimBPChar(rawID); aid != "" {
+			cleanBlockedIDs = append(cleanBlockedIDs, aid)
+		}
+	}
+	if len(cleanBlockedIDs) == 0 {
+		return false
+	}
+	kinds, err := s.ListAccountKinds(ctx, cleanBlockedIDs)
+	if err != nil {
+		return false
+	}
+	personalBlockedIDs := make([]string, 0, len(cleanBlockedIDs))
+	for _, aid := range cleanBlockedIDs {
+		if k := kinds[aid]; k == "" || k == AccountKindPersonal {
+			personalBlockedIDs = append(personalBlockedIDs, aid)
+		}
+	}
+	if len(personalBlockedIDs) == 0 {
+		return false
+	}
+	if s.Dialect() == DialectPostgres {
+		matched := false
+		_ = s.InTx(ctx, func(txCtx context.Context) error {
+			txDB := s.TxDB(txCtx)
+			var prevAcct string
+			_ = txDB.Raw("SELECT COALESCE(current_setting('app.account_id', true), '')").Scan(&prevAcct).Error
+			defer func() {
+				_ = txDB.Exec("SELECT set_config('app.account_id', ?, true)", prevAcct).Error
+			}()
+			for _, aid := range personalBlockedIDs {
+				if err := txDB.Exec("SELECT set_config('app.account_id', ?, true)", aid).Error; err != nil {
+					return err
+				}
+				var cnt int64
+				if err := txDB.Table("memberships").
+					Where("account_id = ? AND user_id = ?", aid, uid).
+					Count(&cnt).Error; err != nil {
+					return err
+				}
+				if cnt > 0 {
+					matched = true
+					return nil
+				}
+			}
+			return nil
+		})
+		return matched
+	}
+	var cnt int64
+	if err := db.Table("memberships").
+		Where("account_id IN ? AND user_id = ?", personalBlockedIDs, uid).
+		Count(&cnt).Error; err != nil {
+		return false
+	}
+	return cnt > 0
+}

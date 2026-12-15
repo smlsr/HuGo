@@ -498,6 +498,15 @@ func (r *AccountRepo) GetBySlug(ctx context.Context, slug string) (Account, erro
 	return out, nil
 }
 
+// HasBlockedPersonalAccount reports whether userID holds a membership in any
+// personal workspace currently assigned to the system-protected `blocked` plan.
+func (r *AccountRepo) HasBlockedPersonalAccount(ctx context.Context, userID string) bool {
+	if r == nil || r.cfg.store == nil {
+		return false
+	}
+	return r.cfg.store.HasBlockedPersonalAccount(ctx, userID)
+}
+
 // --- 2. UserRepo (global) ---
 
 // UserRepo implements ports.UserRepo[User].

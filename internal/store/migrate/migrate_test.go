@@ -1983,3 +1983,43 @@ func TestCloudMigrations_PostgresIndexExpressionsParenthesized(t *testing.T) {
 		}
 	}
 }
+
+// TestCloudMigrations_GooseDollarQuotedBlocksAnnotated verifies that every
+// PL/pgSQL dollar-quoted (`DO $$ ... $$;`) block in every embedded cloud
+// migration is wrapped in `-- +goose StatementBegin` / `-- +goose StatementEnd`
+// so goose/v3 never splits on internal semicolons during `hugo-cloud migrate up`.
+func TestCloudMigrations_GooseDollarQuotedBlocksAnnotated(t *testing.T) {
+	t.Parallel()
+
+	fsys := db.CloudMigrations()
+	entries, err := fs.ReadDir(fsys, ".")
+	if err != nil {
+		t.Fatalf("read embedded cloud migrations: %v", err)
+	}
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".sql") {
+			continue
+		}
+		raw, err := fs.ReadFile(fsys, entry.Name())
+		if err != nil {
+			t.Fatalf("read %s: %v", entry.Name(), err)
+		}
+		inBlock := false
+		for lineNum, line := range strings.Split(string(raw), "\n") {
+			trimmed := strings.TrimSpace(line)
+			switch {
+			case strings.HasPrefix(trimmed, "-- +goose StatementBegin"):
+				inBlock = true
+			case strings.HasPrefix(trimmed, "-- +goose StatementEnd"):
+				inBlock = false
+			case strings.HasPrefix(trimmed, "--"):
+				continue
+			case strings.Contains(trimmed, "$$") && !inBlock:
+				t.Errorf("%s:%d: dollar-quoted block (`$$`) must be enclosed in `-- +goose StatementBegin` / `-- +goose StatementEnd` for goose/v3", entry.Name(), lineNum+1)
+			}
+		}
+		if inBlock {
+			t.Errorf("%s: unclosed `-- +goose StatementBegin` without matching `-- +goose StatementEnd`", entry.Name())
+		}
+	}
+}

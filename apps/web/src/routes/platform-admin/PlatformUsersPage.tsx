@@ -190,7 +190,9 @@ export function PlatformUsersPage({
   const [editingUserId, setEditingUserId] = useState<string | null>(null);
   const [editDisplayName, setEditDisplayName] = useState('');
   const [editStatus, setEditStatus] = useState<UserStatus>('active');
+  const [editInitialStatus, setEditInitialStatus] = useState<UserStatus>('active');
   const [editPlanId, setEditPlanId] = useState('');
+  const [editInitialPlanId, setEditInitialPlanId] = useState('');
 
   // Org membership assignment state
   const [assignOrgByUser, setAssignOrgByUser] = useState<Record<string, string>>({});
@@ -430,10 +432,13 @@ export function PlatformUsersPage({
     },
     onSuccess: async (updated) => {
       setEditingUserId(null);
+      const planLabel = updated.account_blocked
+        ? 'Blocked / Deactivated'
+        : updated.primary_plan_name ?? updated.primary_plan_id;
       setBanner({
         tone: 'ok',
         statusLabel: 'Updated',
-        text: `Updated ${updated.display_name || updated.email} (status: ${updated.status}).`,
+        text: `Updated ${updated.display_name || updated.email} (status: ${updated.status}${planLabel ? `, plan: ${planLabel}` : ''}).`,
       });
       await queryClient.invalidateQueries({ queryKey: USERS_QUERY_KEY });
     },
@@ -571,8 +576,21 @@ export function PlatformUsersPage({
     setEditingUserId(u.id);
     setEditDisplayName(u.display_name || '');
     const normalized = (u.status || 'active').toLowerCase() as UserStatus;
-    setEditStatus(USER_STATUSES.includes(normalized) ? normalized : 'active');
-    setEditPlanId(u.primary_plan_id ?? u.invited_plan_id ?? '');
+    const resolvedStatus: UserStatus = USER_STATUSES.includes(normalized) ? normalized : 'active';
+    setEditStatus(resolvedStatus);
+    setEditInitialStatus(resolvedStatus);
+    // Only pre-fill plan_id from a user's personal workspace or pending invite.
+    // For organization members (`primary_account_kind === 'org'`), `primary_plan_id`
+    // reflects the shared organization's plan rather than a personal workspace plan,
+    // so leave the personal plan selector unset unless explicitly changed.
+    const initialPlan =
+      resolvedStatus === 'invited'
+        ? u.invited_plan_id ?? ''
+        : u.primary_account_kind === 'personal'
+          ? u.primary_plan_id ?? ''
+          : '';
+    setEditPlanId(initialPlan);
+    setEditInitialPlanId(initialPlan);
   }
 
   function handleInviteUserSubmit(event: FormEvent<HTMLFormElement>) {
@@ -634,13 +652,14 @@ export function PlatformUsersPage({
     event.preventDefault();
     if (!editingUserId) return;
     setBanner(null);
+    const body: PlatformUserUpdateRequest = {
+      display_name: editDisplayName.trim(),
+      ...(editStatus !== editInitialStatus ? { status: editStatus } : {}),
+      ...(editPlanId && editPlanId !== editInitialPlanId ? { plan_id: editPlanId } : {}),
+    };
     updateUserMutation.mutate({
       userId: editingUserId,
-      body: {
-        display_name: editDisplayName.trim(),
-        status: editStatus,
-        ...(editPlanId ? { plan_id: editPlanId } : {}),
-      },
+      body,
     });
   }
 
@@ -1169,14 +1188,26 @@ export function PlatformUsersPage({
                 <tbody>
                   {filteredUsers.map((u) => {
                     const isIndividual = u.membership_type === 'individual';
-                    const isInvited = (u.status ?? '').toLowerCase() === 'invited';
+                    const userStatus = (u.status ?? '').toLowerCase();
+                    const isInvited = userStatus === 'invited';
+                    const isRestorableNonActive =
+                      userStatus === 'blocked' ||
+                      userStatus === 'suspended' ||
+                      userStatus === 'disabled';
                     const isBlocked =
-                      Boolean(u.account_blocked) ||
-                      (u.status ?? '').toLowerCase() === 'blocked' ||
-                      (u.primary_plan_id ?? '').toLowerCase() === 'blocked';
+                      !isInvited &&
+                      (Boolean(u.account_blocked) ||
+                        userStatus === 'blocked' ||
+                        (u.primary_plan_id ?? '').toLowerCase() === 'blocked');
+                    const planIsBlocked =
+                      u.primary_account_kind === 'personal'
+                        ? (u.primary_plan_id ?? '').toLowerCase() === 'blocked'
+                        : Boolean(u.account_blocked);
                     const displayPlanName = isInvited
                       ? u.invited_plan_name ?? u.invited_plan_id ?? u.primary_plan_name ?? 'Default'
-                      : u.primary_plan_name ?? u.primary_plan_id ?? '—';
+                      : isBlocked
+                        ? 'Blocked / Deactivated'
+                        : u.primary_plan_name ?? u.primary_plan_id ?? '—';
                     const defaultOrgId =
                       u.primary_account_kind === 'org' && u.primary_account_id
                         ? u.primary_account_id
@@ -1332,14 +1363,14 @@ export function PlatformUsersPage({
                                   onClick={() =>
                                     updateUserMutation.mutate({
                                       userId: u.id,
-                                      body: { status: 'blocked', plan_id: 'blocked' },
+                                      body: { plan_id: 'blocked' },
                                     })
                                   }
                                 >
                                   Block
                                 </Button>
                               )}
-                              {canWrite && isBlocked && (
+                              {canWrite && !isInvited && isBlocked && (
                                 <Button
                                   type="button"
                                   variant="outline"
@@ -1349,7 +1380,12 @@ export function PlatformUsersPage({
                                   onClick={() =>
                                     updateUserMutation.mutate({
                                       userId: u.id,
-                                      body: { status: 'active', plan_id: 'free' },
+                                      body: {
+                                        ...(isRestorableNonActive ? { status: 'active' } : {}),
+                                        ...(planIsBlocked || !isRestorableNonActive
+                                          ? { plan_id: 'free' }
+                                          : {}),
+                                      },
                                     })
                                   }
                                 >
