@@ -20,6 +20,11 @@
     min-height: var(--hugo-control-height-md, 36px);
   }
 
+  input[type="checkbox"],
+  input[type="radio"] {
+    accent-color: var(--hugo-switch-track-on, #2563EB);
+  }
+
   button:not([data-icon-only]):not([role="switch"]):not([data-entity-label-trigger]) {
     padding-inline: var(--hugo-control-padding-x-sm, 14px);
     padding-block: 6px;

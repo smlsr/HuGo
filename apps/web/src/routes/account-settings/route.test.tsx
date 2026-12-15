@@ -759,4 +759,63 @@ describe('WEB-ACCOUNT-SETTINGS (S22: Account and settings)', () => {
     expect(document.querySelector('[data-state="empty"]')).toBeInTheDocument();
     expect(screen.getByTestId('settings-status-pill')).toHaveTextContent('Empty');
   });
+
+  it('CR-051 AC1: Storage & MFA site-policy defaults renders active blue track on enabled toggles and toggles state cleanly', async () => {
+    const user = userEvent.setup();
+    const fetchImpl = createHappyFetch();
+    renderSettingsShell({ fetchImpl });
+
+    expect(await screen.findByTestId('settings-storage-mfa-card')).toBeInTheDocument();
+
+    const preferLocal = screen.getByTestId('settings-mfa-prefer-local');
+    const mailOtp = screen.getByTestId('settings-mfa-mail-otp');
+    const smsOtp = screen.getByTestId('settings-mfa-sms-otp');
+
+    // On initial load: Prefer local host browser profile is ON (active blue), Mail/SMS OTP are OFF (neutral slate).
+    expect(preferLocal).toHaveAttribute('role', 'switch');
+    expect(preferLocal).toHaveAttribute('aria-checked', 'true');
+    expect(preferLocal).toHaveAttribute('data-state', 'checked');
+    expect(preferLocal).toHaveAttribute('data-checked');
+    expect(preferLocal).toHaveClass('hugo-switch-track', 'hugo-switch-track--checked', 'bg-[#2563eb]', 'border-[#3b82f6]');
+    expect(preferLocal.style.backgroundColor).toBe('var(--hugo-switch-track-on, #2563EB)');
+    expect(preferLocal.style.borderColor).toBe('var(--hugo-switch-border-on, #3B82F6)');
+    expect(preferLocal.style.boxShadow).toBe('var(--hugo-switch-glow-on)');
+
+    for (const offSwitch of [mailOtp, smsOtp]) {
+      expect(offSwitch).toHaveAttribute('role', 'switch');
+      expect(offSwitch).toHaveAttribute('aria-checked', 'false');
+      expect(offSwitch).toHaveAttribute('data-state', 'unchecked');
+      expect(offSwitch).toHaveAttribute('data-unchecked');
+      expect(offSwitch).toHaveClass('hugo-switch-track', 'hugo-switch-track--unchecked');
+      expect(offSwitch).not.toHaveClass('hugo-switch-track--checked', 'bg-[#2563eb]');
+      expect(offSwitch.style.backgroundColor).toBe('var(--hugo-switch-track-off, var(--hugo-fill-control))');
+      expect(offSwitch.style.boxShadow).toBe('none');
+    }
+
+    // Clicking Allow mail OTP match and Allow SMS OTP match enables active blue styling.
+    await user.click(mailOtp);
+    expect(mailOtp).toHaveAttribute('aria-checked', 'true');
+    expect(mailOtp).toHaveAttribute('data-state', 'checked');
+    expect(mailOtp).toHaveClass('hugo-switch-track--checked', 'bg-[#2563eb]');
+    expect(mailOtp.style.backgroundColor).toBe('var(--hugo-switch-track-on, #2563EB)');
+
+    await user.click(smsOtp);
+    expect(smsOtp).toHaveAttribute('aria-checked', 'true');
+    expect(smsOtp).toHaveAttribute('data-state', 'checked');
+    expect(smsOtp).toHaveClass('hugo-switch-track--checked', 'bg-[#2563eb]');
+    expect(smsOtp.style.backgroundColor).toBe('var(--hugo-switch-track-on, #2563EB)');
+
+    // Clicking Prefer local host browser profile disables it and restores neutral slate track styling.
+    await user.click(preferLocal);
+    expect(preferLocal).toHaveAttribute('aria-checked', 'false');
+    expect(preferLocal).toHaveAttribute('data-state', 'unchecked');
+    expect(preferLocal).toHaveClass('hugo-switch-track--unchecked');
+    expect(preferLocal).not.toHaveClass('hugo-switch-track--checked', 'bg-[#2563eb]');
+    expect(preferLocal.style.backgroundColor).toBe('var(--hugo-switch-track-off, var(--hugo-fill-control))');
+
+    // Primary Save MFA policy submit button uses HuGo primary accent styling while remaining enabled.
+    const saveBtn = screen.getByTestId('settings-mfa-policy-save');
+    expect(saveBtn).toBeEnabled();
+    expect(saveBtn.style.backgroundColor).toBe('var(--hugo-bot-accent, var(--hugo-identity-indigo))');
+  });
 });
