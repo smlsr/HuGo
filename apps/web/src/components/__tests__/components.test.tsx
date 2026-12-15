@@ -243,4 +243,76 @@ describe('UIF-WEB-UI shared UI, chat timeline, and live computer components', ()
       unmount();
     }
   });
+
+  test('CR-051 AC2: shared Switch primitive renders active blue track when checked, neutral slate when unchecked, and muted disabled state', async () => {
+    const user = userEvent.setup();
+    const onDisabledToggle = vi.fn();
+
+    render(
+      <div>
+        <Switch data-testid="switch-on" label="Enabled switch" checked />
+        <Switch data-testid="switch-off" label="Disabled track switch" checked={false} />
+        <Switch data-testid="switch-interactive" label="Interactive switch" defaultChecked={false} />
+        <Switch
+          data-testid="switch-locked"
+          label="Locked switch"
+          checked
+          disabled
+          onCheckedChange={onDisabledToggle}
+        />
+      </div>,
+    );
+
+    const onSwitch = screen.getByTestId('switch-on');
+    expect(onSwitch).toHaveAttribute('role', 'switch');
+    expect(onSwitch).toHaveAttribute('aria-checked', 'true');
+    expect(onSwitch).toHaveAttribute('data-state', 'checked');
+    expect(onSwitch).toHaveAttribute('data-checked');
+    expect(onSwitch).toHaveClass('hugo-switch-track', 'hugo-switch-track--checked', 'bg-[#2563eb]', 'border-[#3b82f6]', 'hugo-focus-ring');
+    expect(onSwitch.style.backgroundColor).toBe('var(--hugo-switch-track-on, #2563EB)');
+    expect(onSwitch.style.borderColor).toBe('var(--hugo-switch-border-on, #3B82F6)');
+    expect(onSwitch.style.boxShadow).toBe('var(--hugo-switch-glow-on)');
+    const onThumb = onSwitch.querySelector('.hugo-switch-thumb') as HTMLElement | null;
+    expect(onThumb).not.toBeNull();
+    expect(onThumb).toHaveAttribute('data-state', 'checked');
+    expect(onThumb).toHaveClass('translate-x-5');
+    expect(onThumb?.style.backgroundColor).toBe('var(--hugo-switch-thumb-on, #FFFFFF)');
+
+    const offSwitch = screen.getByTestId('switch-off');
+    expect(offSwitch).toHaveAttribute('aria-checked', 'false');
+    expect(offSwitch).toHaveAttribute('data-state', 'unchecked');
+    expect(offSwitch).toHaveAttribute('data-unchecked');
+    expect(offSwitch).toHaveClass('hugo-switch-track', 'hugo-switch-track--unchecked');
+    expect(offSwitch).not.toHaveClass('hugo-switch-track--checked', 'bg-[#2563eb]');
+    expect(offSwitch.style.backgroundColor).toBe('var(--hugo-switch-track-off, var(--hugo-fill-control))');
+    expect(offSwitch.style.borderColor).toBe('var(--hugo-switch-border-off, var(--hugo-fill-border-strong))');
+    expect(offSwitch.style.boxShadow).toBe('none');
+    const offThumb = offSwitch.querySelector('.hugo-switch-thumb') as HTMLElement | null;
+    expect(offThumb).not.toBeNull();
+    expect(offThumb).toHaveAttribute('data-state', 'unchecked');
+    expect(offThumb).toHaveClass('translate-x-0');
+
+    // Interactive uncontrolled toggle transitions cleanly between neutral slate and active blue.
+    const interactive = screen.getByTestId('switch-interactive');
+    expect(interactive).toHaveAttribute('aria-checked', 'false');
+    expect(interactive).toHaveClass('hugo-switch-track--unchecked');
+    await user.click(interactive);
+    expect(interactive).toHaveAttribute('aria-checked', 'true');
+    expect(interactive).toHaveAttribute('data-state', 'checked');
+    expect(interactive).toHaveClass('hugo-switch-track--checked', 'bg-[#2563eb]');
+    expect(interactive.style.backgroundColor).toBe('var(--hugo-switch-track-on, #2563EB)');
+    await user.click(interactive);
+    expect(interactive).toHaveAttribute('aria-checked', 'false');
+    expect(interactive).toHaveAttribute('data-state', 'unchecked');
+    expect(interactive).toHaveClass('hugo-switch-track--unchecked');
+    expect(interactive.style.backgroundColor).toBe('var(--hugo-switch-track-off, var(--hugo-fill-control))');
+
+    // Disabled switch retains checked blue styling with muted disabled state and ignores clicks.
+    const locked = screen.getByTestId('switch-locked');
+    expect(locked).toHaveAttribute('aria-disabled', 'true');
+    expect(locked).toHaveAttribute('data-disabled');
+    expect(locked).toHaveClass('data-[disabled]:opacity-50', 'data-[disabled]:cursor-not-allowed', 'hugo-switch-track--checked');
+    await user.click(locked);
+    expect(onDisabledToggle).not.toHaveBeenCalled();
+  });
 });

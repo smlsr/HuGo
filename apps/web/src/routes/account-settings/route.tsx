@@ -861,6 +861,7 @@ export function AccountSettingsRoute({
                     </div>
                     <Button
                       type="submit"
+                      variant="primary"
                       size="sm"
                       data-testid="settings-mfa-policy-save"
                       disabled={

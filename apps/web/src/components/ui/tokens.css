@@ -15,6 +15,24 @@
   --hugo-ink-accent: var(--hugo-identity-teal);
   --hugo-border-subtle: var(--hugo-fill-border);
   --hugo-border-default: var(--hugo-fill-border-strong);
+  --hugo-switch-track-off: var(--hugo-fill-control);
+  --hugo-switch-border-off: var(--hugo-fill-border-strong);
+  --hugo-switch-track-on: #2563EB;
+  --hugo-switch-border-on: #3B82F6;
+  --hugo-switch-glow-on: 0 0 0 1px rgba(59, 130, 246, 0.35), 0 0 10px rgba(37, 99, 235, 0.45);
+  --hugo-switch-thumb-off: var(--hugo-ink-primary);
+  --hugo-switch-thumb-on: #FFFFFF;
+}
+
+[data-theme="light"] {
+  --hugo-switch-border-on: #1D4ED8;
+  --hugo-switch-glow-on: 0 0 0 1px rgba(37, 99, 235, 0.25), 0 0 8px rgba(37, 99, 235, 0.25);
+}
+
+[data-theme="high-contrast"] {
+  --hugo-switch-border-on: #7AA7FF;
+  --hugo-switch-glow-on: 0 0 0 1px #7AA7FF;
+  --hugo-switch-thumb-off: #FFFFFF;
 }
 
 .hugo-ui-root {
@@ -32,7 +50,7 @@
 }
 
 .hugo-transition {
-  transition-property: background-color, border-color, color, opacity, transform;
+  transition-property: background-color, border-color, box-shadow, color, opacity, transform;
   transition-duration: var(--hugo-motion-fast);
   transition-timing-function: ease-out;
 }
@@ -87,5 +105,38 @@
     box-sizing: border-box;
     padding-left: 38px;
     padding-right: var(--hugo-input-padding-x, 14px);
+  }
+
+  .hugo-switch-track {
+    border-radius: var(--hugo-radius-pill);
+    background-color: var(--hugo-switch-track-off, var(--hugo-fill-control));
+    border-color: var(--hugo-switch-border-off, var(--hugo-fill-border-strong));
+    box-shadow: none;
+  }
+
+  .hugo-switch-track[data-checked],
+  .hugo-switch-track[aria-checked="true"],
+  .hugo-switch-track[data-state="checked"] {
+    background-color: var(--hugo-switch-track-on, #2563EB);
+    border-color: var(--hugo-switch-border-on, #3B82F6);
+    box-shadow: var(--hugo-switch-glow-on);
+  }
+
+  .hugo-switch-track[data-disabled],
+  .hugo-switch-track[aria-disabled="true"],
+  .hugo-switch-track:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  .hugo-switch-thumb {
+    border-radius: var(--hugo-radius-pill);
+    background-color: var(--hugo-switch-thumb-off, var(--hugo-ink-primary));
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+  }
+
+  .hugo-switch-thumb[data-checked],
+  .hugo-switch-thumb[data-state="checked"] {
+    background-color: var(--hugo-switch-thumb-on, #FFFFFF);
   }
 }
