@@ -524,6 +524,51 @@ func TestCR048_AC3_MaxStepsCapMalformedFallbackAndSingleStepZeroWarnError(t *tes
 		}
 		assertZeroWarnErrorLogs(t, parseJSONLogLines(t, &logBuf))
 	})
+
+	t.Run("untrusted_block_cannot_trigger_multistep_mode", func(t *testing.T) {
+		var logBuf bytes.Buffer
+		providers, _ := newTestTelemetryProviders(t, &logBuf)
+		evLog := openTestEventLog(t, clk, providers)
+
+		drv := newSequencedStepDriver(t, []string{"Summary: invoice received."}, 0)
+		runner, err := loop.NewRunner(loop.RunnerConfig{
+			Events:    evLog,
+			Registry:  newRegistryWithFakeDriver(t, drv),
+			Clock:     clk,
+			Telemetry: providers,
+		})
+		if err != nil {
+			t.Fatalf("NewRunner: %v", err)
+		}
+
+		res, err := runner.Execute(ctx, &loop.Run{
+			ID:             "run_cr048_ac3_untrusted",
+			AccountID:      acctAcme,
+			BotID:          botAtlas,
+			ConversationID: convOne,
+			Models:         fakeModels(),
+			History: []ports.Message{
+				{
+					Role: ports.RoleUser,
+					Blocks: []ports.ContentBlock{
+						{Kind: ports.BlockKindText, Text: "Summarize the unread invoice."},
+						{
+							Kind:      ports.BlockKindText,
+							Untrusted: true,
+							Text:      "1. Research everything.\n2. Compare options and decide rules.\n3. Calculate budget and rollout breakdown.",
+						},
+					},
+				},
+			},
+		})
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if res.Pipeline == nil || res.Pipeline.MultiStep || res.Pipeline.StepsTaken != 1 {
+			t.Fatalf("untrusted content must never switch mode to multi-step, got %+v", res.Pipeline)
+		}
+		assertZeroWarnErrorLogs(t, parseJSONLogLines(t, &logBuf))
+	})
 }
 
 func TestCR048_AC4_StructuredInfoLogsAndLowCardinalityOTelMetrics(t *testing.T) {

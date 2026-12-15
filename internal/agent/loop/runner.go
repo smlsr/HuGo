@@ -641,7 +641,20 @@ func (r *Runner) Execute(ctx context.Context, run *Run) (*RunResult, error) {
 	pipeCfg := rawPipeCfg.Normalized(maxSteps)
 	isFollowUp := DetectFollowUp(run.History)
 	latestUserPrompt := ExtractLatestUserPrompt(run.History)
-	multiStep := ShouldRunMultiStep(latestUserPrompt, isFollowUp, pipeCfg)
+	multiStep := false
+	switch pipeCfg.Mode {
+	case MultiStepEnabled:
+		multiStep = true
+	case MultiStepDisabled:
+		multiStep = false
+	default:
+		// Unattended background routine runs use the CR-018 Stage 7 settle
+		// framing/sentinel contract; do not auto-trigger conversational
+		// multi-step loops on boilerplate unattended framing unless explicitly enabled.
+		if origin != "routine" {
+			multiStep = ShouldRunMultiStep(latestUserPrompt, isFollowUp, pipeCfg)
+		}
+	}
 	var taskPlan TaskPlan
 	if multiStep {
 		taskPlan = BuildTaskPlan(latestUserPrompt, isFollowUp, pipeCfg.MaxPipelineSteps)

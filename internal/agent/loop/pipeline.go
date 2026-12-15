@@ -234,8 +234,10 @@ func DetectFollowUp(history []ports.Message) bool {
 	return false
 }
 
-// ExtractLatestUserPrompt extracts concatenated text blocks from the most
-// recent user message in history.
+// ExtractLatestUserPrompt extracts concatenated trusted text blocks from the
+// most recent user message in history. Untrusted blocks (web pages, emails,
+// MCP outputs, routine check candidates) are deliberately excluded so untrusted
+// text can never change execution mode (docs/spec/DOMAIN-FLOWS.md F2).
 func ExtractLatestUserPrompt(history []ports.Message) string {
 	for i := len(history) - 1; i >= 0; i-- {
 		if history[i].Role != ports.RoleUser {
@@ -243,6 +245,9 @@ func ExtractLatestUserPrompt(history []ports.Message) string {
 		}
 		var parts []string
 		for _, blk := range history[i].Blocks {
+			if blk.Untrusted {
+				continue
+			}
 			if blk.Kind == ports.BlockKindText && strings.TrimSpace(blk.Text) != "" {
 				parts = append(parts, strings.TrimSpace(blk.Text))
 			}
