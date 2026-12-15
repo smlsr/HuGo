@@ -1329,7 +1329,7 @@ func (r *Runner) streamTurnWithOptions(
 					continue
 				}
 				d.Text = safeChunk
-			} else if hasActive {
+			} else if hasActive && d.Kind != ports.DeltaUsage {
 				flushActiveFilter()
 				if firstErr != nil {
 					continue

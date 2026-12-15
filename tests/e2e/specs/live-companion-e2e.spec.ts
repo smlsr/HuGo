@@ -1033,7 +1033,7 @@ test.describe.serial('0- LIVE E2E: Individual Companion + HuGo Inference AUTO Mo
     expect(t1.replyText).toMatch(/99\.95/);
     expect(t1.replyText, 'Task 1 must decide Plan Alpha as the winning plan').toMatch(/plan\s+alpha/i);
     expect(t1.replyText, 'Task 1 must compute baseline latency sum = 500 ms').toMatch(
-      /(?<![\d,])500(?:\.0+)?\b/,
+      /(?<![\d,])500(?:\.0+)?(?!\d)/,
     );
     expect(t1.replyText, 'Task 1 must compute observed success rate = 99.75%').toContain('99.75');
     expect(t1.replyText, 'Task 1 must compute Plan Alpha monthly cost = $2,160').toMatch(/2,?160/);
@@ -1242,7 +1242,7 @@ test.describe.serial('0- LIVE E2E: Individual Companion + HuGo Inference AUTO Mo
     expect(
       combinedAssistantHistory,
       'Persisted assistant history missing baseline latency sum = 500 ms',
-    ).toMatch(/(?<![\d,])500(?:\.0+)?\b/);
+    ).toMatch(/(?<![\d,])500(?:\.0+)?(?!\d)/);
     expect(combinedAssistantHistory).toMatch(/plan\s+alpha/i);
     expect(combinedAssistantHistory).toMatch(/2,?160/);
     expect(combinedAssistantHistory).toMatch(/7,?200/);
