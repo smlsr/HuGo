@@ -20,7 +20,7 @@ usage: vertex_models.sh --project <gcp-project-id> [options]
 Options:
   --project <id>         GCP project ID (or PROJECT / VERTEX_PROJECT_ID)
   --quota-project <id>   GCP quota project ID for x-goog-user-project (default: --project)
-  --regions <csv>        Comma-separated Vertex regions (default: us-central1)
+  --regions <csv>        Comma-separated Vertex regions (default: global,us-central1)
   --publishers <csv>     Comma-separated publishers (default: google,anthropic,meta,mistralai)
   --output <path>        Output JSON path (default: vertex-models.json)
   --api-base <url>       Override Vertex API base URL (supports {region} placeholder; for tests)
@@ -32,7 +32,13 @@ EOF
 
 PROJECT_ID="${PROJECT:-${VERTEX_PROJECT_ID:-}}"
 QUOTA_PROJECT_ID="${VERTEX_QUOTA_PROJECT_ID:-${GOOGLE_CLOUD_QUOTA_PROJECT:-}}"
-REGIONS="${VERTEX_REGIONS:-${REGION:-us-central1}}"
+DEFAULT_REGION="${REGION:-us-central1}"
+if [ "$DEFAULT_REGION" = "global" ]; then
+  DEFAULT_REGIONS="global,us-central1"
+else
+  DEFAULT_REGIONS="global,${DEFAULT_REGION}"
+fi
+REGIONS="${VERTEX_REGIONS:-$DEFAULT_REGIONS}"
 PUBLISHERS="${VERTEX_PUBLISHERS:-google,anthropic,meta,mistralai}"
 OUTPUT_PATH="${VERTEX_MODELS_OUT:-vertex-models.json}"
 API_BASE="${VERTEX_API_BASE:-}"

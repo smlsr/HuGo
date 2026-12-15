@@ -231,3 +231,201 @@ func TestEngine_ClassifierAppliedAndFallbackDeterministic(t *testing.T) {
 		}
 	})
 }
+
+func TestCR046_SeededPriceListRetainsCandidateAliases(t *testing.T) {
+	ctx := context.Background()
+	clk := fixedClock{t: time.Date(2026, 12, 14, 15, 0, 0, 0, time.UTC)}
+
+	cs, err := corestore.Open(ctx, corestore.Config{
+		Dialect: corestore.DialectSQLite,
+		DSN:     filepath.Join(t.TempDir(), "jev-aliases.db"),
+		Clock:   clk,
+	})
+	if err != nil {
+		t.Fatalf("corestore.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = cs.Close() })
+	if err := cs.Migrate(ctx); err != nil {
+		t.Fatalf("corestore.Migrate: %v", err)
+	}
+
+	acctID := "01J0000000000000000000ACC2"
+	userID := "01J0000000000000000000USR2"
+	if err := cs.DB().Exec(
+		`INSERT INTO accounts (id, slug, name, kind, plan_id, created_at) VALUES (?, 'acme2', 'Acme 2', 'org', 'pro', '2026-12-14T00:00:00Z')`,
+		acctID,
+	).Error; err != nil {
+		t.Fatalf("insert account: %v", err)
+	}
+	if err := cs.DB().Exec(
+		`INSERT INTO users (id, email, display_name, auth_type, status, created_at) VALUES (?, 'owner2@acme.test', 'Owner 2', 'oidc', 'active', '2026-12-14T00:00:00Z')`,
+		userID,
+	).Error; err != nil {
+		t.Fatalf("insert user: %v", err)
+	}
+
+	bs, err := storebilling.New(storebilling.DialectSQLite, cs.DB(), storebilling.WithClock(clk))
+	if err != nil {
+		t.Fatalf("storebilling.New: %v", err)
+	}
+	if err := bs.MigrateSQLite(ctx); err != nil {
+		t.Fatalf("bs.MigrateSQLite: %v", err)
+	}
+	if err := meter.ApplySQLiteSchema(ctx, cs.DB()); err != nil {
+		t.Fatalf("meter.ApplySQLiteSchema: %v", err)
+	}
+	m, err := meter.New(bs, meter.WithClock(clk))
+	if err != nil {
+		t.Fatalf("meter.New: %v", err)
+	}
+	// Seed both retired Gemini 2.5 rows (kept enabled in 250-billing.yaml for historical ledger
+	// compatibility) AND live Gemini 3 rows in price_list before presets run.
+	for _, entry := range []ports.PriceEntry{
+		{
+			Model:               "gemini-2.5-flash",
+			SKUKind:             ports.UsageKindLLM,
+			Provider:            "google",
+			UpstreamModel:       "google/gemini-2.5-flash",
+			UnitKind:            ports.UsageUnitToken,
+			InputPerMTokMicros:  150_000,
+			OutputPerMTokMicros: 600_000,
+			EffectiveFrom:       clk.Now().Add(-time.Hour),
+			Enabled:             true,
+		},
+		{
+			Model:               "gemini-2.5-pro",
+			SKUKind:             ports.UsageKindLLM,
+			Provider:            "google",
+			UpstreamModel:       "google/gemini-2.5-pro",
+			UnitKind:            ports.UsageUnitToken,
+			InputPerMTokMicros:  1_250_000,
+			OutputPerMTokMicros: 10_000_000,
+			EffectiveFrom:       clk.Now().Add(-time.Hour),
+			Enabled:             true,
+		},
+		{
+			Model:               "gemini-3-flash-preview",
+			SKUKind:             ports.UsageKindLLM,
+			Provider:            "google",
+			UpstreamModel:       "google/gemini-3-flash-preview",
+			UnitKind:            ports.UsageUnitToken,
+			InputPerMTokMicros:  500_000,
+			OutputPerMTokMicros: 3_000_000,
+			EffectiveFrom:       clk.Now().Add(-time.Hour),
+			Enabled:             true,
+		},
+		{
+			Model:               "gemini-3.5-flash",
+			SKUKind:             ports.UsageKindLLM,
+			Provider:            "google",
+			UpstreamModel:       "google/gemini-3.5-flash",
+			UnitKind:            ports.UsageUnitToken,
+			InputPerMTokMicros:  300_000,
+			OutputPerMTokMicros: 2_500_000,
+			EffectiveFrom:       clk.Now().Add(-time.Hour),
+			Enabled:             true,
+		},
+		{
+			Model:               "gemini-3.1-pro-preview",
+			SKUKind:             ports.UsageKindLLM,
+			Provider:            "google",
+			UpstreamModel:       "google/gemini-3.1-pro-preview",
+			UnitKind:            ports.UsageUnitToken,
+			InputPerMTokMicros:  2_000_000,
+			OutputPerMTokMicros: 12_000_000,
+			EffectiveFrom:       clk.Now().Add(-time.Hour),
+			Enabled:             true,
+		},
+	} {
+		if err := m.UpsertPrice(ctx, entry); err != nil {
+			t.Fatalf("UpsertPrice(%s): %v", entry.Model, err)
+		}
+	}
+
+	ts, err := inferencetiers.New(inferencetiers.DialectSQLite, cs.DB(), inferencetiers.WithClock(clk))
+	if err != nil {
+		t.Fatalf("inferencetiers.New: %v", err)
+	}
+	if err := ts.EnsureSchema(ctx); err != nil {
+		t.Fatalf("tiers EnsureSchema: %v", err)
+	}
+	js, err := jevstore.New(jevstore.DialectSQLite, cs.DB(), jevstore.WithClock(clk))
+	if err != nil {
+		t.Fatalf("jevstore.New: %v", err)
+	}
+	if err := js.EnsureSchema(ctx); err != nil {
+		t.Fatalf("jev EnsureSchema: %v", err)
+	}
+
+	var seenCandidates []jev.CandidateModel
+	eng, err := jev.New(jev.Config{
+		Store:      js,
+		TiersStore: ts,
+		Prices:     m,
+		Meter:      m,
+		Classifier: func(_ context.Context, _, _ string, _ jev.PromptSignals, _ jevstore.Profile, candidates []jev.CandidateModel) (jev.ClassifierOutput, error) {
+			seenCandidates = append([]jev.CandidateModel(nil), candidates...)
+			return jev.ClassifierOutput{}, nil
+		},
+		Clock: clk,
+	})
+	if err != nil {
+		t.Fatalf("jev.New: %v", err)
+	}
+
+	for _, tc := range []struct {
+		legacyRef string
+		wantRef   string
+	}{
+		{legacyRef: "cloud:google/gemini-2.5-flash", wantRef: "cloud:google/gemini-3-flash-preview"},
+		{legacyRef: "cloud:google/gemini-3-flash", wantRef: "cloud:google/gemini-3-flash-preview"},
+		{legacyRef: "cloud:google/gemini-2.5-pro", wantRef: "cloud:google/gemini-3.1-pro-preview"},
+	} {
+		res, err := eng.Decide(ctx, jev.DecideInput{
+			AccountID:      acctID,
+			UserID:         userID,
+			SelectionMode:  jev.SelectionModeDirect,
+			DirectModelRef: tc.legacyRef,
+			Prompt:         "hello",
+		})
+		if err != nil {
+			t.Fatalf("Decide(%s): %v", tc.legacyRef, err)
+		}
+		if res.ResolvedModel != tc.wantRef {
+			t.Fatalf("Decide(%s) ResolvedModel = %q, want %q", tc.legacyRef, res.ResolvedModel, tc.wantRef)
+		}
+	}
+
+	// Auto mode must never pick retired gemini-2.5-* even when its price_list row is enabled and cheaper.
+	autoRes, err := eng.Decide(ctx, jev.DecideInput{
+		AccountID:     acctID,
+		UserID:        userID,
+		SelectionMode: jev.SelectionModeAuto,
+		Prompt:        "hi",
+		DryRun:        true,
+	})
+	if err != nil {
+		t.Fatalf("Decide(auto): %v", err)
+	}
+	if strings.Contains(autoRes.ResolvedModel, "gemini-2.5") || strings.Contains(autoRes.ResolvedModel, "gemini-2.0") {
+		t.Fatalf("Decide(auto) selected retired model %q", autoRes.ResolvedModel)
+	}
+
+	// Seeded gemini-3.5-flash must preserve its preset Standard cost tier and 1M context window,
+	// and retired gemini-2.5-* rows must never enter eligible candidates.
+	var found35 *jev.CandidateModel
+	for i := range seenCandidates {
+		if strings.Contains(seenCandidates[i].ModelID, "gemini-2.5") || strings.Contains(seenCandidates[i].ModelID, "gemini-2.0") {
+			t.Fatalf("retired model %q leaked into eligible candidates", seenCandidates[i].ModelID)
+		}
+		if seenCandidates[i].ModelID == "gemini-3.5-flash" {
+			found35 = &seenCandidates[i]
+		}
+	}
+	if found35 == nil {
+		t.Fatalf("expected gemini-3.5-flash in eligible candidates")
+	}
+	if found35.CostTier != jevstore.MaxCostTierStandard || found35.ContextWindow != 1048576 {
+		t.Fatalf("gemini-3.5-flash preset metadata lost on seeded price_list row: tier=%q ctx=%d", found35.CostTier, found35.ContextWindow)
+	}
+}

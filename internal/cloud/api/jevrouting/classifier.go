@@ -19,12 +19,14 @@ import (
 
 const (
 	// DefaultClassifierModel is the default Gemini Flash classifier model invoked
-	// via Cloud Bifrost for Auto and Custom Routing Profile classification (CR-044, D-107).
-	DefaultClassifierModel = "gemini-2.5-flash"
+	// via Cloud Bifrost for Auto and Custom Routing Profile classification (CR-044, D-107, CR-046).
+	DefaultClassifierModel = "gemini-3-flash-preview"
 
 	// DefaultClassifierTimeout bounds the synchronous Gemini Flash classifier RTT
-	// so Auto routing falls back cleanly to deterministic AnalyzePrompt scoring on slow upstreams.
-	DefaultClassifierTimeout = 1500 * time.Millisecond
+	// (including cold per-account Bifrost virtual-key provisioning plus Vertex global
+	// gemini-3-flash-preview inference) so Auto routing completes without canceling
+	// healthy upstream requests mid-flight (CR-046).
+	DefaultClassifierTimeout = 12 * time.Second
 
 	classifierChatPath       = "/v1/chat/completions"
 	maxClassifierRespBytes   = 1 << 20 // 1 MiB safety cap on classifier HTTP response
@@ -53,7 +55,7 @@ type BifrostClassifierConfig struct {
 }
 
 // NewBifrostClassifier returns a jev.ClassifierFunc backed by Cloud Bifrost
-// Gemini Flash (`gemini-2.5-flash` on Vertex AI, or EnvRouterModel when set).
+// Gemini Flash (`gemini-3-flash-preview` on Vertex AI global, or EnvRouterModel when set).
 //
 // Any upstream, virtual-key, timeout, or parse error is returned silently to
 // jev.Engine so it falls back deterministically to AnalyzePrompt without
@@ -149,21 +151,49 @@ func resolveClassifierVirtualKey(ctx context.Context, accountID string, resolver
 	return strings.TrimSpace(staticVK)
 }
 
+// isDefaultOrRetiredFlashClassifier reports whether raw is empty or names the
+// default / retired Vertex Gemini Flash classifier aliases that should use
+// EnvRouterModel when configured or route to live vertex/gemini-3-flash-preview.
+func isDefaultOrRetiredFlashClassifier(raw string) bool {
+	m := strings.ToLower(strings.TrimSpace(raw))
+	for _, prefix := range []string{"cloud:", "local:", "vertex/", "google/"} {
+		if strings.HasPrefix(m, prefix) {
+			m = strings.TrimSpace(m[len(prefix):])
+		}
+	}
+	switch m {
+	case "",
+		"gemini-3-flash-preview",
+		"gemini-3-flash",
+		"gemini-3.0-flash",
+		"gemini-2.5-flash",
+		"gemini-2.5-flash-lite",
+		"gemini-2.0-flash",
+		"gemini-2.0-flash-lite":
+		return true
+	default:
+		return false
+	}
+}
+
 // resolveBifrostClassifierModel normalizes Platform settings classifier_model
 // into a Cloud Bifrost model identifier:
 //   - If EnvRouterModel is configured (e.g. INFERENCE_ROUTER_MODEL=hugo/router-fast
-//     in local Compose) and classifierModel is empty or the default
-//     "gemini-2.5-flash", EnvRouterModel is used so local fakes match.
+//     in local Compose) and classifierModel is empty or a default/retired Gemini Flash
+//     alias, EnvRouterModel is used so local fakes match.
 //   - Strips optional "cloud:" / "local:" namespace prefixes.
+//   - Remaps retired Vertex Gemini 2.x Flash aliases (such as "gemini-2.5-flash" from
+//     previously seeded platform_jev_settings rows) and bare "gemini-3-flash" aliases
+//     to live "vertex/gemini-3-flash-preview" (CR-046).
 //   - Maps "google/<model>" and bare "gemini*" model IDs to "vertex/<model>"
 //     so Cloud Bifrost matches its Vertex AI routing rules.
-//   - Preserves already provider-prefixed IDs ("vertex/*", "gemini/*",
+//   - Preserves other provider-prefixed IDs ("vertex/*", "gemini/*",
 //     "hugo/*", "openai/*", "anthropic/*", "xai/*") intact.
 func resolveBifrostClassifierModel(classifierModel, envRouterModel string) string {
 	model := strings.TrimSpace(classifierModel)
 	envModel := strings.TrimSpace(envRouterModel)
 
-	if envModel != "" && (model == "" || strings.EqualFold(model, DefaultClassifierModel)) {
+	if envModel != "" && isDefaultOrRetiredFlashClassifier(model) {
 		return envModel
 	}
 	if model == "" {
@@ -179,6 +209,9 @@ func resolveBifrostClassifierModel(classifierModel, envRouterModel string) strin
 	}
 	if model == "" {
 		model = DefaultClassifierModel
+	}
+	if isDefaultOrRetiredFlashClassifier(model) {
+		return "vertex/" + DefaultClassifierModel
 	}
 	lower = strings.ToLower(model)
 

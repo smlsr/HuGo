@@ -413,7 +413,9 @@ func (h *Handler) listClassifierCandidates(ctx context.Context) []string {
 		}
 	}
 	add(jevstore.DefaultClassifierModel)
-	add("gemini-3-flash")
+	add("gemini-3-flash-preview")
+	add("gemini-3.1-flash-lite")
+	add("gemini-3.5-flash")
 	add("gpt-4o-mini")
 	add("claude-3-5-haiku")
 	if h.prices != nil {

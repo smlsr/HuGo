@@ -80,7 +80,7 @@ func mapTurnRequest(req ports.TurnRequest) (string, []*genai.Content, *genai.Gen
 		cfg.MaxOutputTokens = int32(req.MaxOut)
 	}
 
-	if tc, err := mapEffort(req.Effort); err != nil {
+	if tc, err := mapEffort(modelID, req.Effort); err != nil {
 		return "", nil, nil, err
 	} else if tc != nil {
 		cfg.ThinkingConfig = tc
@@ -99,7 +99,23 @@ func mapTurnRequest(req ports.TurnRequest) (string, []*genai.Content, *genai.Gen
 
 func normalizeModelID(model string) string {
 	trimmed := strings.TrimSpace(model)
-	return strings.TrimPrefix(trimmed, "models/")
+	for {
+		lower := strings.ToLower(trimmed)
+		switch {
+		case strings.HasPrefix(lower, "cloud:"):
+			trimmed = strings.TrimSpace(trimmed[len("cloud:"):])
+		case strings.HasPrefix(lower, "local:"):
+			trimmed = strings.TrimSpace(trimmed[len("local:"):])
+		case strings.HasPrefix(lower, "google/"):
+			trimmed = strings.TrimSpace(trimmed[len("google/"):])
+		case strings.HasPrefix(lower, "vertex/"):
+			trimmed = strings.TrimSpace(trimmed[len("vertex/"):])
+		case strings.HasPrefix(lower, "models/"):
+			trimmed = strings.TrimSpace(trimmed[len("models/"):])
+		default:
+			return trimmed
+		}
+	}
 }
 
 func mapMessage(msg ports.Message, toolCallNames map[string]string) (string, []*genai.Part, error) {
@@ -254,31 +270,149 @@ func mapToolSpecs(specs []ports.ToolSpec) ([]*genai.FunctionDeclaration, error) 
 			if err := json.Unmarshal([]byte(trimmed), &schema); err != nil {
 				return nil, fmt.Errorf("google engine: tool %q input_schema: %w", spec.Name, err)
 			}
-			decl.ParametersJsonSchema = schema
+			decl.ParametersJsonSchema = sanitizeToolJSONSchema(schema, true)
 		}
 		decls = append(decls, decl)
 	}
 	return decls, nil
 }
 
-func mapEffort(effort string) (*genai.ThinkingConfig, error) {
-	switch strings.ToLower(strings.TrimSpace(effort)) {
-	case "":
+func sanitizeToolJSONSchema(raw any, isRoot bool) any {
+	m, ok := raw.(map[string]any)
+	if !ok {
+		return raw
+	}
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		switch k {
+		case "$schema", "$id", "$comment", "$vocabulary", "examples":
+			continue
+		case "properties":
+			if props, ok := v.(map[string]any); ok {
+				cp := make(map[string]any, len(props))
+				for pk, pv := range props {
+					cp[pk] = sanitizeToolJSONSchema(pv, false)
+				}
+				out[k] = cp
+			}
+		case "items", "not":
+			out[k] = sanitizeToolJSONSchema(v, false)
+		case "additionalProperties":
+			if apMap, ok := v.(map[string]any); ok {
+				out[k] = sanitizeToolJSONSchema(apMap, false)
+			} else {
+				out[k] = v
+			}
+		case "anyOf", "oneOf", "allOf", "prefixItems":
+			if list, ok := v.([]any); ok {
+				cp := make([]any, len(list))
+				for i, item := range list {
+					cp[i] = sanitizeToolJSONSchema(item, false)
+				}
+				out[k] = cp
+			} else {
+				out[k] = v
+			}
+		case "$defs", "definitions":
+			if defs, ok := v.(map[string]any); ok {
+				cp := make(map[string]any, len(defs))
+				for dk, dv := range defs {
+					cp[dk] = sanitizeToolJSONSchema(dv, false)
+				}
+				out[k] = cp
+			}
+		default:
+			out[k] = cloneJSONValue(v)
+		}
+	}
+
+	_, hasType := out["type"]
+	_, hasProps := out["properties"]
+	_, hasItems := out["items"]
+	if !hasType {
+		switch {
+		case hasProps || isRoot:
+			out["type"] = "object"
+			hasType = true
+		case hasItems:
+			out["type"] = "array"
+			hasType = true
+		case !hasSchemaConstraint(out):
+			out["anyOf"] = []any{
+				map[string]any{"type": "string"},
+				map[string]any{"type": "number"},
+				map[string]any{"type": "boolean"},
+				map[string]any{"type": "object", "additionalProperties": true},
+				map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+			}
+		}
+	}
+
+	if typ, ok := out["type"].(string); ok && strings.EqualFold(typ, "array") && !hasItems {
+		out["items"] = map[string]any{"type": "string"}
+	}
+	return out
+}
+
+func hasSchemaConstraint(m map[string]any) bool {
+	for _, key := range []string{"type", "anyOf", "oneOf", "allOf", "enum", "const", "$ref", "not"} {
+		if _, ok := m[key]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+func cloneJSONValue(v any) any {
+	switch tv := v.(type) {
+	case map[string]any:
+		cp := make(map[string]any, len(tv))
+		for k, val := range tv {
+			cp[k] = cloneJSONValue(val)
+		}
+		return cp
+	case []any:
+		cp := make([]any, len(tv))
+		for i, val := range tv {
+			cp[i] = cloneJSONValue(val)
+		}
+		return cp
+	default:
+		return v
+	}
+}
+
+func int32Ptr(v int32) *int32 { return &v }
+
+func mapEffort(modelID, effort string) (*genai.ThinkingConfig, error) {
+	norm := strings.ToLower(strings.TrimSpace(effort))
+	switch norm {
+	case "", "auto", "none":
 		return nil, nil
-	case "low":
+	case "low", "medium", "high", "max":
+		if isGlobalGeminiModel(modelID) {
+			lvl := genai.ThinkingLevelHigh
+			switch norm {
+			case "low":
+				lvl = genai.ThinkingLevelLow
+			case "medium":
+				lvl = genai.ThinkingLevelMedium
+			}
+			return &genai.ThinkingConfig{
+				IncludeThoughts: true,
+				ThinkingLevel:   lvl,
+			}, nil
+		}
+		budget := int32(8192)
+		switch norm {
+		case "low":
+			budget = 1024
+		case "medium":
+			budget = 4096
+		}
 		return &genai.ThinkingConfig{
 			IncludeThoughts: true,
-			ThinkingLevel:   genai.ThinkingLevelLow,
-		}, nil
-	case "medium":
-		return &genai.ThinkingConfig{
-			IncludeThoughts: true,
-			ThinkingLevel:   genai.ThinkingLevelMedium,
-		}, nil
-	case "high":
-		return &genai.ThinkingConfig{
-			IncludeThoughts: true,
-			ThinkingLevel:   genai.ThinkingLevelHigh,
+			ThinkingBudget:  int32Ptr(budget),
 		}, nil
 	default:
 		return nil, fmt.Errorf("google engine: unsupported effort %q", effort)

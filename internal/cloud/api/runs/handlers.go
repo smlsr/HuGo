@@ -841,8 +841,19 @@ func (h *Handler) resolveSelectionMeta(ctx context.Context, run bots.Run, receip
 
 	if meta.ResolvedModel == "" && receipt != nil {
 		for _, item := range receipt.Items {
+			if isRouterDipUsageItem(item) {
+				continue
+			}
 			if ref := strings.TrimSpace(item.ModelRef); ref != "" {
 				if parsed, err := modelselect.ParseModelRef(ref); err == nil {
+					meta.ResolvedModel = parsed.String()
+					break
+				}
+				scope := "cloud"
+				if item.HostedBy == ports.HostedByLocal {
+					scope = "local"
+				}
+				if parsed, err := modelselect.ParseModelRef(scope + ":" + ref); err == nil {
 					meta.ResolvedModel = parsed.String()
 					break
 				}
@@ -851,6 +862,18 @@ func (h *Handler) resolveSelectionMeta(ctx context.Context, run bots.Run, receip
 	}
 
 	return sanitizeSelectionMeta(meta)
+}
+
+func isRouterDipUsageItem(item ports.UsageLedgerRecord) bool {
+	if item.Kind == ports.UsageKindRouter || item.CallKind == ports.CallKindRouter {
+		return true
+	}
+	if strings.EqualFold(strings.TrimSpace(item.SKU), "jev-decision-dip") ||
+		strings.EqualFold(strings.TrimSpace(item.Model), "jev-decision-dip") ||
+		strings.Contains(strings.ToLower(strings.TrimSpace(item.ModelRef)), "jev-decision-dip") {
+		return true
+	}
+	return false
 }
 
 func (h *Handler) collectRunDeviceEvents(ctx context.Context, runID string, sinceSeq int64, limit int) ([]devices.DeviceEvent, error) {

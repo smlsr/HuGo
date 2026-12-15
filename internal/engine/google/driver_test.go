@@ -331,8 +331,17 @@ func TestAC3_GoogleDriverRequestMappingErrorsAndTelemetry(t *testing.T) {
 		if cfg.MaxOutputTokens != 2048 {
 			t.Errorf("MaxOutputTokens = %d, want 2048", cfg.MaxOutputTokens)
 		}
-		if cfg.ThinkingConfig == nil || !cfg.ThinkingConfig.IncludeThoughts || cfg.ThinkingConfig.ThinkingLevel != genai.ThinkingLevelHigh {
-			t.Errorf("unexpected ThinkingConfig: %+v", cfg.ThinkingConfig)
+		if cfg.ThinkingConfig == nil || !cfg.ThinkingConfig.IncludeThoughts || cfg.ThinkingConfig.ThinkingBudget == nil || *cfg.ThinkingConfig.ThinkingBudget <= 0 {
+			t.Errorf("unexpected ThinkingConfig for gemini-2.5-pro: %+v", cfg.ThinkingConfig)
+		}
+		g3Req := req
+		g3Req.Model = "gemini-3-flash-preview"
+		_, _, g3Cfg, err := mapTurnRequest(g3Req)
+		if err != nil {
+			t.Fatalf("mapTurnRequest(gemini-3-flash-preview) failed: %v", err)
+		}
+		if g3Cfg.ThinkingConfig == nil || !g3Cfg.ThinkingConfig.IncludeThoughts || g3Cfg.ThinkingConfig.ThinkingLevel != genai.ThinkingLevelHigh {
+			t.Errorf("unexpected ThinkingConfig for gemini-3-flash-preview: %+v", g3Cfg.ThinkingConfig)
 		}
 		if len(cfg.Tools) != 1 || len(cfg.Tools[0].FunctionDeclarations) != 1 {
 			t.Fatalf("unexpected Tools: %+v", cfg.Tools)

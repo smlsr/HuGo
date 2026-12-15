@@ -160,8 +160,8 @@ func TestBifrostClassifier_LiveGeminiFlashAndNormalization(t *testing.T) {
 		if gotVK != "bf-vk-test-secret" {
 			t.Fatalf("x-bf-vk=%q, want bf-vk-test-secret", gotVK)
 		}
-		if gotModel != "vertex/gemini-2.5-flash" {
-			t.Fatalf("model=%q, want vertex/gemini-2.5-flash", gotModel)
+		if gotModel != "vertex/gemini-3-flash-preview" {
+			t.Fatalf("model=%q, want vertex/gemini-3-flash-preview", gotModel)
 		}
 		if gotStream {
 			t.Fatalf("stream=true, want false")
@@ -280,11 +280,13 @@ func TestBifrostClassifier_LiveGeminiFlashAndNormalization(t *testing.T) {
 			in   string
 			want string
 		}{
-			{"", "vertex/gemini-2.5-flash"},
-			{"gemini-2.5-flash", "vertex/gemini-2.5-flash"},
-			{"google/gemini-2.5-flash", "vertex/gemini-2.5-flash"},
-			{"cloud:google/gemini-3-flash", "vertex/gemini-3-flash"},
-			{"vertex/gemini-2.5-flash", "vertex/gemini-2.5-flash"},
+			{"", "vertex/gemini-3-flash-preview"},
+			{"gemini-2.5-flash", "vertex/gemini-3-flash-preview"},
+			{"google/gemini-2.5-flash", "vertex/gemini-3-flash-preview"},
+			{"cloud:google/gemini-3-flash", "vertex/gemini-3-flash-preview"},
+			{"vertex/gemini-2.5-flash", "vertex/gemini-3-flash-preview"},
+			{"gemini-3-flash-preview", "vertex/gemini-3-flash-preview"},
+			{"google/gemini-3.1-flash-lite", "vertex/gemini-3.1-flash-lite"},
 		}
 		for i, tc := range cases {
 			if _, err := cls(context.Background(), tc.in, "ping", jev.PromptSignals{}, jevstore.Profile{}, nil); err != nil {
@@ -645,7 +647,7 @@ func TestWireApp_GKEBifrostAdminKeyGSMFallbackMintsVirtualKeyAndClassifies(t *te
 				ReasoningEffort string `json:"reasoning_effort"`
 			}
 			_ = json.NewDecoder(r.Body).Decode(&req)
-			if req.Model != "vertex/gemini-2.5-flash" || req.ReasoningEffort != "none" || req.MaxTokens < 512 {
+			if req.Model != "vertex/gemini-3-flash-preview" || req.ReasoningEffort != "none" || req.MaxTokens < 512 {
 				http.Error(w, "unexpected classifier payload", http.StatusBadRequest)
 				return
 			}
@@ -745,5 +747,14 @@ func TestWireApp_GKEBifrostAdminKeyGSMFallbackMintsVirtualKeyAndClassifies(t *te
 	}
 	if logSpy.Count() != 0 {
 		t.Fatalf("expected ZERO WARN/ERROR logs, got %d", logSpy.Count())
+	}
+}
+
+func TestCR046_DefaultClassifierModelAndTimeout(t *testing.T) {
+	if jevroutingapi.DefaultClassifierModel != "gemini-3-flash-preview" {
+		t.Fatalf("DefaultClassifierModel = %q, want gemini-3-flash-preview", jevroutingapi.DefaultClassifierModel)
+	}
+	if jevroutingapi.DefaultClassifierTimeout < 10*time.Second {
+		t.Fatalf("DefaultClassifierTimeout = %v, want >= 10s to avoid mid-flight 499/context canceled under cold VK provisioning + Vertex RTT", jevroutingapi.DefaultClassifierTimeout)
 	}
 }

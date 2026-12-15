@@ -18,6 +18,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/engine/registry"
 	"github.com/hugo-ai/hugo/pkg/ports"
 	"github.com/hugo-ai/hugo/pkg/ports/engine"
+	"google.golang.org/genai"
 )
 
 func TestAC1_GoogleVertexModeUsesADCWithoutStaticAPIKey(t *testing.T) {
@@ -661,5 +662,99 @@ func TestCR024_Gemini3ThoughtSignatureFromPrecedingThoughtAndTrailingChunkBackfi
 	defer mu.Unlock()
 	if !strings.Contains(string(secondBody), wantSigB64) {
 		t.Fatalf("Turn 2 request did not replay backfilled thoughtSignature %q: %s", wantSigB64, string(secondBody))
+	}
+}
+
+func TestCR046_VertexGlobalAndRegionalRoutingAndSchemaSanitization(t *testing.T) {
+	var (
+		mu    sync.Mutex
+		paths []string
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		paths = append(paths, r.URL.Path)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		chunk := map[string]any{
+			"candidates": []any{
+				map[string]any{
+					"content":      map[string]any{"role": "model", "parts": []any{map[string]any{"text": "ok"}}},
+					"finishReason": "STOP",
+				},
+			},
+		}
+		b, _ := json.Marshal(chunk)
+		_, _ = w.Write([]byte("data: " + string(b) + "\n\n"))
+	}))
+	defer srv.Close()
+
+	// Driver configured with VertexRegion="global" MUST:
+	//  - route Gemini 3.x and 4.x models to locations/global
+	//  - route regional-only models (e.g. non-3/4 models) to locations/us-central1
+	drv, err := New(context.Background(), Config{
+		BackendMode:            BackendModeVertex,
+		VertexProjectID:        "hugo-517401",
+		VertexRegion:           GlobalVertexLocation,
+		VertexRegionalLocation: "us-central1",
+		BaseURL:                srv.URL + "/",
+		HTTPClient:             srv.Client(),
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	for _, tc := range []struct {
+		model        string
+		wantLocation string
+	}{
+		{"gemini-3-flash-preview", "/locations/global/publishers/google/models/gemini-3-flash-preview:"},
+		{"cloud:google/gemini-3.5-flash", "/locations/global/publishers/google/models/gemini-3.5-flash:"},
+		{"gemini-4-pro-preview", "/locations/global/publishers/google/models/gemini-4-pro-preview:"},
+		{"gemini-embedding-001", "/locations/us-central1/publishers/google/models/gemini-embedding-001:"},
+	} {
+		if _, err := drv.Stream(context.Background(), ports.TurnRequest{
+			Model:    tc.model,
+			Messages: []ports.Message{{Role: ports.RoleUser, Blocks: []ports.ContentBlock{ports.TextBlock("ping")}}},
+		}, nil); err != nil {
+			t.Fatalf("Stream(%q) err = %v", tc.model, err)
+		}
+		mu.Lock()
+		lastPath := paths[len(paths)-1]
+		mu.Unlock()
+		if !strings.Contains(lastPath, tc.wantLocation) {
+			t.Fatalf("Stream(%q) hit path %q, want substring %q", tc.model, lastPath, tc.wantLocation)
+		}
+	}
+
+	// Verify defensive JSON Schema sanitization fixes bare array / untyped properties.
+	_, _, cfg, err := mapTurnRequest(ports.TurnRequest{
+		Model:    "gemini-3-flash-preview",
+		Effort:   "high",
+		Messages: []ports.Message{{Role: ports.RoleUser, Blocks: []ports.ContentBlock{ports.TextBlock("test")}}},
+		Tools: []ports.ToolSpec{{
+			Name:        "kv_set",
+			Description: "Store a value",
+			InputSchema: json.RawMessage(`{"type":"object","properties":{"key":{"type":"string"},"value":{"description":"any"},"tags":{"type":"array"}},"required":["key","value"]}`),
+		}},
+	})
+	if err != nil {
+		t.Fatalf("mapTurnRequest: %v", err)
+	}
+	if cfg.ThinkingConfig == nil || cfg.ThinkingConfig.ThinkingLevel != genai.ThinkingLevelHigh {
+		t.Fatalf("expected ThinkingLevelHigh for gemini-3-flash-preview, got %+v", cfg.ThinkingConfig)
+	}
+	rawSchema, ok := cfg.Tools[0].FunctionDeclarations[0].ParametersJsonSchema.(map[string]any)
+	if !ok {
+		t.Fatalf("expected map ParametersJsonSchema, got %T", cfg.Tools[0].FunctionDeclarations[0].ParametersJsonSchema)
+	}
+	props := rawSchema["properties"].(map[string]any)
+	tagsProp := props["tags"].(map[string]any)
+	if _, hasItems := tagsProp["items"]; !hasItems {
+		t.Fatalf("expected array property 'tags' to receive default items schema, got %+v", tagsProp)
+	}
+	valProp := props["value"].(map[string]any)
+	if _, hasAnyOf := valProp["anyOf"]; !hasAnyOf {
+		t.Fatalf("expected untyped property 'value' to receive anyOf schema, got %+v", valProp)
 	}
 }
