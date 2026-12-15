@@ -234,10 +234,28 @@ func DetectFollowUp(history []ports.Message) bool {
 	return false
 }
 
+var trustedPromptSources = map[string]struct{}{
+	"":          {},
+	"user":      {},
+	"owner":     {},
+	"system":    {},
+	"assistant": {},
+}
+
+func blockIsUntrustedForPlanning(blk ports.ContentBlock) bool {
+	if blk.Untrusted {
+		return true
+	}
+	_, trusted := trustedPromptSources[strings.ToLower(strings.TrimSpace(blk.Source))]
+	return !trusted
+}
+
 // ExtractLatestUserPrompt extracts concatenated trusted text blocks from the
-// most recent user message in history. Untrusted blocks (web pages, emails,
-// MCP outputs, routine check candidates) are deliberately excluded so untrusted
-// text can never change execution mode (docs/spec/DOMAIN-FLOWS.md F2).
+// most recent user message in history. Untrusted blocks (marked Untrusted:true
+// or carrying an untrusted Source such as web/email/mcp/browser/attachment) are
+// excluded so untrusted text can never change execution mode
+// (docs/spec/DOMAIN-FLOWS.md F2). If the latest user message contains no
+// trusted text blocks, it returns "" rather than falling back to stale turns.
 func ExtractLatestUserPrompt(history []ports.Message) string {
 	for i := len(history) - 1; i >= 0; i-- {
 		if history[i].Role != ports.RoleUser {
@@ -245,16 +263,14 @@ func ExtractLatestUserPrompt(history []ports.Message) string {
 		}
 		var parts []string
 		for _, blk := range history[i].Blocks {
-			if blk.Untrusted {
+			if blockIsUntrustedForPlanning(blk) {
 				continue
 			}
 			if blk.Kind == ports.BlockKindText && strings.TrimSpace(blk.Text) != "" {
 				parts = append(parts, strings.TrimSpace(blk.Text))
 			}
 		}
-		if len(parts) > 0 {
-			return strings.Join(parts, "\n")
-		}
+		return strings.Join(parts, "\n")
 	}
 	return ""
 }
@@ -756,48 +772,159 @@ func stripAssessmentFromMessage(msg *ports.Message) *ports.Message {
 	return &cp
 }
 
+// asciiLowerByte folds ASCII uppercase letters 'A'..'Z' to 'a'..'z' without
+// altering any other byte (including all multi-byte UTF-8 continuation/leading
+// bytes >= 0x80), preserving exact 1:1 byte indices against the original string.
+func asciiLowerByte(b byte) byte {
+	if b >= 'A' && b <= 'Z' {
+		return b + ('a' - 'A')
+	}
+	return b
+}
+
+// asciiIndexFold finds the first byte offset in s matching lowercase ASCII
+// needle case-insensitively, or -1 if absent. Indices are exact offsets into s.
+func asciiIndexFold(s, lowerNeedle string) int {
+	nLen := len(lowerNeedle)
+	if nLen == 0 {
+		return 0
+	}
+	if len(s) < nLen {
+		return -1
+	}
+	limit := len(s) - nLen
+	first := lowerNeedle[0]
+	for i := 0; i <= limit; i++ {
+		if asciiLowerByte(s[i]) != first {
+			continue
+		}
+		matched := true
+		for j := 1; j < nLen; j++ {
+			if asciiLowerByte(s[i+j]) != lowerNeedle[j] {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return i
+		}
+	}
+	return -1
+}
+
+// asciiSuffixPrefixLen returns the longest length n (1 <= n < len(lowerTag))
+// such that the last n bytes of s match lowerTag[:n] under ASCII case folding.
+// Because every matched byte is pure ASCII (< 0x80), len(s)-n is guaranteed to
+// be a valid UTF-8 boundary.
+func asciiSuffixPrefixLen(s, lowerTag string) int {
+	maxHold := len(lowerTag) - 1
+	if len(s) < maxHold {
+		maxHold = len(s)
+	}
+	for n := maxHold; n >= 1; n-- {
+		start := len(s) - n
+		matched := true
+		for j := 0; j < n; j++ {
+			if asciiLowerByte(s[start+j]) != lowerTag[j] {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return n
+		}
+	}
+	return 0
+}
+
 // assessmentStreamFilter suppresses <hugo_assessment>...</hugo_assessment> tags
 // from incremental streaming text deltas so SSE subscribers never see raw
-// internal assessment markup while non-tag text streams with low latency.
+// internal assessment markup while non-tag text (including any text before or
+// after a closed assessment tag and arbitrary Unicode) streams cleanly.
 type assessmentStreamFilter struct {
-	buf      string
-	dropping bool
+	buf       string
+	insideTag bool
 }
 
 func (f *assessmentStreamFilter) Push(chunk string) string {
-	if f.dropping || chunk == "" {
+	if chunk == "" {
 		return ""
 	}
 	combined := f.buf + chunk
-	lower := strings.ToLower(combined)
-	if idx := strings.Index(lower, assessmentOpenTag); idx >= 0 {
-		f.dropping = true
-		f.buf = ""
-		return combined[:idx]
-	}
-	// Hold back any trailing prefix that could be the start of "<hugo_assessment>".
-	keep := 0
-	maxHold := len(assessmentOpenTag) - 1
-	if len(lower) < maxHold {
-		maxHold = len(lower)
-	}
-	for n := maxHold; n >= 1; n-- {
-		if strings.HasPrefix(assessmentOpenTag, lower[len(lower)-n:]) {
-			keep = n
-			break
+	f.buf = ""
+
+	var out strings.Builder
+	for len(combined) > 0 {
+		if f.insideTag {
+			closeIdx := asciiIndexFold(combined, assessmentCloseTag)
+			if closeIdx >= 0 {
+				f.insideTag = false
+				combined = combined[closeIdx+len(assessmentCloseTag):]
+				continue
+			}
+			// Keep only enough trailing bytes to detect a split </hugo_assessment>.
+			keep := len(assessmentCloseTag) - 1
+			if len(combined) > keep {
+				f.buf = combined[len(combined)-keep:]
+			} else {
+				f.buf = combined
+			}
+			return out.String()
 		}
+
+		openIdx := asciiIndexFold(combined, assessmentOpenTag)
+		if openIdx >= 0 {
+			out.WriteString(combined[:openIdx])
+			f.insideTag = true
+			combined = combined[openIdx+len(assessmentOpenTag):]
+			continue
+		}
+
+		keep := asciiSuffixPrefixLen(combined, assessmentOpenTag)
+		out.WriteString(combined[:len(combined)-keep])
+		f.buf = combined[len(combined)-keep:]
+		return out.String()
 	}
-	emit := combined[:len(combined)-keep]
-	f.buf = combined[len(combined)-keep:]
-	return emit
+	return out.String()
 }
 
 func (f *assessmentStreamFilter) Flush() string {
-	if f.dropping || f.buf == "" {
+	if f.insideTag || f.buf == "" {
 		f.buf = ""
 		return ""
 	}
 	out := f.buf
 	f.buf = ""
+	return out
+}
+
+// messageHasNonEmptyContent reports whether msg has at least one non-empty text
+// block or any non-text block (such as tool calls or images).
+func messageHasNonEmptyContent(msg *ports.Message) bool {
+	if msg == nil {
+		return false
+	}
+	for _, blk := range msg.Blocks {
+		if blk.Kind != ports.BlockKindText {
+			return true
+		}
+		if strings.TrimSpace(blk.Text) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// stripTextBlocksForEvent returns a copy of blocks omitting text blocks while
+// keeping tool_call / non-text blocks intact (used when intermediate multi-step
+// turns invoke tools so scratchpad prose is never emitted as a user message).
+func stripTextBlocksForEvent(blocks []ports.ContentBlock) []ports.ContentBlock {
+	out := make([]ports.ContentBlock, 0, len(blocks))
+	for _, blk := range blocks {
+		if blk.Kind == ports.BlockKindText {
+			continue
+		}
+		out = append(out, blk)
+	}
 	return out
 }

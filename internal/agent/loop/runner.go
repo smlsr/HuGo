@@ -767,7 +767,7 @@ func (r *Runner) Execute(ctx context.Context, run *Run) (*RunResult, error) {
 		currentStage := StageExecute
 		nextPlannedAction := "conclude"
 		emitTextDeltas := true
-		filterAssessmentDeltas := false
+		filterAssessmentDeltas := true
 
 		if multiStep {
 			planned := taskPlan.StepForIndex(pipelineStepIdx)
@@ -823,10 +823,17 @@ func (r *Runner) Execute(ctx context.Context, run *Run) (*RunResult, error) {
 
 		calls := msg.ToolCalls()
 		if len(calls) > 0 {
-			if err := tc.Append(ctx, *msg); err != nil {
+			cleanToolMsg := stripAssessmentFromMessage(msg)
+			if err := tc.Append(ctx, *cleanToolMsg); err != nil {
 				return finalize(StatusFailed, "context_error", "context_error", err.Error(), nil, fmt.Errorf("loop: append assistant message: %w", err))
 			}
 
+			eventBlocks := cleanToolMsg.Blocks
+			if multiStep && !emitTextDeltas {
+				// Intermediate multi-step tool turns must not publish working
+				// scratchpad text as user-facing assistant prose; keep tool_call blocks.
+				eventBlocks = stripTextBlocksForEvent(cleanToolMsg.Blocks)
+			}
 			msgAt := r.clock.Now().UTC()
 			if _, err := r.events.Append(ctx, eventlog.AppendRequest{
 				BotID:          botID,
@@ -837,7 +844,7 @@ func (r *Runner) Execute(ctx context.Context, run *Run) (*RunResult, error) {
 				Event: gen.MessageCreatedEvent{
 					ID:             fmt.Sprintf("%s-msg-%d", runID, step+1),
 					Role:           string(ports.RoleAssistant),
-					Blocks:         mapMessageBlocks(msg.Blocks, scrub),
+					Blocks:         mapMessageBlocks(eventBlocks, scrub),
 					ConversationID: convID,
 					RunID:          runID,
 					CreatedAt:      msgAt.Format(time.RFC3339Nano),
@@ -975,10 +982,27 @@ func (r *Runner) Execute(ctx context.Context, run *Run) (*RunResult, error) {
 		}
 
 		if cont {
-			// Advance the working conversation context cleanly with alternating
-			// assistant/user turns (never emitting scratchpad assistant text as a
-			// final user-facing message.created event).
-			if err := tc.Append(ctx, *cleanMsg); err != nil {
+			// Advance the working conversation context cleanly with strictly
+			// alternating non-empty assistant/user turns (never emitting scratchpad
+			// assistant text as a final user-facing message.created event, and never
+			// appending an empty assistant turn that Vertex/Anthropic reject with 400).
+			workingMsg := *cleanMsg
+			if !messageHasNonEmptyContent(&workingMsg) {
+				workingMsg.Blocks = []ports.ContentBlock{
+					{
+						Kind: ports.BlockKindText,
+						Text: fmt.Sprintf(
+							"Step %d (%s) recorded: %d%% complete, %d%% confidence; proceeding to %s.",
+							pipelineStepIdx,
+							reportedStage,
+							assessment.PercentComplete,
+							assessment.ConfidencePct,
+							assessment.NextAction,
+						),
+					},
+				}
+			}
+			if err := tc.Append(ctx, workingMsg); err != nil {
 				return finalize(StatusFailed, "context_error", "context_error", err.Error(), nil, fmt.Errorf("loop: append intermediate step message: %w", err))
 			}
 			nextIdx := pipelineStepIdx + 1

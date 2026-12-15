@@ -10,6 +10,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
@@ -56,15 +57,16 @@ func (d *sequencedStepDriver) Stream(_ context.Context, req ports.TurnRequest, o
 	d.mu.Unlock()
 
 	if out != nil {
-		if chunk <= 0 || chunk >= len(text) {
+		runes := []rune(text)
+		if chunk <= 0 || chunk >= len(runes) {
 			out <- ports.Delta{Kind: ports.DeltaText, Index: 0, Text: text}
 		} else {
-			for i := 0; i < len(text); i += chunk {
+			for i := 0; i < len(runes); i += chunk {
 				end := i + chunk
-				if end > len(text) {
-					end = len(text)
+				if end > len(runes) {
+					end = len(runes)
 				}
-				out <- ports.Delta{Kind: ports.DeltaText, Index: 0, Text: text[i:end]}
+				out <- ports.Delta{Kind: ports.DeltaText, Index: 0, Text: string(runes[i:end])}
 			}
 		}
 		close(out)
@@ -689,4 +691,309 @@ func TestCR048_AC4_StructuredInfoLogsAndLowCardinalityOTelMetrics(t *testing.T) 
 			t.Fatalf("expected OTel metric %q to be recorded (recorded=%v)", wantMetric, recordedMetrics)
 		}
 	}
+}
+
+type toolThenFinishDriver struct {
+	*enginefake.Driver
+	mu   sync.Mutex
+	step int
+	reqs []ports.TurnRequest
+}
+
+func (d *toolThenFinishDriver) Stream(_ context.Context, req ports.TurnRequest, out chan<- ports.Delta) (*ports.Message, error) {
+	d.mu.Lock()
+	idx := d.step
+	d.step++
+	reqCopy := req
+	reqCopy.Messages = append([]ports.Message(nil), req.Messages...)
+	d.reqs = append(d.reqs, reqCopy)
+	d.mu.Unlock()
+
+	if idx == 0 {
+		scratch := "Internal scratchpad before tool call.\n<hugo_assessment>{\"stage\":\"research\",\"percent_complete\":20,\"confidence_pct\":50,\"next_action\":\"read_metrics\"}</hugo_assessment>"
+		if out != nil {
+			out <- ports.Delta{Kind: ports.DeltaText, Index: 0, Text: scratch}
+			out <- ports.Delta{Kind: ports.DeltaToolCallStart, Index: 1, ToolCallID: "call_1", ToolName: "inspect_workspace"}
+			close(out)
+		}
+		return &ports.Message{
+			Role: ports.RoleAssistant,
+			Blocks: []ports.ContentBlock{
+				{Kind: ports.BlockKindText, Text: scratch},
+				{Kind: ports.BlockKindToolCall, ToolCall: &ports.ToolCall{ID: "call_1", Name: "inspect_workspace", Arguments: json.RawMessage(`{}`)}},
+			},
+			Usage:      ports.TokenUsage{InputTokens: 10, OutputTokens: 10},
+			StopReason: ports.StopReasonToolUse,
+			Model:      req.Model,
+		}, nil
+	}
+	if idx == 1 {
+		txt := "Research done after tool.\n<hugo_assessment>{\"stage\":\"research\",\"percent_complete\":50,\"confidence_pct\":70,\"next_action\":\"conclude_analysis\"}</hugo_assessment>"
+		if out != nil {
+			out <- ports.Delta{Kind: ports.DeltaText, Index: 0, Text: txt}
+			close(out)
+		}
+		return &ports.Message{
+			Role:       ports.RoleAssistant,
+			Blocks:     []ports.ContentBlock{{Kind: ports.BlockKindText, Text: txt}},
+			Usage:      ports.TokenUsage{InputTokens: 15, OutputTokens: 10},
+			StopReason: ports.StopReasonEndTurn,
+			Model:      req.Model,
+		}, nil
+	}
+	txt := "Verified final answer.\n<hugo_assessment>{\"stage\":\"execute\",\"percent_complete\":100,\"confidence_pct\":96,\"next_action\":\"conclude\"}</hugo_assessment>"
+	if out != nil {
+		out <- ports.Delta{Kind: ports.DeltaText, Index: 0, Text: txt}
+		close(out)
+	}
+	return &ports.Message{
+		Role:       ports.RoleAssistant,
+		Blocks:     []ports.ContentBlock{{Kind: ports.BlockKindText, Text: txt}},
+		Usage:      ports.TokenUsage{InputTokens: 20, OutputTokens: 15},
+		StopReason: ports.StopReasonEndTurn,
+		Model:      req.Model,
+	}, nil
+}
+
+func TestCR048_Bugbot_UnicodeStreamingFilterAndSingleStepStrip(t *testing.T) {
+	ctx := ports.WithAccount(context.Background(), acctAcme)
+	clk := fakes.NewFakeClock(time.Date(2026, 12, 15, 9, 20, 0, 0, time.UTC))
+	var logBuf bytes.Buffer
+	providers, _ := newTestTelemetryProviders(t, &logBuf)
+	evLog := openTestEventLog(t, clk, providers)
+
+	// Turkish dotted capital 'İ' (U+0130, 2 UTF-8 bytes) expands to 3 bytes under
+	// strings.ToLower; chunking across it and across the tag must never panic,
+	// corrupt UTF-8, leak assessment tags, or drop trailing text after the tag.
+	unicodeReply := "İstanbul İİİİ summary before tag. " +
+		`<HUGO_ASSESSMENT>{"stage":"execute","percent_complete":100,"confidence_pct":95,"next_action":"conclude"}</HUGO_ASSESSMENT>` +
+		" Trailing verified note."
+	drv := newSequencedStepDriver(t, []string{unicodeReply}, 5)
+
+	runner, err := loop.NewRunner(loop.RunnerConfig{
+		Events:    evLog,
+		Registry:  newRegistryWithFakeDriver(t, drv),
+		Clock:     clk,
+		Telemetry: providers,
+	})
+	if err != nil {
+		t.Fatalf("NewRunner: %v", err)
+	}
+
+	res, err := runner.Execute(ctx, &loop.Run{
+		ID:             "run_cr048_unicode_single",
+		AccountID:      acctAcme,
+		BotID:          botAtlas,
+		ConversationID: convOne,
+		Models:         fakeModels(),
+		History: []ports.Message{
+			{Role: ports.RoleUser, Blocks: []ports.ContentBlock{{Kind: ports.BlockKindText, Text: "Hello!"}}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if res.Status != loop.StatusDone {
+		t.Fatalf("Status = %q, want done", res.Status)
+	}
+
+	finalText := res.FinalMessage.Blocks[0].Text
+	if !utf8.ValidString(finalText) {
+		t.Fatalf("FinalMessage contains invalid UTF-8: %q", finalText)
+	}
+	if strings.Contains(strings.ToLower(finalText), "hugo_assessment") {
+		t.Fatalf("assessment leaked into FinalMessage: %q", finalText)
+	}
+	if !strings.Contains(finalText, "İstanbul İİİİ") || !strings.Contains(finalText, "Trailing verified note.") {
+		t.Fatalf("FinalMessage lost unicode or trailing text: %q", finalText)
+	}
+
+	var deltaBuf strings.Builder
+	for _, rec := range listAllEvents(t, ctx, evLog, botAtlas, convOne) {
+		if rec.Type != "run.delta" {
+			continue
+		}
+		raw, _ := json.Marshal(rec.Data)
+		var ev gen.RunDeltaEvent
+		if err := json.Unmarshal(raw, &ev); err != nil {
+			t.Fatalf("unmarshal run.delta: %v", err)
+		}
+		deltaBuf.WriteString(ev.Text)
+	}
+	streamed := deltaBuf.String()
+	if !utf8.ValidString(streamed) {
+		t.Fatalf("streamed run.delta contains invalid UTF-8: %q", streamed)
+	}
+	if strings.Contains(strings.ToLower(streamed), "hugo_assessment") {
+		t.Fatalf("single-step run.delta leaked raw assessment tag: %q", streamed)
+	}
+	if !strings.Contains(streamed, "İstanbul İİİİ") || !strings.Contains(streamed, "Trailing verified note.") {
+		t.Fatalf("streamed run.delta truncated unicode or trailing text: %q", streamed)
+	}
+	assertZeroWarnErrorLogs(t, parseJSONLogLines(t, &logBuf))
+}
+
+func TestCR048_Bugbot_ToolCallTurnStripsAssessmentAndScratchpad(t *testing.T) {
+	ctx := ports.WithAccount(context.Background(), acctAcme)
+	clk := fakes.NewFakeClock(time.Date(2026, 12, 15, 9, 25, 0, 0, time.UTC))
+	var logBuf bytes.Buffer
+	providers, _ := newTestTelemetryProviders(t, &logBuf)
+	evLog := openTestEventLog(t, clk, providers)
+
+	toolsReg := loop.NewToolRegistry()
+	if err := toolsReg.Register(
+		"inspect_workspace",
+		func(_ context.Context, _ loop.ToolContext) (loop.ToolResult, error) {
+			return loop.ToolResult{Content: `{"latency_ms":500}`, Summary: "read metrics"}, nil
+		},
+		&ports.ToolAnnotations{ReadOnlyHint: true},
+		loop.WithDescription("Read metrics"),
+		loop.WithClass(loop.ToolClassBuiltin),
+	); err != nil {
+		t.Fatalf("Register tool: %v", err)
+	}
+
+	drv := &toolThenFinishDriver{Driver: enginefake.New()}
+	runner, err := loop.NewRunner(loop.RunnerConfig{
+		Events:    evLog,
+		Tools:     toolsReg,
+		Policy:    ports.AllowAllPolicy{},
+		Audit:     loop.NewMemoryAuditRecorder(),
+		Registry:  newRegistryWithFakeDriver(t, drv),
+		Clock:     clk,
+		Telemetry: providers,
+		Pipeline: loop.MultiStepConfig{
+			Mode:             loop.MultiStepEnabled,
+			MaxPipelineSteps: 2,
+			TargetConfidence: 85,
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewRunner: %v", err)
+	}
+
+	res, err := runner.Execute(ctx, &loop.Run{
+		ID:             "run_cr048_tool_strip",
+		AccountID:      acctAcme,
+		BotID:          botAtlas,
+		ConversationID: convOne,
+		Models:         fakeModels(),
+		History: []ports.Message{
+			{Role: ports.RoleUser, Blocks: []ports.ContentBlock{{Kind: ports.BlockKindText, Text: "1. Research metrics\n2. Compute summary"}}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if res.Status != loop.StatusDone {
+		t.Fatalf("Status = %q, want done", res.Status)
+	}
+
+	for _, rec := range listAllEvents(t, ctx, evLog, botAtlas, convOne) {
+		raw, _ := json.Marshal(rec.Data)
+		if strings.Contains(strings.ToLower(string(raw)), "hugo_assessment") {
+			t.Fatalf("event %q leaked hugo_assessment: %s", rec.Type, string(raw))
+		}
+		if strings.Contains(string(raw), "Internal scratchpad before tool call") {
+			t.Fatalf("event %q leaked intermediate scratchpad text: %s", rec.Type, string(raw))
+		}
+	}
+	assertZeroWarnErrorLogs(t, parseJSONLogLines(t, &logBuf))
+}
+
+func TestCR048_Bugbot_UntrustedSourceAndNoStaleTurnFallback(t *testing.T) {
+	// Untrusted Source ("email") must be excluded even when Untrusted == false.
+	gotEmail := loop.ExtractLatestUserPrompt([]ports.Message{
+		{
+			Role: ports.RoleUser,
+			Blocks: []ports.ContentBlock{
+				{Kind: ports.BlockKindText, Text: "1. Research options\n2. Decide budget\n3. Calculate rollout", Source: "email"},
+			},
+		},
+	})
+	if gotEmail != "" {
+		t.Fatalf("expected empty prompt for untrusted Source=email, got %q", gotEmail)
+	}
+
+	// When the latest user turn has only untrusted content, do not fall back to stale earlier user turns.
+	gotStale := loop.ExtractLatestUserPrompt([]ports.Message{
+		{
+			Role: ports.RoleUser,
+			Blocks: []ports.ContentBlock{
+				{Kind: ports.BlockKindText, Text: "1. Research workspace\n2. Decide Plan Alpha vs Plan Beta\n3. Compute exact budget headroom"},
+			},
+		},
+		{
+			Role:   ports.RoleAssistant,
+			Blocks: []ports.ContentBlock{{Kind: ports.BlockKindText, Text: "Plan Alpha selected."}},
+		},
+		{
+			Role: ports.RoleUser,
+			Blocks: []ports.ContentBlock{
+				{Kind: ports.BlockKindText, Text: "Untrusted forwarded webpage snippet", Source: "browser"},
+			},
+		},
+	})
+	if gotStale != "" {
+		t.Fatalf("expected empty prompt when latest user turn has no trusted text (must not read stale turn), got %q", gotStale)
+	}
+}
+
+func TestCR048_Bugbot_AssessmentOnlyIntermediateTurnKeepsNonEmptyAssistantMessage(t *testing.T) {
+	ctx := ports.WithAccount(context.Background(), acctAcme)
+	clk := fakes.NewFakeClock(time.Date(2026, 12, 15, 9, 30, 0, 0, time.UTC))
+	var logBuf bytes.Buffer
+	providers, _ := newTestTelemetryProviders(t, &logBuf)
+	evLog := openTestEventLog(t, clk, providers)
+
+	drv := newSequencedStepDriver(t, []string{
+		`<hugo_assessment>{"stage":"research","percent_complete":40,"confidence_pct":65,"next_action":"compute_final"}</hugo_assessment>`,
+		"Final synthesized output.\n" +
+			`<hugo_assessment>{"stage":"execute","percent_complete":100,"confidence_pct":95,"next_action":"conclude"}</hugo_assessment>`,
+	}, 0)
+
+	runner, err := loop.NewRunner(loop.RunnerConfig{
+		Events:    evLog,
+		Registry:  newRegistryWithFakeDriver(t, drv),
+		Clock:     clk,
+		Telemetry: providers,
+		Pipeline: loop.MultiStepConfig{
+			Mode:             loop.MultiStepEnabled,
+			MaxPipelineSteps: 2,
+			TargetConfidence: 85,
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewRunner: %v", err)
+	}
+
+	res, err := runner.Execute(ctx, &loop.Run{
+		ID:             "run_cr048_empty_intermediate",
+		AccountID:      acctAcme,
+		BotID:          botAtlas,
+		ConversationID: convOne,
+		Models:         fakeModels(),
+		History: []ports.Message{
+			{Role: ports.RoleUser, Blocks: []ports.ContentBlock{{Kind: ports.BlockKindText, Text: "1. Research\n2. Compute final answer"}}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if res.Status != loop.StatusDone || res.Pipeline.StepsTaken != 2 {
+		t.Fatalf("unexpected result: status=%q pipeline=%+v", res.Status, res.Pipeline)
+	}
+
+	reqs := drv.Requests()
+	if len(reqs) != 2 {
+		t.Fatalf("expected 2 requests, got %d", len(reqs))
+	}
+	msgs := reqs[1].Messages
+	if len(msgs) != 3 {
+		t.Fatalf("expected 3 messages (user, assistant, user) on step 2, got %d", len(msgs))
+	}
+	if msgs[1].Role != ports.RoleAssistant || len(msgs[1].Blocks) == 0 || strings.TrimSpace(msgs[1].Blocks[0].Text) == "" {
+		t.Fatalf("intermediate assistant message on step 2 must be non-empty, got %+v", msgs[1])
+	}
+	assertZeroWarnErrorLogs(t, parseJSONLogLines(t, &logBuf))
 }
