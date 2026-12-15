@@ -2,11 +2,14 @@ package runs
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 
+	"github.com/hugo-ai/hugo/internal/agent/loop"
 	"github.com/hugo-ai/hugo/internal/authz/enforcer"
 	"github.com/hugo-ai/hugo/internal/cloud/jev"
+	engregistry "github.com/hugo-ai/hugo/internal/engine/registry"
 	"github.com/hugo-ai/hugo/internal/store/bots"
 	"github.com/hugo-ai/hugo/pkg/ports"
 )
@@ -48,11 +51,11 @@ func TestCR037_CloudExecutor_ResolveWithJevIfConfigured(t *testing.T) {
 	// 1. Direct/manual selection bypasses JEV completely (0 calls, 0 dips).
 	manualBot := bots.Bot{
 		ID:     "01JBOT00000000000000000001",
-		Models: []byte(`{"_default_selection":{"mode":"manual","model_ref":"cloud:google/gemini-2.5-flash"}}`),
+		Models: []byte(`{"_default_selection":{"mode":"manual","model_ref":"cloud:google/gemini-3-flash-preview"}}`),
 	}
 	got, err := exec.resolveWithJevIfConfigured(ctx, manualBot, conv, run, history)
-	if err != nil || got != "cloud:google/gemini-2.5-flash" {
-		t.Fatalf("manual selection got=(%q, %v), want (cloud:google/gemini-2.5-flash, nil)", got, err)
+	if err != nil || got.ResolvedModel != "cloud:google/gemini-3-flash-preview" || got.SelectionMode != "manual" {
+		t.Fatalf("manual selection got=(%+v, %v), want ({cloud:google/gemini-3-flash-preview manual ''}, nil)", got, err)
 	}
 	if len(spy.calls) != 0 {
 		t.Fatalf("manual selection must not invoke JEV, got %d calls", len(spy.calls))
@@ -64,8 +67,8 @@ func TestCR037_CloudExecutor_ResolveWithJevIfConfigured(t *testing.T) {
 		Models: []byte(`{"_default_selection":{"mode":"cloud"}}`),
 	}
 	got, err = exec.resolveWithJevIfConfigured(ctx, autoBot, conv, run, history)
-	if err != nil || got != "team_byok:openai/gpt-4.1-mini" {
-		t.Fatalf("auto selection got=(%q, %v), want (team_byok:openai/gpt-4.1-mini, nil)", got, err)
+	if err != nil || got.ResolvedModel != "team_byok:openai/gpt-4.1-mini" || got.SelectionMode != "cloud" {
+		t.Fatalf("auto selection got=(%+v, %v), want ({team_byok:openai/gpt-4.1-mini cloud ''}, nil)", got, err)
 	}
 	if len(spy.calls) != 1 || spy.calls[0].SelectionMode != jev.SelectionModeAuto || spy.calls[0].UserID != "01JUSR00000000000000000001" {
 		t.Fatalf("expected 1 auto JEV call with UserID, got %+v", spy.calls)
@@ -77,8 +80,8 @@ func TestCR037_CloudExecutor_ResolveWithJevIfConfigured(t *testing.T) {
 		Models: []byte(`{"_default_selection":{"mode":"profile","profile_id":"01J0000000000000000JEV0002"}}`),
 	}
 	got, err = exec.resolveWithJevIfConfigured(ctx, profBot, conv, run, history)
-	if err != nil || got != "team_byok:openai/gpt-4.1-mini" {
-		t.Fatalf("profile selection got=(%q, %v), want (team_byok:openai/gpt-4.1-mini, nil)", got, err)
+	if err != nil || got.ResolvedModel != "team_byok:openai/gpt-4.1-mini" || got.SelectionMode != "profile" {
+		t.Fatalf("profile selection got=(%+v, %v), want ({team_byok:openai/gpt-4.1-mini profile ...}, nil)", got, err)
 	}
 	if len(spy.calls) != 2 || spy.calls[1].SelectionMode != jev.SelectionModeProfile || spy.calls[1].ProfileID != "01J0000000000000000JEV0002" || spy.calls[1].UserID != "01JUSR00000000000000000001" {
 		t.Fatalf("expected profile JEV call with profile_id and UserID, got %+v", spy.calls)
@@ -87,8 +90,8 @@ func TestCR037_CloudExecutor_ResolveWithJevIfConfigured(t *testing.T) {
 	// 4. JEV failure fails closed (must not silently fall back to an unbilled model).
 	spy.err = jev.ErrJevDisabled
 	got, err = exec.resolveWithJevIfConfigured(ctx, autoBot, conv, run, history)
-	if !errors.Is(err, jev.ErrJevDisabled) || got != "" {
-		t.Fatalf("JEV error must fail closed: got=(%q, %v), want ('', ErrJevDisabled)", got, err)
+	if !errors.Is(err, jev.ErrJevDisabled) || got.ResolvedModel != "" {
+		t.Fatalf("JEV error must fail closed: got=(%+v, %v), want ('', ErrJevDisabled)", got, err)
 	}
 }
 
@@ -148,28 +151,40 @@ func TestCR045_CloudExecutor_ResolveCloudModels_VertexNormalizationAndRemap(t *t
 				wantModel:  "gemini-3.1-pro-preview",
 			},
 			{
-				name:       "gemini-2.5-flash preserved verbatim",
+				name:       "retired gemini-2.5-flash remaps to gemini-3-flash-preview",
 				pin:        "cloud:google/gemini-2.5-flash",
 				wantEngine: "google",
-				wantModel:  "gemini-2.5-flash",
+				wantModel:  "gemini-3-flash-preview",
 			},
 			{
-				name:       "unconfigured anthropic flagship remaps to gemini-2.5-pro",
+				name:       "retired gemini-2.5-pro remaps to gemini-3.1-pro-preview",
+				pin:        "cloud:google/gemini-2.5-pro",
+				wantEngine: "google",
+				wantModel:  "gemini-3.1-pro-preview",
+			},
+			{
+				name:       "live gemini-3.1-flash-lite preserved verbatim",
+				pin:        "cloud:google/gemini-3.1-flash-lite",
+				wantEngine: "google",
+				wantModel:  "gemini-3.1-flash-lite",
+			},
+			{
+				name:       "unconfigured anthropic flagship remaps to gemini-3.1-pro-preview",
 				pin:        "cloud:anthropic/claude-4.6-sonnet",
 				wantEngine: "google",
-				wantModel:  "gemini-2.5-pro",
+				wantModel:  "gemini-3.1-pro-preview",
 			},
 			{
-				name:       "unconfigured openai mini remaps to gemini-2.5-flash",
+				name:       "unconfigured openai mini remaps to gemini-3-flash-preview",
 				pin:        "cloud:openai/gpt-4.1-mini",
 				wantEngine: "google",
-				wantModel:  "gemini-2.5-flash",
+				wantModel:  "gemini-3-flash-preview",
 			},
 			{
-				name:       "unconfigured xai fast remaps to gemini-2.5-flash",
+				name:       "unconfigured xai fast remaps to gemini-3-flash-preview",
 				pin:        "cloud:xai/grok-4.1-fast",
 				wantEngine: "google",
-				wantModel:  "gemini-2.5-flash",
+				wantModel:  "gemini-3-flash-preview",
 			},
 		}
 		for _, tc := range cases {
@@ -227,4 +242,80 @@ func TestCR045_CloudExecutor_ResolveCloudModels_VertexNormalizationAndRemap(t *t
 			}
 		}
 	})
+}
+
+func TestCR046_CloudSelectionUsage_DeriveStatus_And_ResolveSelectionMeta(t *testing.T) {
+	// 1. buildCloudSelectionUsageExtra stamps canonical cloud:google/gemini-3-flash-preview
+	//    on run.Usage, overriding retired/unnormalized JEV refs with the executed Vertex model.
+	extra := buildCloudSelectionUsageExtra(
+		RunSelectionMeta{},
+		"cloud:google/gemini-2.5-flash",
+		"cloud",
+		"01J0000000000000000JEV0001",
+		engregistry.ModelRef{Engine: "google", Model: "gemini-3-flash-preview"},
+	)
+	if extra["resolved_model"] != "cloud:google/gemini-3-flash-preview" {
+		t.Fatalf("resolved_model = %v, want cloud:google/gemini-3-flash-preview", extra["resolved_model"])
+	}
+	if extra["selection_mode"] != "cloud" || extra["profile_id"] != "01J0000000000000000JEV0001" {
+		t.Fatalf("unexpected selection metadata: %+v", extra)
+	}
+
+	// 2. deriveCloudRunStatus propagates non-empty error_code when loop returns StatusFailed.
+	status, errCode := deriveCloudRunStatus(context.Background(), nil, &loop.RunResult{Status: loop.StatusFailed, ErrorCode: "provider_http_404"}, nil)
+	if status != loop.StatusFailed || errCode != "provider_http_404" {
+		t.Fatalf("deriveCloudRunStatus(failed) = (%q, %q), want (failed, provider_http_404)", status, errCode)
+	}
+	status, errCode = deriveCloudRunStatus(context.Background(), nil, &loop.RunResult{Status: loop.StatusFailed}, nil)
+	if status != loop.StatusFailed || errCode != "cloud_execution_failed" {
+		t.Fatalf("deriveCloudRunStatus(failed empty code) = (%q, %q), want (failed, cloud_execution_failed)", status, errCode)
+	}
+
+	// 3. resolveSelectionMeta skips jev-decision-dip router items and falls back to run.Usage
+	//    or non-router completion items (never reporting cloud:hugo/jev-decision-dip).
+	usageBytes, _ := json.Marshal(extra)
+	usageJSON := bots.JSON(usageBytes)
+	receiptWithDipFirst := &ports.RunUsageReceipt{
+		Items: []ports.UsageLedgerRecord{
+			{
+				Kind:     ports.UsageKindRouter,
+				CallKind: ports.CallKindRouter,
+				SKU:      "jev-decision-dip",
+				ModelRef: "cloud:hugo/jev-decision-dip",
+			},
+			{
+				Kind:     ports.UsageKindLLM,
+				CallKind: ports.CallKindTurn,
+				Provider: "google",
+				Model:    "gemini-3-flash-preview",
+				ModelRef: "google/gemini-3-flash-preview",
+				HostedBy: ports.HostedByHugoCloud,
+			},
+		},
+	}
+	h := &Handler{}
+	gotMeta := h.resolveSelectionMeta(context.Background(), bots.Run{Usage: &usageJSON}, receiptWithDipFirst)
+	if gotMeta.ResolvedModel != "cloud:google/gemini-3-flash-preview" {
+		t.Fatalf("resolveSelectionMeta(with usage) = %+v, want resolved_model=cloud:google/gemini-3-flash-preview", gotMeta)
+	}
+
+	// Even without run.Usage, resolveSelectionMeta skips jev-decision-dip and picks the LLM row.
+	gotFromReceipt := h.resolveSelectionMeta(context.Background(), bots.Run{}, receiptWithDipFirst)
+	if gotFromReceipt.ResolvedModel != "cloud:google/gemini-3-flash-preview" {
+		t.Fatalf("resolveSelectionMeta(receipt only) = %+v, want resolved_model=cloud:google/gemini-3-flash-preview", gotFromReceipt)
+	}
+
+	// When ONLY a jev-decision-dip row exists (no LLM item and no usage), resolved_model stays empty.
+	dipOnly := &ports.RunUsageReceipt{
+		Items: []ports.UsageLedgerRecord{{
+			Kind:     ports.UsageKindRouter,
+			CallKind: ports.CallKindRouter,
+			SKU:      "jev-decision-dip",
+			ModelRef: "cloud:hugo/jev-decision-dip",
+		}},
+	}
+	gotDipOnly := h.resolveSelectionMeta(context.Background(), bots.Run{}, dipOnly)
+	if gotDipOnly.ResolvedModel != "" {
+		t.Fatalf("resolveSelectionMeta(dip only) = %+v, want empty resolved_model (never jev-decision-dip)", gotDipOnly)
+	}
 }

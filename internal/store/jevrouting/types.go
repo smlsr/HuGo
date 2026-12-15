@@ -47,7 +47,7 @@ func (t MaxCostTier) Valid() bool {
 // Default constants for Platform JEV settings and dip billing.
 const (
 	DefaultSettingsID         = "default"
-	DefaultClassifierModel    = "gemini-2.5-flash"
+	DefaultClassifierModel    = "gemini-3-flash-preview"
 	DefaultDipSKU             = "jev-decision-dip"
 	DefaultDipFeeMicros       = int64(500) // $0.0005 per dip ($0.50 per 1,000 dips)
 	DefaultClassifierInMTok   = int64(150_000)

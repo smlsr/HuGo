@@ -126,6 +126,26 @@ timeout_sec = float(os.environ.get("VERTEX_READY_TIMEOUT", "15"))
 
 BARE_MODEL_PUBLISHERS = frozenset({"google", "anthropic", "mistralai"})
 NON_CHAT_MEDIA_FAMILIES = frozenset({"imagen", "veo", "chirp"})
+NON_CHAT_GEMINI_TOKENS = (
+    "-image",
+    "-tts",
+    "-live",
+    "-computer-use",
+    "-transcribe",
+    "-robotics",
+    "-nano-banana",
+    "-omni",
+    "-audio",
+    "embedding",
+)
+RETIRED_VERTEX_GEMINI_PREFIXES = ("gemini-1.", "gemini-2.0", "gemini-2.5")
+PREFERRED_GEMINI_PROBE_MODELS = (
+    "gemini-3-flash-preview",
+    "gemini-3.1-flash-lite",
+    "gemini-3.5-flash-lite",
+    "gemini-3.5-flash",
+)
+PREFERRED_GEMINI_PROBE_RANK = {m: idx for idx, m in enumerate(PREFERRED_GEMINI_PROBE_MODELS)}
 
 
 def format_bifrost_vertex_model(publisher: str, raw_model: str) -> str:
@@ -180,16 +200,43 @@ def model_selection_rank(item: dict):
     fam = str(item.get("family") or item.get("publisher") or "google").lower()
     model_name = str(item.get("model") or "")
     low = model_name.lower()
-    # Prefer standard text/chat GA variants over preview/specialized variants.
-    specialized_penalty = 0
-    if fam == "gemini" and any(tok in low for tok in ("-tts", "-live", "-image", "-audio", "computer-use")):
-        specialized_penalty = 2
-    elif "preview" in low or "exp" in low:
-        specialized_penalty = 1
+    region = str(item.get("region") or "")
+
+    # Prefer live Gemini 3.x/4.x chat models on `global` ahead of retired Gemini 1.x/2.x
+    # and non-chat media variants, while preferring regional endpoints (non-`global`) for
+    # embeddings and media families (`imagen`, `veo`, `chirp`) (CR-046).
+    if fam == "gemini":
+        if any(tok in low for tok in NON_CHAT_GEMINI_TOKENS):
+            tier = 4
+        elif low.startswith(RETIRED_VERTEX_GEMINI_PREFIXES):
+            tier = 3
+        elif low in PREFERRED_GEMINI_PROBE_RANK:
+            tier = 0
+        elif "flash" in low:
+            tier = 1
+        else:
+            tier = 2
+        if low.startswith(("gemini-3", "gemini-4")):
+            region_pref = 0 if region == "global" else 1
+        else:
+            region_pref = 1 if region == "global" else 0
+        return (
+            fam,
+            tier,
+            PREFERRED_GEMINI_PROBE_RANK.get(low, 999),
+            region_pref,
+            region_rank.get(region, 999),
+            model_name,
+        )
+
+    specialized_penalty = 1 if ("preview" in low or "exp" in low) else 0
+    region_pref = 1 if (fam in NON_CHAT_MEDIA_FAMILIES or fam == "embedding") and region == "global" else 0
     return (
         fam,
         specialized_penalty,
-        region_rank.get(str(item.get("region") or ""), 999),
+        0,
+        region_pref,
+        region_rank.get(region, 999),
         model_name,
     )
 

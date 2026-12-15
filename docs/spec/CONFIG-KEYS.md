@@ -42,8 +42,9 @@ Precedence: flag > environment > `config/<env>.env` > default. Secrets come only
 | `BIFROST_LOCAL_DEV_VK` | bootstrapped into `config/local.env` by `scripts/stack/bifrost_bootstrap.sh` | local | yes |
 | `GOOGLE_GEMINI_BACKEND_MODE` | `google_vertex` | cloud / bot | no |
 | `VERTEX_PROJECT_ID`, `OTEL_GCP_PROJECT_ID` | `hugo-517401` | cloud / bot | no |
-| `VERTEX_REGION` | `us-central1` | cloud / bot | no |
-| `VERTEX_REGIONS` | `us-central1` | cloud | no |
+| `VERTEX_REGION` | `global` (cloud Helm) / `us-central1` (regional fallback) | cloud / bot | no |
+| `VERTEX_REGIONAL_LOCATION` | `us-central1` (regional Vertex endpoint for non-global models when `VERTEX_REGION=global`, `CR-046`) | cloud / bot | no |
+| `VERTEX_REGIONS` | `global,us-central1` (`global` first so `vertex-global` serves Gemini 3.x/4.x at `weight: 1.0` and `vertex-us-central1` serves regional models, `CR-046`, `D-108`) | cloud | no |
 | `GEMINI_API_KEY` | none (`google_ai_studio`; fake locally) | cloud / bot | yes |
 | `OTEL_CONFIG_RELOAD_MODE` | `sighup_then_restart` | cloud | no |
 | `BIFROST_CONFIG_RELOAD_MODE` | `reload_or_restart` | cloud | no |
@@ -138,7 +139,7 @@ Non-secret and secret configuration keys reserved for the `CR-014` implementatio
 | --- | --- | --- | --- | --- |
 | `GOOGLE_GEMINI_BACKEND_MODE` | `google_vertex` | cloud / bot | no | `CAP-PLAT-BIFROST-VERTEX` (implemented); explicit `google_vertex` vs `google_ai_studio` selector wired in `config/local.env.example`, Compose, Helm, `internal/platform/bifrost`, and `internal/engine/google` |
 | `VERTEX_PROJECT_ID` | `hugo-517401` | cloud / bot | no | `CAP-PLAT-BIFROST-VERTEX` (implemented); startup provisioning target project for Vertex AI (`make vertex-provision`, `scripts/cloud/vertex_provision.sh`) |
-| `VERTEX_REGION`, `VERTEX_REGIONS` | `us-central1`, `us-central1` | cloud / bot | no | `CAP-PLAT-BIFROST-VERTEX` (implemented); cloud `make vertex` discovery + local ADC parity |
+| `VERTEX_REGION`, `VERTEX_REGIONS`, `VERTEX_REGIONAL_LOCATION` | `global` (Helm) / `us-central1`, `global,us-central1`, `us-central1` | cloud / bot | no | `CAP-PLAT-BIFROST-VERTEX` / `CR-046` (implemented); cloud `make vertex` multi-region discovery (`vertex-global` primary for Gemini 3.x/4.x + `vertex-us-central1` for regional models) + local ADC parity |
 | `GEMINI_API_KEY` | none | byok / bot (`hugod`, `hugo-bifrost`) | yes | `CAP-PLAT-BIFROST-VERTEX` (implemented, `scope: byok`, `envs: [byok]`, `secret_id: hugo-gemini-api-key`, `required_in: []`, no Terraform Secret Manager shell in this PR); used only when backend mode is `google_ai_studio` (`hugod` BYOK or platform-managed `platform_secrets` ref via `PUT /api/v1/platform/bifrost/providers/google_ai_studio/secret`). Never required in default `google_vertex` ADC mode |
 | `OTEL_GCP_PROJECT_ID` | `hugo-517401` | cloud / bot | no | `CAP-PLAT-OTEL-SUPERVISOR`; default managed collector export project (Helm precedence: `otel.gcpProjectId` -> `global.gcpProjectId` -> `hugo-517401` via `hugo.otelGcpProjectId`) |
 | `OTEL_CONFIG_RELOAD_MODE` | `sighup_then_restart` | cloud / bot | no | `CAP-PLAT-OTEL-SUPERVISOR`; hot reload (`SIGHUP`) first, supervised restart fallback (`sighup_then_restart`, `restart_only`, `sighup_only`) |

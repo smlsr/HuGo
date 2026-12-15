@@ -403,6 +403,96 @@ async function selectAutoModel(
   return { resolvedModel: 'auto', decisionSource: 'auto' };
 }
 
+async function fetchRunFailedEventDetails(
+  request: APIRequestContext,
+  token: string,
+  runId: string,
+): Promise<{ errorCode?: string; errorMessage?: string }> {
+  const evResp = await request
+    .get(`${BASE_URL}/api/v1/runs/${encodeURIComponent(runId)}/events`, {
+      headers: authHeaders(token, { Accept: 'text/event-stream' }),
+      timeout: 15_000,
+    })
+    .catch(() => null);
+  if (!evResp || !evResp.ok()) {
+    return {};
+  }
+  const sseText = await evResp.text().catch(() => '');
+  let currentEvent = '';
+  let dataLines: string[] = [];
+  const tryParseFrame = (): { errorCode?: string; errorMessage?: string } | null => {
+    if (dataLines.length === 0) {
+      return null;
+    }
+    const rawData = dataLines.join('\n').trim();
+    dataLines = [];
+    if (!rawData) {
+      return null;
+    }
+    try {
+      const parsed = JSON.parse(rawData) as {
+        type?: string;
+        status?: string;
+        error_code?: string;
+        error_message?: string;
+        reason?: string;
+        data?: {
+          type?: string;
+          error_code?: string;
+          error_message?: string;
+          reason?: string;
+        };
+      };
+      const payload = parsed.data && typeof parsed.data === 'object' ? parsed.data : undefined;
+      const errorCode = payload?.error_code || parsed.error_code || undefined;
+      const errorMessage =
+        payload?.error_message ||
+        payload?.reason ||
+        parsed.error_message ||
+        parsed.reason ||
+        undefined;
+      if (
+        currentEvent === 'run.failed' ||
+        parsed.type === 'run.failed' ||
+        payload?.type === 'run.failed' ||
+        errorCode ||
+        errorMessage
+      ) {
+        return {
+          errorCode,
+          errorMessage,
+        };
+      }
+    } catch {
+      // Ignore non-JSON SSE frames.
+    }
+    return null;
+  };
+
+  let found: { errorCode?: string; errorMessage?: string } = {};
+  for (const rawLine of sseText.split(/\r?\n/)) {
+    const line = rawLine.trimEnd();
+    if (line === '') {
+      const parsed = tryParseFrame();
+      if (parsed && (parsed.errorCode || parsed.errorMessage)) {
+        found = parsed;
+      }
+      currentEvent = '';
+      continue;
+    }
+    if (line.startsWith('event:')) {
+      currentEvent = line.slice('event:'.length).trim();
+    } else if (line.startsWith('data:')) {
+      dataLines.push(line.slice('data:'.length).trimStart());
+    }
+  }
+  const trailing = tryParseFrame();
+  if (trailing && (trailing.errorCode || trailing.errorMessage)) {
+    found = trailing;
+  }
+  return found;
+}
+
 async function sendTaskAndWaitForReply(
   request: APIRequestContext,
   token: string,
@@ -412,7 +502,7 @@ async function sendTaskAndWaitForReply(
   priorAssistantCount: number,
 ): Promise<{ runId: string; replyText: string; selectedModel: string }> {
   const sel = await selectAutoModel(request, token, botId, conversationId, promptText);
-  const selectedModel = sel.resolvedModel || 'auto';
+  let selectedModel = sel.resolvedModel || 'auto';
 
   const idempKey = `live-e2e-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
   let runId = '';
@@ -478,13 +568,30 @@ async function sendTaskAndWaitForReply(
       if (rResp.ok()) {
         const rData = (await rResp.json()) as {
           status?: string;
+          resolved_model?: string;
           error_code?: string;
           error_message?: string;
+          usage?: {
+            error_code?: string;
+            resolved_model?: string;
+          };
         };
         lastRunStatus = rData.status || '';
+        const reportedModel = (rData.resolved_model || rData.usage?.resolved_model || '').trim();
+        if (reportedModel) {
+          expect(
+            reportedModel.toLowerCase(),
+            `Run ${runId} resolved_model must report the completion model, not jev-decision-dip`,
+          ).not.toContain('jev-decision-dip');
+          selectedModel = reportedModel;
+        }
         if (lastRunStatus === 'failed' || lastRunStatus === 'cancelled') {
+          const failedEv = await fetchRunFailedEventDetails(request, token, runId);
+          const errCode =
+            failedEv.errorCode || rData.error_code || rData.usage?.error_code || '';
+          const errMsg = failedEv.errorMessage || rData.error_message || '';
           throw new Error(
-            `Run ${runId} ended in terminal failure status=${lastRunStatus} code=${rData.error_code ?? ''} msg=${rData.error_message ?? ''}`,
+            `Run ${runId} ended in terminal failure status=${lastRunStatus} code=${errCode} msg=${errMsg}`,
           );
         }
       }

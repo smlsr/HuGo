@@ -77,7 +77,7 @@ func (s *Store) EnsureSchema(ctx context.Context) error {
 			`CREATE TABLE IF NOT EXISTS platform_jev_settings (
 				id text PRIMARY KEY CHECK (id = 'default'),
 				enabled boolean NOT NULL DEFAULT true,
-				classifier_model text NOT NULL DEFAULT 'gemini-2.5-flash',
+				classifier_model text NOT NULL DEFAULT 'gemini-3-flash-preview',
 				dip_fee_micros bigint NOT NULL DEFAULT 500 CHECK (dip_fee_micros >= 0),
 				dip_sku text NOT NULL DEFAULT 'jev-decision-dip',
 				include_classifier_tokens boolean NOT NULL DEFAULT true,
@@ -133,7 +133,7 @@ func (s *Store) EnsureSchema(ctx context.Context) error {
 			`CREATE TABLE IF NOT EXISTS platform_jev_settings (
 				id text PRIMARY KEY CHECK (id = 'default'),
 				enabled boolean NOT NULL DEFAULT 1,
-				classifier_model text NOT NULL DEFAULT 'gemini-2.5-flash',
+				classifier_model text NOT NULL DEFAULT 'gemini-3-flash-preview',
 				dip_fee_micros integer NOT NULL DEFAULT 500 CHECK (dip_fee_micros >= 0),
 				dip_sku text NOT NULL DEFAULT 'jev-decision-dip',
 				include_classifier_tokens boolean NOT NULL DEFAULT 1,

@@ -56,6 +56,7 @@ import (
 	webtools "github.com/hugo-ai/hugo/internal/tools/web"
 	"github.com/hugo-ai/hugo/pkg/ports"
 	"github.com/hugo-ai/hugo/pkg/ports/engine/fake"
+	"github.com/hugo-ai/hugo/pkg/ports/modelselect"
 )
 
 const (
@@ -986,19 +987,23 @@ func (e *CloudExecutor) executeRun(
 		return
 	}
 
+	var jevRes cloudJevResolution
 	if resolvedModel == "" {
 		var jErr error
-		resolvedModel, jErr = e.resolveWithJevIfConfigured(ctx, bot, conv, run, history)
+		jevRes, jErr = e.resolveWithJevIfConfigured(ctx, bot, conv, run, history)
 		if jErr != nil {
 			workerOutcome = "error"
 			e.finishEarlyError(ctx, live, sink, run, fmt.Errorf("jev routing: %w", jErr))
 			return
 		}
+		resolvedModel = jevRes.ResolvedModel
 	}
 
 	models := e.resolveCloudModels(bot, resolvedModel)
 	fenceCopy := run.Fence
 	selMeta := extractSelectionMetaFromUsage(run.Usage)
+	selectionExtra := buildCloudSelectionUsageExtra(selMeta, resolvedModel, jevRes.SelectionMode, jevRes.ProfileID, models.Main)
+	sink.selectionExtra = selectionExtra
 	runIdentity := e.buildCloudRunIdentity(ctx, bot, run, resolvedModel, models)
 	runReq := &loop.Run{
 		ID:             run.ID,
@@ -1126,8 +1131,14 @@ func (e *CloudExecutor) executeRun(
 		usage = &u
 	}
 	var extra map[string]any
-	if errCode != "" && status == loop.StatusFailed {
-		extra = map[string]any{"error_code": errCode}
+	if len(selectionExtra) > 0 || (errCode != "" && status == loop.StatusFailed) {
+		extra = make(map[string]any, len(selectionExtra)+1)
+		for k, v := range selectionExtra {
+			extra[k] = v
+		}
+		if errCode != "" && status == loop.StatusFailed {
+			extra["error_code"] = errCode
+		}
 	}
 	e.updateRunStatus(context.WithoutCancel(ctx), run.AccountID, run.ID, string(status), usage, extra, &now)
 }
@@ -1326,20 +1337,26 @@ func remapUnconfiguredCloudModel(ref engregistry.ModelRef) engregistry.ModelRef 
 	modelLower := strings.ToLower(strings.TrimSpace(ref.Model))
 	for _, fastCue := range []string{"mini", "haiku", "flash", "nano", "lite", "fast"} {
 		if strings.Contains(modelLower, fastCue) {
-			return engregistry.ModelRef{Engine: "google", Model: "gemini-2.5-flash"}
+			return engregistry.ModelRef{Engine: "google", Model: DefaultCloudGeminiModel}
 		}
 	}
-	return engregistry.ModelRef{Engine: "google", Model: "gemini-2.5-pro"}
+	return engregistry.ModelRef{Engine: "google", Model: "gemini-3.1-pro-preview"}
 }
 
 func normalizeVertexGeminiRef(ref engregistry.ModelRef) engregistry.ModelRef {
 	if !strings.EqualFold(strings.TrimSpace(ref.Engine), "google") {
 		return ref
 	}
+	// On Vertex AI (`hugo-517401`), Gemini 2.0/2.5 text models are retired (404 in both
+	// global and regional endpoints) and live Gemini 3.x models use `locations/global`
+	// preview IDs (CR-046). Remap bare aliases and retired Gemini 2.x text models to
+	// their live Gemini 3 equivalents while preserving explicit Gemini 3.x/4.x IDs.
 	switch strings.ToLower(strings.TrimSpace(ref.Model)) {
-	case "gemini-3-flash", "gemini-3.0-flash":
-		ref.Model = "gemini-3-flash-preview"
-	case "gemini-3.1-pro":
+	case "gemini-3-flash", "gemini-3.0-flash",
+		"gemini-2.5-flash", "gemini-2.5-flash-lite",
+		"gemini-2.0-flash", "gemini-2.0-flash-lite":
+		ref.Model = DefaultCloudGeminiModel
+	case "gemini-3.1-pro", "gemini-2.5-pro":
 		ref.Model = "gemini-3.1-pro-preview"
 	}
 	return ref
@@ -2823,11 +2840,12 @@ func (l *cloudLiveRun) finish(at time.Time) {
 }
 
 type cloudRunEventSink struct {
-	exec  *CloudExecutor
-	live  *cloudLiveRun
-	acct  string
-	botID string
-	runID string
+	exec           *CloudExecutor
+	live           *cloudLiveRun
+	acct           string
+	botID          string
+	runID          string
+	selectionExtra map[string]any
 }
 
 func (s *cloudRunEventSink) Append(ctx context.Context, req eventlog.AppendRequest) (gen.EventEnvelope, error) {
@@ -2863,7 +2881,7 @@ func (s *cloudRunEventSink) Append(ctx context.Context, req eventlog.AppendReque
 	}
 
 	if evType == string(gen.EventTypeRunStarted) {
-		s.exec.updateRunStatus(context.WithoutCancel(ctx), s.acct, s.runID, string(loop.StatusRunning), nil, nil, nil)
+		s.exec.updateRunStatus(context.WithoutCancel(ctx), s.acct, s.runID, string(loop.StatusRunning), nil, s.selectionExtra, nil)
 	}
 
 	// Persist to device_events FIRST so authoritative seq is assigned and peer
@@ -2924,11 +2942,17 @@ func buildCloudDriverResolver(env, vertexProj, vertexLoc string, clk ports.Clock
 
 		switch {
 		case vertexProj != "":
+			vertexRegionalLoc := firstNonEmpty(
+				os.Getenv(googleengine.VertexRegionalLocationEnvVar),
+				os.Getenv("GOOGLE_CLOUD_REGION"),
+				googleengine.DefaultVertexRegion,
+			)
 			if d, err := googleengine.New(initCtx, googleengine.Config{
-				BackendMode:     googleengine.BackendModeVertex,
-				VertexProjectID: vertexProj,
-				VertexRegion:    vertexLoc,
-				Logger:          logger,
+				BackendMode:            googleengine.BackendModeVertex,
+				VertexProjectID:        vertexProj,
+				VertexRegion:           vertexLoc,
+				VertexRegionalLocation: vertexRegionalLoc,
+				Logger:                 logger,
 			}); err == nil {
 				_ = r.RegisterDriver("google", d)
 				googleReady = true
@@ -3492,6 +3516,70 @@ func parseModelRefString(raw string) (engregistry.ModelRef, bool) {
 // resolveWithJevIfConfigured inspects bot.Models._default_selection at run dispatch.
 // Direct/manual selections bypass JEV with zero dip billing; Auto ("cloud") and
 // Profile ("profile") selections invoke JEV prompt inspection and bill the dip.
+type cloudJevResolution struct {
+	ResolvedModel string
+	SelectionMode string
+	ProfileID     string
+}
+
+func buildCloudSelectionUsageExtra(
+	existing RunSelectionMeta,
+	resolvedModel string,
+	jevSelMode string,
+	jevProfileID string,
+	mainRef engregistry.ModelRef,
+) map[string]any {
+	extra := make(map[string]any, 3)
+	if existing.ResolvedModel == "" {
+		if canonical := canonicalNamespacedModelRef(resolvedModel, mainRef); canonical != "" {
+			extra["resolved_model"] = canonical
+		}
+	}
+	if existing.SelectionMode == "" && jevSelMode != "" {
+		if m := modelselect.SelectionMode(strings.TrimSpace(jevSelMode)); m.Valid() {
+			extra["selection_mode"] = string(m)
+		}
+	}
+	if existing.ProfileID == "" && strings.TrimSpace(jevProfileID) != "" {
+		extra["profile_id"] = strings.TrimSpace(jevProfileID)
+	}
+	if len(extra) == 0 {
+		return nil
+	}
+	return extra
+}
+
+func canonicalNamespacedModelRef(resolvedRaw string, mainRef engregistry.ModelRef) string {
+	eng := strings.TrimSpace(mainRef.Engine)
+	mod := strings.TrimSpace(mainRef.Model)
+	if eng != "" && mod != "" {
+		scope := "cloud"
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(resolvedRaw)), "local:") || strings.EqualFold(eng, "fake") {
+			scope = "local"
+		}
+		candidate := scope + ":" + eng + "/" + mod
+		if parsed, err := modelselect.ParseModelRef(candidate); err == nil {
+			return parsed.String()
+		}
+	}
+	trimmed := strings.TrimSpace(resolvedRaw)
+	if trimmed == "" {
+		return ""
+	}
+	if parsed, err := modelselect.ParseModelRef(trimmed); err == nil {
+		return parsed.String()
+	}
+	if _, after, ok := strings.Cut(trimmed, ":"); ok && after != "" {
+		if parsed, err := modelselect.ParseModelRef("cloud:" + after); err == nil {
+			return parsed.String()
+		}
+	}
+	if parsed, err := modelselect.ParseModelRef("cloud:" + trimmed); err == nil {
+		return parsed.String()
+	}
+	return ""
+}
+
 // Errors from JEV decisioning or dip metering fail closed so runs never silently
 // fall back to an unbilled model.
 func (e *CloudExecutor) resolveWithJevIfConfigured(
@@ -3500,14 +3588,14 @@ func (e *CloudExecutor) resolveWithJevIfConfigured(
 	conv bots.Conversation,
 	run bots.Run,
 	history []ports.Message,
-) (string, error) {
+) (cloudJevResolution, error) {
 	decider := e.getJevDecider()
 	if decider == nil {
-		return "", nil
+		return cloudJevResolution{}, nil
 	}
 	raw := strings.TrimSpace(string(bot.Models))
 	if raw == "" {
-		return "", nil
+		return cloudJevResolution{}, nil
 	}
 	var wrapper struct {
 		DefaultSelection *struct {
@@ -3517,19 +3605,24 @@ func (e *CloudExecutor) resolveWithJevIfConfigured(
 		} `json:"_default_selection"`
 	}
 	if err := json.Unmarshal([]byte(raw), &wrapper); err != nil || wrapper.DefaultSelection == nil {
-		return "", nil
+		return cloudJevResolution{}, nil
 	}
 	sel := wrapper.DefaultSelection
 	mode := strings.ToLower(strings.TrimSpace(sel.Mode))
 	switch mode {
 	case "manual", "direct":
 		// Direct model explicitly chosen -> bypass JEV, ZERO dip charge.
-		return strings.TrimSpace(sel.ModelRef), nil
+		return cloudJevResolution{
+			ResolvedModel: strings.TrimSpace(sel.ModelRef),
+			SelectionMode: string(modelselect.SelectionModeManual),
+		}, nil
 	case "cloud", "auto", "profile":
 		prompt := latestUserPrompt(history)
 		jevMode := jev.SelectionModeAuto
+		selModeOut := string(modelselect.SelectionModeCloud)
 		if mode == "profile" && strings.TrimSpace(sel.ProfileID) != "" {
 			jevMode = jev.SelectionModeProfile
+			selModeOut = string(modelselect.SelectionModeProfile)
 		}
 		userID := e.resolveRunUserID(ctx, bot, run)
 		res, err := decider.Decide(ctx, jev.DecideInput{
@@ -3544,14 +3637,18 @@ func (e *CloudExecutor) resolveWithJevIfConfigured(
 			IdempotencyKey: "run-jev-dip:" + run.ID,
 		})
 		if err != nil {
-			return "", err
+			return cloudJevResolution{}, err
 		}
 		if strings.TrimSpace(res.ResolvedModel) == "" {
-			return "", errors.New("jev decider returned empty resolved model")
+			return cloudJevResolution{}, errors.New("jev decider returned empty resolved model")
 		}
-		return res.ResolvedModel, nil
+		return cloudJevResolution{
+			ResolvedModel: strings.TrimSpace(res.ResolvedModel),
+			SelectionMode: selModeOut,
+			ProfileID:     strings.TrimSpace(res.ProfileID),
+		}, nil
 	}
-	return "", nil
+	return cloudJevResolution{}, nil
 }
 
 func latestUserPrompt(history []ports.Message) string {
@@ -3591,13 +3688,19 @@ func deriveCloudRunStatus(ctx context.Context, live *cloudLiveRun, res *loop.Run
 		return loop.StatusFailed, "run_timeout"
 	}
 	if res != nil && res.Status != "" {
-		if res.Status == loop.StatusFailed && err != nil {
-			switch {
-			case errors.Is(err, ports.ErrInsufficientBalance):
-				return loop.StatusFailed, "insufficient_credit"
-			case errors.Is(err, ports.ErrBudgetExceeded):
-				return loop.StatusFailed, "budget_exceeded"
+		if res.Status == loop.StatusFailed {
+			if err != nil {
+				switch {
+				case errors.Is(err, ports.ErrInsufficientBalance):
+					return loop.StatusFailed, "insufficient_credit"
+				case errors.Is(err, ports.ErrBudgetExceeded):
+					return loop.StatusFailed, "budget_exceeded"
+				}
 			}
+			if code := strings.TrimSpace(res.ErrorCode); code != "" {
+				return loop.StatusFailed, code
+			}
+			return loop.StatusFailed, "cloud_execution_failed"
 		}
 		return res.Status, ""
 	}
