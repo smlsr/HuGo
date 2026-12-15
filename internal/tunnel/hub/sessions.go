@@ -141,6 +141,7 @@ type Session struct {
 	announcedOnline  bool
 	announcedOffline bool
 	metricActive     atomic.Bool
+	lastTouched      atomic.Pointer[time.Time]
 	predecessor      atomic.Pointer[Session]
 }
 
