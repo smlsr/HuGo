@@ -498,6 +498,76 @@
           }
         ]
       }
+    },
+    {
+      "id": 3016,
+      "layout": { "x": 0, "y": 15, "width": 6, "height": 3 },
+      "definition": {
+        "title": "Multi-Step Pipeline Stage Hits (plan / research / decide / execute / followup / evaluate / conclude)",
+        "type": "timeseries",
+        "show_legend": true,
+        "requests": [
+          {
+            "response_format": "timeseries",
+            "display_type": "bars",
+            "formulas": [{ "formula": "hits" }],
+            "queries": [
+              {
+                "name": "hits",
+                "data_source": "metrics",
+                "query": "sum:hugo.pipeline.stage.hits{$env,$service} by {stage,is_followup}.as_count()"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 3017,
+      "layout": { "x": 6, "y": 15, "width": 6, "height": 3 },
+      "definition": {
+        "title": "Multi-Step Pipeline Steps, % Complete & % Confidence",
+        "type": "timeseries",
+        "show_legend": true,
+        "requests": [
+          {
+            "response_format": "timeseries",
+            "display_type": "line",
+            "formulas": [{ "formula": "steps_p95", "alias": "steps_p95" }],
+            "queries": [
+              {
+                "name": "steps_p95",
+                "data_source": "metrics",
+                "query": "p95:hugo.pipeline.steps{$env,$service} by {mode,concluded_by}"
+              }
+            ]
+          },
+          {
+            "response_format": "timeseries",
+            "display_type": "line",
+            "formulas": [{ "formula": "pct_complete", "alias": "percent_complete_p50" }],
+            "queries": [
+              {
+                "name": "pct_complete",
+                "data_source": "metrics",
+                "query": "p50:hugo.pipeline.percent_complete{$env,$service} by {phase}"
+              }
+            ]
+          },
+          {
+            "response_format": "timeseries",
+            "display_type": "line",
+            "formulas": [{ "formula": "conf_pct", "alias": "confidence_pct_p50" }],
+            "queries": [
+              {
+                "name": "conf_pct",
+                "data_source": "metrics",
+                "query": "p50:hugo.pipeline.confidence_pct{$env,$service} by {phase}"
+              }
+            ]
+          }
+        ]
+      }
     }
   ]
 }

@@ -189,7 +189,9 @@ type RunnerConfig struct {
 	MaxSteps       int
 	Clock          ports.Clock
 	Telemetry      *telemetry.Providers
+	Logger         *slog.Logger
 	RuntimeTarget  string
+	Pipeline       MultiStepConfig
 }
 
 // Run carries the per-run inputs needed by Runner.Execute.
@@ -228,6 +230,9 @@ type Run struct {
 
 	MaxSteps int
 	Fence    *int64
+
+	// Pipeline optionally overrides the runner's default CR-048 MultiStepConfig.
+	Pipeline *MultiStepConfig
 }
 
 // RunResult summarizes the outcome of a single Runner.Execute call.
@@ -240,6 +245,7 @@ type RunResult struct {
 	ErrorCode       string
 	Duration        time.Duration
 	PinnedSelection *PinnedSelection
+	Pipeline        *PipelineSummary
 }
 
 // Runner executes bot runs through the model-streaming, policy-gated tool-dispatch loop
@@ -255,6 +261,7 @@ type Runner struct {
 	maxSteps      int
 	clock         ports.Clock
 	runtimeTarget string
+	pipelineCfg   MultiStepConfig
 	instruments   *telemetry.Instruments
 	tracer        trace.Tracer
 	logger        *slog.Logger
@@ -312,6 +319,9 @@ func NewRunner(cfg RunnerConfig) (*Runner, error) {
 		tracer = tracenoop.NewTracerProvider().Tracer("hugo.agent.loop")
 	}
 	if logger == nil {
+		logger = cfg.Logger
+	}
+	if logger == nil {
 		logger = slog.New(slog.NewJSONHandler(io.Discard, nil))
 	}
 
@@ -327,6 +337,7 @@ func NewRunner(cfg RunnerConfig) (*Runner, error) {
 		maxSteps:      maxSteps,
 		clock:         clk,
 		runtimeTarget: rtTarget,
+		pipelineCfg:   cfg.Pipeline,
 		instruments:   inst,
 		tracer:        tracer,
 		logger:        logger,
@@ -377,6 +388,7 @@ func (r *Runner) Execute(ctx context.Context, run *Run) (*RunResult, error) {
 	if pinnedSel == nil {
 		pinnedSel = PinnedSelectionFromMetadata(run.Metadata)
 	}
+	var pipelineSummary *PipelineSummary
 
 	finalize := func(status RunStatus, errCode, outcome, errMsg string, finalMsg *ports.Message, retErr error) (*RunResult, error) {
 		elapsed := r.clock.Now().UTC().Sub(startedAt)
@@ -513,6 +525,7 @@ func (r *Runner) Execute(ctx context.Context, run *Run) (*RunResult, error) {
 			ErrorCode:       errCode,
 			Duration:        elapsed,
 			PinnedSelection: pinnedSel.Clone(),
+			Pipeline:        pipelineSummary.Clone(),
 		}, retErr
 	}
 
@@ -620,6 +633,103 @@ func (r *Runner) Execute(ctx context.Context, run *Run) (*RunResult, error) {
 		attribute.String("outcome", "ok"),
 	)
 
+	// CR-048: initialize multi-step pipeline tracking (pre_ai -> [followup] -> [plan] -> step loop -> evaluate -> conclude).
+	rawPipeCfg := r.pipelineCfg
+	if run.Pipeline != nil {
+		rawPipeCfg = *run.Pipeline
+	}
+	pipeCfg := rawPipeCfg.Normalized(maxSteps)
+	isFollowUp := DetectFollowUp(run.History)
+	latestUserPrompt := ExtractLatestUserPrompt(run.History)
+	multiStep := false
+	switch pipeCfg.Mode {
+	case MultiStepEnabled:
+		multiStep = true
+	case MultiStepDisabled:
+		multiStep = false
+	default:
+		// Unattended background routine runs use the CR-018 Stage 7 settle
+		// framing/sentinel contract; do not auto-trigger conversational
+		// multi-step loops on boilerplate unattended framing unless explicitly enabled.
+		if origin != "routine" {
+			multiStep = ShouldRunMultiStep(latestUserPrompt, isFollowUp, pipeCfg)
+		}
+	}
+	var taskPlan TaskPlan
+	if multiStep {
+		taskPlan = BuildTaskPlan(latestUserPrompt, isFollowUp, pipeCfg.MaxPipelineSteps)
+	}
+	maxPipelineSteps := 1
+	if multiStep {
+		maxPipelineSteps = pipeCfg.MaxPipelineSteps
+	}
+
+	stageHits := make(map[string]int, 8)
+	var stepTraces []StepTrace
+	recordPipelineStage := func(
+		stage PipelineStage,
+		stepIdx int,
+		pctComplete int,
+		confPct int,
+		nextAction string,
+		outcome string,
+		durationMs float64,
+	) {
+		if durationMs < 0 {
+			durationMs = 0
+		}
+		stageHits[string(stage)]++
+		r.instruments.PipelineStageHits.Add(ctx, 1,
+			attribute.String("stage", string(stage)),
+			attribute.String("outcome", outcome),
+			attribute.Bool("is_followup", isFollowUp),
+		)
+		r.instruments.PipelineStageDuration.Record(ctx, durationMs,
+			attribute.String("stage", string(stage)),
+			attribute.String("outcome", outcome),
+		)
+		r.logger.InfoContext(ctx, "agent.pipeline.stage",
+			slog.String("account_id", accountID),
+			slog.String("bot_id", botID),
+			slog.String("run_id", runID),
+			slog.String("stage", string(stage)),
+			slog.Int("step_index", stepIdx),
+			slog.Int("max_steps", maxPipelineSteps),
+			slog.Int("percent_complete", pctComplete),
+			slog.Int("confidence_pct", confPct),
+			slog.String("next_action", nextAction),
+			slog.Bool("is_followup", isFollowUp),
+			slog.Bool("multi_step", multiStep),
+			slog.String("outcome", outcome),
+			slog.Float64("duration_ms", math.Round(durationMs*100)/100),
+		)
+	}
+
+	preAINext := string(StageExecute)
+	if multiStep {
+		preAINext = string(StagePlan)
+	} else if isFollowUp {
+		preAINext = string(StageFollowUp)
+	}
+	recordPipelineStage(StagePreAI, 0, 0, 0, preAINext, "ok", ctxAsmMs)
+
+	if isFollowUp {
+		followUpStart := r.clock.Now().UTC()
+		followUpNext := string(StageExecute)
+		if multiStep {
+			followUpNext = string(StagePlan)
+		}
+		followUpMs := float64(r.clock.Now().UTC().Sub(followUpStart).Microseconds()) / 1000.0
+		recordPipelineStage(StageFollowUp, 0, 0, 0, followUpNext, "ok", followUpMs)
+	}
+
+	if multiStep {
+		planStart := r.clock.Now().UTC()
+		firstStage := taskPlan.StepForIndex(1)
+		planMs := float64(r.clock.Now().UTC().Sub(planStart).Microseconds()) / 1000.0
+		recordPipelineStage(StagePlan, 0, 0, 0, string(firstStage.Stage), "ok", planMs)
+	}
+
 	if _, err := r.events.Append(ctx, eventlog.AppendRequest{
 		BotID:          botID,
 		ConversationID: convID,
@@ -644,14 +754,40 @@ func (r *Runner) Execute(ctx context.Context, run *Run) (*RunResult, error) {
 		return finalize(StatusFailed, "eventlog_error", "eventlog_error", err.Error(), nil, fmt.Errorf("loop: append run.started: %w", err))
 	}
 
+	pipelineStepIdx := 1
+	var prevAssessment *StepAssessment
+
 	for step := 0; step < maxSteps; step++ {
 		if err := ctx.Err(); err != nil {
 			return finalize(StatusCancelled, "cancelled", "cancelled", "run cancelled before step", nil, fmt.Errorf("%w: %w", ErrRunCancelled, err))
 		}
 		stepsExecuted = step + 1
 
+		turnReq := tc.Request()
+		currentStage := StageExecute
+		nextPlannedAction := "conclude"
+		emitTextDeltas := true
+		filterAssessmentDeltas := true
+
+		if multiStep {
+			planned := taskPlan.StepForIndex(pipelineStepIdx)
+			currentStage = planned.Stage
+			nextPlannedAction = planned.NextAction
+			sysBlocks := make([]ports.ContentBlock, len(turnReq.System), len(turnReq.System)+1)
+			copy(sysBlocks, turnReq.System)
+			sysBlocks = append(sysBlocks, ports.ContentBlock{
+				Kind: ports.BlockKindText,
+				Text: BuildStepSystemDirective(taskPlan, pipelineStepIdx, maxPipelineSteps, prevAssessment),
+			})
+			turnReq.System = sysBlocks
+			// Stream text deltas live only on the guaranteed final step so intermediate
+			// scratchpads never leak or concatenate if an earlier step loops again.
+			emitTextDeltas = pipelineStepIdx >= maxPipelineSteps
+			filterAssessmentDeltas = emitTextDeltas
+		}
+
 		turnStart := r.clock.Now().UTC()
-		msg, streamErr, forwardErr := r.streamTurn(ctx, run, mainDriver, tc.Request(), step, scrub)
+		msg, streamErr, forwardErr := r.streamTurnWithOptions(ctx, run, mainDriver, turnReq, step, scrub, emitTextDeltas, filterAssessmentDeltas)
 		turnMs := float64(r.clock.Now().UTC().Sub(turnStart).Microseconds()) / 1000.0
 		if turnMs < 0 {
 			turnMs = 0
@@ -685,7 +821,266 @@ func (r *Runner) Execute(ctx context.Context, run *Run) (*RunResult, error) {
 			modelName = msg.Model
 		}
 
-		if err := tc.Append(ctx, *msg); err != nil {
+		calls := msg.ToolCalls()
+		if len(calls) > 0 {
+			cleanToolMsg := stripAssessmentFromMessage(msg)
+			if err := tc.Append(ctx, *cleanToolMsg); err != nil {
+				return finalize(StatusFailed, "context_error", "context_error", err.Error(), nil, fmt.Errorf("loop: append assistant message: %w", err))
+			}
+
+			eventBlocks := cleanToolMsg.Blocks
+			if multiStep && !emitTextDeltas {
+				// Intermediate multi-step tool turns must not publish working
+				// scratchpad text as user-facing assistant prose; keep tool_call blocks.
+				eventBlocks = stripTextBlocksForEvent(cleanToolMsg.Blocks)
+			}
+			msgAt := r.clock.Now().UTC()
+			if _, err := r.events.Append(ctx, eventlog.AppendRequest{
+				BotID:          botID,
+				ConversationID: convID,
+				RunID:          runID,
+				Fence:          run.Fence,
+				At:             msgAt,
+				Event: gen.MessageCreatedEvent{
+					ID:             fmt.Sprintf("%s-msg-%d", runID, step+1),
+					Role:           string(ports.RoleAssistant),
+					Blocks:         mapMessageBlocks(eventBlocks, scrub),
+					ConversationID: convID,
+					RunID:          runID,
+					CreatedAt:      msgAt.Format(time.RFC3339Nano),
+				},
+			}); err != nil {
+				if errors.Is(err, eventlog.ErrStaleFence) {
+					return finalize(StatusInterrupted, "stale_fence", "interrupted", "stale fence on message.created", nil, fmt.Errorf("loop: stale fence: %w", err))
+				}
+				if ctx.Err() != nil {
+					return finalize(StatusCancelled, "cancelled", "cancelled", "run cancelled on message.created", nil, fmt.Errorf("%w: %w", ErrRunCancelled, ctx.Err()))
+				}
+				return finalize(StatusFailed, "eventlog_error", "eventlog_error", err.Error(), nil, fmt.Errorf("loop: append message.created: %w", err))
+			}
+
+			for callIdx, call := range calls {
+				if err := ctx.Err(); err != nil {
+					return finalize(StatusCancelled, "cancelled", "cancelled", "run cancelled before tool call", nil, fmt.Errorf("%w: %w", ErrRunCancelled, err))
+				}
+
+				termStatus, termCode, termMsg, callErr := r.handleToolCall(
+					ctx, run, accountID, origin, mode, tc, step, callIdx, call, scrub,
+				)
+				if callErr != nil {
+					return finalize(termStatus, termCode, termCode, termMsg, nil, callErr)
+				}
+			}
+
+			compactStart := r.clock.Now().UTC()
+			compacted, compactErr := tc.CompactIfNeeded(ctx)
+			compactMs := float64(r.clock.Now().UTC().Sub(compactStart).Microseconds()) / 1000.0
+			if compactMs < 0 {
+				compactMs = 0
+			}
+			if compactErr != nil {
+				r.instruments.PipelineStageDuration.Record(ctx, compactMs,
+					attribute.String("stage", "compaction"),
+					attribute.String("outcome", "failed"),
+				)
+				if ctx.Err() != nil {
+					return finalize(StatusCancelled, "cancelled", "cancelled", "run cancelled during compaction", nil, fmt.Errorf("%w: %w", ErrRunCancelled, ctx.Err()))
+				}
+				return finalize(StatusFailed, "compaction_error", "compaction_error", compactErr.Error(), nil, fmt.Errorf("loop: compact context: %w", compactErr))
+			}
+			if compacted.Summarized || compacted.ScreenshotsPruned > 0 {
+				r.instruments.PipelineStageDuration.Record(ctx, compactMs,
+					attribute.String("stage", "compaction"),
+					attribute.String("outcome", "ok"),
+				)
+			}
+			continue
+		}
+
+		// No tool calls: evaluate the completed pipeline stage.
+		rawText := extractAssistantText(msg)
+		plannedCount := 1
+		if multiStep {
+			plannedCount = len(taskPlan.Steps)
+		}
+		evalStart := r.clock.Now().UTC()
+		assessment, _ := ParseStepAssessment(
+			rawText,
+			pipelineStepIdx,
+			plannedCount,
+			maxPipelineSteps,
+			currentStage,
+			nextPlannedAction,
+			multiStep,
+		)
+		evalMs := float64(r.clock.Now().UTC().Sub(evalStart).Microseconds()) / 1000.0
+
+		cleanMsg := msg
+		if multiStep || messageContainsAssessmentTag(msg) {
+			cleanMsg = stripAssessmentFromMessage(msg)
+		}
+
+		reportedStage := currentStage
+		if multiStep && assessment.Stage != "" &&
+			(assessment.Stage == StageResearch || assessment.Stage == StageDecide || assessment.Stage == StageExecute || assessment.Stage == StageFollowUp) {
+			reportedStage = assessment.Stage
+		}
+
+		recordPipelineStage(
+			reportedStage,
+			pipelineStepIdx,
+			assessment.PercentComplete,
+			assessment.ConfidencePct,
+			assessment.NextAction,
+			"ok",
+			turnMs,
+		)
+
+		evalOutcome := "ok"
+		if multiStep && !assessment.Parsed {
+			evalOutcome = "fallback"
+		}
+		recordPipelineStage(
+			StageEvaluate,
+			pipelineStepIdx,
+			assessment.PercentComplete,
+			assessment.ConfidencePct,
+			assessment.NextAction,
+			evalOutcome,
+			evalMs,
+		)
+		r.instruments.PipelinePercentComplete.Record(ctx, float64(assessment.PercentComplete),
+			attribute.String("phase", "step"),
+		)
+		r.instruments.PipelineConfidencePct.Record(ctx, float64(assessment.ConfidencePct),
+			attribute.String("phase", "step"),
+		)
+		stepTraces = append(stepTraces, StepTrace{
+			StepIndex:        pipelineStepIdx,
+			Stage:            reportedStage,
+			PercentComplete:  assessment.PercentComplete,
+			ConfidencePct:    assessment.ConfidencePct,
+			NextAction:       assessment.NextAction,
+			DurationMs:       math.Round(turnMs*100) / 100,
+			Outcome:          evalOutcome,
+			AssessmentParsed: assessment.Parsed,
+		})
+
+		cont := false
+		concludedBy := ConcludedBySingleStep
+		if multiStep {
+			cont, concludedBy = ShouldContinuePipeline(
+				ctx,
+				r.clock.Now().UTC(),
+				assessment,
+				pipelineStepIdx,
+				maxPipelineSteps,
+				step+1,
+				maxSteps,
+				pipeCfg,
+			)
+		}
+
+		if cont {
+			// Advance the working conversation context cleanly with strictly
+			// alternating non-empty assistant/user turns (never emitting scratchpad
+			// assistant text as a final user-facing message.created event, and never
+			// appending an empty assistant turn that Vertex/Anthropic reject with 400).
+			workingMsg := *cleanMsg
+			if !messageHasSerializableContent(&workingMsg) {
+				workingBlocks := make([]ports.ContentBlock, 0, len(workingMsg.Blocks)+1)
+				for _, blk := range workingMsg.Blocks {
+					if blk.Kind == ports.BlockKindText && strings.TrimSpace(blk.Text) == "" {
+						continue
+					}
+					workingBlocks = append(workingBlocks, blk)
+				}
+				workingBlocks = append(workingBlocks, ports.ContentBlock{
+					Kind: ports.BlockKindText,
+					Text: fmt.Sprintf(
+						"Step %d (%s) recorded: %d%% complete, %d%% confidence; proceeding to %s.",
+						pipelineStepIdx,
+						reportedStage,
+						assessment.PercentComplete,
+						assessment.ConfidencePct,
+						assessment.NextAction,
+					),
+				})
+				workingMsg.Blocks = workingBlocks
+			}
+			if err := tc.Append(ctx, workingMsg); err != nil {
+				return finalize(StatusFailed, "context_error", "context_error", err.Error(), nil, fmt.Errorf("loop: append intermediate step message: %w", err))
+			}
+			nextIdx := pipelineStepIdx + 1
+			contPrompt := BuildStepContinuationPrompt(taskPlan, nextIdx, maxPipelineSteps, assessment)
+			if err := tc.Append(ctx, ports.Message{
+				Role: ports.RoleUser,
+				Blocks: []ports.ContentBlock{
+					{Kind: ports.BlockKindText, Text: contPrompt},
+				},
+			}); err != nil {
+				return finalize(StatusFailed, "context_error", "context_error", err.Error(), nil, fmt.Errorf("loop: append step continuation prompt: %w", err))
+			}
+			compactStart := r.clock.Now().UTC()
+			compacted, compactErr := tc.CompactIfNeeded(ctx)
+			compactMs := float64(r.clock.Now().UTC().Sub(compactStart).Microseconds()) / 1000.0
+			if compactMs < 0 {
+				compactMs = 0
+			}
+			if compactErr != nil {
+				r.instruments.PipelineStageDuration.Record(ctx, compactMs,
+					attribute.String("stage", "compaction"),
+					attribute.String("outcome", "failed"),
+				)
+				if ctx.Err() != nil {
+					return finalize(StatusCancelled, "cancelled", "cancelled", "run cancelled during compaction", nil, fmt.Errorf("%w: %w", ErrRunCancelled, ctx.Err()))
+				}
+				return finalize(StatusFailed, "compaction_error", "compaction_error", compactErr.Error(), nil, fmt.Errorf("loop: compact context: %w", compactErr))
+			}
+			if compacted.Summarized || compacted.ScreenshotsPruned > 0 {
+				r.instruments.PipelineStageDuration.Record(ctx, compactMs,
+					attribute.String("stage", "compaction"),
+					attribute.String("outcome", "ok"),
+				)
+			}
+			assessCopy := assessment
+			prevAssessment = &assessCopy
+			pipelineStepIdx = nextIdx
+			continue
+		}
+
+		// Conclude: persist clean user-facing assistant message and emit pipeline summary.
+		if !emitTextDeltas {
+			for bIdx, blk := range cleanMsg.Blocks {
+				if blk.Kind != ports.BlockKindText || blk.Text == "" {
+					continue
+				}
+				idx := clampInt32(bIdx)
+				if _, err := r.events.Append(ctx, eventlog.AppendRequest{
+					BotID:          botID,
+					ConversationID: convID,
+					RunID:          runID,
+					Fence:          run.Fence,
+					At:             r.clock.Now().UTC(),
+					Event: gen.RunDeltaEvent{
+						RunID:      runID,
+						Status:     string(StatusRunning),
+						Kind:       string(ports.DeltaText),
+						BlockIndex: &idx,
+						Text:       scrub(blk.Text),
+					},
+				}); err != nil {
+					if errors.Is(err, eventlog.ErrStaleFence) {
+						return finalize(StatusInterrupted, "stale_fence", "interrupted", "stale fence on final delta", nil, fmt.Errorf("loop: stale fence: %w", err))
+					}
+					if ctx.Err() != nil {
+						return finalize(StatusCancelled, "cancelled", "cancelled", "run cancelled on final delta", nil, fmt.Errorf("%w: %w", ErrRunCancelled, ctx.Err()))
+					}
+					return finalize(StatusFailed, "eventlog_error", "eventlog_error", err.Error(), nil, fmt.Errorf("loop: append final delta: %w", err))
+				}
+			}
+		}
+		if err := tc.Append(ctx, *cleanMsg); err != nil {
 			return finalize(StatusFailed, "context_error", "context_error", err.Error(), nil, fmt.Errorf("loop: append assistant message: %w", err))
 		}
 
@@ -699,7 +1094,7 @@ func (r *Runner) Execute(ctx context.Context, run *Run) (*RunResult, error) {
 			Event: gen.MessageCreatedEvent{
 				ID:             fmt.Sprintf("%s-msg-%d", runID, step+1),
 				Role:           string(ports.RoleAssistant),
-				Blocks:         mapMessageBlocks(msg.Blocks, scrub),
+				Blocks:         mapMessageBlocks(cleanMsg.Blocks, scrub),
 				ConversationID: convID,
 				RunID:          runID,
 				CreatedAt:      msgAt.Format(time.RFC3339Nano),
@@ -714,46 +1109,63 @@ func (r *Runner) Execute(ctx context.Context, run *Run) (*RunResult, error) {
 			return finalize(StatusFailed, "eventlog_error", "eventlog_error", err.Error(), nil, fmt.Errorf("loop: append message.created: %w", err))
 		}
 
-		calls := msg.ToolCalls()
-		if len(calls) == 0 {
-			return finalize(StatusDone, "", "done", "", msg, nil)
-		}
+		concludeStart := r.clock.Now().UTC()
+		concludeMs := float64(r.clock.Now().UTC().Sub(concludeStart).Microseconds()) / 1000.0
+		recordPipelineStage(
+			StageConclude,
+			pipelineStepIdx,
+			assessment.PercentComplete,
+			assessment.ConfidencePct,
+			"conclude",
+			"ok",
+			concludeMs,
+		)
 
-		for callIdx, call := range calls {
-			if err := ctx.Err(); err != nil {
-				return finalize(StatusCancelled, "cancelled", "cancelled", "run cancelled before tool call", nil, fmt.Errorf("%w: %w", ErrRunCancelled, err))
-			}
+		pipeModeLabel := "single_step"
+		if multiStep {
+			pipeModeLabel = "multi_step"
+		}
+		r.instruments.PipelineSteps.Record(ctx, float64(pipelineStepIdx),
+			attribute.String("mode", pipeModeLabel),
+			attribute.String("concluded_by", concludedBy),
+		)
+		r.instruments.PipelinePercentComplete.Record(ctx, float64(assessment.PercentComplete),
+			attribute.String("phase", "final"),
+		)
+		r.instruments.PipelineConfidencePct.Record(ctx, float64(assessment.ConfidencePct),
+			attribute.String("phase", "final"),
+		)
 
-			termStatus, termCode, termMsg, callErr := r.handleToolCall(
-				ctx, run, accountID, origin, mode, tc, step, callIdx, call, scrub,
-			)
-			if callErr != nil {
-				return finalize(termStatus, termCode, termCode, termMsg, nil, callErr)
-			}
+		hitsCopy := make(map[string]int, len(stageHits))
+		for k, v := range stageHits {
+			hitsCopy[k] = v
 		}
+		pipelineSummary = &PipelineSummary{
+			MultiStep:            multiStep,
+			IsFollowUp:           isFollowUp,
+			StepsTaken:           pipelineStepIdx,
+			MaxSteps:             maxPipelineSteps,
+			TargetConfidence:     pipeCfg.TargetConfidence,
+			StageHits:            hitsCopy,
+			Stages:               append([]StepTrace(nil), stepTraces...),
+			FinalPercentComplete: assessment.PercentComplete,
+			FinalConfidencePct:   assessment.ConfidencePct,
+			ConcludedBy:          concludedBy,
+		}
+		r.logger.InfoContext(ctx, "agent.pipeline.complete",
+			slog.String("account_id", accountID),
+			slog.String("bot_id", botID),
+			slog.String("run_id", runID),
+			slog.Int("steps_taken", pipelineStepIdx),
+			slog.Any("stage_hits", hitsCopy),
+			slog.Int("final_percent_complete", assessment.PercentComplete),
+			slog.Int("final_confidence_pct", assessment.ConfidencePct),
+			slog.Bool("is_followup", isFollowUp),
+			slog.Bool("multi_step", multiStep),
+			slog.String("concluded_by", concludedBy),
+		)
 
-		compactStart := r.clock.Now().UTC()
-		compacted, compactErr := tc.CompactIfNeeded(ctx)
-		compactMs := float64(r.clock.Now().UTC().Sub(compactStart).Microseconds()) / 1000.0
-		if compactMs < 0 {
-			compactMs = 0
-		}
-		if compactErr != nil {
-			r.instruments.PipelineStageDuration.Record(ctx, compactMs,
-				attribute.String("stage", "compaction"),
-				attribute.String("outcome", "failed"),
-			)
-			if ctx.Err() != nil {
-				return finalize(StatusCancelled, "cancelled", "cancelled", "run cancelled during compaction", nil, fmt.Errorf("%w: %w", ErrRunCancelled, ctx.Err()))
-			}
-			return finalize(StatusFailed, "compaction_error", "compaction_error", compactErr.Error(), nil, fmt.Errorf("loop: compact context: %w", compactErr))
-		}
-		if compacted.Summarized || compacted.ScreenshotsPruned > 0 {
-			r.instruments.PipelineStageDuration.Record(ctx, compactMs,
-				attribute.String("stage", "compaction"),
-				attribute.String("outcome", "ok"),
-			)
-		}
+		return finalize(StatusDone, "", "done", "", cleanMsg, nil)
 	}
 
 	return finalize(
@@ -821,6 +1233,19 @@ func (r *Runner) streamTurn(
 	step int,
 	scrub func(string) string,
 ) (*ports.Message, error, error) {
+	return r.streamTurnWithOptions(ctx, run, driver, req, step, scrub, true, false)
+}
+
+func (r *Runner) streamTurnWithOptions(
+	ctx context.Context,
+	run *Run,
+	driver ports.Driver,
+	req ports.TurnRequest,
+	step int,
+	scrub func(string) string,
+	emitTextDeltas bool,
+	filterAssessment bool,
+) (*ports.Message, error, error) {
 	turnCtx, turnSpan := r.tracer.Start(ctx, "run.model_turn",
 		trace.WithAttributes(
 			attribute.Int("step", step+1),
@@ -837,12 +1262,79 @@ func (r *Runner) streamTurn(
 
 	go func() {
 		var firstErr error
+		var activeFilter assessmentStreamFilter
+		var activeKind ports.DeltaKind
+		var activeIdx int32
+		hasActive := false
+
+		emitFilteredDelta := func(kind ports.DeltaKind, blockIdx int32, text string) {
+			if firstErr != nil || text == "" {
+				return
+			}
+			idx := blockIdx
+			deltaEv := gen.RunDeltaEvent{
+				RunID:      run.ID,
+				Status:     string(StatusRunning),
+				Kind:       string(kind),
+				BlockIndex: &idx,
+				Text:       scrub(text),
+			}
+			if _, appendErr := r.events.Append(stepCtx, eventlog.AppendRequest{
+				BotID:          run.BotID,
+				ConversationID: run.ConversationID,
+				RunID:          run.ID,
+				Fence:          run.Fence,
+				At:             r.clock.Now().UTC(),
+				Event:          deltaEv,
+			}); appendErr != nil {
+				firstErr = appendErr
+				stepCancel()
+			}
+		}
+
+		flushActiveFilter := func() {
+			if !hasActive {
+				return
+			}
+			rem := activeFilter.Flush()
+			kind, idx := activeKind, activeIdx
+			activeFilter = assessmentStreamFilter{}
+			hasActive = false
+			if rem != "" && firstErr == nil {
+				emitFilteredDelta(kind, idx, rem)
+			}
+		}
+
 		for d := range deltas {
 			if firstErr != nil {
 				// Keep draining until Driver.Stream closes deltas so Stream never deadlocks.
 				continue
 			}
+			if !emitTextDeltas && (d.Kind == ports.DeltaText || d.Kind == ports.DeltaThinking) {
+				continue
+			}
 			idx := clampInt32(d.Index)
+			if filterAssessment && (d.Kind == ports.DeltaText || d.Kind == ports.DeltaThinking) {
+				if hasActive && (activeKind != d.Kind || activeIdx != idx) {
+					flushActiveFilter()
+					if firstErr != nil {
+						continue
+					}
+				}
+				activeKind = d.Kind
+				activeIdx = idx
+				hasActive = true
+				safeChunk := activeFilter.Push(d.Text)
+				if safeChunk == "" {
+					continue
+				}
+				d.Text = safeChunk
+			} else if hasActive && d.Kind != ports.DeltaUsage {
+				flushActiveFilter()
+				if firstErr != nil {
+					continue
+				}
+			}
 			deltaEv := gen.RunDeltaEvent{
 				RunID:          run.ID,
 				Status:         string(StatusRunning),
@@ -868,6 +1360,9 @@ func (r *Runner) streamTurn(
 				firstErr = appendErr
 				stepCancel()
 			}
+		}
+		if emitTextDeltas && filterAssessment && firstErr == nil {
+			flushActiveFilter()
 		}
 		forwardDone <- firstErr
 	}()

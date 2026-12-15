@@ -61,7 +61,7 @@ Devices export through the tunnel to the cloud collector; a user switch turns de
 | `hugo.inference.stage.ops` | counter | 1 | op (put/consume/evict/expired/miss) | inference dashboard |
 | `hugo.inference.selections` | counter | 1 | mode (cloud/profile/manual), provider_scope (cloud/local), decision_source (direct/router_fast/fallback_heuristic), outcome (ok/policy_denied/error) | inference dashboard |
 | `hugo.inference.selector.duration` | histogram | ms | mode, decision_source | inference dashboard |
-| `hugo.pipeline.stage.duration` | histogram | ms | stage (admit/route/precheck/hydrate/assemble/act/compact/settle/deliver/learn/pre_ai/context_assembly/inference/tool_dispatch/compaction/reflection), outcome (ok/skipped/fallback/repaired/failed/circuit_open/budget_exhausted) | inference dashboard, runtime-usage dashboard |
+| `hugo.pipeline.stage.duration` | histogram | ms | stage (admit/route/precheck/hydrate/assemble/act/compact/settle/deliver/learn/pre_ai/plan/research/decide/execute/followup/evaluate/conclude/context_assembly/inference/tool_dispatch/compaction/reflection), outcome (ok/skipped/fallback/repaired/failed/circuit_open/budget_exhausted) | inference dashboard, runtime-usage dashboard |
 | `hugo.pipeline.side_calls` | counter | 1 | caller (autoreview/router/engagement/precheck/compaction/learning/upkeep/autolearn/teach/selector), outcome (ok/skipped/fallback/repaired/failed/circuit_open/budget_exhausted) | inference dashboard |
 | `hugo.prompt.pack.bytes` | histogram | By | placement (system_stable/system_volatile/user_prefix/user_suffix/side_system/side_user) | inference dashboard |
 | `hugo.prompt.overrides.active` | gauge | 1 | scope_kind (platform/account/bot/channel/board/routine/task) | inference dashboard |
@@ -94,6 +94,10 @@ Devices export through the tunnel to the cloud collector; a user switch turns de
 | `hugo.worker.jobs` | counter | 1 | worker_kind (cloud_scheduler/local_scheduler/routine_dag/cloud_run/recon), outcome (ok/error/retry/skipped) | runtime-usage dashboard |
 | `hugo.worker.job.duration` | histogram | ms | worker_kind (cloud_scheduler/local_scheduler/routine_dag/cloud_run/recon), outcome (ok/error/retry/skipped) | runtime-usage dashboard |
 | `hugo.runtime.errors` | counter | 1 | component (db/cache/hub/upstream/scheduler/auth/proxy), error_kind (timeout/connection/constraint/unavailable/rate_limit/internal) | runtime-usage dashboard, debugging alert |
+| `hugo.pipeline.stage.hits` | counter | 1 | stage (pre_ai/plan/research/decide/execute/followup/evaluate/conclude/context_assembly/inference/tool_dispatch/compaction/reflection), outcome (ok/skipped/fallback/repaired/failed/circuit_open/budget_exhausted), is_followup (true/false) | runtime-usage dashboard, inference dashboard |
+| `hugo.pipeline.steps` | histogram | 1 | mode (single_step/multi_step), concluded_by (threshold_met/max_steps_reached/time_budget/single_step) | runtime-usage dashboard |
+| `hugo.pipeline.percent_complete` | histogram | 1 | phase (step/final) | runtime-usage dashboard |
+| `hugo.pipeline.confidence_pct` | histogram | 1 | phase (step/final) | runtime-usage dashboard |
 
 Cardinality budget: no attribute may carry an id (account, bot, run, user, org, task, device, key), email address, or un-templated URL path. Ids go in spans and logs only.
 
@@ -114,6 +118,20 @@ Ready-to-import OTLP observability dashboards live in top-level `dashboards/` (d
   - `dashboards/grafana/hugo-api-sla-overview.json`
   - `dashboards/grafana/hugo-ai-models-tokens-usage.json`
   - `dashboards/grafana/hugo-runtime-usage-debugging.json`
+
+## CR-048 multi-step agent pipeline & confidence telemetry
+
+`internal/agent/loop` (`pipeline.go`, `runner.go`, shared across `hugo-cloud` `CloudExecutor` and `hugod` local/companion runtimes) records four low-cardinality cataloged OTel instruments alongside expanded `hugo.pipeline.stage.duration` (strictly zero entity IDs in metric attributes):
+- `hugo.pipeline.stage.hits` (`Int64Counter`, unit `1`, attributes `stage`, `outcome`, `is_followup`) — counts hits per stage (`pre_ai`, `plan`, `research`, `decide`, `execute`, `followup`, `evaluate`, `conclude`, plus legacy runtime stages).
+- `hugo.pipeline.steps` (`Float64Histogram`, unit `1`, attributes `mode`, `concluded_by`, explicit buckets `[1, 2, 3, 4, 6, 8, 12, 20, 50]`) — distribution of iterative pipeline steps per concluded task.
+- `hugo.pipeline.percent_complete` (`Float64Histogram`, unit `1`, attribute `phase` in `step|final`, explicit buckets `[0, 10, 25, 50, 75, 85, 90, 95, 100]`) — per-step and final `% complete` self-assessment distribution.
+- `hugo.pipeline.confidence_pct` (`Float64Histogram`, unit `1`, attribute `phase` in `step|final`, explicit buckets `[0, 10, 25, 50, 75, 85, 90, 95, 100]`) — per-step and final `% confidence` self-assessment distribution.
+
+Structured `INFO`-only logs (never `WARN`/`ERROR` on healthy runs including `max_steps_reached` or malformed-assessment fallback; never logging secrets, tokens, or message content):
+- `agent.pipeline.stage`: `account_id`, `bot_id`, `run_id`, `stage`, `step_index`, `max_steps`, `percent_complete`, `confidence_pct`, `next_action`, `is_followup`, `multi_step`, `outcome`, `duration_ms`.
+- `agent.pipeline.complete`: `account_id`, `bot_id`, `run_id`, `steps_taken`, `stage_hits`, `final_percent_complete`, `final_confidence_pct`, `is_followup`, `multi_step`, `concluded_by`.
+
+Both `dashboards/datadog/hugo-runtime-usage-debugging.json` and `dashboards/grafana/hugo-runtime-usage-debugging.json` include panels for pipeline stage hits, steps per task, `% complete`, and `% confidence`.
 
 ## CR-012 usage & billing telemetry (`CAP-BIL-METER`, `INFER-CREDITS`)
 

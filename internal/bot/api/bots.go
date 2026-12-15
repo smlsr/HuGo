@@ -321,6 +321,7 @@ func NewServer(ctx context.Context, cfg Config) (*Server, error) {
 				MaxSteps:       maxSteps,
 				Clock:          clk,
 				Telemetry:      cfg.Telemetry,
+				Logger:         cfg.Logger,
 			})
 			if err != nil {
 				return nil, fmt.Errorf("localapi: init run loop: %w", err)

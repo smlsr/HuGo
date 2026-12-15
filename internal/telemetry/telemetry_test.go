@@ -1122,6 +1122,10 @@ func TestAC4_CatalogInstrumentsNoIDsRedactionAndNoForbiddenImports(t *testing.T)
 		inst.WorkerJobs.Add(ctx, 1, attribute.String("worker_kind", "cloud_scheduler"), attribute.String("outcome", "ok"))
 		inst.WorkerJobDuration.Record(ctx, 15.0, attribute.String("worker_kind", "cloud_scheduler"), attribute.String("outcome", "ok"))
 		inst.RuntimeErrors.Add(ctx, 1, attribute.String("component", "upstream"), attribute.String("error_kind", "timeout"))
+		inst.PipelineStageHits.Add(ctx, 1, attribute.String("stage", "plan"), attribute.String("outcome", "ok"), attribute.Bool("is_followup", false))
+		inst.PipelineSteps.Record(ctx, 3, attribute.String("mode", "multi_step"), attribute.String("concluded_by", "threshold_met"))
+		inst.PipelinePercentComplete.Record(ctx, 100, attribute.String("phase", "final"))
+		inst.PipelineConfidencePct.Record(ctx, 94, attribute.String("phase", "final"))
 
 		var rm metricdata.ResourceMetrics
 		if err := reader.Collect(ctx, &rm); err != nil {

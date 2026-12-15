@@ -152,8 +152,8 @@ func TestCR035_AC6_PlatformPipelinePromptsVersioningRestoreAndRuntimeSync(t *tes
 	if err := json.Unmarshal(rec.Body.Bytes(), &listInitial); err != nil {
 		t.Fatalf("decode initial list: %v", err)
 	}
-	if listInitial.Latest.Version < 1 || len(listInitial.Latest.Stages) != 6 {
-		t.Fatalf("expected bootstrapped release with 6 stages, got %+v", listInitial.Latest)
+	if listInitial.Latest.Version < 3 || len(listInitial.Latest.Stages) != 8 {
+		t.Fatalf("expected bootstrapped v3 release with 8 stages, got %+v", listInitial.Latest)
 	}
 	baseVer := listInitial.Latest.Version
 	baseSHA := listInitial.Latest.Sha256
@@ -307,7 +307,7 @@ func TestCR035_AC6_PlatformPipelinePromptsVersioningRestoreAndRuntimeSync(t *tes
 			checked++
 		}
 	}
-	if checked != 2 {
-		t.Fatalf("checked %d seeded pipeline prompt releases, want 2", checked)
+	if checked != 3 {
+		t.Fatalf("checked %d seeded pipeline prompt releases, want 3", checked)
 	}
 }
