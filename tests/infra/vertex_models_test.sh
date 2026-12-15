@@ -1072,7 +1072,7 @@ PY
 
   # 4. Verify 60-vertex.sh probes vertex/gemini-3-flash-preview (global) and vertex/gemini-embedding-001 (us-central1),
   #    NEVER retired gemini-2.5-* or non-chat *-image!
-  python3 - "$port_file" "$req_log" "$secret_vk" <<'PY' &
+  python3 - "$port_file" "$req_log" "$secret_vk" <<'PY' >/dev/null 2>&1 &
 import http.server, json, socketserver, sys
 port_file, req_log, expected_vk = sys.argv[1:4]
 class H(http.server.BaseHTTPRequestHandler):
@@ -1108,7 +1108,7 @@ open(port_file, "w", encoding="utf-8").write(str(srv.server_address[1]))
 srv.serve_forever()
 PY
   local pid=$!
-  MOCK_PIDS+=("$pid")
+  trap 'kill "${pid:-}" 2>/dev/null || true; wait "${pid:-}" 2>/dev/null || true' EXIT RETURN
   for _ in $(seq 1 50); do [ -s "$port_file" ] && break; sleep 0.05; done
   local port
   port="$(cat "$port_file")"
