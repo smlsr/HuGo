@@ -265,7 +265,7 @@ Each `CR-017` backend implementation ticket owns its own isolated, expand-only P
 
 | Table | Scope | Columns (type, flags) |
 | --- | --- | --- |
-| `oidc_providers` (additive `ALTER`) | tenant | adds `provider_preset` text nn default `'custom'` (`custom\|google\|okta\|entra\|fake`), `jit_provision` bool nn default `false`, `jit_default_plan_id` text nn default `'free'`, `allowed_email_domains` jsonb nn default `'[]'` |
+| `oidc_providers` (additive `ALTER`) | tenant | adds `provider_preset` text nn default `'custom'` (`custom\|google\|okta\|entra\|fake`), `jit_provision` bool nn default `false`, `jit_default_plan_id` text nn default `'free'` (fallback per `D-111` after `user_invites.plan_id` and `platform_onboarding_settings.default_jit_plan_id`), `allowed_email_domains` jsonb nn default `'[]'` |
 | `users` (additive `ALTER`, `IF NOT EXISTS`) | global | adds `avatar_url` text, `locale` text, `email_verified_at` ts |
 | `identities` | global | `id` ulid pk, `user_id` ulid nn/fk=users/ix, `idp` text nn, `issuer` text nn, `subject` text nn, `email` text nn/ix(lower), `email_verified` bool nn default `false`, `provider_preset` text nn default `'custom'`, `linked_at` ts nn default `now()`, `last_used_at` ts; unique `(issuer, subject)`, unique `(user_id, issuer)` |
 

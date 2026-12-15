@@ -845,6 +845,18 @@ func parseRequiredPhoneNumber(raw json.RawMessage) (profilestore.PatchField[stri
 }
 
 func validateRequiredProfileMinimums(current profilestore.ProfileRecord, patch profilestore.ProfilePatch) *httpx.FieldError {
+	touchesMinimums := patch.FirstName.Set || patch.LastName.Set || patch.Age.Set || patch.PhoneNumber.Set
+	hasExistingMinimums := (current.FirstName != nil && strings.TrimSpace(*current.FirstName) != "") ||
+		(current.LastName != nil && strings.TrimSpace(*current.LastName) != "") ||
+		current.Age != nil ||
+		(current.PhoneNumber != nil && strings.TrimSpace(*current.PhoneNumber) != "")
+	if !touchesMinimums && !hasExistingMinimums {
+		// Permit partial PATCH payloads (e.g., Flutter timezone/locale/
+		// notification_preferences updates) for legacy or Google-JIT profiles
+		// that have not yet submitted minimum personal details.
+		return nil
+	}
+
 	firstName := current.FirstName
 	if patch.FirstName.Set {
 		firstName = patch.FirstName.Value

@@ -467,6 +467,31 @@ func (s *Service) ResolveDetailed(ctx context.Context, accountID string) (Resolv
 		return ResolvedEntitlements{}, err
 	}
 
+	if corestore.IsBlockedPlanID(acct.PlanID) {
+		planName := corestore.BlockedPlanName
+		if s.plans != nil {
+			if plan, pErr := s.plans.Get(ctx, acct.PlanID); pErr == nil && strings.TrimSpace(plan.Name) != "" {
+				planName = strings.TrimSpace(plan.Name)
+			}
+		}
+		zero := Entitlements{
+			AllowedSizes:                   []string{},
+			AllowedProviders:               []string{},
+			CloudInferenceModels:           []string{},
+			CloudInferenceModelsConfigured: true,
+		}
+		s.log(ctx, acct.ID, "", "", "resolved_blocked")
+		return ResolvedEntitlements{
+			AccountID:         acct.ID,
+			PlanID:            corestore.BlockedPlanID,
+			PlanName:          planName,
+			PriceMonthlyCents: 0,
+			Currency:          "USD",
+			PlanDefaults:      zero,
+			Effective:         zero,
+		}, nil
+	}
+
 	plan, err := s.plans.Get(ctx, acct.PlanID)
 	if err != nil {
 		s.log(ctx, acct.ID, "", "", "resolve_plan_error")

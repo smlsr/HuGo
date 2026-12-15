@@ -418,7 +418,7 @@ type AccountLookup interface {
 // so the authorization middleware can fail closed on the system-protected
 // `blocked` plan (`CR-049`) without breaking minimal test doubles.
 type AccountPlanLookup interface {
-	ResolveAccountPlanID(ctx context.Context, accountID string) (planID string, ok bool)
+	ResolveAccountPlanID(ctx context.Context, accountID string) (planID string, ok bool, err error)
 }
 
 // UserBlockedPlanLookup optionally reports whether an authenticated user's
@@ -427,7 +427,7 @@ type AccountPlanLookup interface {
 // their sessions (including shared org sessions) without mutating shared
 // organization plans or locking them out of authentication (`CR-049`).
 type UserBlockedPlanLookup interface {
-	IsUserPersonalPlanBlocked(ctx context.Context, userID string) bool
+	IsUserPersonalPlanBlocked(ctx context.Context, userID string) (bool, error)
 }
 
 // NewCoreAccountLookup adapts a `*corestore.AccountRepo` to AccountLookup.
@@ -456,23 +456,27 @@ func (l coreAccountLookup) ResolveAccountID(ctx context.Context, idOrSlug string
 	return "", "", false
 }
 
-func (l coreAccountLookup) ResolveAccountPlanID(ctx context.Context, accountID string) (string, bool) {
+func (l coreAccountLookup) ResolveAccountPlanID(ctx context.Context, accountID string) (string, bool, error) {
 	if l.accounts == nil {
-		return "", false
+		return "", false, nil
 	}
 	key := strings.TrimSpace(accountID)
 	if key == "" {
-		return "", false
+		return "", false, nil
 	}
-	if acct, err := l.accounts.Get(ctx, key); err == nil {
-		return strings.ToLower(strings.TrimSpace(acct.PlanID)), true
+	acct, err := l.accounts.Get(ctx, key)
+	if err != nil {
+		if errors.Is(err, ports.ErrNotFound) {
+			return "", false, nil
+		}
+		return "", false, err
 	}
-	return "", false
+	return strings.ToLower(strings.TrimSpace(acct.PlanID)), true, nil
 }
 
-func (l coreAccountLookup) IsUserPersonalPlanBlocked(ctx context.Context, userID string) bool {
+func (l coreAccountLookup) IsUserPersonalPlanBlocked(ctx context.Context, userID string) (bool, error) {
 	if l.accounts == nil {
-		return false
+		return false, nil
 	}
 	return l.accounts.HasBlockedPersonalAccount(ctx, userID)
 }
@@ -658,26 +662,39 @@ func (m *Middleware) Handler(next http.Handler) http.Handler {
 		}
 
 		// CR-049: enforce the system-protected `blocked` plan fail-closed on
-		// workspace execution, inference, and mutating endpoints while still
-		// permitting Platform Admin management, `/api/v1/me`, `/api/v1/me/profile`,
-		// `/api/v1/me/password`, and non-execution read views so the UI renders
-		// cleanly without WARN/ERROR log spam.
+		// workspace execution, inference, interactive streams, and mutating
+		// endpoints while permitting only Platform Admin recovery routes
+		// (already Casbin-authorized above), profile/password self-service,
+		// logout/session revocation, and safe non-upgrade metadata reads.
+		// Any transient lookup error fails closed (503) rather than open.
 		accountBlocked := false
 		if strings.TrimSpace(principal.AccountID) != "" {
 			if planLookup, ok := m.accountLookup.(AccountPlanLookup); ok {
-				if planID, found := planLookup.ResolveAccountPlanID(r.Context(), principal.AccountID); found && corestore.IsBlockedPlanID(planID) {
+				planID, found, planErr := planLookup.ResolveAccountPlanID(r.Context(), principal.AccountID)
+				if planErr != nil {
+					m.logRefusal(r.Context(), principal.AccountID, "account_plan_lookup_error", op.Obj, op.Act)
+					httpx.ErrorContext(w, r.Context(), http.StatusServiceUnavailable, httpx.CodeUnavailable, errors.New("account plan verification unavailable"))
+					return
+				}
+				if found && corestore.IsBlockedPlanID(planID) {
 					accountBlocked = true
 				}
 			}
 		}
 		if !accountBlocked && strings.TrimSpace(principal.UserID) != "" {
 			if userLookup, ok := m.accountLookup.(UserBlockedPlanLookup); ok {
-				if userLookup.IsUserPersonalPlanBlocked(r.Context(), principal.UserID) {
+				personalBlocked, blkErr := userLookup.IsUserPersonalPlanBlocked(r.Context(), principal.UserID)
+				if blkErr != nil {
+					m.logRefusal(r.Context(), principal.AccountID, "user_plan_lookup_error", op.Obj, op.Act)
+					httpx.ErrorContext(w, r.Context(), http.StatusServiceUnavailable, httpx.CodeUnavailable, errors.New("account plan verification unavailable"))
+					return
+				}
+				if personalBlocked {
 					accountBlocked = true
 				}
 			}
 		}
-		if accountBlocked && !isAllowedOnBlockedAccount(op, r.Method) {
+		if accountBlocked && !isAllowedOnBlockedAccount(op, r) {
 			m.recordRefusalAudit(r.Context(), principal, op, "account_blocked", http.StatusForbidden)
 			m.logRefusal(r.Context(), principal.AccountID, "account_blocked", op.Obj, op.Act)
 			httpx.ErrorContext(w, r.Context(), http.StatusForbidden, httpx.CodeAccountBlocked, errors.New("account is blocked or deactivated"))
@@ -749,18 +766,112 @@ func isUserScopedObject(obj string) bool {
 	return obj == "self" || obj == "profile"
 }
 
-func isAllowedOnBlockedAccount(op OperationAuth, method string) bool {
+func isWebSocketUpgrade(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(r.Header.Get("Upgrade")), "websocket") {
+		return true
+	}
+	for _, v := range r.Header.Values("Connection") {
+		for _, tok := range strings.Split(v, ",") {
+			if strings.EqualFold(strings.TrimSpace(tok), "upgrade") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isBlockedInteractiveOrStreamPath(path string) bool {
+	p := strings.ToLower(strings.TrimSpace(path))
+	if p == "" {
+		return false
+	}
+	if strings.Contains(p, "/screen") || strings.Contains(p, "/terminal") || strings.Contains(p, "/stream") {
+		return true
+	}
+	return strings.HasSuffix(p, "/events") || strings.Contains(p, "/events/")
+}
+
+// isAllowedOnBlockedAccount enforces a strict fail-closed allowlist for
+// requests on an account or user placed on the system-protected `blocked` plan.
+// Allowed:
+//   - Platform Admin (`platform` / `platform_*`) operator endpoints already
+//     authorized by Casbin above so an admin never bricks platform recovery.
+//   - Explicit self-service account lifecycle operations: profile read/update,
+//     password change, `/api/v1/me` & `/api/v1/me/permissions`, logout, and
+//     personal token/session revocation.
+//   - Safe read-only GET/HEAD metadata/state reads that are NOT WebSocket
+//     upgrades and NOT interactive screen/terminal/inference/runtime/stream
+//     endpoints.
+//
+// Everything else (including `self:write` workspace mutations such as
+// `connectMyTeamMcpAuth`, `disconnectMyTeamMcpAuth`, `approveReauthRequest`,
+// and `openComputerScreen` interactive screen takeover) fails closed with
+// `403 account_blocked`.
+func isAllowedOnBlockedAccount(op OperationAuth, r *http.Request) bool {
 	if op.Obj == "platform" || strings.HasPrefix(op.Obj, "platform_") {
 		return true
 	}
-	if isUserScopedObject(op.Obj) {
-		return true
+	if isWebSocketUpgrade(r) {
+		return false
 	}
-	// Block inference, runtime, and interactive terminal access even on GET.
+
+	method := ""
+	reqPath := ""
+	if r != nil {
+		method = strings.ToUpper(strings.TrimSpace(r.Method))
+		if r.URL != nil {
+			reqPath = normalizeRoutePattern(r.URL.Path)
+		}
+	}
+	opPath := normalizeRoutePattern(op.Path)
+
+	switch op.OperationID {
+	case "getMe",
+		"getMyPermissions",
+		"getMyProfile",
+		"updateMyProfile",
+		"changeMyPassword",
+		"updateMyPassword",
+		"logout",
+		"revokeMyToken",
+		"revokeSession",
+		"deleteSession":
+		return true
+	case "openComputerScreen",
+		"openComputerTerminal",
+		"streamRunEvents":
+		return false
+	}
+
+	// Path-based allowlist fallback for synthetic OpenAPI specs / unit tests
+	// that omit OperationID.
+	switch opPath {
+	case "/api/v1/me", "/api/v1/me/permissions":
+		return method == http.MethodGet || method == http.MethodHead
+	case "/api/v1/me/profile":
+		return method == http.MethodGet || method == http.MethodHead || method == http.MethodPatch || method == http.MethodPut
+	case "/api/v1/me/password":
+		return method == http.MethodPut
+	case "/api/v1/auth/logout":
+		return method == http.MethodPost
+	case "/api/v1/me/tokens/{tokenId}", "/api/v1/auth/sessions/{sessionId}":
+		return method == http.MethodDelete
+	}
+
+	// Safe read-only GET/HEAD metadata/state reads only.
+	if (method != http.MethodGet && method != http.MethodHead) || !strings.EqualFold(op.Act, "read") {
+		return false
+	}
 	if op.Obj == "inference" || op.Obj == "computer_terminal" || op.Obj == "runtime" {
 		return false
 	}
-	return (method == http.MethodGet || method == http.MethodHead) && strings.EqualFold(op.Act, "read")
+	if isBlockedInteractiveOrStreamPath(opPath) || isBlockedInteractiveOrStreamPath(reqPath) {
+		return false
+	}
+	return true
 }
 
 func allowsCrossTenantPlatformAccess(obj string) bool {

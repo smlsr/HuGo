@@ -35,6 +35,16 @@ func TestCR049_AC6_MinimumProfileDetailsRequiredAndHasPassword(t *testing.T) {
 		AccountID: "01J00000000000000000000A01",
 	}
 
+	// Partial PATCH touching only unrelated fields (e.g. Flutter timezone/locale/prefs)
+	// on an unpopulated legacy/Google-JIT profile succeeds without requiring the 4 fields.
+	rrPartialLegacy := doRequest(t, h.router, http.MethodPatch, "/api/v1/me/profile", `{
+		"timezone": "America/New_York",
+		"locale": "en-US"
+	}`, &memberPrincipal, nil)
+	if rrPartialLegacy.Code != http.StatusOK {
+		t.Fatalf("partial non-minimum patch on unpopulated profile status=%d want 200 body=%s", rrPartialLegacy.Code, rrPartialLegacy.Body.String())
+	}
+
 	// Reject each missing/invalid minimum detail with 422 and exact JSON pointer.
 	badCases := []struct {
 		name        string

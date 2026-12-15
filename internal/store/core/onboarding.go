@@ -415,30 +415,48 @@ func MarkInviteClaimedTx(tx *gorm.DB, inviteID, userID string, now time.Time) er
 	return nil
 }
 
+// IsMissingTableError reports whether err is a SQLite or PostgreSQL error
+// caused specifically by a table or column not existing in a minimal test schema
+// (as opposed to a transient connection, timeout, or closed-DB error, which
+// security-critical checks must fail closed on).
+func IsMissingTableError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "no such table") ||
+		strings.Contains(msg, "no such column") ||
+		(strings.Contains(msg, "relation ") && strings.Contains(msg, " does not exist")) ||
+		(strings.Contains(msg, "column ") && strings.Contains(msg, " does not exist"))
+}
+
 // HasBlockedPersonalAccount reports whether userID holds a membership in any
 // personal workspace (`kind = 'personal'`) currently assigned to the
-// system-protected `blocked` plan. Uses a fast-path query on `accounts` so
-// normal unblocked traffic returns in one query and stays PostgreSQL RLS-safe.
-func (s *Store) HasBlockedPersonalAccount(ctx context.Context, userID string) bool {
+// system-protected `blocked` plan. Returns a non-nil error on database failure
+// so callers can fail closed.
+func (s *Store) HasBlockedPersonalAccount(ctx context.Context, userID string) (bool, error) {
 	if s == nil || s.db == nil {
-		return false
+		return false, nil
 	}
 	uid := strings.TrimSpace(userID)
 	if uid == "" {
-		return false
+		return false, nil
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	db := s.dbFromCtx(ctx)
-	if !HasTable(db, "accounts") || !HasTable(db, "memberships") {
-		return false
-	}
 	var rawBlockedIDs []string
 	if err := db.Table("accounts").
 		Where("LOWER(plan_id) = ?", BlockedPlanID).
-		Pluck("id", &rawBlockedIDs).Error; err != nil || len(rawBlockedIDs) == 0 {
-		return false
+		Pluck("id", &rawBlockedIDs).Error; err != nil {
+		if IsMissingTableError(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("core: query blocked accounts: %w", err)
+	}
+	if len(rawBlockedIDs) == 0 {
+		return false, nil
 	}
 	cleanBlockedIDs := make([]string, 0, len(rawBlockedIDs))
 	for _, rawID := range rawBlockedIDs {
@@ -447,11 +465,11 @@ func (s *Store) HasBlockedPersonalAccount(ctx context.Context, userID string) bo
 		}
 	}
 	if len(cleanBlockedIDs) == 0 {
-		return false
+		return false, nil
 	}
 	kinds, err := s.ListAccountKinds(ctx, cleanBlockedIDs)
 	if err != nil {
-		return false
+		return false, fmt.Errorf("core: list blocked account kinds: %w", err)
 	}
 	personalBlockedIDs := make([]string, 0, len(cleanBlockedIDs))
 	for _, aid := range cleanBlockedIDs {
@@ -460,11 +478,11 @@ func (s *Store) HasBlockedPersonalAccount(ctx context.Context, userID string) bo
 		}
 	}
 	if len(personalBlockedIDs) == 0 {
-		return false
+		return false, nil
 	}
 	if s.Dialect() == DialectPostgres {
 		matched := false
-		_ = s.InTx(ctx, func(txCtx context.Context) error {
+		if txErr := s.InTx(ctx, func(txCtx context.Context) error {
 			txDB := s.TxDB(txCtx)
 			var prevAcct string
 			_ = txDB.Raw("SELECT COALESCE(current_setting('app.account_id', true), '')").Scan(&prevAcct).Error
@@ -487,14 +505,22 @@ func (s *Store) HasBlockedPersonalAccount(ctx context.Context, userID string) bo
 				}
 			}
 			return nil
-		})
-		return matched
+		}); txErr != nil {
+			if IsMissingTableError(txErr) {
+				return false, nil
+			}
+			return false, fmt.Errorf("core: query personal blocked memberships: %w", txErr)
+		}
+		return matched, nil
 	}
 	var cnt int64
 	if err := db.Table("memberships").
 		Where("account_id IN ? AND user_id = ?", personalBlockedIDs, uid).
 		Count(&cnt).Error; err != nil {
-		return false
+		if IsMissingTableError(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("core: query personal blocked memberships: %w", err)
 	}
-	return cnt > 0
+	return cnt > 0, nil
 }

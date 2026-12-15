@@ -385,3 +385,185 @@ func TestCR049_AC4_OrgMemberBlockedPersonalPlanKeepsAuthAndIsolatesOrg(t *testin
 		t.Fatalf("restored org member POST /api/v1/bots status=%d want 201", rec.Code)
 	}
 }
+
+type failingPlanLookup struct {
+	accountErr  error
+	personalErr error
+}
+
+func (f failingPlanLookup) ResolveAccountID(context.Context, string) (string, string, bool) {
+	return "", "", false
+}
+
+func (f failingPlanLookup) ResolveAccountPlanID(context.Context, string) (string, bool, error) {
+	if f.accountErr != nil {
+		return "", false, f.accountErr
+	}
+	return "free", true, nil
+}
+
+func (f failingPlanLookup) IsUserPersonalPlanBlocked(context.Context, string) (bool, error) {
+	if f.personalErr != nil {
+		return false, f.personalErr
+	}
+	return false, nil
+}
+
+// TestCR049_BlockedAccountStrictAllowlistAndFailClosedErrors verifies:
+//   - Transient DB lookup errors on AccountPlanLookup / UserBlockedPlanLookup fail closed (503).
+//   - On a blocked account, interactive screen takeover (`openComputerScreen`), WebSocket
+//     upgrades, and `self:write` workspace mutations (`connectMyTeamMcpAuth`,
+//     `disconnectMyTeamMcpAuth`, `approveReauthRequest`) are denied with `403 account_blocked`.
+//   - Profile read/update, password change, logout, safe metadata GETs, and Platform Admin
+//     recovery routes remain allowed.
+func TestCR049_BlockedAccountStrictAllowlistAndFailClosedErrors(t *testing.T) {
+	ctx := context.Background()
+	fx := setupSeededFixture(t, nil)
+
+	// 1. Transient DB errors on plan lookup fail closed (503), never open.
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	errMW, err := enforcer.NewMiddleware(enforcer.MiddlewareConfig{
+		Enforcer:      fx.enforcer,
+		Authenticator: fx.authenticator,
+		AccountLookup: failingPlanLookup{accountErr: context.DeadlineExceeded},
+		Logger:        logger,
+	})
+	if err != nil {
+		t.Fatalf("NewMiddleware(failing account lookup): %v", err)
+	}
+	errRouter := chi.NewRouter()
+	errRouter.Use(errMW.Handler)
+	errRouter.Post("/api/v1/bots", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusCreated) })
+
+	ownerTok := mintTestToken(t, "owner@acme.test", "acme")
+	reqErr := httptest.NewRequest(http.MethodPost, "/api/v1/bots", nil)
+	reqErr.Header.Set("Authorization", "Bearer "+ownerTok)
+	recErr := httptest.NewRecorder()
+	errRouter.ServeHTTP(recErr, reqErr)
+	if recErr.Code != http.StatusServiceUnavailable {
+		t.Fatalf("failing account plan lookup status=%d want 503 body=%s", recErr.Code, recErr.Body.String())
+	}
+
+	errPersonalMW, err := enforcer.NewMiddleware(enforcer.MiddlewareConfig{
+		Enforcer:      fx.enforcer,
+		Authenticator: fx.authenticator,
+		AccountLookup: failingPlanLookup{personalErr: context.DeadlineExceeded},
+		Logger:        logger,
+	})
+	if err != nil {
+		t.Fatalf("NewMiddleware(failing personal lookup): %v", err)
+	}
+	errPersonalRouter := chi.NewRouter()
+	errPersonalRouter.Use(errPersonalMW.Handler)
+	errPersonalRouter.Post("/api/v1/bots", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusCreated) })
+
+	reqPersErr := httptest.NewRequest(http.MethodPost, "/api/v1/bots", nil)
+	reqPersErr.Header.Set("Authorization", "Bearer "+ownerTok)
+	recPersErr := httptest.NewRecorder()
+	errPersonalRouter.ServeHTTP(recPersErr, reqPersErr)
+	if recPersErr.Code != http.StatusServiceUnavailable {
+		t.Fatalf("failing personal blocked lookup status=%d want 503 body=%s", recPersErr.Code, recPersErr.Body.String())
+	}
+
+	// 2. Strict fail-closed allowlist on a blocked account.
+	if err := fx.store.DB().WithContext(ctx).Table("accounts").
+		Where("id = ?", acmeAccountID).
+		Update("plan_id", corestore.BlockedPlanID).Error; err != nil {
+		t.Fatalf("set acme blocked: %v", err)
+	}
+	mw, err := enforcer.NewMiddleware(enforcer.MiddlewareConfig{
+		Enforcer:      fx.enforcer,
+		Authenticator: fx.authenticator,
+		AccountLookup: enforcer.NewCoreAccountLookup(fx.store.Accounts()),
+		Logger:        logger,
+	})
+	if err != nil {
+		t.Fatalf("NewMiddleware: %v", err)
+	}
+
+	okHandler := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }
+	r := chi.NewRouter()
+	r.Use(mw.Handler)
+	r.Get("/api/v1/me/profile", okHandler)
+	r.Patch("/api/v1/me/profile", okHandler)
+	r.Put("/api/v1/me/password", okHandler)
+	r.Post("/api/v1/auth/logout", okHandler)
+	r.Get("/api/v1/bots", okHandler)
+	r.Get("/api/v1/computers/{computerId}/screen", okHandler)
+	r.Put("/api/v1/me/team-mcp-servers/{serverId}/auth", okHandler)
+	r.Delete("/api/v1/me/team-mcp-servers/{serverId}/auth", okHandler)
+	r.Post("/api/v1/auth/reauth/requests/{requestId}/approve", okHandler)
+	r.Get("/api/v1/platform/users", okHandler)
+
+	call := func(tok, method, path string, headers map[string]string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, nil)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Must be DENIED with 403 account_blocked:
+	deniedCases := []struct {
+		name    string
+		method  string
+		path    string
+		headers map[string]string
+	}{
+		{name: "openComputerScreen", method: http.MethodGet, path: "/api/v1/computers/01J00000000000000000000001/screen"},
+		{name: "ws_upgrade_on_get", method: http.MethodGet, path: "/api/v1/bots", headers: map[string]string{"Upgrade": "websocket", "Connection": "Upgrade"}},
+		{name: "connectMyTeamMcpAuth", method: http.MethodPut, path: "/api/v1/me/team-mcp-servers/01J00000000000000000000001/auth"},
+		{name: "disconnectMyTeamMcpAuth", method: http.MethodDelete, path: "/api/v1/me/team-mcp-servers/01J00000000000000000000001/auth"},
+		{name: "approveReauthRequest", method: http.MethodPost, path: "/api/v1/auth/reauth/requests/01J00000000000000000000001/approve"},
+	}
+	for _, tc := range deniedCases {
+		rec := call(ownerTok, tc.method, tc.path, tc.headers)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("%s: status=%d want 403 body=%s", tc.name, rec.Code, rec.Body.String())
+		}
+		var prob httpx.Problem
+		if err := json.Unmarshal(rec.Body.Bytes(), &prob); err != nil || prob.Code != httpx.CodeAccountBlocked {
+			t.Fatalf("%s: problem=%+v want code=%q", tc.name, prob, httpx.CodeAccountBlocked)
+		}
+	}
+
+	// Must remain ALLOWED:
+	allowedCases := []struct {
+		name   string
+		method string
+		path   string
+	}{
+		{name: "getMyProfile", method: http.MethodGet, path: "/api/v1/me/profile"},
+		{name: "updateMyProfile", method: http.MethodPatch, path: "/api/v1/me/profile"},
+		{name: "changeMyPassword", method: http.MethodPut, path: "/api/v1/me/password"},
+		{name: "logout", method: http.MethodPost, path: "/api/v1/auth/logout"},
+		{name: "listBots_safe_read", method: http.MethodGet, path: "/api/v1/bots"},
+	}
+	for _, tc := range allowedCases {
+		rec := call(ownerTok, tc.method, tc.path, nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: status=%d want 200 body=%s", tc.name, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Platform Admin operator route remains allowed even if the operator's active account is blocked.
+	if _, err := fx.enforcer.AddGroupingPolicy(ctx, enforcer.SubjectForUser(acmeOwnerID), "role:operator", enforcer.PlatformDomain); err != nil {
+		t.Fatalf("grant role:operator: %v", err)
+	}
+	if rec := call(ownerTok, http.MethodGet, "/api/v1/platform/users", nil); rec.Code != http.StatusOK {
+		t.Fatalf("operator GET /api/v1/platform/users status=%d want 200 body=%s", rec.Code, rec.Body.String())
+	}
+
+	for _, line := range strings.Split(strings.TrimSpace(logBuf.String()), "\n") {
+		if line == "" {
+			continue
+		}
+		if strings.Contains(line, `"level":"WARN"`) || strings.Contains(line, `"level":"ERROR"`) {
+			t.Fatalf("unexpected WARN/ERROR log: %s", line)
+		}
+	}
+}

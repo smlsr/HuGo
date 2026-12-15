@@ -473,14 +473,84 @@ func (h *Handler) CreatePlatformUserInvite(w http.ResponseWriter, r *http.Reques
 					conflictMsg = "a user with that email has already claimed an invite"
 					return errInviteConflict
 				}
-				// Re-activate previously revoked invite cleanly.
+				// Re-activate a previously revoked invite ONLY when the user has never
+				// become an active/suspended/real-disabled account (no memberships,
+				// password credentials, external identities, or prior claimed invite).
+				var otherUserCount int64
 				if err := tx.Table("users").
-					Where("id = ?", existingInvite.UserID).
+					Where("LOWER(email) = ? AND id <> ?", email, existingInvite.UserID).
+					Count(&otherUserCount).Error; err != nil {
+					return err
+				}
+				if otherUserCount > 0 {
+					conflictMsg = "a user with that email already exists"
+					return errInviteConflict
+				}
+				var existingUser struct {
+					ID     string `gorm:"column:id"`
+					Status string `gorm:"column:status"`
+				}
+				if err := tx.Table("users").Select("id, status").Where("id = ?", existingInvite.UserID).Take(&existingUser).Error; err != nil {
+					if errors.Is(err, gorm.ErrRecordNotFound) {
+						conflictMsg = "existing invite references a missing user record"
+						return errInviteConflict
+					}
+					return err
+				}
+				existingStatus := strings.ToLower(strings.TrimSpace(existingUser.Status))
+				if existingStatus != corestore.UserStatusInvited {
+					// A never-claimed revoked invite stub transitions invited -> disabled on revoke.
+					// Reject any active/suspended user OR any disabled user who has already been
+					// onboarded (claimed invite, workspace membership, password credential, or IdP link).
+					canReactivateRevokedStub := existingStatus == corestore.UserStatusDisabled &&
+						strings.EqualFold(existingInvite.Status, corestore.InviteStatusRevoked) &&
+						existingInvite.ClaimedAt == nil
+					if canReactivateRevokedStub {
+						if corestore.HasTable(tx, "memberships") {
+							var mCnt int64
+							if err := tx.Table("memberships").Where("user_id = ?", existingInvite.UserID).Count(&mCnt).Error; err != nil {
+								return err
+							}
+							if mCnt > 0 {
+								canReactivateRevokedStub = false
+							}
+						}
+						if canReactivateRevokedStub && corestore.HasTable(tx, "user_password_credentials") {
+							var pCnt int64
+							if err := tx.Table("user_password_credentials").Where("user_id = ?", existingInvite.UserID).Count(&pCnt).Error; err != nil {
+								return err
+							}
+							if pCnt > 0 {
+								canReactivateRevokedStub = false
+							}
+						}
+						if canReactivateRevokedStub && corestore.HasTable(tx, "identities") {
+							var iCnt int64
+							if err := tx.Table("identities").Where("user_id = ?", existingInvite.UserID).Count(&iCnt).Error; err != nil {
+								return err
+							}
+							if iCnt > 0 {
+								canReactivateRevokedStub = false
+							}
+						}
+					}
+					if !canReactivateRevokedStub {
+						conflictMsg = "a user with that email already exists and cannot be re-invited"
+						return errInviteConflict
+					}
+				}
+				res := tx.Table("users").
+					Where("id = ? AND LOWER(status) IN ?", existingInvite.UserID, []string{corestore.UserStatusInvited, corestore.UserStatusDisabled}).
 					Updates(map[string]any{
 						"status":       corestore.UserStatusInvited,
 						"display_name": *displayNamePtr,
-					}).Error; err != nil {
-					return err
+					})
+				if res.Error != nil {
+					return res.Error
+				}
+				if res.RowsAffected == 0 {
+					conflictMsg = "a user with that email already exists and cannot be re-invited"
+					return errInviteConflict
 				}
 				if err := tx.Table("user_invites").
 					Where("id = ?", existingInvite.ID).
@@ -598,7 +668,7 @@ func (h *Handler) UpdatePlatformUserInvite(w http.ResponseWriter, r *http.Reques
 		}
 
 		var newPlanID string
-		if req.PlanId != nil && strings.TrimSpace(*req.PlanId) != "" {
+		if req.PlanId != nil {
 			pid, _, fe, planErr := h.validateActivePlanID(ctx, *req.PlanId, "/plan_id")
 			if planErr != nil {
 				httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("failed to validate plan_id"))

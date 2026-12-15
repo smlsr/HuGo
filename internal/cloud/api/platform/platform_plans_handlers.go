@@ -703,6 +703,12 @@ func validateCreatePlatformPlanRequest(req gen.CreatePlatformPlanRequest, now ti
 			Message: err.Error(),
 		}
 	}
+	if corestore.IsBlockedPlanID(slug) {
+		return gen.PlatformPlan{}, "", &httpx.FieldError{
+			Field:   "/slug",
+			Message: "plan slug \"blocked\" is reserved for the system-protected blocked plan",
+		}
+	}
 
 	displayName := strings.TrimSpace(req.DisplayName)
 	if displayName == "" || len(displayName) > maxPlanNameLen {
@@ -1016,14 +1022,19 @@ func mergeUpdatePlatformPlanRequest(current gen.PlatformPlan, req gen.UpdatePlat
 		if next.Status == gen.PlatformPlanStatusArchived {
 			return gen.PlatformPlan{}, "", fmt.Errorf("%w: system-protected plan %q cannot be archived", ports.ErrConflict, next.Id)
 		}
+		protected := true
+		next.SystemProtected = &protected
 		if corestore.IsBlockedPlanID(next.Id) {
 			if next.Quotas.HugoInferenceEnabled || next.Quotas.MaxBots > 0 || next.Quotas.MaxCompanions > 0 ||
 				next.Quotas.MaxAlwaysOn > 0 || next.Quotas.ComputerHoursPerMo > 0 ||
+				next.Quotas.MaxRoutinesPerBot > 0 || next.Quotas.StorageGb > 0 ||
+				len(next.Quotas.AllowedSizes) > 0 || len(next.Quotas.AllowedProviders) > 0 ||
+				(next.Quotas.CloudInferenceModels != nil && len(*next.Quotas.CloudInferenceModels) > 0) ||
 				next.Quotas.MonthlyTokenLimit > 0 || next.Quotas.MonthlySpendLimitUsd > 0 ||
 				next.Quotas.InferenceCreditUsd > 0 {
 				return gen.PlatformPlan{}, "", &httpx.FieldError{
 					Field:   "/quotas",
-					Message: "system-protected blocked plan must keep compute, bot, companion, and inference quotas disabled",
+					Message: "system-protected blocked plan must keep compute, bot, companion, routine, storage, size, provider, and inference quotas disabled",
 				}
 			}
 			if next.IsPublic || next.IsDefault {

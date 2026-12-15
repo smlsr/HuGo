@@ -500,9 +500,9 @@ func (r *AccountRepo) GetBySlug(ctx context.Context, slug string) (Account, erro
 
 // HasBlockedPersonalAccount reports whether userID holds a membership in any
 // personal workspace currently assigned to the system-protected `blocked` plan.
-func (r *AccountRepo) HasBlockedPersonalAccount(ctx context.Context, userID string) bool {
+func (r *AccountRepo) HasBlockedPersonalAccount(ctx context.Context, userID string) (bool, error) {
 	if r == nil || r.cfg.store == nil {
-		return false
+		return false, nil
 	}
 	return r.cfg.store.HasBlockedPersonalAccount(ctx, userID)
 }

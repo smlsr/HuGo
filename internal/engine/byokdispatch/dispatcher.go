@@ -615,6 +615,9 @@ func (r StoreKeyResolver) ResolvePersonalByokCredential(ctx context.Context, acc
 	if r.Store == nil {
 		return ResolvedDirectCredential{}, ErrDriverUnavailable
 	}
+	if err := r.Store.CheckPersonalByokRuntimeAllowed(ctx, accountID, userID); err != nil {
+		return ResolvedDirectCredential{}, err
+	}
 	lookupRefs := make([]string, 0, 2)
 	if route, err := ResolveRoute(modelRef); err == nil && route.Tier == TierPersonalBYOK && route.Provider != "" && route.ModelID != "" {
 		lookupRefs = append(lookupRefs, inferencetiers.CanonicalPersonalModelRef(route.Provider, route.ModelID))

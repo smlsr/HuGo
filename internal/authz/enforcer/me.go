@@ -127,16 +127,18 @@ func (h *MeHandler) enrichMeTenancy(ctx context.Context, principal Principal, pa
 			}
 		}
 	}
-	if userID != "" && (payload.AccountBlocked == nil || !*payload.AccountBlocked) && h.store.HasBlockedPersonalAccount(ctx, userID) {
-		blocked := true
-		blockedID := corestore.BlockedPlanID
-		blockedName := h.lookupPlanDisplayName(ctx, blockedID)
-		if blockedName == "" {
-			blockedName = corestore.BlockedPlanName
+	if userID != "" && (payload.AccountBlocked == nil || !*payload.AccountBlocked) {
+		if personalBlocked, blkErr := h.store.HasBlockedPersonalAccount(ctx, userID); blkErr == nil && personalBlocked {
+			blocked := true
+			blockedID := corestore.BlockedPlanID
+			blockedName := h.lookupPlanDisplayName(ctx, blockedID)
+			if blockedName == "" {
+				blockedName = corestore.BlockedPlanName
+			}
+			payload.AccountBlocked = &blocked
+			payload.PlanId = &blockedID
+			payload.PlanName = &blockedName
 		}
-		payload.AccountBlocked = &blocked
-		payload.PlanId = &blockedID
-		payload.PlanName = &blockedName
 	}
 
 	ak := gen.MeAccountKind(activeKind)

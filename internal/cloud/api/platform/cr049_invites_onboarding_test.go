@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/hugo-ai/hugo/api/gen"
+	"github.com/hugo-ai/hugo/internal/httpx"
 	"github.com/hugo-ai/hugo/internal/store/computers"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
 )
@@ -421,11 +422,11 @@ func TestCR049_AC4_OrgMemberEditAndBlockRestoreWithout409OrPlanClobber(t *testin
 	if blockedOrgOnly.AccountBlocked == nil || !*blockedOrgOnly.AccountBlocked {
 		t.Fatalf("expected account_blocked=true for blocked org-only user, got %+v", blockedOrgOnly)
 	}
-	if !env.store.HasBlockedPersonalAccount(ctx, orgOnly.Id) {
-		t.Fatalf("expected HasBlockedPersonalAccount=true for blocked org-only user")
+	if blk, blkErr := env.store.HasBlockedPersonalAccount(ctx, orgOnly.Id); blkErr != nil || !blk {
+		t.Fatalf("expected HasBlockedPersonalAccount=true for blocked org-only user, got (%v, %v)", blk, blkErr)
 	}
-	if env.store.HasBlockedPersonalAccount(ctx, acmeOwnerID) {
-		t.Fatalf("blocking org-only member must not mark sibling org owner as blocked")
+	if blk, blkErr := env.store.HasBlockedPersonalAccount(ctx, acmeOwnerID); blkErr != nil || blk {
+		t.Fatalf("blocking org-only member must not mark sibling org owner as blocked, got (%v, %v)", blk, blkErr)
 	}
 	acmeAcct, err := env.store.Accounts().Get(ctx, acmeAccountID)
 	if err != nil || acmeAcct.PlanID != "team" {
@@ -446,8 +447,8 @@ func TestCR049_AC4_OrgMemberEditAndBlockRestoreWithout409OrPlanClobber(t *testin
 	if restoredOrgOnly.AccountBlocked == nil || *restoredOrgOnly.AccountBlocked {
 		t.Fatalf("expected account_blocked=false after restore, got %+v", restoredOrgOnly)
 	}
-	if env.store.HasBlockedPersonalAccount(ctx, orgOnly.Id) {
-		t.Fatalf("expected HasBlockedPersonalAccount=false after restore")
+	if blk, blkErr := env.store.HasBlockedPersonalAccount(ctx, orgOnly.Id); blkErr != nil || blk {
+		t.Fatalf("expected HasBlockedPersonalAccount=false after restore, got (%v, %v)", blk, blkErr)
 	}
 
 	// 2. Dual-membership user: personal workspace on `pro` + org membership in Acme (`team`).
@@ -541,6 +542,146 @@ func TestCR049_AC4_OrgMemberEditAndBlockRestoreWithout409OrPlanClobber(t *testin
 	}
 
 	// Verify 0 WARN / 0 ERROR logs emitted throughout all flows.
+	for _, line := range strings.Split(strings.TrimSpace(env.logBuf.String()), "\n") {
+		if line == "" {
+			continue
+		}
+		if strings.Contains(line, `"level":"WARN"`) || strings.Contains(line, `"level":"ERROR"`) {
+			t.Fatalf("unexpected WARN/ERROR log: %s", line)
+		}
+	}
+}
+
+// TestCR049_ShardB_InvitesAndBlockedPlanGuards verifies Shard B fixes:
+//   - Re-inviting a previously revoked email whose user is now `active`,
+//     `suspended`, or a real onboarded `disabled` user returns 409 Conflict
+//     without demoting users.status to `invited`.
+//   - UpdatePlatformUserInvite rejects empty/whitespace plan_id with 422 `/plan_id`.
+//   - System-protected `blocked` plan invariants cannot be bypassed via PutPlan,
+//     CreatePlatformPlan, or remaining UpdatePlatformPlan quota fields
+//     (`max_routines_per_bot`, `storage_gb`, `allowed_sizes`, `allowed_providers`).
+func TestCR049_ShardB_InvitesAndBlockedPlanGuards(t *testing.T) {
+	env := setupPlatformAdminTestEnv(t)
+	seedBlockedPlanForTest(t, env)
+
+	// 1. Invite -> revoke -> user becomes active -> re-invite MUST return 409 without demoting status.
+	_, recInv := env.do(http.MethodPost, "/api/v1/platform/invites", "operator@hugo.test",
+		map[string]string{"Idempotency-Key": "cr049-sb-inv-1"},
+		map[string]any{"email": "reinvite.active@acme.test", "plan_id": "pro"})
+	if recInv.Code != http.StatusCreated {
+		t.Fatalf("create invite status=%d want 201 body=%s", recInv.Code, recInv.Body.String())
+	}
+	var inv gen.PlatformUserInvite
+	if err := json.Unmarshal(recInv.Body.Bytes(), &inv); err != nil {
+		t.Fatalf("decode invite: %v", err)
+	}
+
+	// Empty/whitespace plan_id on PATCH /platform/invites/{id} returns 422 `/plan_id`.
+	_, recBlankPlan := env.do(http.MethodPatch, "/api/v1/platform/invites/"+inv.Id, "operator@hugo.test",
+		map[string]string{"Idempotency-Key": "cr049-sb-inv-blank-plan"},
+		map[string]any{"plan_id": "   "})
+	if recBlankPlan.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("PATCH invite blank plan_id status=%d want 422 body=%s", recBlankPlan.Code, recBlankPlan.Body.String())
+	}
+	var blankProb httpx.Problem
+	if err := json.Unmarshal(recBlankPlan.Body.Bytes(), &blankProb); err != nil || blankProb.Pointer != "/plan_id" {
+		t.Fatalf("blank plan_id problem=%+v want pointer=/plan_id", blankProb)
+	}
+
+	// Revoke invite, then activate the user row as if they joined via SSO/signup.
+	_, recRev := env.do(http.MethodDelete, "/api/v1/platform/invites/"+inv.Id, "operator@hugo.test",
+		map[string]string{"Idempotency-Key": "cr049-sb-inv-rev"}, nil)
+	if recRev.Code != http.StatusOK {
+		t.Fatalf("revoke invite status=%d want 200 body=%s", recRev.Code, recRev.Body.String())
+	}
+	if err := env.store.DB().Table("users").Where("id = ?", inv.UserId).Update("status", corestore.UserStatusActive).Error; err != nil {
+		t.Fatalf("promote user to active: %v", err)
+	}
+
+	_, recReinvActive := env.do(http.MethodPost, "/api/v1/platform/invites", "operator@hugo.test",
+		map[string]string{"Idempotency-Key": "cr049-sb-reinv-active"},
+		map[string]any{"email": "reinvite.active@acme.test", "plan_id": "free"})
+	if recReinvActive.Code != http.StatusConflict {
+		t.Fatalf("re-invite active user status=%d want 409 body=%s", recReinvActive.Code, recReinvActive.Body.String())
+	}
+	var statusAfter string
+	if err := env.store.DB().Table("users").Select("status").Where("id = ?", inv.UserId).Scan(&statusAfter).Error; err != nil {
+		t.Fatalf("query user status: %v", err)
+	}
+	if statusAfter != corestore.UserStatusActive {
+		t.Fatalf("active user status=%q want active preserved", statusAfter)
+	}
+
+	// Suspended user also returns 409 without demotion.
+	if err := env.store.DB().Table("users").Where("id = ?", inv.UserId).Update("status", corestore.UserStatusSuspended).Error; err != nil {
+		t.Fatalf("set user suspended: %v", err)
+	}
+	_, recReinvSusp := env.do(http.MethodPost, "/api/v1/platform/invites", "operator@hugo.test",
+		map[string]string{"Idempotency-Key": "cr049-sb-reinv-susp"},
+		map[string]any{"email": "reinvite.active@acme.test", "plan_id": "free"})
+	if recReinvSusp.Code != http.StatusConflict {
+		t.Fatalf("re-invite suspended user status=%d want 409 body=%s", recReinvSusp.Code, recReinvSusp.Body.String())
+	}
+
+	// 2. CreatePlatformPlan with slug="blocked" rejected with 422 `/slug`.
+	_, recCreateBlocked := env.do(http.MethodPost, "/api/v1/platform/plans", "operator@hugo.test",
+		map[string]string{"Idempotency-Key": "cr049-sb-create-blocked"},
+		map[string]any{
+			"slug":         "blocked",
+			"display_name": "Fake Blocked",
+			"kind":         "personal",
+			"reason":       "attempt reserved slug",
+			"quotas": map[string]any{
+				"max_bots": 5, "max_seats": 1, "max_companions": 1,
+				"max_always_on": 0, "allowed_sizes": []string{"small"}, "allowed_providers": []string{"local"},
+				"computer_hours_per_mo": 10, "max_routines_per_bot": 1, "storage_gb": 1,
+			},
+		})
+	if recCreateBlocked.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("POST /platform/plans slug=blocked status=%d want 422 body=%s", recCreateBlocked.Code, recCreateBlocked.Body.String())
+	}
+
+	// 3. PutPlan (`PUT /api/v1/admin/plans/blocked`) rejects archiving, non-zero quotas, and clearing system_protected.
+	putBlockedCases := []struct {
+		name       string
+		key        string
+		ent        map[string]any
+		wantStatus int
+	}{
+		{name: "archive_via_put", key: "cr049-sb-put-1", ent: map[string]any{"_meta": map[string]any{"status": "archived"}}, wantStatus: http.StatusConflict},
+		{name: "clear_system_protected", key: "cr049-sb-put-2", ent: map[string]any{"system_protected": false}, wantStatus: http.StatusUnprocessableEntity},
+		{name: "enable_bots_via_put", key: "cr049-sb-put-3", ent: map[string]any{"max_bots": 3}, wantStatus: http.StatusUnprocessableEntity},
+		{name: "enable_sizes_via_put", key: "cr049-sb-put-4", ent: map[string]any{"allowed_sizes": []string{"small"}}, wantStatus: http.StatusUnprocessableEntity},
+	}
+	for _, tc := range putBlockedCases {
+		_, rec := env.do(http.MethodPut, "/api/v1/admin/plans/blocked", "operator@hugo.test",
+			map[string]string{"Idempotency-Key": tc.key},
+			map[string]any{"name": "Blocked / Deactivated", "entitlements": tc.ent})
+		if rec.Code != tc.wantStatus {
+			t.Fatalf("%s: PUT /admin/plans/blocked status=%d want %d body=%s", tc.name, rec.Code, tc.wantStatus, rec.Body.String())
+		}
+	}
+
+	// 4. PATCH /api/v1/platform/plans/blocked rejects MaxRoutinesPerBot, StorageGb, AllowedSizes, AllowedProviders.
+	patchQuotaCases := []struct {
+		name   string
+		key    string
+		quotas map[string]any
+	}{
+		{name: "max_routines_per_bot", key: "cr049-sb-pq-1", quotas: map[string]any{"max_bots": 0, "max_seats": 1, "max_companions": 0, "max_always_on": 0, "allowed_sizes": []string{}, "allowed_providers": []string{}, "computer_hours_per_mo": 0, "max_routines_per_bot": 2, "storage_gb": 0}},
+		{name: "storage_gb", key: "cr049-sb-pq-2", quotas: map[string]any{"max_bots": 0, "max_seats": 1, "max_companions": 0, "max_always_on": 0, "allowed_sizes": []string{}, "allowed_providers": []string{}, "computer_hours_per_mo": 0, "max_routines_per_bot": 0, "storage_gb": 5}},
+		{name: "allowed_sizes", key: "cr049-sb-pq-3", quotas: map[string]any{"max_bots": 0, "max_seats": 1, "max_companions": 0, "max_always_on": 0, "allowed_sizes": []string{"small"}, "allowed_providers": []string{}, "computer_hours_per_mo": 0, "max_routines_per_bot": 0, "storage_gb": 0}},
+		{name: "allowed_providers", key: "cr049-sb-pq-4", quotas: map[string]any{"max_bots": 0, "max_seats": 1, "max_companions": 0, "max_always_on": 0, "allowed_sizes": []string{}, "allowed_providers": []string{"local"}, "computer_hours_per_mo": 0, "max_routines_per_bot": 0, "storage_gb": 0}},
+	}
+	for _, tc := range patchQuotaCases {
+		_, rec := env.do(http.MethodPatch, "/api/v1/platform/plans/blocked", "operator@hugo.test",
+			map[string]string{"Idempotency-Key": tc.key},
+			map[string]any{"reason": "attempt blocked quota leak", "quotas": tc.quotas})
+		if rec.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("%s: PATCH /platform/plans/blocked status=%d want 422 body=%s", tc.name, rec.Code, rec.Body.String())
+		}
+	}
+
 	for _, line := range strings.Split(strings.TrimSpace(env.logBuf.String()), "\n") {
 		if line == "" {
 			continue

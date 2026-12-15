@@ -1889,6 +1889,21 @@ func validatePutPlanRequest(id string, req gen.PutPlanRequest) (computers.Plan, 
 	if entitlements == nil {
 		entitlements = map[string]any{}
 	}
+	if corestore.IsBlockedPlanID(id) {
+		if err := validateBlockedPutPlanEntitlements(id, entitlements); err != nil {
+			return computers.Plan{}, err
+		}
+		meta, _ := entitlements["_meta"].(map[string]any)
+		if meta == nil {
+			meta = map[string]any{}
+		}
+		meta["system_protected"] = true
+		meta["status"] = string(gen.PlatformPlanStatusActive)
+		meta["is_public"] = false
+		meta["is_default"] = false
+		entitlements["_meta"] = meta
+		entitlements["system_protected"] = true
+	}
 	rawEntitlements, err := json.Marshal(entitlements)
 	if err != nil {
 		return computers.Plan{}, &httpx.FieldError{
@@ -1901,6 +1916,101 @@ func validatePutPlanRequest(id string, req gen.PutPlanRequest) (computers.Plan, 
 		Name:         name,
 		Entitlements: computers.JSON(rawEntitlements),
 	}, nil
+}
+
+func validateBlockedPutPlanEntitlements(id string, entitlements map[string]any) error {
+	checkMetaBoolFalse := func(m map[string]any, key, pointer string) error {
+		if raw, exists := m[key]; exists {
+			if b, ok := raw.(bool); ok && !b {
+				return &httpx.FieldError{
+					Field:   pointer,
+					Message: fmt.Sprintf("system-protected plan %q cannot clear %s", id, key),
+				}
+			}
+		}
+		return nil
+	}
+	checkMetaBoolTrueDisallowed := func(m map[string]any, key, pointer string) error {
+		if raw, exists := m[key]; exists {
+			if b, ok := raw.(bool); ok && b {
+				return &httpx.FieldError{
+					Field:   pointer,
+					Message: fmt.Sprintf("system-protected plan %q cannot enable %s", id, key),
+				}
+			}
+		}
+		return nil
+	}
+	checkStatus := func(m map[string]any) error {
+		if raw, exists := m["status"]; exists {
+			if s, ok := raw.(string); ok && strings.EqualFold(strings.TrimSpace(s), string(gen.PlatformPlanStatusArchived)) {
+				return fmt.Errorf("%w: system-protected plan %q cannot be archived", ports.ErrConflict, id)
+			}
+		}
+		return nil
+	}
+
+	if err := checkStatus(entitlements); err != nil {
+		return err
+	}
+	if err := checkMetaBoolFalse(entitlements, "system_protected", "/entitlements/system_protected"); err != nil {
+		return err
+	}
+	if err := checkMetaBoolTrueDisallowed(entitlements, "is_public", "/entitlements/is_public"); err != nil {
+		return err
+	}
+	if err := checkMetaBoolTrueDisallowed(entitlements, "is_default", "/entitlements/is_default"); err != nil {
+		return err
+	}
+	if err := checkMetaBoolTrueDisallowed(entitlements, "hugo_inference_enabled", "/entitlements/hugo_inference_enabled"); err != nil {
+		return err
+	}
+	if meta, ok := entitlements["_meta"].(map[string]any); ok && meta != nil {
+		if err := checkStatus(meta); err != nil {
+			return err
+		}
+		if err := checkMetaBoolFalse(meta, "system_protected", "/entitlements/_meta/system_protected"); err != nil {
+			return err
+		}
+		if err := checkMetaBoolTrueDisallowed(meta, "is_public", "/entitlements/_meta/is_public"); err != nil {
+			return err
+		}
+		if err := checkMetaBoolTrueDisallowed(meta, "is_default", "/entitlements/_meta/is_default"); err != nil {
+			return err
+		}
+	}
+
+	for _, numKey := range []string{
+		"max_bots",
+		"max_companions",
+		"max_always_on",
+		"computer_hours_per_mo",
+		"max_routines_per_bot",
+		"storage_gb",
+		"monthly_token_limit",
+		"monthly_spend_limit_usd",
+		"inference_credit_usd",
+	} {
+		if raw, exists := entitlements[numKey]; exists {
+			if n, ok := raw.(float64); ok && n > 0 {
+				return &httpx.FieldError{
+					Field:   "/entitlements/" + numKey,
+					Message: "system-protected blocked plan must keep compute, bot, companion, routine, storage, and inference quotas disabled",
+				}
+			}
+		}
+	}
+	for _, listKey := range []string{"allowed_sizes", "allowed_providers", "cloud_inference_models"} {
+		if raw, exists := entitlements[listKey]; exists {
+			if items, ok := raw.([]any); ok && len(items) > 0 {
+				return &httpx.FieldError{
+					Field:   "/entitlements/" + listKey,
+					Message: "system-protected blocked plan must keep allowed sizes, providers, and inference models empty",
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func validatePutVersionPolicyRequest(
