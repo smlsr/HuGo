@@ -821,22 +821,13 @@ func isRetiredCloudVertexModel(provider, modelID string) bool {
 		strings.HasPrefix(lower, "gemini-1.")
 }
 
-func cloudPresetAliases(modelID string) []string {
+func cloudCatalogPresetFor(modelID string) (cloudCatalogPreset, bool) {
 	for _, p := range defaultCloudCatalogPresets {
 		if strings.EqualFold(p.modelID, modelID) {
-			return append([]string(nil), p.aliases...)
+			return p, true
 		}
 	}
-	return nil
-}
-
-func friendlyModelDisplayName(modelID string) string {
-	for _, p := range defaultCloudCatalogPresets {
-		if strings.EqualFold(p.modelID, modelID) {
-			return p.displayName
-		}
-	}
-	return modelID
+	return cloudCatalogPreset{}, false
 }
 
 func supportsVisionModel(modelID string) bool {
@@ -994,7 +985,21 @@ func (e *Engine) resolveEligibleModels(ctx context.Context, accountID, userID st
 					if isRetiredCloudVertexModel(p.Provider, p.Model) {
 						continue
 					}
-					aliases := cloudPresetAliases(p.Model)
+					preset, hasPreset := cloudCatalogPresetFor(p.Model)
+					var aliases []string
+					displayName := p.Model
+					costTier := classifyCostTier(p.Model, p.InputPerMTokMicros)
+					supportsTools := true
+					supportsVision := supportsVisionModel(p.Model)
+					contextWindow := int32(128000)
+					if hasPreset {
+						aliases = append([]string(nil), preset.aliases...)
+						displayName = preset.displayName
+						costTier = preset.costTier
+						supportsTools = preset.tools
+						supportsVision = preset.vision
+						contextWindow = preset.contextWindow
+					}
 					if !cloudModelAllowed(p.Model, aliases) {
 						continue
 					}
@@ -1003,14 +1008,14 @@ func (e *Engine) resolveEligibleModels(ctx context.Context, accountID, userID st
 						ModelRef:                ref,
 						ModelID:                 p.Model,
 						Aliases:                 aliases,
-						DisplayName:             friendlyModelDisplayName(p.Model),
+						DisplayName:             displayName,
 						Provider:                p.Provider,
 						KeySource:               KeySourceCloudBifrost,
 						CompletionBillingSource: CompletionBillingHugoCloud,
-						CostTier:                classifyCostTier(p.Model, p.InputPerMTokMicros),
-						SupportsTools:           true,
-						SupportsVision:          supportsVisionModel(p.Model),
-						ContextWindow:           128000,
+						CostTier:                costTier,
+						SupportsTools:           supportsTools,
+						SupportsVision:          supportsVision,
+						ContextWindow:           contextWindow,
 						InputPerMTokMicros:      p.InputPerMTokMicros,
 					})
 				}

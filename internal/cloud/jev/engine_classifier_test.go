@@ -315,6 +315,17 @@ func TestCR046_SeededPriceListRetainsCandidateAliases(t *testing.T) {
 			Enabled:             true,
 		},
 		{
+			Model:               "gemini-3.5-flash",
+			SKUKind:             ports.UsageKindLLM,
+			Provider:            "google",
+			UpstreamModel:       "google/gemini-3.5-flash",
+			UnitKind:            ports.UsageUnitToken,
+			InputPerMTokMicros:  300_000,
+			OutputPerMTokMicros: 2_500_000,
+			EffectiveFrom:       clk.Now().Add(-time.Hour),
+			Enabled:             true,
+		},
+		{
 			Model:               "gemini-3.1-pro-preview",
 			SKUKind:             ports.UsageKindLLM,
 			Provider:            "google",
@@ -346,12 +357,17 @@ func TestCR046_SeededPriceListRetainsCandidateAliases(t *testing.T) {
 		t.Fatalf("jev EnsureSchema: %v", err)
 	}
 
+	var seenCandidates []jev.CandidateModel
 	eng, err := jev.New(jev.Config{
 		Store:      js,
 		TiersStore: ts,
 		Prices:     m,
 		Meter:      m,
-		Clock:      clk,
+		Classifier: func(_ context.Context, _, _ string, _ jev.PromptSignals, _ jevstore.Profile, candidates []jev.CandidateModel) (jev.ClassifierOutput, error) {
+			seenCandidates = append([]jev.CandidateModel(nil), candidates...)
+			return jev.ClassifierOutput{}, nil
+		},
+		Clock: clk,
 	})
 	if err != nil {
 		t.Fatalf("jev.New: %v", err)
@@ -393,5 +409,23 @@ func TestCR046_SeededPriceListRetainsCandidateAliases(t *testing.T) {
 	}
 	if strings.Contains(autoRes.ResolvedModel, "gemini-2.5") || strings.Contains(autoRes.ResolvedModel, "gemini-2.0") {
 		t.Fatalf("Decide(auto) selected retired model %q", autoRes.ResolvedModel)
+	}
+
+	// Seeded gemini-3.5-flash must preserve its preset Standard cost tier and 1M context window,
+	// and retired gemini-2.5-* rows must never enter eligible candidates.
+	var found35 *jev.CandidateModel
+	for i := range seenCandidates {
+		if strings.Contains(seenCandidates[i].ModelID, "gemini-2.5") || strings.Contains(seenCandidates[i].ModelID, "gemini-2.0") {
+			t.Fatalf("retired model %q leaked into eligible candidates", seenCandidates[i].ModelID)
+		}
+		if seenCandidates[i].ModelID == "gemini-3.5-flash" {
+			found35 = &seenCandidates[i]
+		}
+	}
+	if found35 == nil {
+		t.Fatalf("expected gemini-3.5-flash in eligible candidates")
+	}
+	if found35.CostTier != jevstore.MaxCostTierStandard || found35.ContextWindow != 1048576 {
+		t.Fatalf("gemini-3.5-flash preset metadata lost on seeded price_list row: tier=%q ctx=%d", found35.CostTier, found35.ContextWindow)
 	}
 }
