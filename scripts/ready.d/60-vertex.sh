@@ -216,7 +216,10 @@ def model_selection_rank(item: dict):
             tier = 1
         else:
             tier = 2
-        region_pref = 0 if (low.startswith(("gemini-3", "gemini-4")) and region == "global") else (1 if region == "global" else 0)
+        if low.startswith(("gemini-3", "gemini-4")):
+            region_pref = 0 if region == "global" else 1
+        else:
+            region_pref = 1 if region == "global" else 0
         return (
             fam,
             tier,

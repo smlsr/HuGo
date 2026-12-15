@@ -267,7 +267,10 @@ cloud-up: ## Stand up ENV=<env> end to end: tf-apply, kube, secrets, vertex, dep
 	vertex_project="$${project:-$${tf_vertex_project}}"; \
 	if [ -n "$${vertex_project}" ]; then vertex_vars+=(PROJECT="$${vertex_project}"); fi; \
 	if [ -z "$${VERTEX_REGIONS:-}" ] && [ -n "$${tf_vertex_regions}" ]; then \
+		vertex_regional="$${region:-us-central1}"; \
+		if [ "$${vertex_regional}" = "global" ]; then vertex_regional="us-central1"; fi; \
 		case ",$${tf_vertex_regions}," in \
+			",global,") vertex_vars+=(VERTEX_REGIONS="global,$${vertex_regional}") ;; \
 			*,global,*) vertex_vars+=(VERTEX_REGIONS="$${tf_vertex_regions}") ;; \
 			*) vertex_vars+=(VERTEX_REGIONS="global,$${tf_vertex_regions}") ;; \
 		esac; \

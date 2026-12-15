@@ -4828,9 +4828,19 @@ doc["vertex_bifrost_env"] = {"sensitive": False, "value": {
 json.dump(doc, open(sys.argv[1], "w", encoding="utf-8"))
 PY
   run_imp_cloud_up dev MOCK_MAKE_STUB_DEPLOY=1 SKIP_READY=1 SKIP_SEED=1
-  grep -Fxq "ARGS=--no-print-directory vertex ENV=dev PROJECT=hugo-test-proj VERTEX_REGIONS=us-central1,europe-west4 VERTEX_QUOTA_PROJECT_ID=hugo-quota-proj ${id_args}" \
+  grep -Fxq "ARGS=--no-print-directory vertex ENV=dev PROJECT=hugo-test-proj VERTEX_REGIONS=global,us-central1,europe-west4 VERTEX_QUOTA_PROJECT_ID=hugo-quota-proj ${id_args}" \
     "$state/make-calls.log" \
-    || { echo "make vertex did not get the Terraform Vertex settings: $(grep vertex "$state/make-calls.log")" >&2; return 1; }
+    || { echo "make vertex did not get the Terraform Vertex settings (with global prepended per CR-046): $(grep vertex "$state/make-calls.log")" >&2; return 1; }
+  python3 - "$tmp/tf-outputs.json" <<'PY'
+import json, sys
+doc = json.load(open(sys.argv[1], encoding="utf-8"))
+doc["vertex_bifrost_env"]["value"]["VERTEX_REGIONS"] = "global"
+json.dump(doc, open(sys.argv[1], "w", encoding="utf-8"))
+PY
+  run_imp_cloud_up dev MOCK_MAKE_STUB_DEPLOY=1 SKIP_READY=1 SKIP_SEED=1
+  grep -Fxq "ARGS=--no-print-directory vertex ENV=dev PROJECT=hugo-test-proj VERTEX_REGIONS=global,us-central1 VERTEX_QUOTA_PROJECT_ID=hugo-quota-proj ${id_args}" \
+    "$state/make-calls.log" \
+    || { echo "make vertex did not append regional fallback for global-only Terraform VERTEX_REGIONS: $(grep vertex "$state/make-calls.log")" >&2; return 1; }
   run_imp_cloud_up dev MOCK_MAKE_STUB_DEPLOY=1 SKIP_READY=1 SKIP_SEED=1 VERTEX_REGIONS=asia-east1
   grep -Fxq "ARGS=--no-print-directory vertex ENV=dev PROJECT=hugo-test-proj VERTEX_QUOTA_PROJECT_ID=hugo-quota-proj ${id_args}" "$state/make-calls.log" \
     || { echo "cloud-up overrode the caller's VERTEX_REGIONS: $(grep vertex "$state/make-calls.log")" >&2; return 1; }

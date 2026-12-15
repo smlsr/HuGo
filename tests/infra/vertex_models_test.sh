@@ -1131,6 +1131,27 @@ reqs = [json.loads(l) for l in open(sys.argv[3], encoding="utf-8") if l.strip()]
 chat_models = [r["model"] for r in reqs if r["path"] == "/v1/chat/completions"]
 assert chat_models == ["vertex/gemini-3-flash-preview"], chat_models
 PY
+
+  # 5. Even when a manifest lists us-central1 ahead of global, 60-vertex.sh still prefers global for Gemini 3.
+  local reversed_models="${work}/vertex-models-reversed.json"
+  local reversed_report="${work}/ready-cr046-reversed.json"
+  python3 - "$models_json" "$reversed_models" <<'PY'
+import json, sys
+doc = json.load(open(sys.argv[1], encoding="utf-8"))
+doc["regions"] = ["us-central1", "global"]
+doc["models"] = list(reversed(doc["models"]))
+json.dump(doc, open(sys.argv[2], "w", encoding="utf-8"))
+PY
+  ENV=dev VERTEX_MODELS_FILE="$reversed_models" INFERENCE_BIFROST_URL="http://127.0.0.1:${port}" \
+    INFERENCE_VK_HEADER="x-bf-vk" BIFROST_VK="$secret_vk" VERTEX_READY_REPORT="$reversed_report" \
+    bash "$READY_SCRIPT" >/dev/null
+  python3 - "$reversed_report" <<'PY'
+import json, sys
+rep = {f["family"]: f for f in json.load(open(sys.argv[1], encoding="utf-8"))["families"]}
+assert rep["gemini"]["model"] == "vertex/gemini-3-flash-preview", rep["gemini"]
+assert rep["gemini"]["region"] == "global", rep["gemini"]
+assert rep["embedding"]["region"] == "us-central1", rep["embedding"]
+PY
 }
 
 run_test test_AC1_vertex_models_discovery_bifrost_render_and_family_probes

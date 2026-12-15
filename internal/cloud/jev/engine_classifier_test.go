@@ -231,3 +231,129 @@ func TestEngine_ClassifierAppliedAndFallbackDeterministic(t *testing.T) {
 		}
 	})
 }
+
+func TestCR046_SeededPriceListRetainsCandidateAliases(t *testing.T) {
+	ctx := context.Background()
+	clk := fixedClock{t: time.Date(2026, 12, 14, 15, 0, 0, 0, time.UTC)}
+
+	cs, err := corestore.Open(ctx, corestore.Config{
+		Dialect: corestore.DialectSQLite,
+		DSN:     filepath.Join(t.TempDir(), "jev-aliases.db"),
+		Clock:   clk,
+	})
+	if err != nil {
+		t.Fatalf("corestore.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = cs.Close() })
+	if err := cs.Migrate(ctx); err != nil {
+		t.Fatalf("corestore.Migrate: %v", err)
+	}
+
+	acctID := "01J0000000000000000000ACC2"
+	userID := "01J0000000000000000000USR2"
+	if err := cs.DB().Exec(
+		`INSERT INTO accounts (id, slug, name, kind, plan_id, created_at) VALUES (?, 'acme2', 'Acme 2', 'org', 'pro', '2026-12-14T00:00:00Z')`,
+		acctID,
+	).Error; err != nil {
+		t.Fatalf("insert account: %v", err)
+	}
+	if err := cs.DB().Exec(
+		`INSERT INTO users (id, email, display_name, auth_type, status, created_at) VALUES (?, 'owner2@acme.test', 'Owner 2', 'oidc', 'active', '2026-12-14T00:00:00Z')`,
+		userID,
+	).Error; err != nil {
+		t.Fatalf("insert user: %v", err)
+	}
+
+	bs, err := storebilling.New(storebilling.DialectSQLite, cs.DB(), storebilling.WithClock(clk))
+	if err != nil {
+		t.Fatalf("storebilling.New: %v", err)
+	}
+	if err := bs.MigrateSQLite(ctx); err != nil {
+		t.Fatalf("bs.MigrateSQLite: %v", err)
+	}
+	if err := meter.ApplySQLiteSchema(ctx, cs.DB()); err != nil {
+		t.Fatalf("meter.ApplySQLiteSchema: %v", err)
+	}
+	m, err := meter.New(bs, meter.WithClock(clk))
+	if err != nil {
+		t.Fatalf("meter.New: %v", err)
+	}
+	// Seed live Gemini 3 rows in price_list (same shape as 250-billing.yaml) before presets run.
+	for _, entry := range []ports.PriceEntry{
+		{
+			Model:               "gemini-3-flash-preview",
+			SKUKind:             ports.UsageKindLLM,
+			Provider:            "google",
+			UpstreamModel:       "google/gemini-3-flash-preview",
+			UnitKind:            ports.UsageUnitToken,
+			InputPerMTokMicros:  500_000,
+			OutputPerMTokMicros: 3_000_000,
+			EffectiveFrom:       clk.Now().Add(-time.Hour),
+			Enabled:             true,
+		},
+		{
+			Model:               "gemini-3.1-pro-preview",
+			SKUKind:             ports.UsageKindLLM,
+			Provider:            "google",
+			UpstreamModel:       "google/gemini-3.1-pro-preview",
+			UnitKind:            ports.UsageUnitToken,
+			InputPerMTokMicros:  2_000_000,
+			OutputPerMTokMicros: 12_000_000,
+			EffectiveFrom:       clk.Now().Add(-time.Hour),
+			Enabled:             true,
+		},
+	} {
+		if err := m.UpsertPrice(ctx, entry); err != nil {
+			t.Fatalf("UpsertPrice(%s): %v", entry.Model, err)
+		}
+	}
+
+	ts, err := inferencetiers.New(inferencetiers.DialectSQLite, cs.DB(), inferencetiers.WithClock(clk))
+	if err != nil {
+		t.Fatalf("inferencetiers.New: %v", err)
+	}
+	if err := ts.EnsureSchema(ctx); err != nil {
+		t.Fatalf("tiers EnsureSchema: %v", err)
+	}
+	js, err := jevstore.New(jevstore.DialectSQLite, cs.DB(), jevstore.WithClock(clk))
+	if err != nil {
+		t.Fatalf("jevstore.New: %v", err)
+	}
+	if err := js.EnsureSchema(ctx); err != nil {
+		t.Fatalf("jev EnsureSchema: %v", err)
+	}
+
+	eng, err := jev.New(jev.Config{
+		Store:      js,
+		TiersStore: ts,
+		Prices:     m,
+		Meter:      m,
+		Clock:      clk,
+	})
+	if err != nil {
+		t.Fatalf("jev.New: %v", err)
+	}
+
+	for _, tc := range []struct {
+		legacyRef string
+		wantRef   string
+	}{
+		{legacyRef: "cloud:google/gemini-2.5-flash", wantRef: "cloud:google/gemini-3-flash-preview"},
+		{legacyRef: "cloud:google/gemini-3-flash", wantRef: "cloud:google/gemini-3-flash-preview"},
+		{legacyRef: "cloud:google/gemini-2.5-pro", wantRef: "cloud:google/gemini-3.1-pro-preview"},
+	} {
+		res, err := eng.Decide(ctx, jev.DecideInput{
+			AccountID:      acctID,
+			UserID:         userID,
+			SelectionMode:  jev.SelectionModeDirect,
+			DirectModelRef: tc.legacyRef,
+			Prompt:         "hello",
+		})
+		if err != nil {
+			t.Fatalf("Decide(%s): %v", tc.legacyRef, err)
+		}
+		if res.ResolvedModel != tc.wantRef {
+			t.Fatalf("Decide(%s) ResolvedModel = %q, want %q", tc.legacyRef, res.ResolvedModel, tc.wantRef)
+		}
+	}
+}

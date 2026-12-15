@@ -436,16 +436,31 @@ async function fetchRunFailedEventDetails(
         error_code?: string;
         error_message?: string;
         reason?: string;
+        data?: {
+          type?: string;
+          error_code?: string;
+          error_message?: string;
+          reason?: string;
+        };
       };
+      const payload = parsed.data && typeof parsed.data === 'object' ? parsed.data : undefined;
+      const errorCode = payload?.error_code || parsed.error_code || undefined;
+      const errorMessage =
+        payload?.error_message ||
+        payload?.reason ||
+        parsed.error_message ||
+        parsed.reason ||
+        undefined;
       if (
         currentEvent === 'run.failed' ||
         parsed.type === 'run.failed' ||
-        parsed.error_code ||
-        parsed.error_message
+        payload?.type === 'run.failed' ||
+        errorCode ||
+        errorMessage
       ) {
         return {
-          errorCode: parsed.error_code || undefined,
-          errorMessage: parsed.error_message || parsed.reason || undefined,
+          errorCode,
+          errorMessage,
         };
       }
     } catch {

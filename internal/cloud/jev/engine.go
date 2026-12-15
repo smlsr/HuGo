@@ -811,6 +811,15 @@ var defaultCloudCatalogPresets = []cloudCatalogPreset{
 	{provider: "openai", modelID: "o3", displayName: "OpenAI o3", costTier: jevstore.MaxCostTierFlagship, tools: true, vision: true, contextWindow: 200000},
 }
 
+func cloudPresetAliases(modelID string) []string {
+	for _, p := range defaultCloudCatalogPresets {
+		if strings.EqualFold(p.modelID, modelID) {
+			return append([]string(nil), p.aliases...)
+		}
+	}
+	return nil
+}
+
 func friendlyModelDisplayName(modelID string) string {
 	for _, p := range defaultCloudCatalogPresets {
 		if strings.EqualFold(p.modelID, modelID) {
@@ -896,17 +905,33 @@ func (e *Engine) resolveEligibleModels(ctx context.Context, accountID, userID st
 		}
 	}
 
-	seen := make(map[string]struct{})
+	seen := make(map[string]int, 16)
 	out := make([]CandidateModel, 0, 16)
 	appendUnique := func(c CandidateModel) {
 		key := strings.ToLower(strings.TrimSpace(c.ModelRef))
 		if key == "" {
 			return
 		}
-		if _, exists := seen[key]; exists {
+		if idx, exists := seen[key]; exists {
+			if len(c.Aliases) > 0 {
+				existing := make(map[string]struct{}, len(out[idx].Aliases))
+				for _, a := range out[idx].Aliases {
+					existing[strings.ToLower(strings.TrimSpace(a))] = struct{}{}
+				}
+				for _, a := range c.Aliases {
+					norm := strings.ToLower(strings.TrimSpace(a))
+					if norm == "" {
+						continue
+					}
+					if _, ok := existing[norm]; !ok {
+						existing[norm] = struct{}{}
+						out[idx].Aliases = append(out[idx].Aliases, a)
+					}
+				}
+			}
 			return
 		}
-		seen[key] = struct{}{}
+		seen[key] = len(out)
 		out = append(out, c)
 	}
 
@@ -956,13 +981,15 @@ func (e *Engine) resolveEligibleModels(ctx context.Context, accountID, userID st
 					if !p.Enabled || p.SKUKind != ports.UsageKindLLM {
 						continue
 					}
-					if !cloudModelAllowed(p.Model, nil) {
+					aliases := cloudPresetAliases(p.Model)
+					if !cloudModelAllowed(p.Model, aliases) {
 						continue
 					}
 					ref := tiersstore.CanonicalCloudModelRef(p.Provider, p.Model)
 					appendUnique(CandidateModel{
 						ModelRef:                ref,
 						ModelID:                 p.Model,
+						Aliases:                 aliases,
 						DisplayName:             friendlyModelDisplayName(p.Model),
 						Provider:                p.Provider,
 						KeySource:               KeySourceCloudBifrost,

@@ -531,7 +531,12 @@ run_deploy() {
   local effective_vertex_regions="${VERTEX_REGIONS:-}"
   if [ -z "$effective_vertex_regions" ]; then
     local base_regions="${TF_VERTEX_REGIONS:-$REGION}"
+    local regional_fallback="${REGION:-us-central1}"
+    if [ "$regional_fallback" = "global" ]; then
+      regional_fallback="us-central1"
+    fi
     case ",${base_regions}," in
+      ",global,") effective_vertex_regions="global,${regional_fallback}" ;;
       *,global,*) effective_vertex_regions="$base_regions" ;;
       *) effective_vertex_regions="global,${base_regions}" ;;
     esac
