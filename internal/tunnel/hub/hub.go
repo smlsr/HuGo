@@ -33,6 +33,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/cloud/app"
 	"github.com/hugo-ai/hugo/internal/httpx"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
+	devicesstore "github.com/hugo-ai/hugo/internal/store/devices"
 	prodcapstore "github.com/hugo-ai/hugo/internal/store/prodcap"
 	"github.com/hugo-ai/hugo/internal/telemetry"
 	"github.com/hugo-ai/hugo/pkg/ports"
@@ -41,9 +42,16 @@ import (
 
 // Repo registration keys on internal/cloud/app.App.Repos.
 const (
-	RepoNameHub         = "tunnel.hub"
-	RepoNameSessions    = "tunnel.sessions"
-	RepoNameVersionGate = "tunnel.version_gate"
+	RepoNameHub           = "tunnel.hub"
+	RepoNameSessions      = "tunnel.sessions"
+	RepoNameVersionGate   = "tunnel.version_gate"
+	RepoNameDeviceToucher = "devices.toucher"
+
+	// DefaultTouchLastSeenInterval throttles periodic keepalive last_seen_at
+	// writes to Postgres for active tunnel sessions (CR-045).
+	DefaultTouchLastSeenInterval = 30 * time.Second
+
+	touchLastSeenTimeout = 3 * time.Second
 
 	// HeaderClientVersion carries the optional 5-part client build version on
 	// HTTP upgrade requests (CR-009 CAP-UPDATE-GATE).
@@ -64,6 +72,16 @@ const (
 type ChallengeVerifier interface {
 	Verify(ctx context.Context, nonce []byte, deviceID, serverName string, sig []byte) (authdevices.VerifiedDevice, error)
 }
+
+// DeviceToucher stamps devices.last_seen_at (and optional client build version)
+// when an authenticated tunnel session connects and on throttled keepalive
+// heartbeats (CR-045). *internal/store/devices.DeviceRepo satisfies this
+// interface directly.
+type DeviceToucher interface {
+	TouchLastSeen(ctx context.Context, id string, at time.Time, version *string) error
+}
+
+var _ DeviceToucher = (*devicesstore.DeviceRepo)(nil)
 
 // VersionGate evaluates whether a connecting client's (platform, version) is
 // allowed to connect under CR-009 client version policy rules (CAP-UPDATE-GATE).
@@ -166,6 +184,18 @@ type Config struct {
 	// app.App.Repos) when Verifier is not supplied at construction time.
 	VerifierLookup func() ChallengeVerifier
 
+	// DeviceToucher optionally updates devices.last_seen_at (and client version)
+	// when a device connects and on throttled keepalive heartbeats (CR-045).
+	DeviceToucher DeviceToucher
+
+	// DeviceToucherLookup optionally resolves a DeviceToucher lazily (e.g. from
+	// app.App.Repos) when DeviceToucher is not supplied at construction time.
+	DeviceToucherLookup func() DeviceToucher
+
+	// TouchLastSeenInterval throttles periodic keepalive last_seen_at updates
+	// for active sessions (defaults to DefaultTouchLastSeenInterval = 30s).
+	TouchLastSeenInterval time.Duration
+
 	// Bus publishes bot.presence events and subscribes to device.revoked.
 	Bus ports.Bus
 
@@ -243,33 +273,36 @@ type Config struct {
 // manages active yamux sessions, emits bot.presence events, and evicts revoked
 // or policy-outdated devices in real time.
 type Hub struct {
-	sessions          *Registry
-	bus               ports.Bus
-	busLookup         func() ports.Bus
-	clock             ports.Clock
-	logger            *slog.Logger
-	tracer            trace.Tracer
-	sessionsGauge     telemetry.Int64Gauge
-	sessionsActive    telemetry.Int64UpDownCounter
-	sessionsDuration  telemetry.Float64Histogram
-	runtimeErrors     telemetry.Int64Counter
-	serverName        string
-	replica           string
-	handshakeTimeout  time.Duration
-	keepAliveInterval time.Duration
-	maxStreams        int
-	maxBodyBytes      int64
-	closeGrace        time.Duration
-	nonceGen          func() ([]byte, error)
+	sessions              *Registry
+	bus                   ports.Bus
+	busLookup             func() ports.Bus
+	clock                 ports.Clock
+	logger                *slog.Logger
+	tracer                trace.Tracer
+	sessionsGauge         telemetry.Int64Gauge
+	sessionsActive        telemetry.Int64UpDownCounter
+	sessionsDuration      telemetry.Float64Histogram
+	runtimeErrors         telemetry.Int64Counter
+	serverName            string
+	replica               string
+	handshakeTimeout      time.Duration
+	keepAliveInterval     time.Duration
+	touchLastSeenInterval time.Duration
+	maxStreams            int
+	maxBodyBytes          int64
+	closeGrace            time.Duration
+	nonceGen              func() ([]byte, error)
 
-	hooksMu           sync.RWMutex
-	verifier          ChallengeVerifier
-	verifierLookup    func() ChallengeVerifier
-	versionGate       VersionGate
-	versionGateLookup func() VersionGate
-	syncStreamHandler SyncStreamHandler
-	onRegistered      SessionHook
-	onRemoved         SessionHook
+	hooksMu             sync.RWMutex
+	verifier            ChallengeVerifier
+	verifierLookup      func() ChallengeVerifier
+	deviceToucher       DeviceToucher
+	deviceToucherLookup func() DeviceToucher
+	versionGate         VersionGate
+	versionGateLookup   func() VersionGate
+	syncStreamHandler   SyncStreamHandler
+	onRegistered        SessionHook
+	onRemoved           SessionHook
 
 	lifecycleMu sync.Mutex
 	closed      bool
@@ -298,6 +331,10 @@ func New(cfg Config) *Hub {
 	keepAlive := cfg.KeepAliveInterval
 	if keepAlive <= 0 {
 		keepAlive = DefaultKeepAliveInterval
+	}
+	touchInterval := cfg.TouchLastSeenInterval
+	if touchInterval <= 0 {
+		touchInterval = DefaultTouchLastSeenInterval
 	}
 	maxStreams := cfg.MaxStreams
 	if maxStreams <= 0 {
@@ -329,31 +366,34 @@ func New(cfg Config) *Hub {
 	}
 
 	return &Hub{
-		sessions:          NewRegistry(),
-		bus:               cfg.Bus,
-		busLookup:         cfg.BusLookup,
-		clock:             clk,
-		logger:            logger,
-		tracer:            tracer,
-		sessionsGauge:     cfg.SessionsGauge,
-		sessionsActive:    cfg.SessionsActive,
-		sessionsDuration:  cfg.SessionsDuration,
-		runtimeErrors:     cfg.RuntimeErrors,
-		serverName:        normalizeServerName(cfg.ServerName),
-		replica:           replica,
-		handshakeTimeout:  handshakeTimeout,
-		keepAliveInterval: keepAlive,
-		maxStreams:        maxStreams,
-		maxBodyBytes:      maxBody,
-		closeGrace:        closeGrace,
-		nonceGen:          nonceGen,
-		verifier:          cfg.Verifier,
-		verifierLookup:    cfg.VerifierLookup,
-		versionGate:       cfg.VersionGate,
-		versionGateLookup: cfg.VersionGateLookup,
-		syncStreamHandler: cfg.SyncStreamHandler,
-		onRegistered:      cfg.OnSessionRegistered,
-		onRemoved:         cfg.OnSessionRemoved,
+		sessions:              NewRegistry(),
+		bus:                   cfg.Bus,
+		busLookup:             cfg.BusLookup,
+		clock:                 clk,
+		logger:                logger,
+		tracer:                tracer,
+		sessionsGauge:         cfg.SessionsGauge,
+		sessionsActive:        cfg.SessionsActive,
+		sessionsDuration:      cfg.SessionsDuration,
+		runtimeErrors:         cfg.RuntimeErrors,
+		serverName:            normalizeServerName(cfg.ServerName),
+		replica:               replica,
+		handshakeTimeout:      handshakeTimeout,
+		keepAliveInterval:     keepAlive,
+		touchLastSeenInterval: touchInterval,
+		maxStreams:            maxStreams,
+		maxBodyBytes:          maxBody,
+		closeGrace:            closeGrace,
+		nonceGen:              nonceGen,
+		verifier:              cfg.Verifier,
+		verifierLookup:        cfg.VerifierLookup,
+		deviceToucher:         cfg.DeviceToucher,
+		deviceToucherLookup:   cfg.DeviceToucherLookup,
+		versionGate:           cfg.VersionGate,
+		versionGateLookup:     cfg.VersionGateLookup,
+		syncStreamHandler:     cfg.SyncStreamHandler,
+		onRegistered:          cfg.OnSessionRegistered,
+		onRemoved:             cfg.OnSessionRemoved,
 	}
 }
 
@@ -367,6 +407,14 @@ func (h *Hub) Replica() string { return h.replica }
 func (h *Hub) SetVerifier(v ChallengeVerifier) {
 	h.hooksMu.Lock()
 	h.verifier = v
+	h.hooksMu.Unlock()
+}
+
+// SetDeviceToucher installs or replaces the DeviceToucher used to stamp
+// devices.last_seen_at and version on connect and keepalive heartbeats.
+func (h *Hub) SetDeviceToucher(t DeviceToucher) {
+	h.hooksMu.Lock()
+	h.deviceToucher = t
 	h.hooksMu.Unlock()
 }
 
@@ -521,6 +569,12 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = replaced.CloseWithCode(CloseCodeReplaced, "session_replaced")
 	}
 	h.recordSessionGauge(ctx)
+
+	// Stamp devices.last_seen_at (and version) BEFORE writing ReadyFrame so
+	// clients or API callers polling GET /api/v1/devices immediately after ready
+	// never observe a stale or NULL last_seen_at. Uses the request ctx so
+	// connect-time cancellation aborts the DB write cleanly.
+	h.touchDeviceLastSeen(ctx, sess, true)
 
 	ready := ReadyFrame{
 		Type:             "ready",
@@ -718,7 +772,11 @@ func (h *Hub) serveSession(connCtx, reqCtx context.Context, sess *Session) {
 	}
 	// Cancel session cleanly if the underlying HTTP request context is canceled.
 	stopReqWatch := make(chan struct{})
+	hbCtx, cancelHB := context.WithCancel(connCtx)
+	var bgWG sync.WaitGroup
+	bgWG.Add(1)
 	go func() {
+		defer bgWG.Done()
 		select {
 		case <-reqCtx.Done():
 			_ = sess.CloseWithCode(websocket.StatusGoingAway, "request_canceled")
@@ -726,7 +784,38 @@ func (h *Hub) serveSession(connCtx, reqCtx context.Context, sess *Session) {
 		case <-stopReqWatch:
 		}
 	}()
-	defer close(stopReqWatch)
+
+	if h.touchLastSeenInterval > 0 {
+		bgWG.Add(1)
+		go func() {
+			defer bgWG.Done()
+			ticker := time.NewTicker(h.touchLastSeenInterval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ticker.C:
+					if ymx.IsClosed() || sess.closed.Load() || h.isClosed() || hbCtx.Err() != nil || reqCtx.Err() != nil {
+						return
+					}
+					h.touchDeviceLastSeen(hbCtx, sess, false)
+				case <-reqCtx.Done():
+					return
+				case <-hbCtx.Done():
+					return
+				case <-ymx.CloseChan():
+					return
+				case <-stopReqWatch:
+					return
+				}
+			}
+		}()
+	}
+
+	defer func() {
+		cancelHB()
+		close(stopReqWatch)
+		bgWG.Wait()
+	}()
 
 	for {
 		stream, err := ymx.AcceptStream()
@@ -1093,6 +1182,69 @@ func (h *Hub) resolveVerifier() ChallengeVerifier {
 	return nil
 }
 
+func (h *Hub) resolveDeviceToucher() DeviceToucher {
+	h.hooksMu.RLock()
+	t := h.deviceToucher
+	lookup := h.deviceToucherLookup
+	h.hooksMu.RUnlock()
+	if t != nil {
+		return t
+	}
+	if lookup != nil {
+		return lookup()
+	}
+	return nil
+}
+
+func (h *Hub) touchDeviceLastSeen(ctx context.Context, sess *Session, force bool) {
+	if h == nil || sess == nil || h.isClosed() || sess.closed.Load() {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	// Preserve monotonic clock reading on RealClock by keeping rawNow for
+	// elapsed-interval comparisons while passing UTC to TouchLastSeen.
+	rawNow := h.clock.Now()
+	if !force && h.touchLastSeenInterval > 0 {
+		if prev := sess.lastTouched.Load(); prev != nil {
+			delta := rawNow.Sub(*prev)
+			// Allow 50% slack so monotonic ticker jitter never drops a
+			// scheduled heartbeat, and never stall if wall clock steps backward.
+			if delta >= 0 && delta < h.touchLastSeenInterval/2 {
+				return
+			}
+		}
+	}
+	toucher := h.resolveDeviceToucher()
+	if toucher == nil {
+		return
+	}
+	touchCtx, cancel := context.WithTimeout(ports.WithAccount(ctx, sess.AccountID()), touchLastSeenTimeout)
+	defer cancel()
+
+	var verPtr *string
+	if v := strings.TrimSpace(sess.Version()); v != "" {
+		verPtr = &v
+	}
+	err := toucher.TouchLastSeen(touchCtx, sess.DeviceID(), rawNow.UTC(), verPtr)
+	if err == nil {
+		stamped := rawNow
+		sess.lastTouched.Store(&stamped)
+		return
+	}
+	// Never emit spurious WARN/ERROR logs on normal disconnect, shutdown, or
+	// concurrent device revocation.
+	if h.isClosed() || sess.closed.Load() || ctx.Err() != nil ||
+		errors.Is(err, context.Canceled) || errors.Is(err, ports.ErrNotFound) {
+		return
+	}
+	h.logEvent(ctx, slog.LevelWarn, sess.AccountID(), sess.DeviceID(), "touch_last_seen_failed", "db_error")
+}
+
 func (h *Hub) resolveVersionGate() VersionGate {
 	h.hooksMu.RLock()
 	g := h.versionGate
@@ -1344,40 +1496,48 @@ func WireApp(a *app.App) {
 		derivedCore     *corestore.Store
 		derivedVerifier ChallengeVerifier
 		derivedPolStore prodcap.VersionPolicyStore
+		derivedToucher  DeviceToucher
 	)
-	deriveFromCoreStore := func() (ChallengeVerifier, prodcap.VersionPolicyStore) {
+	deriveFromCoreStore := func() (ChallengeVerifier, prodcap.VersionPolicyStore, DeviceToucher) {
 		if a.Repos == nil {
-			return nil, nil
+			return nil, nil, nil
 		}
 		rawCore, ok := a.Repos.Lookup("core.store")
 		if !ok {
-			return nil, nil
+			return nil, nil, nil
 		}
 		cs, ok := rawCore.(*corestore.Store)
 		if !ok || cs == nil || cs.DB() == nil {
-			return nil, nil
+			return nil, nil, nil
 		}
 		derivedMu.Lock()
 		defer derivedMu.Unlock()
 		if derivedCore == cs && derivedVerifier != nil {
-			return derivedVerifier, derivedPolStore
+			return derivedVerifier, derivedPolStore, derivedToucher
 		}
 		v := authdevices.NewVerifier(authdevices.NewGORMDeviceLookup(cs.DB()), a.Logger)
 		if a.Telemetry != nil && a.Telemetry.Instruments != nil {
 			v.WithAuthDecisions(a.Telemetry.Instruments.AuthDecisions)
 		}
 		pcDialect := prodcapstore.DialectPostgres
+		devDialect := devicesstore.DialectPostgres
 		if cs.Dialect() == corestore.DialectSQLite {
 			pcDialect = prodcapstore.DialectSQLite
+			devDialect = devicesstore.DialectSQLite
 		}
 		var polStore prodcap.VersionPolicyStore
 		if pcs, err := prodcapstore.NewFromGORM(cs.DB(), pcDialect, prodcapstore.WithLogger(a.Logger), prodcapstore.WithClock(a.Clock)); err == nil {
 			polStore = pcs.ClientVersionPolicies()
 		}
+		var toucher DeviceToucher
+		if ds, err := devicesstore.NewStore(cs.DB(), devDialect, devicesstore.WithLogger(slog.New(slog.DiscardHandler)), devicesstore.WithClock(a.Clock)); err == nil {
+			toucher = ds.Devices
+		}
 		derivedCore = cs
 		derivedVerifier = v
 		derivedPolStore = polStore
-		return v, polStore
+		derivedToucher = toucher
+		return v, polStore, toucher
 	}
 
 	h := New(Config{
@@ -1396,8 +1556,26 @@ func WireApp(a *app.App) {
 					return v
 				}
 			}
-			v, _ := deriveFromCoreStore()
+			v, _, _ := deriveFromCoreStore()
 			return v
+		},
+		DeviceToucherLookup: func() DeviceToucher {
+			if a.Repos == nil {
+				return nil
+			}
+			if raw, ok := a.Repos.Lookup(RepoNameDeviceToucher); ok {
+				if t, ok := raw.(DeviceToucher); ok && t != nil {
+					return t
+				}
+			}
+			ensureHubLazyStores()
+			if raw, ok := a.Repos.Lookup(RepoNameDeviceToucher); ok {
+				if t, ok := raw.(DeviceToucher); ok && t != nil {
+					return t
+				}
+			}
+			_, _, t := deriveFromCoreStore()
+			return t
 		},
 		VersionGateLookup: func() VersionGate {
 			if a.Repos != nil {
@@ -1415,7 +1593,7 @@ func WireApp(a *app.App) {
 							}
 						}
 					}
-					if _, polStore := deriveFromCoreStore(); polStore != nil {
+					if _, polStore, _ := deriveFromCoreStore(); polStore != nil {
 						return VersionPolicyGate{Store: polStore}
 					}
 				}
@@ -1531,7 +1709,7 @@ func wireHubLazyStores(ctx context.Context, a *app.App) {
 		return
 	}
 
-	coreDialect, pcDialect := detectHubStoreDialects(dsn)
+	coreDialect, pcDialect, devDialect := detectHubStoreDialects(dsn)
 	cs, err := corestore.OpenLazy(context.Background(), corestore.Config{
 		Dialect: coreDialect,
 		DSN:     dsn,
@@ -1549,6 +1727,9 @@ func wireHubLazyStores(ctx context.Context, a *app.App) {
 		v.WithAuthDecisions(a.Telemetry.Instruments.AuthDecisions)
 	}
 	a.Repos.Register("devices.verifier", v)
+	if ds, err := devicesstore.NewStore(cs.DB(), devDialect, devicesstore.WithLogger(slog.New(slog.DiscardHandler)), devicesstore.WithClock(a.Clock)); err == nil {
+		a.Repos.Register(RepoNameDeviceToucher, ds.Devices)
+	}
 	if pcs, err := prodcapstore.NewFromGORM(cs.DB(), pcDialect, prodcapstore.WithLogger(a.Logger), prodcapstore.WithClock(a.Clock)); err == nil {
 		a.Repos.Register(prodcapstore.RepoNameClientVersionPolicies, pcs.ClientVersionPolicies())
 	}
@@ -1642,12 +1823,12 @@ func resolveHubGSMDatabaseURL(ctx context.Context, secrets ports.Secrets, refs .
 	return "", lastErr
 }
 
-func detectHubStoreDialects(dsn string) (corestore.Dialect, prodcapstore.Dialect) {
+func detectHubStoreDialects(dsn string) (corestore.Dialect, prodcapstore.Dialect, devicesstore.Dialect) {
 	lower := strings.ToLower(strings.TrimSpace(dsn))
 	if strings.HasPrefix(lower, "postgres://") || strings.HasPrefix(lower, "postgresql://") || strings.Contains(lower, "host=") {
-		return corestore.DialectPostgres, prodcapstore.DialectPostgres
+		return corestore.DialectPostgres, prodcapstore.DialectPostgres, devicesstore.DialectPostgres
 	}
-	return corestore.DialectSQLite, prodcapstore.DialectSQLite
+	return corestore.DialectSQLite, prodcapstore.DialectSQLite, devicesstore.DialectSQLite
 }
 
 // --- Helpers ---
