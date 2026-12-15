@@ -39,6 +39,10 @@ const (
 	VertexProjectEnvVar = "VERTEX_PROJECT_ID"
 	// VertexRegionEnvVar configures the GCP region for Vertex AI (default us-central1).
 	VertexRegionEnvVar = "VERTEX_REGION"
+	// VertexRegionalLocationEnvVar configures the regional GCP location used for
+	// regional-only Vertex AI models (such as gemini-embedding-001 or legacy regional
+	// models) when VERTEX_REGION is "global" (CR-046).
+	VertexRegionalLocationEnvVar = "VERTEX_REGIONAL_LOCATION"
 	// GeminiAPIKeyEnvVar holds the Google AI Studio API key when BackendModeAIStudio is active.
 	GeminiAPIKeyEnvVar = "GEMINI_API_KEY"
 	// DefaultAPIKeyRef is the default secret ref for google_ai_studio mode.
@@ -68,6 +72,10 @@ type Config struct {
 	VertexProjectID string
 	// VertexRegion is the GCP region/location for `google_vertex` mode (default us-central1).
 	VertexRegion string
+	// VertexRegionalLocation optionally overrides the regional GCP location used for non-global
+	// Vertex AI models (for example gemini-2.5-flash, gemini-2.5-pro) when VertexRegion is "global".
+	// Defaults to VERTEX_REGIONAL_LOCATION, GOOGLE_CLOUD_REGION, or DefaultVertexRegion ("us-central1").
+	VertexRegionalLocation string
 	// VertexVerifier optionally verifies Vertex AI enablement and IAM readiness at startup
 	// in `google_vertex` mode. Non-nil errors fail closed during New.
 	VertexVerifier func(ctx context.Context, projectID, region string) error
@@ -88,22 +96,25 @@ type Config struct {
 
 // Driver implements ports.Driver backed by Google Gemini (Vertex AI ADC or AI Studio API key).
 type Driver struct {
-	client          *genai.Client
-	globalMu        sync.Mutex
-	globalClient    *genai.Client
-	httpClient      *http.Client
-	baseURL         string
-	apiVersion      string
-	backendMode     string
-	vertexProjectID string
-	vertexRegion    string
-	apiKey          string
-	logger          *slog.Logger
-	staticModels    []ports.ModelInfo
+	client                 *genai.Client
+	globalMu               sync.Mutex
+	globalClient           *genai.Client
+	regionalMu             sync.Mutex
+	regionalClient         *genai.Client
+	httpClient             *http.Client
+	baseURL                string
+	apiVersion             string
+	backendMode            string
+	vertexProjectID        string
+	vertexRegion           string
+	vertexRegionalLocation string
+	apiKey                 string
+	logger                 *slog.Logger
+	staticModels           []ports.ModelInfo
 }
 
 // DefaultCatalog returns the curated Google Gemini model catalog supported by HUGO,
-// including Gemini 3 preview models served on Vertex AI global endpoints.
+// including live Gemini 3 models served on Vertex AI global endpoints.
 func DefaultCatalog() []ports.ModelInfo {
 	return []ports.ModelInfo{
 		{
@@ -114,6 +125,24 @@ func DefaultCatalog() []ports.ModelInfo {
 			ContextWindow: 1048576,
 			InputPerMTok:  0.50,
 			OutputPerMTok: 3.00,
+		},
+		{
+			ID:            "gemini-3.1-flash-lite",
+			DisplayName:   "Gemini 3.1 Flash Lite",
+			Vision:        true,
+			ToolCalls:     true,
+			ContextWindow: 1048576,
+			InputPerMTok:  0.10,
+			OutputPerMTok: 0.40,
+		},
+		{
+			ID:            "gemini-3.5-flash",
+			DisplayName:   "Gemini 3.5 Flash",
+			Vision:        true,
+			ToolCalls:     true,
+			ContextWindow: 1048576,
+			InputPerMTok:  0.30,
+			OutputPerMTok: 2.50,
 		},
 		{
 			ID:            "gemini-3.1-pro-preview",
@@ -147,7 +176,7 @@ func DefaultCatalog() []ports.ModelInfo {
 
 func isGlobalGeminiModel(modelID string) bool {
 	id := strings.ToLower(normalizeModelID(modelID))
-	return strings.HasPrefix(id, "gemini-3")
+	return strings.HasPrefix(id, "gemini-3") || strings.HasPrefix(id, "gemini-4")
 }
 
 // Compile-time check that *Driver implements ports.Driver.
@@ -189,16 +218,18 @@ func New(ctx context.Context, cfg Config) (*Driver, error) {
 	apiVersion := strings.TrimSpace(cfg.APIVersion)
 
 	var (
-		clientCfg       *genai.ClientConfig
-		vertexProjectID string
-		vertexRegion    string
-		vertexHTTP      *http.Client
+		clientCfg              *genai.ClientConfig
+		vertexProjectID        string
+		vertexRegion           string
+		vertexRegionalLocation string
+		vertexHTTP             *http.Client
 	)
 
 	switch backendMode {
 	case BackendModeVertex:
 		vertexProjectID = firstNonEmptyStr(cfg.VertexProjectID, os.Getenv(VertexProjectEnvVar), os.Getenv("GOOGLE_CLOUD_PROJECT"), DefaultVertexProjectID)
 		vertexRegion = firstNonEmptyStr(cfg.VertexRegion, os.Getenv(VertexRegionEnvVar), os.Getenv("GOOGLE_CLOUD_LOCATION"), DefaultVertexRegion)
+		vertexRegionalLocation = resolveRegionalVertexLocation(cfg.VertexRegionalLocation, vertexRegion)
 
 		if cfg.VertexVerifier != nil {
 			if err := cfg.VertexVerifier(ctx, vertexProjectID, vertexRegion); err != nil {
@@ -277,56 +308,119 @@ func New(ctx context.Context, cfg Config) (*Driver, error) {
 	}
 
 	return &Driver{
-		client:          client,
-		httpClient:      vertexHTTP,
-		baseURL:         baseURL,
-		apiVersion:      apiVersion,
-		backendMode:     backendMode,
-		vertexProjectID: vertexProjectID,
-		vertexRegion:    vertexRegion,
-		apiKey:          apiKey,
-		logger:          logger,
-		staticModels:    staticModels,
+		client:                 client,
+		httpClient:             vertexHTTP,
+		baseURL:                baseURL,
+		apiVersion:             apiVersion,
+		backendMode:            backendMode,
+		vertexProjectID:        vertexProjectID,
+		vertexRegion:           vertexRegion,
+		vertexRegionalLocation: vertexRegionalLocation,
+		apiKey:                 apiKey,
+		logger:                 logger,
+		staticModels:           staticModels,
 	}, nil
 }
 
-// clientForModel returns the genai.Client to invoke for modelID. In Vertex AI mode,
-// Gemini 3 preview models (`gemini-3*`) are only published on the `global` endpoint
-// (`aiplatform.googleapis.com/v1/projects/<proj>/locations/global/publishers/google/models/...`),
-// so when the driver's default location is regional, we lazily initialize and reuse a
-// global Vertex AI client for those models.
+// clientForModel returns the genai.Client to invoke for modelID. In Vertex AI mode:
+//   - Gemini 3.x and 4.x text models (`gemini-3*`, `gemini-4*`) are served on the `global`
+//     endpoint (`aiplatform.googleapis.com/v1/projects/<proj>/locations/global/publishers/google/models/...`),
+//     so when the driver's default location is regional, we lazily initialize and reuse a
+//     global Vertex AI client for those models.
+//   - Non-global models (such as regional-only embedding/legacy models) are served on
+//     regional endpoints (default `us-central1`) and return 404 on `locations/global`, so
+//     when the driver's default location is `global`, we lazily initialize and reuse a
+//     regional Vertex AI client for those models (CR-046).
 func (d *Driver) clientForModel(ctx context.Context, modelID string) (*genai.Client, error) {
-	if d.backendMode != BackendModeVertex || !isGlobalGeminiModel(modelID) || strings.EqualFold(d.vertexRegion, GlobalVertexLocation) {
+	if d.backendMode != BackendModeVertex {
 		return d.client, nil
 	}
-	d.globalMu.Lock()
-	defer d.globalMu.Unlock()
-	if d.globalClient != nil {
-		return d.globalClient, nil
+	if isGlobalGeminiModel(modelID) {
+		if strings.EqualFold(d.vertexRegion, GlobalVertexLocation) {
+			return d.client, nil
+		}
+		d.globalMu.Lock()
+		defer d.globalMu.Unlock()
+		if d.globalClient != nil {
+			return d.globalClient, nil
+		}
+		effBaseURL := d.baseURL
+		if effBaseURL == "" {
+			effBaseURL = GlobalVertexBaseURL
+		}
+		effAPIVersion := d.apiVersion
+		if effAPIVersion == "" {
+			effAPIVersion = DefaultVertexGlobalAPIVersion
+		}
+		c, err := genai.NewClient(ctx, &genai.ClientConfig{
+			Backend:    genai.BackendVertexAI,
+			Project:    d.vertexProjectID,
+			Location:   GlobalVertexLocation,
+			HTTPClient: d.httpClient,
+			HTTPOptions: genai.HTTPOptions{
+				BaseURL:    effBaseURL,
+				APIVersion: effAPIVersion,
+			},
+		})
+		if err != nil {
+			return nil, classifyNewClientError(ctx, d.backendMode, d.vertexProjectID, GlobalVertexLocation, "", err)
+		}
+		d.globalClient = c
+		return c, nil
 	}
-	effBaseURL := d.baseURL
-	if effBaseURL == "" {
-		effBaseURL = GlobalVertexBaseURL
+
+	if !strings.EqualFold(d.vertexRegion, GlobalVertexLocation) {
+		return d.client, nil
 	}
-	effAPIVersion := d.apiVersion
-	if effAPIVersion == "" {
-		effAPIVersion = DefaultVertexGlobalAPIVersion
+	d.regionalMu.Lock()
+	defer d.regionalMu.Unlock()
+	if d.regionalClient != nil {
+		return d.regionalClient, nil
+	}
+	regLoc := d.vertexRegionalLocation
+	if regLoc == "" || strings.EqualFold(regLoc, GlobalVertexLocation) {
+		regLoc = DefaultVertexRegion
 	}
 	c, err := genai.NewClient(ctx, &genai.ClientConfig{
 		Backend:    genai.BackendVertexAI,
 		Project:    d.vertexProjectID,
-		Location:   GlobalVertexLocation,
+		Location:   regLoc,
 		HTTPClient: d.httpClient,
 		HTTPOptions: genai.HTTPOptions{
-			BaseURL:    effBaseURL,
-			APIVersion: effAPIVersion,
+			BaseURL:    d.baseURL,
+			APIVersion: d.apiVersion,
 		},
 	})
 	if err != nil {
-		return nil, classifyNewClientError(ctx, d.backendMode, d.vertexProjectID, GlobalVertexLocation, "", err)
+		return nil, classifyNewClientError(ctx, d.backendMode, d.vertexProjectID, regLoc, "", err)
 	}
-	d.globalClient = c
+	d.regionalClient = c
 	return c, nil
+}
+
+// VertexRegionalLocation returns the regional GCP location used for non-global
+// Vertex AI models (for example `us-central1`).
+func (d *Driver) VertexRegionalLocation() string {
+	if d == nil {
+		return ""
+	}
+	return d.vertexRegionalLocation
+}
+
+func resolveRegionalVertexLocation(explicit, vertexRegion string) string {
+	candidates := []string{
+		explicit,
+		vertexRegion,
+		os.Getenv(VertexRegionalLocationEnvVar),
+		os.Getenv("GOOGLE_CLOUD_REGION"),
+	}
+	for _, c := range candidates {
+		t := strings.TrimSpace(c)
+		if t != "" && !strings.EqualFold(t, GlobalVertexLocation) {
+			return t
+		}
+	}
+	return DefaultVertexRegion
 }
 
 // BackendMode returns the active Gemini backend mode (`google_vertex` or `google_ai_studio`).

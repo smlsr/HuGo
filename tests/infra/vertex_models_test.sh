@@ -969,9 +969,174 @@ for g in goals:
 PY
 }
 
+test_CR046_global_us_central1_filters_retired_and_non_chat_gemini() {
+  local work="${TMPDIR_BASE}/cr046"
+  mkdir -p "$work"
+  local models_json="${work}/vertex-models.json"
+  local rendered="${work}/bifrost-cr046.json"
+  local report_json="${work}/ready-cr046.json"
+  local port_file="${work}/port"
+  local req_log="${work}/requests.jsonl"
+  local secret_vk="vk-cr046-secret-never-log"
+
+  # Realistic hugo-517401 multi-region manifest (global first, us-central1 second)
+  # containing retired Gemini 1.x/2.x, non-chat variants (-image/-tts/-live/-computer-use/
+  # -transcribe/-robotics/-nano-banana/-omni), live Gemini 3.x models, and regional-only
+  # embedding/media models.
+  cat > "$models_json" <<'EOF'
+{
+  "project_id": "hugo-517401",
+  "regions": ["global", "us-central1"],
+  "models": [
+    {"model": "gemini-1.5-pro-002", "publisher": "google", "family": "gemini", "region": "global", "status": "enabled"},
+    {"model": "gemini-2.0-flash", "publisher": "google", "family": "gemini", "region": "global", "status": "enabled"},
+    {"model": "gemini-2.5-flash", "publisher": "google", "family": "gemini", "region": "global", "status": "enabled"},
+    {"model": "gemini-2.5-flash", "publisher": "google", "family": "gemini", "region": "us-central1", "status": "enabled"},
+    {"model": "gemini-2.5-flash-image", "publisher": "google", "family": "gemini", "region": "us-central1", "status": "enabled"},
+    {"model": "gemini-2.5-flash-tts", "publisher": "google", "family": "gemini", "region": "us-central1", "status": "enabled"},
+    {"model": "gemini-2.5-computer-use-preview", "publisher": "google", "family": "gemini", "region": "us-central1", "status": "enabled"},
+    {"model": "gemini-2.5-pro", "publisher": "google", "family": "gemini", "region": "us-central1", "status": "enabled"},
+    {"model": "gemini-3-flash-preview", "publisher": "google", "family": "gemini", "region": "global", "status": "enabled"},
+    {"model": "gemini-3-flash-preview", "publisher": "google", "family": "gemini", "region": "us-central1", "status": "enabled"},
+    {"model": "gemini-3.1-flash-lite", "publisher": "google", "family": "gemini", "region": "global", "status": "enabled"},
+    {"model": "gemini-3.5-flash", "publisher": "google", "family": "gemini", "region": "global", "status": "enabled"},
+    {"model": "gemini-3.1-pro-preview", "publisher": "google", "family": "gemini", "region": "global", "status": "enabled"},
+    {"model": "gemini-embedding-001", "publisher": "google", "family": "embedding", "region": "global", "status": "enabled"},
+    {"model": "gemini-embedding-001", "publisher": "google", "family": "embedding", "region": "us-central1", "status": "enabled"},
+    {"model": "veo-3.1-fast-generate-001", "publisher": "google", "family": "veo", "region": "global", "status": "enabled"},
+    {"model": "veo-3.1-fast-generate-001", "publisher": "google", "family": "veo", "region": "us-central1", "status": "enabled"},
+    {"model": "chirp-2", "publisher": "google", "family": "chirp", "region": "us-central1", "status": "enabled"}
+  ]
+}
+EOF
+
+  bash "$RENDER_SCRIPT" --template "$TEMPLATE_FILE" --models "$models_json" --output "$rendered" >/dev/null
+
+  python3 - "$rendered" <<'PY'
+import json, sys
+
+cfg = json.load(open(sys.argv[1], encoding="utf-8"))
+keys = cfg["providers"]["vertex"]["keys"]
+assert [k["name"] for k in keys] == ["vertex-global", "vertex-us-central1"], keys
+assert keys[0]["weight"] == 1.0 and keys[0]["vertex_key_config"]["region"] == "global", keys[0]
+assert keys[1]["weight"] == 0.5 and keys[1]["vertex_key_config"]["region"] == "us-central1", keys[1]
+assert keys[0]["aliases"]["hugo/router-fast"] == "gemini-3-flash-preview", keys[0]
+assert keys[0]["aliases"]["router-fast"] == "gemini-3-flash-preview", keys[0]
+
+rules = {r["id"]: r for r in cfg["governance"]["routing_rules"]}
+
+# 1. hugo-router-fast and Gemini 3.x models target vertex-global first.
+router_rule = rules["hugo-router-fast"]
+assert router_rule["targets"][0]["model"] == "gemini-3-flash-preview", router_rule
+assert router_rule["targets"][0]["provider_key_name"] == "vertex-global", router_rule
+
+for g3_id in (
+    "vertex-route-gemini-3-flash-preview",
+    "vertex-route-gemini-3-1-flash-lite",
+    "vertex-route-gemini-3-5-flash",
+    "vertex-route-gemini-3-1-pro-preview",
+):
+    assert rules[g3_id]["targets"][0]["provider_key_name"] == "vertex-global", rules[g3_id]
+
+# 2. Regional-only embedding/media families target vertex-us-central1 first (never global!).
+for reg_id in (
+    "vertex-route-gemini-embedding-001",
+    "vertex-route-veo-3-1-fast-generate-001",
+    "vertex-route-chirp-2",
+):
+    assert rules[reg_id]["targets"][0]["provider_key_name"] == "vertex-us-central1", rules[reg_id]
+
+# 3. ZERO retired (1.x/2.0/2.5) or non-chat (-image/-tts/-computer-use) models in ANY chat fallback list!
+forbidden = (
+    "gemini-1.5-pro-002",
+    "gemini-2.0-flash",
+    "gemini-2.5-flash",
+    "gemini-2.5-flash-image",
+    "gemini-2.5-flash-tts",
+    "gemini-2.5-computer-use-preview",
+    "gemini-2.5-pro",
+)
+for check_id in (
+    "hugo-router-fast",
+    "vertex-route-gemini-3-flash-preview",
+    "vertex-route-gemini-3-1-flash-lite",
+    "vertex-route-gemini-3-5-flash",
+    "vertex-route-gemini-3-1-pro-preview",
+):
+    fb_str = json.dumps(rules[check_id]["fallbacks"])
+    for bad in forbidden:
+        assert bad not in fb_str, f"rule {check_id} leaked forbidden fallback {bad}: {rules[check_id]['fallbacks']}"
+    # Live Gemini 3 siblings ARE included as fallbacks.
+    assert any("gemini-3" in json.dumps(fb) for fb in rules[check_id]["fallbacks"]), rules[check_id]
+PY
+
+  # 4. Verify 60-vertex.sh probes vertex/gemini-3-flash-preview (global) and vertex/gemini-embedding-001 (us-central1),
+  #    NEVER retired gemini-2.5-* or non-chat *-image!
+  python3 - "$port_file" "$req_log" "$secret_vk" <<'PY' &
+import http.server, json, socketserver, sys
+port_file, req_log, expected_vk = sys.argv[1:4]
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def _send(self, code, payload):
+        raw = json.dumps(payload).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+    def do_GET(self):
+        if self.headers.get("x-bf-vk") != expected_vk:
+            return self._send(401, {"error": "bad vk"})
+        self._send(200, {"object": "list", "data": [
+            {"id": "vertex/veo-3.1-fast-generate-001", "object": "model"},
+            {"id": "vertex/chirp-2", "object": "model"},
+        ]})
+    def do_POST(self):
+        if self.headers.get("x-bf-vk") != expected_vk:
+            return self._send(401, {"error": "bad vk"})
+        length = int(self.headers.get("Content-Length", "0") or "0")
+        body = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+        with open(req_log, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"path": self.path, "model": body.get("model")}) + "\n")
+        if self.path == "/v1/embeddings":
+            return self._send(200, {"object": "list", "data": [{"embedding": [0.1]}]})
+        self._send(200, {"id": "ok", "choices": [{"message": {"content": "ok"}}]})
+class S(socketserver.TCPServer):
+    allow_reuse_address = True
+srv = S(("127.0.0.1", 0), H)
+open(port_file, "w", encoding="utf-8").write(str(srv.server_address[1]))
+srv.serve_forever()
+PY
+  local pid=$!
+  MOCK_PIDS+=("$pid")
+  for _ in $(seq 1 50); do [ -s "$port_file" ] && break; sleep 0.05; done
+  local port
+  port="$(cat "$port_file")"
+
+  local ready_out
+  ready_out="$(ENV=dev VERTEX_MODELS_FILE="$models_json" INFERENCE_BIFROST_URL="http://127.0.0.1:${port}" \
+    INFERENCE_VK_HEADER="x-bf-vk" BIFROST_VK="$secret_vk" VERTEX_READY_REPORT="$report_json" \
+    bash "$READY_SCRIPT")"
+
+  python3 - "$ready_out" "$report_json" "$req_log" <<'PY'
+import json, sys
+row = json.loads(sys.argv[1])
+assert row["ok"] is True and row["status"] == "200", row
+rep = {f["family"]: f for f in json.load(open(sys.argv[2], encoding="utf-8"))["families"]}
+assert rep["gemini"]["model"] == "vertex/gemini-3-flash-preview", rep["gemini"]
+assert rep["gemini"]["region"] == "global", rep["gemini"]
+assert rep["embedding"]["model"] == "vertex/gemini-embedding-001", rep["embedding"]
+assert rep["embedding"]["region"] == "us-central1", rep["embedding"]
+reqs = [json.loads(l) for l in open(sys.argv[3], encoding="utf-8") if l.strip()]
+chat_models = [r["model"] for r in reqs if r["path"] == "/v1/chat/completions"]
+assert chat_models == ["vertex/gemini-3-flash-preview"], chat_models
+PY
+}
+
 run_test test_AC1_vertex_models_discovery_bifrost_render_and_family_probes
 run_test test_AC2_partner_needs_terms_records_console_url_and_continues
 run_test test_AC3_ready_fails_naming_missing_aiplatform_user_role
+run_test test_CR046_global_us_central1_filters_retired_and_non_chat_gemini
 run_test test_AC4_terraform_vertex_validate_fmt_tflint_and_tests
 
 if [ "$FAIL" -ne 0 ]; then

@@ -110,6 +110,28 @@ template_path, models_path, output_path, project_override, region_override, goog
 # copied verbatim and MUST carry the `<publisher>/<model>` prefix (e.g. `meta/llama-3.3-70b-instruct-maas`).
 BARE_MODEL_PUBLISHERS = frozenset({"google", "anthropic", "mistralai"})
 NON_CHAT_FAMILIES = frozenset({"embedding", "imagen", "veo", "chirp"})
+NON_CHAT_GEMINI_TOKENS = (
+    "-image",
+    "-tts",
+    "-live",
+    "-computer-use",
+    "-transcribe",
+    "-robotics",
+    "-nano-banana",
+    "-omni",
+    "embedding",
+)
+# Model Garden still lists retired Gemini 1.x / 2.0 / 2.5 text models as enabled
+# even though Vertex AI returns HTTP 404 at inference time (CR-046).
+RETIRED_VERTEX_GEMINI_PREFIXES = ("gemini-1.", "gemini-2.0", "gemini-2.5")
+# Live fast Gemini models preferred ahead of alphabetical order for router-fast
+# and primary fallback selection on Vertex AI global (CR-046).
+PREFERRED_ROUTER_FAST_MODELS = (
+    "gemini-3-flash-preview",
+    "gemini-3.1-flash-lite",
+    "gemini-3.5-flash-lite",
+    "gemini-3.5-flash",
+)
 
 
 def format_bifrost_vertex_model(publisher: str, raw_model: str) -> str:
@@ -126,9 +148,21 @@ def cel_quote(value: str) -> str:
     return value.replace("\\", "\\\\").replace('"', '\\"')
 
 
+def is_non_chat_gemini_variant(model_id: str) -> bool:
+    low = model_id.lower()
+    return any(tok in low for tok in NON_CHAT_GEMINI_TOKENS)
+
+
 def is_chat_capable_gemini(model_id: str) -> bool:
     low = model_id.lower()
-    return not any(tok in low for tok in ("-tts", "-live", "-image", "embedding"))
+    if low.startswith(RETIRED_VERTEX_GEMINI_PREFIXES):
+        return False
+    return not is_non_chat_gemini_variant(low)
+
+
+def is_global_first_gemini(model_id: str) -> bool:
+    low = model_id.lower()
+    return low.startswith(("gemini-3", "gemini-4"))
 
 
 with open(template_path, "r", encoding="utf-8") as fh:
@@ -228,14 +262,26 @@ for m in all_enabled_models:
     fam = model_meta[m]["family"]
     models_by_family.setdefault(fam, []).append(m)
 
-primary_gemini_fallback = None
-chat_geminis = [m for m in models_by_family.get("gemini", []) if is_chat_capable_gemini(m)]
-for m in chat_geminis:
-    if "flash" in m.lower():
-        primary_gemini_fallback = m
-        break
-if primary_gemini_fallback is None and chat_geminis:
-    primary_gemini_fallback = chat_geminis[0]
+preferred_fast_rank = {name: idx for idx, name in enumerate(PREFERRED_ROUTER_FAST_MODELS)}
+
+live_chat_geminis = [m for m in models_by_family.get("gemini", []) if is_chat_capable_gemini(m)]
+if live_chat_geminis:
+    chat_geminis = live_chat_geminis
+else:
+    # Synthetic minimal manifests that list only legacy Gemini text models (no Gemini 3.x/4.x)
+    # still exclude non-chat media/embedding variants.
+    chat_geminis = [m for m in models_by_family.get("gemini", []) if not is_non_chat_gemini_variant(m)]
+
+chat_geminis = sorted(
+    chat_geminis,
+    key=lambda m: (
+        0 if m.lower() in preferred_fast_rank else (1 if "flash" in m.lower() else 2),
+        preferred_fast_rank.get(m.lower(), 999),
+        m,
+    ),
+)
+
+primary_gemini_fallback = chat_geminis[0] if chat_geminis else None
 
 # Resolve logical fast-classifier alias target (`hugo/router-fast`, `router-fast`, D-066):
 # prefer the primary chat-capable Gemini Flash model, falling back to the first enabled chat model.
@@ -279,9 +325,29 @@ for idx, r in enumerate(active_regions):
 # Build governance.routing_rules with valid Bifrost v2.9.0 top-level CEL variables
 # (`provider`, `model`), target weights summing to 1.0, and regional + model fallbacks.
 region_rank = {r: idx for idx, r in enumerate(active_regions)}
+
+
+def ordered_regions_for_model(model_name: str, family: str, available_regions: list) -> list:
+    # Gemini 3.x / 4.x text models run on Vertex AI `global` (`aiplatform.googleapis.com`),
+    # whereas non-chat media/embedding models (`embedding`, `imagen`, `veo`, `chirp`) run
+    # on regional endpoints (such as `us-central1`) and 404 on `global` (CR-046).
+    if family in NON_CHAT_FAMILIES:
+        return sorted(
+            available_regions,
+            key=lambda r: (1 if r == "global" else 0, region_rank.get(r, 999)),
+        )
+    if family == "gemini" and is_global_first_gemini(model_name):
+        return sorted(
+            available_regions,
+            key=lambda r: (0 if r == "global" else 1, region_rank.get(r, 999)),
+        )
+    return sorted(available_regions, key=lambda r: region_rank.get(r, 999))
+
+
 routing_rules = []
 for priority_idx, m in enumerate(all_enabled_models, start=1):
-    m_regions = sorted(regions_by_model[m], key=lambda r: region_rank.get(r, 999))
+    fam = model_meta[m]["family"]
+    m_regions = ordered_regions_for_model(m, fam, regions_by_model[m])
     primary_region = m_regions[0]
     raw_m = model_meta[m]["raw_model"]
     fallbacks = []
@@ -295,16 +361,27 @@ for priority_idx, m in enumerate(all_enabled_models, start=1):
         })
 
     # 2. Intra-family fallback models (excluding self).
-    fam = model_meta[m]["family"]
-    for sibling in models_by_family.get(fam, []):
-        if sibling != m:
-            entry_str = f"vertex/{sibling}"
-            if entry_str not in fallbacks:
-                fallbacks.append(entry_str)
+    # For Gemini text/chat routes, restrict siblings strictly to chat-capable Gemini models
+    # so chat requests never fall back to image/TTS/live/computer-use variants or retired
+    # Gemini 1.x/2.x models (CR-046).
+    if fam == "gemini":
+        if not is_non_chat_gemini_variant(m):
+            for sibling in chat_geminis:
+                if sibling != m:
+                    entry_str = f"vertex/{sibling}"
+                    if entry_str not in fallbacks:
+                        fallbacks.append(entry_str)
+    else:
+        for sibling in models_by_family.get(fam, []):
+            if sibling != m:
+                entry_str = f"vertex/{sibling}"
+                if entry_str not in fallbacks:
+                    fallbacks.append(entry_str)
 
     # 3. Cross-family fallback to primary enabled Google Gemini chat model for chat families.
     if (
         fam not in NON_CHAT_FAMILIES
+        and not (fam == "gemini" and is_non_chat_gemini_variant(m))
         and primary_gemini_fallback
         and primary_gemini_fallback != m
     ):
@@ -340,7 +417,8 @@ for priority_idx, m in enumerate(all_enabled_models, start=1):
 # Preserve logical fast-classifier routing rule (`hugo-router-fast`) bound to rendered
 # regional Vertex keys (D-066 / CAP-MDL-SELECTOR).
 if router_fast_model:
-    rf_regions = sorted(regions_by_model[router_fast_model], key=lambda r: region_rank.get(r, 999))
+    rf_fam = model_meta[router_fast_model]["family"]
+    rf_regions = ordered_regions_for_model(router_fast_model, rf_fam, regions_by_model[router_fast_model])
     rf_primary_region = rf_regions[0]
     rf_fallbacks = []
     for sec_region in rf_regions[1:]:
@@ -349,9 +427,9 @@ if router_fast_model:
             "model": router_fast_model,
             "provider_key_name": f"vertex-{sec_region}",
         })
-    rf_fam = model_meta[router_fast_model]["family"]
-    for sibling in models_by_family.get(rf_fam, []):
-        if sibling != router_fast_model and (rf_fam != "gemini" or is_chat_capable_gemini(sibling)):
+    rf_siblings = chat_geminis if rf_fam == "gemini" else models_by_family.get(rf_fam, [])
+    for sibling in rf_siblings:
+        if sibling != router_fast_model:
             entry_str = f"vertex/{sibling}"
             if entry_str not in rf_fallbacks:
                 rf_fallbacks.append(entry_str)
@@ -407,7 +485,7 @@ if google_backend_mode == "google_ai_studio":
         {
             "name": "gemini-ai-studio-platform",
             "value": "env.GEMINI_API_KEY",
-            "models": gemini_models or ["gemini-2.5-pro", "gemini-2.5-flash"],
+            "models": gemini_models or ["gemini-3-flash-preview", "gemini-3.1-pro-preview"],
             "weight": 1.0,
         }
     ]

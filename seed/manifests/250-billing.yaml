@@ -115,6 +115,8 @@ sections:
       - aliases:
           - google/gemini-3-flash-preview
           - vertex/gemini-3-flash-preview
+          - google/gemini-3-flash
+          - gemini-3-flash
         audio_in_per_min_micros: 0
         audio_out_per_min_micros: 0
         cache_read_per_mtok_micros: 50000
@@ -139,8 +141,62 @@ sections:
         unit_price_micros: 0
         upstream_model: google/gemini-3-flash-preview
       - aliases:
+          - google/gemini-3.1-flash-lite
+          - vertex/gemini-3.1-flash-lite
+        audio_in_per_min_micros: 0
+        audio_out_per_min_micros: 0
+        cache_read_per_mtok_micros: 10000
+        cache_write_per_mtok_micros: 0
+        cost_tier: economy
+        effective_from: "2026-01-01T00:00:00Z"
+        effective_to: null
+        embedding_per_mtok_micros: 0
+        enabled: true
+        image_per_unit_micros: 0
+        input_per_mtok_micros: 100000
+        markup_bps: 1500
+        model: gemini-3.1-flash-lite
+        output_per_mtok_micros: 400000
+        provider: google
+        rate_card_version: v1
+        reasoning_per_mtok_micros: 400000
+        router_eligible: true
+        sku_kind: llm
+        supports_reasoning_effort: true
+        unit_kind: token
+        unit_price_micros: 0
+        upstream_model: google/gemini-3.1-flash-lite
+      - aliases:
+          - google/gemini-3.5-flash
+          - vertex/gemini-3.5-flash
+        audio_in_per_min_micros: 0
+        audio_out_per_min_micros: 0
+        cache_read_per_mtok_micros: 30000
+        cache_write_per_mtok_micros: 0
+        cost_tier: standard
+        effective_from: "2026-01-01T00:00:00Z"
+        effective_to: null
+        embedding_per_mtok_micros: 0
+        enabled: true
+        image_per_unit_micros: 0
+        input_per_mtok_micros: 300000
+        markup_bps: 1500
+        model: gemini-3.5-flash
+        output_per_mtok_micros: 2500000
+        provider: google
+        rate_card_version: v1
+        reasoning_per_mtok_micros: 2500000
+        router_eligible: true
+        sku_kind: llm
+        supports_reasoning_effort: true
+        unit_kind: token
+        unit_price_micros: 0
+        upstream_model: google/gemini-3.5-flash
+      - aliases:
           - google/gemini-3.1-pro-preview
           - vertex/gemini-3.1-pro-preview
+          - google/gemini-3.1-pro
+          - gemini-3.1-pro
         audio_in_per_min_micros: 0
         audio_out_per_min_micros: 0
         cache_read_per_mtok_micros: 200000

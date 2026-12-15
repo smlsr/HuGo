@@ -528,14 +528,22 @@ run_deploy() {
     bash "${REPO_ROOT}/scripts/deploy/data_secrets.sh" "${data_args[@]}" -- "${boot_args[@]}"
 
   log "Phase (d): Rendering Vertex AI Bifrost configuration"
+  local effective_vertex_regions="${VERTEX_REGIONS:-}"
+  if [ -z "$effective_vertex_regions" ]; then
+    local base_regions="${TF_VERTEX_REGIONS:-$REGION}"
+    case ",${base_regions}," in
+      *,global,*) effective_vertex_regions="$base_regions" ;;
+      *) effective_vertex_regions="global,${base_regions}" ;;
+    esac
+  fi
   local vertex_args=(
     ENV="$ENV_NAME"
     PROJECT="$PROJECT_ID"
     REGION="$REGION"
+    VERTEX_REGIONS="$effective_vertex_regions"
     NO_IMPERSONATE="$NO_IMPERSONATE"
     VERTEX_USE_IMPERSONATION="$( [ "$NO_IMPERSONATE" = "1" ] && echo 0 || echo 1 )"
   )
-  [ -z "$TF_VERTEX_REGIONS" ] || vertex_args+=(VERTEX_REGIONS="$TF_VERTEX_REGIONS")
   [ -z "$TF_VERTEX_QUOTA" ] || vertex_args+=(VERTEX_QUOTA_PROJECT_ID="$TF_VERTEX_QUOTA")
   "$MAKE_BIN" --no-print-directory -C "$REPO_ROOT" vertex "${vertex_args[@]}"
 

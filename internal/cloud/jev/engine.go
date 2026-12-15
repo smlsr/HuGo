@@ -97,6 +97,7 @@ type PromptSignals struct {
 type CandidateModel struct {
 	ModelRef                string
 	ModelID                 string
+	Aliases                 []string
 	DisplayName             string
 	Provider                string
 	KeySource               KeySource
@@ -798,9 +799,10 @@ type cloudCatalogPreset struct {
 }
 
 var defaultCloudCatalogPresets = []cloudCatalogPreset{
-	{provider: "google", modelID: "gemini-2.5-flash", displayName: "Gemini 2.5 Flash", aliases: []string{"gemini-flash"}, costTier: jevstore.MaxCostTierEconomy, tools: true, vision: true, contextWindow: 1000000},
-	{provider: "google", modelID: "gemini-3-flash", displayName: "Gemini 3 Flash", aliases: []string{"gemini-3.0-flash"}, costTier: jevstore.MaxCostTierEconomy, tools: true, vision: true, contextWindow: 1000000},
-	{provider: "google", modelID: "gemini-3.1-pro", displayName: "Gemini 3.1 Pro", aliases: []string{"gemini-pro"}, costTier: jevstore.MaxCostTierFlagship, tools: true, vision: true, contextWindow: 1000000},
+	{provider: "google", modelID: "gemini-3-flash-preview", displayName: "Gemini 3 Flash Preview", aliases: []string{"gemini-3-flash", "gemini-3.0-flash", "gemini-flash", "gemini-2.5-flash"}, costTier: jevstore.MaxCostTierEconomy, tools: true, vision: true, contextWindow: 1048576},
+	{provider: "google", modelID: "gemini-3.1-flash-lite", displayName: "Gemini 3.1 Flash Lite", aliases: []string{"gemini-flash-lite"}, costTier: jevstore.MaxCostTierEconomy, tools: true, vision: true, contextWindow: 1048576},
+	{provider: "google", modelID: "gemini-3.5-flash", displayName: "Gemini 3.5 Flash", costTier: jevstore.MaxCostTierStandard, tools: true, vision: true, contextWindow: 1048576},
+	{provider: "google", modelID: "gemini-3.1-pro-preview", displayName: "Gemini 3.1 Pro Preview", aliases: []string{"gemini-3.1-pro", "gemini-pro", "gemini-2.5-pro"}, costTier: jevstore.MaxCostTierFlagship, tools: true, vision: true, contextWindow: 1048576},
 	{provider: "anthropic", modelID: "claude-3-5-haiku", displayName: "Claude 3.5 Haiku", aliases: []string{"claude-haiku"}, costTier: jevstore.MaxCostTierEconomy, tools: true, vision: true, contextWindow: 200000},
 	{provider: "anthropic", modelID: "claude-4.6-sonnet", displayName: "Claude 4.6 Sonnet", aliases: []string{"claude-sonnet-4-6", "claude-sonnet"}, costTier: jevstore.MaxCostTierStandard, tools: true, vision: true, contextWindow: 200000},
 	{provider: "anthropic", modelID: "claude-4.6-opus", displayName: "Claude 4.6 Opus", aliases: []string{"claude-opus-4-6", "claude-opus"}, costTier: jevstore.MaxCostTierFlagship, tools: true, vision: true, contextWindow: 200000},
@@ -844,8 +846,8 @@ var teamByokPresetsByProvider = map[string][]byokModelPreset{
 		{modelID: "claude-4.6-opus", displayName: "Claude 4.6 Opus (Team BYOK)", costTier: jevstore.MaxCostTierFlagship, tools: true, vision: true, contextWindow: 200000},
 	},
 	"google": {
-		{modelID: "gemini-2.5-flash", displayName: "Gemini 2.5 Flash (Team BYOK)", costTier: jevstore.MaxCostTierEconomy, tools: true, vision: true, contextWindow: 1000000},
-		{modelID: "gemini-3.1-pro", displayName: "Gemini 3.1 Pro (Team BYOK)", costTier: jevstore.MaxCostTierFlagship, tools: true, vision: true, contextWindow: 1000000},
+		{modelID: "gemini-3-flash-preview", displayName: "Gemini 3 Flash Preview (Team BYOK)", costTier: jevstore.MaxCostTierEconomy, tools: true, vision: true, contextWindow: 1048576},
+		{modelID: "gemini-3.1-pro-preview", displayName: "Gemini 3.1 Pro Preview (Team BYOK)", costTier: jevstore.MaxCostTierFlagship, tools: true, vision: true, contextWindow: 1048576},
 	},
 	"xai": {
 		{modelID: "grok-3-mini", displayName: "Grok 3 Mini (Team BYOK)", costTier: jevstore.MaxCostTierEconomy, tools: true, vision: false, contextWindow: 131072},
@@ -983,6 +985,7 @@ func (e *Engine) resolveEligibleModels(ctx context.Context, accountID, userID st
 			appendUnique(CandidateModel{
 				ModelRef:                ref,
 				ModelID:                 m.modelID,
+				Aliases:                 append([]string(nil), m.aliases...),
 				DisplayName:             m.displayName,
 				Provider:                m.provider,
 				KeySource:               KeySourceCloudBifrost,
@@ -1386,6 +1389,24 @@ func matchCandidate(candidates []CandidateModel, rawRef string) (CandidateModel,
 		}
 		if strings.HasSuffix(strings.ToLower(c.ModelRef), "/"+needle) {
 			return c, true
+		}
+	}
+	// Pass 3: match canonical aliases (e.g. legacy "cloud:google/gemini-2.5-flash" or
+	// "google/gemini-3-flash" matching live "cloud:google/gemini-3-flash-preview").
+	for _, c := range candidates {
+		prefix := ""
+		if idx := strings.Index(c.ModelRef, ":"); idx >= 0 {
+			prefix = strings.ToLower(c.ModelRef[:idx+1])
+		}
+		prov := strings.ToLower(strings.TrimSpace(c.Provider))
+		for _, alias := range c.Aliases {
+			a := strings.ToLower(strings.TrimSpace(alias))
+			if a == "" {
+				continue
+			}
+			if needle == a || (prov != "" && needle == prov+"/"+a) || (prefix != "" && prov != "" && needle == prefix+prov+"/"+a) {
+				return c, true
+			}
 		}
 	}
 	return CandidateModel{}, false

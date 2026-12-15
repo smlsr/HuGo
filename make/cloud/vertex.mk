@@ -21,12 +21,18 @@ vertex-models: ## Discover and enable Vertex AI publisher models for ENV into ve
 	env_name="$${ENV:-}"; \
 	explicit_project="$${PROJECT:-$${VERTEX_PROJECT_ID:-}}"; \
 	quota_project="$${VERTEX_QUOTA_PROJECT_ID:-}"; \
-	regions="$${VERTEX_REGIONS:-$${REGION:-us-central1}}"; \
+	default_region="$${REGION:-us-central1}"; \
+	if [ "$${default_region}" = "global" ]; then \
+		default_regions="global,us-central1"; \
+	else \
+		default_regions="global,$${default_region}"; \
+	fi; \
+	regions="$${VERTEX_REGIONS:-$${default_regions}}"; \
 	publishers="$${VERTEX_PUBLISHERS:-google,anthropic,meta,mistralai}"; \
 	out_file="$${VERTEX_MODELS_OUT:-vertex-models.json}"; \
 	tf_envs_dir="$${TF_ENVS_DIR:-deploy/terraform/envs}"; \
 	if [ -z "$${env_name}" ] && [ -z "$${explicit_project}" ]; then \
-		echo "usage: make vertex-models ENV=<env> [PROJECT=<gcp-project-id>] [VERTEX_REGIONS=us-central1] [VERTEX_MODELS_OUT=vertex-models.json]" >&2; \
+		echo "usage: make vertex-models ENV=<env> [PROJECT=<gcp-project-id>] [VERTEX_REGIONS=global,us-central1] [VERTEX_MODELS_OUT=vertex-models.json]" >&2; \
 		exit 2; \
 	fi; \
 	project="$${explicit_project}"; \
@@ -67,8 +73,8 @@ bifrost-render: ## Render deploy/bifrost/config.tmpl.json + vertex-models.json i
 	if [ -n "$${PROJECT:-$${VERTEX_PROJECT_ID:-}}" ]; then \
 		args+=(--project "$${PROJECT:-$${VERTEX_PROJECT_ID:-}}"); \
 	fi; \
-	if [ -n "$${REGION:-$${VERTEX_REGION:-}}" ]; then \
-		args+=(--region "$${REGION:-$${VERTEX_REGION:-}}"); \
+	if [ -n "$${VERTEX_REGION:-}" ]; then \
+		args+=(--region "$${VERTEX_REGION}"); \
 	fi; \
 	if [ -n "$${GOOGLE_GEMINI_BACKEND_MODE:-}" ]; then \
 		args+=(--google-backend-mode "$${GOOGLE_GEMINI_BACKEND_MODE}"); \

@@ -1088,14 +1088,14 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 ## S62 Auto & Routing Profiles (Gemini Flash) (`CR-037`, updated `CR-044`)
 
 - Route: `/admin/platform/model-routing` (aliases `/admin/jev-routing`, `/platform/model-routing`) · Clients: W · Tickets: CR-037, CR-044
-- Job: Configure the Platform Gemini Flash Prompt Decisioning Engine (`gemini-2.5-flash` via Cloud Bifrost, `D-107`: enabled toggle, classifier model, mandatory per-dip fee synced to legacy `price_list` SKU `jev-decision-dip`, classifier token metering), monitor live routing dip metrics (total dips, BYOK dips billed, Cloud dips billed, total dip revenue), and maintain Platform Default Routing Profiles (`Auto`, `Cost Savings`, `Balanced`, `Deep Reasoning`, `Fast Triage`, and custom Platform profiles) with human-readable `<EntityLabel />` names and symmetric control/pill padding. Legacy wire routes, OpenAPI operation IDs, and `data-testid`s retain `jev` identifiers for backward compatibility (`D-107`).
+- Job: Configure the Platform Gemini Flash Prompt Decisioning Engine (`gemini-3-flash-preview` on Vertex AI `global` via Cloud Bifrost, `D-107`, `D-108`: enabled toggle, classifier model, mandatory per-dip fee synced to legacy `price_list` SKU `jev-decision-dip`, classifier token metering), monitor live routing dip metrics (total dips, BYOK dips billed, Cloud dips billed, total dip revenue), and maintain Platform Default Routing Profiles (`Auto`, `Cost Savings`, `Balanced`, `Deep Reasoning`, `Fast Triage`, and custom Platform profiles) with human-readable `<EntityLabel />` names and symmetric control/pill padding. Legacy wire routes, OpenAPI operation IDs, and `data-testid`s retain `jev` identifiers for backward compatibility (`D-107`).
 - Binds to: `getPlatformJevConfig`, `putPlatformJevSettings`, `listPlatformJevProfiles`, `createPlatformJevProfile`, `updatePlatformJevProfile`, `deletePlatformJevProfile`
 - States: loading, empty, error, ready, offline
 
 | Clickable (test id) | Result |
 | --- | --- |
 | `platform-jev-enabled-toggle` | toggles Platform Gemini Flash decisioning enabled status in the engine settings draft (disabled without `platform_jev:write`) |
-| `platform-jev-classifier-select` | selects the Platform Gemini Flash decisioning classifier model (default `gemini-2.5-flash`) |
+| `platform-jev-classifier-select` | selects the Platform Gemini Flash decisioning classifier model (default `gemini-3-flash-preview`, `CR-046`) |
 | `platform-jev-dip-fee-input` | edits the mandatory routing dip fee in micro-dollars per dip (showing equivalent USD per 1,000 dips synced to `price_list`) |
 | `platform-jev-settings-save` | saves Platform routing engine settings via `putPlatformJevSettings`, syncs `price_list` `jev-decision-dip`, and displays a confirmation banner (hidden without `platform_jev:write`) |
 | `platform-jev-profile-create` | opens the Create Platform Routing Profile form with display name, slug, weights, thresholds, max cost tier, and candidate models (hidden without `platform_jev:write`) |
