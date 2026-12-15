@@ -64,6 +64,7 @@ var expectedCloudMigrations = []struct {
 	{32, "0032_fleet_budgets_limits_sso_prompts.sql"},
 	{33, "0033_team_permissions_governance.sql"},
 	{34, "0034_jev_routing_profiles_dip_billing.sql"},
+	{35, "0035_cr049_invites_onboarding_profile.sql"},
 }
 
 var expectedBotMigrations = []struct {
@@ -1979,6 +1980,46 @@ func TestCloudMigrations_PostgresIndexExpressionsParenthesized(t *testing.T) {
 					t.Errorf("%s: PostgreSQL requires parenthesizing CASE expression in CREATE INDEX element: %s", entry.Name(), elem)
 				}
 			}
+		}
+	}
+}
+
+// TestCloudMigrations_GooseDollarQuotedBlocksAnnotated verifies that every
+// PL/pgSQL dollar-quoted (`DO $$ ... $$;`) block in every embedded cloud
+// migration is wrapped in `-- +goose StatementBegin` / `-- +goose StatementEnd`
+// so goose/v3 never splits on internal semicolons during `hugo-cloud migrate up`.
+func TestCloudMigrations_GooseDollarQuotedBlocksAnnotated(t *testing.T) {
+	t.Parallel()
+
+	fsys := db.CloudMigrations()
+	entries, err := fs.ReadDir(fsys, ".")
+	if err != nil {
+		t.Fatalf("read embedded cloud migrations: %v", err)
+	}
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".sql") {
+			continue
+		}
+		raw, err := fs.ReadFile(fsys, entry.Name())
+		if err != nil {
+			t.Fatalf("read %s: %v", entry.Name(), err)
+		}
+		inBlock := false
+		for lineNum, line := range strings.Split(string(raw), "\n") {
+			trimmed := strings.TrimSpace(line)
+			switch {
+			case strings.HasPrefix(trimmed, "-- +goose StatementBegin"):
+				inBlock = true
+			case strings.HasPrefix(trimmed, "-- +goose StatementEnd"):
+				inBlock = false
+			case strings.HasPrefix(trimmed, "--"):
+				continue
+			case strings.Contains(trimmed, "$$") && !inBlock:
+				t.Errorf("%s:%d: dollar-quoted block (`$$`) must be enclosed in `-- +goose StatementBegin` / `-- +goose StatementEnd` for goose/v3", entry.Name(), lineNum+1)
+			}
+		}
+		if inBlock {
+			t.Errorf("%s: unclosed `-- +goose StatementBegin` without matching `-- +goose StatementEnd`", entry.Name())
 		}
 	}
 }

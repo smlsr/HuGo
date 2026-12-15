@@ -9,6 +9,14 @@ part of 'user_profile_update_request.dart';
 abstract class _$UserProfileUpdateRequestCWProxy {
   UserProfileUpdateRequest displayName(String? displayName);
 
+  UserProfileUpdateRequest firstName(String? firstName);
+
+  UserProfileUpdateRequest lastName(String? lastName);
+
+  UserProfileUpdateRequest age(int? age);
+
+  UserProfileUpdateRequest phoneNumber(String? phoneNumber);
+
   UserProfileUpdateRequest avatarUrl(String? avatarUrl);
 
   UserProfileUpdateRequest locale(String? locale);
@@ -31,6 +39,10 @@ abstract class _$UserProfileUpdateRequestCWProxy {
   /// ````
   UserProfileUpdateRequest call({
     String? displayName,
+    String? firstName,
+    String? lastName,
+    int? age,
+    String? phoneNumber,
     String? avatarUrl,
     String? locale,
     String? timezone,
@@ -50,6 +62,21 @@ class _$UserProfileUpdateRequestCWProxyImpl
   @override
   UserProfileUpdateRequest displayName(String? displayName) =>
       this(displayName: displayName);
+
+  @override
+  UserProfileUpdateRequest firstName(String? firstName) =>
+      this(firstName: firstName);
+
+  @override
+  UserProfileUpdateRequest lastName(String? lastName) =>
+      this(lastName: lastName);
+
+  @override
+  UserProfileUpdateRequest age(int? age) => this(age: age);
+
+  @override
+  UserProfileUpdateRequest phoneNumber(String? phoneNumber) =>
+      this(phoneNumber: phoneNumber);
 
   @override
   UserProfileUpdateRequest avatarUrl(String? avatarUrl) =>
@@ -83,6 +110,10 @@ class _$UserProfileUpdateRequestCWProxyImpl
   /// ````
   UserProfileUpdateRequest call({
     Object? displayName = const $CopyWithPlaceholder(),
+    Object? firstName = const $CopyWithPlaceholder(),
+    Object? lastName = const $CopyWithPlaceholder(),
+    Object? age = const $CopyWithPlaceholder(),
+    Object? phoneNumber = const $CopyWithPlaceholder(),
     Object? avatarUrl = const $CopyWithPlaceholder(),
     Object? locale = const $CopyWithPlaceholder(),
     Object? timezone = const $CopyWithPlaceholder(),
@@ -95,6 +126,22 @@ class _$UserProfileUpdateRequestCWProxyImpl
           ? _value.displayName
           // ignore: cast_nullable_to_non_nullable
           : displayName as String?,
+      firstName: firstName == const $CopyWithPlaceholder()
+          ? _value.firstName
+          // ignore: cast_nullable_to_non_nullable
+          : firstName as String?,
+      lastName: lastName == const $CopyWithPlaceholder()
+          ? _value.lastName
+          // ignore: cast_nullable_to_non_nullable
+          : lastName as String?,
+      age: age == const $CopyWithPlaceholder()
+          ? _value.age
+          // ignore: cast_nullable_to_non_nullable
+          : age as int?,
+      phoneNumber: phoneNumber == const $CopyWithPlaceholder()
+          ? _value.phoneNumber
+          // ignore: cast_nullable_to_non_nullable
+          : phoneNumber as String?,
       avatarUrl: avatarUrl == const $CopyWithPlaceholder()
           ? _value.avatarUrl
           // ignore: cast_nullable_to_non_nullable
@@ -143,6 +190,10 @@ UserProfileUpdateRequest _$UserProfileUpdateRequestFromJson(
   ($checkedConvert) {
     final val = UserProfileUpdateRequest(
       displayName: $checkedConvert('display_name', (v) => v as String?),
+      firstName: $checkedConvert('first_name', (v) => v as String?),
+      lastName: $checkedConvert('last_name', (v) => v as String?),
+      age: $checkedConvert('age', (v) => (v as num?)?.toInt()),
+      phoneNumber: $checkedConvert('phone_number', (v) => v as String?),
       avatarUrl: $checkedConvert('avatar_url', (v) => v as String?),
       locale: $checkedConvert('locale', (v) => v as String?),
       timezone: $checkedConvert('timezone', (v) => v as String?),
@@ -159,6 +210,9 @@ UserProfileUpdateRequest _$UserProfileUpdateRequestFromJson(
   },
   fieldKeyMap: const {
     'displayName': 'display_name',
+    'firstName': 'first_name',
+    'lastName': 'last_name',
+    'phoneNumber': 'phone_number',
     'avatarUrl': 'avatar_url',
     'jobTitle': 'job_title',
     'notificationPreferences': 'notification_preferences',
@@ -169,6 +223,10 @@ Map<String, dynamic> _$UserProfileUpdateRequestToJson(
   UserProfileUpdateRequest instance,
 ) => <String, dynamic>{
   'display_name': ?instance.displayName,
+  'first_name': ?instance.firstName,
+  'last_name': ?instance.lastName,
+  'age': ?instance.age,
+  'phone_number': ?instance.phoneNumber,
   'avatar_url': ?instance.avatarUrl,
   'locale': ?instance.locale,
   'timezone': ?instance.timezone,

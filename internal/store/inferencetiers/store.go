@@ -13,6 +13,7 @@ import (
 	"gorm.io/gorm"
 
 	storebilling "github.com/hugo-ai/hugo/internal/store/billing"
+	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	"github.com/hugo-ai/hugo/internal/vault"
 	"github.com/hugo-ai/hugo/pkg/ports"
 	"github.com/hugo-ai/hugo/pkg/ports/modelselect"
@@ -852,19 +853,157 @@ func (s *Store) ResolveCloudInferenceGovernance(ctx context.Context, accountID s
 	}
 	gov.CloudInferenceEnabled = gov.PlanHugoInferenceEnabled && gov.OrgCloudInferenceEnabled
 	gov.PersonalTokensAllowed = acct.Kind != AccountKindOrg || gov.AllowPersonalByok
+	if corestore.IsBlockedPlanID(acct.PlanID) {
+		gov.PlanHugoInferenceEnabled = false
+		gov.CloudInferenceEnabled = false
+		gov.PersonalTokensAllowed = false
+	}
 	return gov, nil
 }
 
 // EvaluatePersonalByokAllowed enforces Org-level Personal BYOK token governance (CR-034).
-// Returns ErrPersonalByokDisabledByOrg when the account is an Organization whose
-// policy has allow_personal_byok == false.
+// Returns ErrAccountBlocked when the account is on the system-protected `blocked` plan (CR-049),
+// or ErrPersonalByokDisabledByOrg when an Organization sets allow_personal_byok == false.
 func (s *Store) EvaluatePersonalByokAllowed(ctx context.Context, accountID string) error {
 	gov, err := s.ResolveCloudInferenceGovernance(ctx, accountID)
 	if err != nil {
 		return err
 	}
+	if corestore.IsBlockedPlanID(gov.Account.PlanID) {
+		return ErrAccountBlocked
+	}
 	if !gov.PersonalTokensAllowed {
 		return ErrPersonalByokDisabledByOrg
+	}
+	return nil
+}
+
+// checkNotBlocked returns ErrAccountBlocked when either accountID is on the
+// system-protected `blocked` plan or userID holds a personal workspace on the
+// `blocked` plan (CR-049). Returns a non-nil error on unexpected DB errors so
+// runtime key unsealing fails closed.
+func (s *Store) checkNotBlocked(ctx context.Context, accountID, userID string) error {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	if strings.TrimSpace(accountID) != "" {
+		acct, err := s.LookupAccount(ctx, accountID)
+		if err != nil {
+			if corestore.IsMissingTableError(err) {
+				return nil
+			}
+			if !errors.Is(err, ports.ErrNotFound) {
+				return err
+			}
+		} else if corestore.IsBlockedPlanID(acct.PlanID) {
+			return ErrAccountBlocked
+		}
+	}
+	uid := strings.TrimSpace(userID)
+	if uid == "" {
+		return nil
+	}
+	var rawBlockedIDs []string
+	if err := s.db.WithContext(ctx).Table("accounts").
+		Where("LOWER(TRIM(COALESCE(plan_id, ''))) = ?", corestore.BlockedPlanID).
+		Pluck("id", &rawBlockedIDs).Error; err != nil {
+		if corestore.IsMissingTableError(err) {
+			return nil
+		}
+		return fmt.Errorf("inferencetiers: query blocked accounts: %w", err)
+	}
+	if len(rawBlockedIDs) == 0 {
+		return nil
+	}
+	personalBlockedIDs := make([]string, 0, len(rawBlockedIDs))
+	hasKind := corestore.HasColumn(s.db, "accounts", "kind")
+	for _, rawID := range rawBlockedIDs {
+		aid := strings.TrimSpace(rawID)
+		if aid == "" {
+			continue
+		}
+		if hasKind {
+			var kind string
+			if err := s.db.WithContext(ctx).Table("accounts").
+				Select("COALESCE(NULLIF(kind, ''), 'personal')").
+				Where("id = ?", aid).
+				Scan(&kind).Error; err != nil {
+				return fmt.Errorf("inferencetiers: query account kind: %w", err)
+			}
+			if strings.EqualFold(strings.TrimSpace(kind), AccountKindOrg) {
+				continue
+			}
+		}
+		personalBlockedIDs = append(personalBlockedIDs, aid)
+	}
+	if len(personalBlockedIDs) == 0 {
+		return nil
+	}
+	if s.dialect == DialectPostgres {
+		blocked := false
+		if txErr := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			var prevAcct string
+			_ = tx.Raw("SELECT COALESCE(current_setting('app.account_id', true), '')").Scan(&prevAcct).Error
+			defer func() {
+				_ = tx.Exec("SELECT set_config('app.account_id', ?, true)", prevAcct).Error
+			}()
+			for _, aid := range personalBlockedIDs {
+				if err := tx.Exec("SELECT set_config('app.account_id', ?, true)", aid).Error; err != nil {
+					return err
+				}
+				var cnt int64
+				if err := tx.Table("memberships").
+					Where("account_id = ? AND user_id = ?", aid, uid).
+					Count(&cnt).Error; err != nil {
+					return err
+				}
+				if cnt > 0 {
+					blocked = true
+					return nil
+				}
+			}
+			return nil
+		}); txErr != nil {
+			if corestore.IsMissingTableError(txErr) {
+				return nil
+			}
+			return fmt.Errorf("inferencetiers: check user personal blocked membership: %w", txErr)
+		}
+		if blocked {
+			return ErrAccountBlocked
+		}
+		return nil
+	}
+	var cnt int64
+	if err := s.db.WithContext(ctx).Table("memberships").
+		Where("account_id IN ? AND user_id = ?", personalBlockedIDs, uid).
+		Count(&cnt).Error; err != nil {
+		if corestore.IsMissingTableError(err) {
+			return nil
+		}
+		return fmt.Errorf("inferencetiers: check user personal blocked membership: %w", err)
+	}
+	if cnt > 0 {
+		return ErrAccountBlocked
+	}
+	return nil
+}
+
+// CheckPersonalByokRuntimeAllowed enforces blocked-plan (both target account
+// and user's personal workspace) and Org-level Personal BYOK governance before
+// unsealing or dispatching Personal BYOK credentials at runtime (CR-034, CR-049).
+func (s *Store) CheckPersonalByokRuntimeAllowed(ctx context.Context, accountID, userID string) error {
+	if err := s.checkNotBlocked(ctx, accountID, userID); err != nil {
+		return err
+	}
+	if s == nil || s.db == nil || strings.TrimSpace(accountID) == "" {
+		return nil
+	}
+	if err := s.EvaluatePersonalByokAllowed(ctx, accountID); err != nil {
+		if errors.Is(err, ports.ErrNotFound) || corestore.IsMissingTableError(err) {
+			return nil
+		}
+		return err
 	}
 	return nil
 }
@@ -937,6 +1076,9 @@ func (s *Store) EvaluateOrgInferenceAccess(ctx context.Context, accountID, model
 	gov, err := s.ResolveCloudInferenceGovernance(ctx, accountID)
 	if err != nil {
 		return err
+	}
+	if corestore.IsBlockedPlanID(gov.Account.PlanID) {
+		return ErrAccountBlocked
 	}
 	isTeamByok := IsTeamByokModelRef(modelRef)
 	if gov.Account.ID == "" {
@@ -1245,6 +1387,9 @@ func (s *Store) RevokeTeamByokKey(ctx context.Context, accountID, keyID string) 
 
 // UnsealTeamByokKey decrypts an active Team BYOK key for direct-to-provider bot runtime dispatch.
 func (s *Store) UnsealTeamByokKey(ctx context.Context, accountID, keyID string) (string, error) {
+	if err := s.checkNotBlocked(ctx, accountID, ""); err != nil {
+		return "", err
+	}
 	if s.cipher == nil {
 		return "", ErrCipherUnavailable
 	}
@@ -1511,6 +1656,9 @@ func (s *Store) RevokeUserByokKey(ctx context.Context, accountID, userID, keyID 
 
 // UnsealUserByokKey decrypts an active Personal BYOK key for direct-to-provider bot runtime dispatch.
 func (s *Store) UnsealUserByokKey(ctx context.Context, accountID, userID, keyID string) (string, error) {
+	if err := s.CheckPersonalByokRuntimeAllowed(ctx, accountID, userID); err != nil {
+		return "", err
+	}
 	if s.cipher == nil {
 		return "", ErrCipherUnavailable
 	}

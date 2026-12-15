@@ -141,3 +141,6 @@ manifests:
   - file: 298-jev-routing.yaml
     owner: CR-037
     description: Platform JEV engine settings, jev-decision-dip price_list SKU, Platform/Team/Individual routing profiles, Acme team JEV policy, and Cloud/Team-BYOK/Personal-BYOK metered dip rows.
+  - file: 299-cr049-onboarding-invites.yaml
+    owner: CR-049
+    description: Platform onboarding default signup/JIT plan settings and seeded email-tracked INVITED user assigned to the Pro plan (D-110).

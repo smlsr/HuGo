@@ -734,23 +734,31 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 - **S07 Routines (`D-055`):** `routine-dag-mode-toggle`, `routine-dag-add-step-btn`, `routine-dag-step-node-<key>`, `routine-dag-run-timeline`.
 - **S08 Browser / S32 Vault / Attention Drawer (`D-056`):** `mfa-quick-entry-input`, `mfa-quick-entry-submit`, `mfa-takeover-browser-btn`, `mfa-policy-local-profile-toggle`, `mfa-policy-totp-select`, `mfa-policy-otp-optin-toggle`.
 
-## S44 User Profile, Linked Auth & Active Tokens (`CR-017`)
+## S44 User Profile, Linked Auth & Active Tokens (`CR-017`, updated `CR-049`)
 
-- Route: `/settings/profile` · Clients: FW · Tickets: CAP-USER-PROFILE
-- Job: View canonical verified login email (read-only), edit profile information (`display_name`, `avatar_url`, `locale`, `timezone`, `bio`, `job_title`, notification preferences), inspect linked OIDC/Google auth methods, review pending companion/subagent re-auth requests, and revoke active sessions, tokens, or devices.
-- Binds to: `getMyProfile`, `updateMyProfile`, `listMyAuthMethods`, `listMyTokens`, `revokeMyToken`, `listReauthRequests`, `approveReauthRequest`, `listNotificationEndpoints`, `revokeDevice`
+- Route: `/settings/profile` · Clients: FW · Tickets: CAP-USER-PROFILE, CR-049
+- Job: View canonical verified login email (read-only), edit required minimum profile details (`first_name`, `last_name`, `age`, `phone_number`) plus optional profile fields (`display_name`, `avatar_url`, `locale`, `timezone`, `bio`, `job_title`, notification preferences), set or rotate an account password anytime while logged in (`changeMyPassword`, supporting SSO/JIT accounts without a prior password), inspect linked OIDC/Google auth methods, review pending companion/subagent re-auth requests, and revoke active sessions, tokens, or devices.
+- Binds to: `getMyProfile`, `updateMyProfile`, `changeMyPassword`, `listMyAuthMethods`, `listMyTokens`, `revokeMyToken`, `listReauthRequests`, `approveReauthRequest`, `listNotificationEndpoints`, `revokeDevice`
 - States: loading, empty, error, ready, offline
 
 | Clickable (test id) | Result |
 | --- | --- |
 | `profile-email-readonly` | displays canonical verified login e-mail as strictly read-only (`PATCH` mutation returns `422 /email`) |
+| `profile-first-name` | edits required first name (`1..80` chars, minimum profile detail, `CR-049`) |
+| `profile-last-name` | edits required last name (`1..80` chars, minimum profile detail, `CR-049`) |
+| `profile-age` | edits required age (`13..150`, minimum profile detail, `CR-049`) |
+| `profile-phone-number` | edits required phone number (E.164 / standard phone format, minimum profile detail, `CR-049`) |
 | `profile-display-name` | edits user display name |
 | `profile-avatar-url` | edits HTTPS avatar image URL with preview and validation |
 | `profile-locale` | selects BCP-47 locale |
 | `profile-timezone` | selects IANA timezone |
 | `profile-bio` | edits short user bio |
 | `profile-job-title` | edits job title / role description |
-| `profile-save` | persists changes via `updateMyProfile` and displays visible confirmation with updated timestamp (hidden without `self:write`) |
+| `profile-save` | validates required minimum profile fields and persists changes via `updateMyProfile`, displaying visible confirmation with updated timestamp (hidden without `self:write`) |
+| `profile-password-current` | enters current password when `has_password` is `true` (omitted for SSO/JIT accounts setting their first password, `CR-049`) |
+| `profile-password-new` | enters new password (`>= 12` chars) to set or rotate local e-mail/password sign-in (`CR-049`) |
+| `profile-password-confirm` | confirms new password prior to calling `changeMyPassword` (`CR-049`) |
+| `profile-password-submit` | sets or rotates the user's password via `changeMyPassword` (`PUT /api/v1/me/password`, hidden without `profile:write`) and updates the password status pill (`CR-049`) |
 | `profile-auth-methods` | lists sanitized linked OIDC/SSO auth methods from `listMyAuthMethods` |
 | `profile-tokens-list` | lists active sessions and class-scoped tokens from `listMyTokens` |
 | `profile-token-revoke-<id>` | revokes the selected active session/app/companion token via `revokeMyToken` and removes it from the active list (hidden without `self:write`) |
@@ -971,11 +979,11 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | `my-byok-model-toggle-<modelId>` | enables or disables a Personal BYOK model via `updateMyByokModel` |
 | `my-byok-model-delete-<modelId>` | deletes a Personal BYOK model via `deleteMyByokModel` |
 
-## S56 Platform Plans (`CR-033`, updated `CR-034`)
+## S56 Platform Plans (`CR-033`, updated `CR-034`, `CR-049`)
 
-- Route: `/admin/platform/plans` (alias `/platform/plans`) · Clients: W · Tickets: CR-033, CR-034
-- Job: List, create, edit, and archive/activate subscription plans with human-readable display names (plus hover `ID: <id>` and click-to-pin monospace ID toggle), pricing, spacious 4-column responsive quota/limit grid (bots, seats, companions, always-on, computer hours, routines/bot, monthly token/spend limits, storage, HuGo Inference eligibility), per-plan **Included HuGo Cloud Inference Models** allowlist (`quotas.cloud_inference_models`, Layer 2 of the 4-layer Cloud Inference governance funnel), default/public flags, and live assigned account counts.
-- Binds to: `listPlatformPlans`, `createPlatformPlan`, `updatePlatformPlan`, `listPlatformBifrostModels`
+- Route: `/admin/platform/plans` (alias `/platform/plans`) · Clients: W · Tickets: CR-033, CR-034, CR-049
+- Job: List, create, edit, and archive/activate subscription plans (protecting immutable system plans such as `blocked` `Blocked / Deactivated`) with human-readable display names (plus hover `ID: <id>` and click-to-pin monospace ID toggle), pricing, spacious 4-column responsive quota/limit grid (bots, seats, companions, always-on, computer hours, routines/bot, monthly token/spend limits, storage, HuGo Inference eligibility), per-plan **Included HuGo Cloud Inference Models** allowlist (`quotas.cloud_inference_models`, Layer 2 of the 4-layer Cloud Inference governance funnel), default/public flags, live assigned account counts, and global **New-User Onboarding Default Plans** (`default_signup_plan_id` and `default_jit_plan_id`, including `blocked`).
+- Binds to: `listPlatformPlans`, `createPlatformPlan`, `updatePlatformPlan`, `listPlatformBifrostModels`, `getPlatformOnboardingSettings`, `putPlatformOnboardingSettings`
 - States: loading, empty, error, ready, offline
 
 | Clickable (test id) | Result |
@@ -983,8 +991,12 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | `platform-plans-create` | opens the Create Plan form modal with slug, display name, description, tier/kind, pricing, quotas, HuGo Inference toggle, per-plan Cloud Inference Models picker, and default/public flags (hidden without `platform_plan:write`) |
 | `platform-plans-filter` | filters plans by display name, slug/code, tier, or description |
 | `platform-plans-status-filter` | filters plans by lifecycle status (`all`, `active`, `archived`) |
+| `platform-onboarding-signup-plan` | selects the default plan assigned to new self-service email/password sign-ups (including `blocked`, `CR-049`) |
+| `platform-onboarding-jit-plan` | selects the default plan assigned to new Google/OIDC JIT sign-ins (including `blocked`, `CR-049`) |
+| `platform-onboarding-reason` | enters an optional audit reason for onboarding default plan updates (`CR-049`) |
+| `platform-onboarding-save` | saves default signup and JIT plans via `putPlatformOnboardingSettings` (hidden without `platform_plan:write`, `CR-049`) |
 | `platform-plan-edit-<id>` | opens the Edit Plan form pre-filled with the selected plan's display name, pricing, quotas, `cloud_inference_models` selection, and status/default flags (hidden without `platform_plan:write`) |
-| `platform-plan-toggle-status-<id>` | archives or activates the selected plan via `updatePlatformPlan` without deleting plans referenced by accounts and updates its visible status pill (hidden without `platform_plan:write`) |
+| `platform-plan-toggle-status-<id>` | archives or activates the selected plan via `updatePlatformPlan` without deleting plans referenced by accounts and updates its visible status pill (disabled on `system_protected` plans such as `blocked`, hidden without `platform_plan:write`) |
 | `platform-plan-id-toggle-<id>` | toggles and pins the monospace `ID: <id>` readout next to the plan's display name (reverts on second click, Escape, or outside click) |
 | `platform-plan-models-select-all` | selects all available HuGo Cloud Inference models for inclusion on the plan (`CR-034`) |
 | `platform-plan-models-clear-all` | clears all HuGo Cloud Inference models from the plan's allowlist (`CR-034`) |
@@ -992,22 +1004,34 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | `platform-plan-form-submit` | validates and saves the Create or Edit Plan form via `createPlatformPlan` or `updatePlatformPlan` and refreshes the plan catalog |
 | `platform-plan-form-cancel` | closes the Create or Edit Plan form without saving changes |
 
-## S57 Manage Users (`CR-034`)
+## S57 Manage Users (`CR-034`, updated `CR-049`)
 
-- Route: `/admin/platform/users` (alias `/platform/users`) · Clients: W · Tickets: CR-034
-- Job: Dedicated Platform Users manager split out from `S52`. List all users across the platform with search, tenancy type pills (`All`, `Individual`, `Org Member`), and Organization filter dropdown; create new Individual or Organization users (`createPlatformUser`); edit user display name and account status (`active` / `suspended`, `updatePlatformUser`); and assign, change role, or revert users between Organization membership and standalone Individual workspace (`assignPlatformUserMembership`).
-- Binds to: `listPlatformUsers`, `createPlatformUser`, `updatePlatformUser`, `assignPlatformUserMembership`, `listPlatformOrgs`, `getMyPermissions`
+- Route: `/admin/platform/users` (alias `/platform/users`) · Clients: W · Tickets: CR-034, CR-049
+- Job: Dedicated Platform Users manager split out from `S52`. List all users across the platform with search, tenancy/status pills (`All`, `Individual`, `Org Member`, `Invited`), and Organization filter dropdown; invite new users by e-mail with a per-invite subscription plan (`createPlatformUserInvite`, tracking locked `INVITED` accounts and allowing invite plan updates, resend, and revoke via `updatePlatformUserInvite` / `revokePlatformUserInvite`); create new Individual or Organization users (`createPlatformUser`); edit user display name, account status (`active` / `blocked` / `suspended` / `disabled`), and assigned personal account plan (`updatePlatformUser`, including 1-click Block / Deactivate and Restore); and assign, change role, or revert users between Organization membership and standalone Individual workspace (`assignPlatformUserMembership`).
+- Binds to: `listPlatformUsers`, `createPlatformUser`, `updatePlatformUser`, `assignPlatformUserMembership`, `listPlatformUserInvites`, `createPlatformUserInvite`, `updatePlatformUserInvite`, `revokePlatformUserInvite`, `listPlatformPlans`, `listPlatformOrgs`, `getMyPermissions`
 - States: loading, empty, error, ready, offline
 
 | Clickable (test id) | Result |
 | --- | --- |
+| `platform-users-invite-toggle` | reveals the Invite User form card (`CR-049`, hidden without `platform_org:write`) |
+| `platform-invite-email` | enters the invited user's e-mail address (`CR-049`) |
+| `platform-invite-display-name` | enters optional display name for the invited user (`CR-049`) |
+| `platform-invite-plan` | selects the subscription plan assigned when the invited user signs up or signs in via JIT (`CR-049`) |
+| `platform-invite-note` | enters an optional admin note for the invite (`CR-049`) |
+| `platform-invite-submit` | creates a locked `INVITED` user and `user_invites` record via `createPlatformUserInvite` (`CR-049`) |
 | `platform-user-create-open` | reveals the Create User card (`platform-user-create-submit` provisions a new Individual or Org Member user via `createPlatformUser`) |
 | `platform-users-search` | filters users by display name, e-mail, or ID |
 | `platform-users-filter-all` | displays all platform users regardless of tenancy type |
 | `platform-users-filter-individual` | filters to standalone Individual users (`tenancy_type=individual`) |
 | `platform-users-filter-member` | filters to Organization Member users (`tenancy_type=member`) |
+| `platform-users-filter-invited` | filters to locked `INVITED` users awaiting sign-up or JIT claim (`CR-049`) |
+| `platform-invite-plan-select-<id>` | changes the assigned plan on a pending invited user (`updatePlatformUserInvite`, `CR-049`) |
+| `platform-invite-resend-<id>` | resends a pending invite and refreshes its timestamp (`updatePlatformUserInvite`, `CR-049`) |
+| `platform-invite-revoke-<id>` | revokes a pending invite and disables the locked `INVITED` user (`revokePlatformUserInvite`, `CR-049`) |
 | `platform-users-org-filter` | filters users belonging to a specific Organization (`org_id=<id>`) |
-| `platform-user-edit-<id>` | opens inline edit form to update display name or active/suspended status via `updatePlatformUser` |
+| `platform-user-edit-<id>` | opens inline edit form to update display name, status, or personal plan via `updatePlatformUser` |
+| `platform-user-block-<id>` | places an active user (`status == 'active'` and `!personal_plan_blocked`, including active members whose primary org is on `blocked`) onto the `blocked` (`Blocked / Deactivated`) personal plan via `updatePlatformUser` (`{ plan_id: 'blocked' }`, keeping `users.status = 'active'` so `shell-account-blocked-banner`, profile/password self-service, and sign-out stay reachable while workspace mutations return `403 account_blocked`, `CR-049`) |
+| `platform-user-restore-<id>` | restores a blocked user via `updatePlatformUser` (always sets `status: 'active'` without unlocking `INVITED` accounts, sends `plan_id: 'free'` only when `personal_plan_blocked` is true so status-blocked org members never auto-provision a personal workspace or overwrite a paid personal plan, and hides per-user Restore when an active user is blocked only by a shared org's `blocked` plan, `CR-049`) |
 | `platform-user-assign-save-<id>` | assigns or updates the user's Organization membership and Casbin role via `assignPlatformUserMembership` |
 | `platform-user-set-individual-<id>` | reverts an Organization Member to a standalone Individual account via `assignPlatformUserMembership` |
 

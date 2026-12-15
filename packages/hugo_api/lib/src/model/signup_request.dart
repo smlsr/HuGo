@@ -29,6 +29,14 @@ class SignupRequest {
      this.username,
 
      this.displayName,
+
+     this.firstName,
+
+     this.lastName,
+
+     this.age,
+
+     this.phoneNumber,
   });
 
       /// Canonical email address for the new user (lowercased and deduplicated case-insensitively).
@@ -96,6 +104,60 @@ class SignupRequest {
 
 
 
+      /// Optional first name collected at sign-up (`CR-049`).
+  @JsonKey(
+    
+    name: r'firstName',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? firstName;
+
+
+
+      /// Optional last name collected at sign-up (`CR-049`).
+  @JsonKey(
+    
+    name: r'lastName',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? lastName;
+
+
+
+      /// Optional user age (`13..150`) collected at sign-up (`CR-049`).
+          // minimum: 13
+          // maximum: 150
+  @JsonKey(
+    
+    name: r'age',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final int? age;
+
+
+
+      /// Optional phone number (E.164 or standard phone format) collected at sign-up (`CR-049`).
+  @JsonKey(
+    
+    name: r'phoneNumber',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? phoneNumber;
+
+
+
 
 
     @override
@@ -104,7 +166,11 @@ class SignupRequest {
       other.password == password &&
       other.signupSecret == signupSecret &&
       other.username == username &&
-      other.displayName == displayName;
+      other.displayName == displayName &&
+      other.firstName == firstName &&
+      other.lastName == lastName &&
+      other.age == age &&
+      other.phoneNumber == phoneNumber;
 
     @override
     int get hashCode =>
@@ -112,7 +178,11 @@ class SignupRequest {
         password.hashCode +
         signupSecret.hashCode +
         username.hashCode +
-        displayName.hashCode;
+        displayName.hashCode +
+        firstName.hashCode +
+        lastName.hashCode +
+        age.hashCode +
+        phoneNumber.hashCode;
 
   factory SignupRequest.fromJson(Map<String, dynamic> json) => _$SignupRequestFromJson(json);
 

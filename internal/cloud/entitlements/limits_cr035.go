@@ -21,6 +21,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/buildinfo"
 	"github.com/hugo-ai/hugo/internal/httpx"
 	"github.com/hugo-ai/hugo/internal/store/computers"
+	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	"github.com/hugo-ai/hugo/pkg/ports"
 )
 
@@ -322,6 +323,15 @@ func (s *Service) CheckMeteredUsageLimits(ctx context.Context, accountID string,
 	resolved, err := s.ResolveDetailed(ctx, accountID)
 	if err != nil {
 		return err
+	}
+	if corestore.IsBlockedPlanID(resolved.PlanID) {
+		s.log(ctx, resolved.AccountID, "", "", CodeAccountBlocked)
+		return &LimitError{
+			Code:    CodeAccountBlocked,
+			Scope:   ScopeAccount,
+			Upgrade: false,
+			Detail:  "account is blocked or deactivated",
+		}
 	}
 	pm := resolved.PerMemberLimits
 	at := resolved.AggregateTeamLimits

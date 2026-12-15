@@ -10,6 +10,10 @@ records:
   - id: 01J00000000000000000ACME01
     email: owner@acme.test
     display_name: Acme Owner
+    first_name: Alex
+    last_name: Mercer
+    age: 38
+    phone_number: '+14155550101'
     auth_type: sso
     idp: fake
     idp_subject: fake-sub-owner-acme
@@ -28,6 +32,10 @@ records:
   - id: 01J00000000000000000ACME02
     email: admin@acme.test
     display_name: Acme Admin
+    first_name: Morgan
+    last_name: Patel
+    age: 35
+    phone_number: '+14155550102'
     auth_type: sso
     idp: fake
     idp_subject: fake-sub-admin-acme
@@ -46,6 +54,10 @@ records:
   - id: 01J00000000000000000ACME03
     email: member@acme.test
     display_name: Acme Member
+    first_name: Taylor
+    last_name: Brooks
+    age: 31
+    phone_number: '+14155550103'
     auth_type: sso
     idp: fake
     idp_subject: fake-sub-member-acme
@@ -64,6 +76,10 @@ records:
   - id: 01J00000000000000000GLOB01
     email: owner@globex.test
     display_name: Globex Owner
+    first_name: Jordan
+    last_name: Rivera
+    age: 42
+    phone_number: '+14155550104'
     auth_type: sso
     idp: fake
     idp_subject: fake-sub-owner-globex

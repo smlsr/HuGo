@@ -23,6 +23,7 @@ const OWNER_USER: AuthUser = {
 const READ_WRITE_PERMS: readonly PermissionCheck[] = [
   { obj: 'self', act: 'read' },
   { obj: 'self', act: 'write' },
+  { obj: 'profile', act: 'write' },
 ];
 
 const READ_ONLY_PERMS: readonly PermissionCheck[] = [{ obj: 'self', act: 'read' }];
@@ -31,6 +32,11 @@ const INITIAL_PROFILE = {
   user_id: '01J00000000000000000000001',
   email: 'owner@acme.test',
   display_name: 'Acme Owner',
+  first_name: 'Acme',
+  last_name: 'Owner',
+  age: 38,
+  phone_number: '+14155550101',
+  has_password: false,
   avatar_url: 'https://hugo.localtest.me/assets/avatars/owner-acme.png',
   locale: 'en-US',
   timezone: 'America/New_York',
@@ -106,6 +112,7 @@ function createProfileFetch(opts?: {
   tokens?: typeof INITIAL_TOKENS;
   reauth?: typeof INITIAL_REAUTH;
   onPatch?: (body: Record<string, unknown>) => void;
+  onPasswordPut?: (body: Record<string, unknown>) => void;
   onRevoke?: (tokenId: string) => void;
   onReauthDecision?: (requestId: string, decision: string) => void;
 }) {
@@ -153,6 +160,13 @@ function createProfileFetch(opts?: {
       opts?.onPatch?.(patch);
       profile = { ...(profile as Record<string, unknown>), ...patch };
       return jsonResponse(profile);
+    }
+
+    if (url.pathname === '/api/v1/me/password' && method === 'PUT') {
+      const body = (await req.json()) as Record<string, unknown>;
+      opts?.onPasswordPut?.(body);
+      profile = { ...(profile as Record<string, unknown>), has_password: true };
+      return jsonResponse({ updated: true });
     }
 
     if (url.pathname === '/api/v1/me/auth-methods' && method === 'GET') {
@@ -464,5 +478,104 @@ describe('AC3: S44 Web SettingsProfileScreen', () => {
       expect(screen.getByTestId('profile-status-pill')).toHaveTextContent('Ready');
       expect(screen.getByTestId('profile-tokens-list')).toHaveTextContent('MacBook Companion');
     });
+  });
+
+  it('CR-049 AC5/AC6: updates required minimum profile fields and lets an SSO/JIT user set a password without current_password', async () => {
+    const user = userEvent.setup();
+    const patchedBodies: Array<Record<string, unknown>> = [];
+    const passwordBodies: Array<Record<string, unknown>> = [];
+    const fetchFn = createProfileFetch({
+      onPatch: (b) => patchedBodies.push(b),
+      onPasswordPut: (b) => passwordBodies.push(b),
+    });
+
+    renderProfileRoute({ fetchFn });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('profile-first-name')).toHaveValue('Acme');
+    });
+
+    // AC6: update first_name, last_name, age, phone_number.
+    await user.clear(screen.getByTestId('profile-first-name'));
+    await user.type(screen.getByTestId('profile-first-name'), 'Jordan');
+    await user.clear(screen.getByTestId('profile-last-name'));
+    await user.type(screen.getByTestId('profile-last-name'), 'Rivera');
+    await user.clear(screen.getByTestId('profile-age'));
+    await user.type(screen.getByTestId('profile-age'), '34');
+    await user.clear(screen.getByTestId('profile-phone-number'));
+    await user.type(screen.getByTestId('profile-phone-number'), '+1 415-555-0199');
+    await user.click(screen.getByTestId('profile-save'));
+
+    await waitFor(() => {
+      expect(patchedBodies.length).toBe(1);
+    });
+    expect(patchedBodies[0]).toMatchObject({
+      first_name: 'Jordan',
+      last_name: 'Rivera',
+      age: 34,
+      phone_number: '+1 415-555-0199',
+    });
+
+    // AC5: SSO/JIT user starts with has_password=false -> no current_password input required.
+    expect(screen.getByTestId('profile-password-status')).toHaveTextContent('No password set');
+    expect(screen.queryByTestId('profile-password-current')).not.toBeInTheDocument();
+
+    await user.type(screen.getByTestId('profile-password-new'), 'LongSecurePass2026!');
+    await user.type(screen.getByTestId('profile-password-confirm'), 'LongSecurePass2026!');
+    await user.click(screen.getByTestId('profile-password-submit'));
+
+    await waitFor(() => {
+      expect(passwordBodies.length).toBe(1);
+      expect(screen.getByTestId('profile-password-status')).toHaveTextContent('Password set');
+    });
+    expect(passwordBodies[0]).toEqual({ new_password: 'LongSecurePass2026!' });
+
+    // Now that password is set, current password input is rendered for subsequent changes.
+    await waitFor(() => {
+      expect(screen.getByTestId('profile-password-current')).toBeInTheDocument();
+    });
+  });
+
+  it('CR-049 AC4: renders shell-account-blocked-banner when authenticated user is on the Blocked / Deactivated plan', async () => {
+    const fetchFn = createProfileFetch();
+    const tokenStore = createMemoryTokenStore({ accessToken: 'test-blocked-token' });
+    const { client } = createHugoApiClient({
+      baseUrl: 'http://localhost',
+      tokenStore,
+      fetch: fetchFn,
+    });
+    const auth = createAuthController({
+      apiClient: client,
+      tokenStore,
+      initialState: {
+        status: 'authenticated',
+        user: {
+          ...OWNER_USER,
+          planId: 'blocked',
+          planName: 'Blocked / Deactivated',
+          accountBlocked: true,
+        },
+        permissions: new Set(READ_WRITE_PERMS.map((p) => `${p.obj}:${p.act}`)),
+        permissionsLoaded: true,
+      },
+    });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const history = createMemoryHistory({ initialEntries: ['/settings/profile'] });
+
+    render(
+      <WebAppShell
+        apiClient={client}
+        authController={auth}
+        queryClient={queryClient}
+        history={history}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('shell-account-blocked-banner')).toBeInTheDocument();
+    });
+    expect(screen.getByTestId('shell-account-blocked-banner')).toHaveTextContent(
+      'Blocked / Deactivated',
+    );
   });
 });

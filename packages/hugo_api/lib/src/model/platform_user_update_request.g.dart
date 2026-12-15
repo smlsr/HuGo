@@ -11,6 +11,8 @@ abstract class _$PlatformUserUpdateRequestCWProxy {
 
   PlatformUserUpdateRequest status(PlatformUserUpdateRequestStatusEnum? status);
 
+  PlatformUserUpdateRequest planId(String? planId);
+
   /// This function **does support** nullification of nullable fields. All `null` values passed to `non-nullable` fields will be ignored. You can also use `PlatformUserUpdateRequest(...).copyWith.fieldName(...)` to override fields one at a time with nullification support.
   ///
   /// Usage
@@ -20,6 +22,7 @@ abstract class _$PlatformUserUpdateRequestCWProxy {
   PlatformUserUpdateRequest call({
     String? displayName,
     PlatformUserUpdateRequestStatusEnum? status,
+    String? planId,
   });
 }
 
@@ -40,6 +43,9 @@ class _$PlatformUserUpdateRequestCWProxyImpl
   ) => this(status: status);
 
   @override
+  PlatformUserUpdateRequest planId(String? planId) => this(planId: planId);
+
+  @override
   /// This function **does support** nullification of nullable fields. All `null` values passed to `non-nullable` fields will be ignored. You can also use `PlatformUserUpdateRequest(...).copyWith.fieldName(...)` to override fields one at a time with nullification support.
   ///
   /// Usage
@@ -49,6 +55,7 @@ class _$PlatformUserUpdateRequestCWProxyImpl
   PlatformUserUpdateRequest call({
     Object? displayName = const $CopyWithPlaceholder(),
     Object? status = const $CopyWithPlaceholder(),
+    Object? planId = const $CopyWithPlaceholder(),
   }) {
     return PlatformUserUpdateRequest(
       displayName: displayName == const $CopyWithPlaceholder()
@@ -59,6 +66,10 @@ class _$PlatformUserUpdateRequestCWProxyImpl
           ? _value.status
           // ignore: cast_nullable_to_non_nullable
           : status as PlatformUserUpdateRequestStatusEnum?,
+      planId: planId == const $CopyWithPlaceholder()
+          ? _value.planId
+          // ignore: cast_nullable_to_non_nullable
+          : planId as String?,
     );
   }
 }
@@ -89,10 +100,11 @@ PlatformUserUpdateRequest _$PlatformUserUpdateRequestFromJson(
           v,
         ),
       ),
+      planId: $checkedConvert('plan_id', (v) => v as String?),
     );
     return val;
   },
-  fieldKeyMap: const {'displayName': 'display_name'},
+  fieldKeyMap: const {'displayName': 'display_name', 'planId': 'plan_id'},
 );
 
 Map<String, dynamic> _$PlatformUserUpdateRequestToJson(
@@ -100,10 +112,13 @@ Map<String, dynamic> _$PlatformUserUpdateRequestToJson(
 ) => <String, dynamic>{
   'display_name': ?instance.displayName,
   'status': ?_$PlatformUserUpdateRequestStatusEnumEnumMap[instance.status],
+  'plan_id': ?instance.planId,
 };
 
 const _$PlatformUserUpdateRequestStatusEnumEnumMap = {
   PlatformUserUpdateRequestStatusEnum.active: 'active',
+  PlatformUserUpdateRequestStatusEnum.invited: 'invited',
+  PlatformUserUpdateRequestStatusEnum.blocked: 'blocked',
   PlatformUserUpdateRequestStatusEnum.suspended: 'suspended',
   PlatformUserUpdateRequestStatusEnum.disabled: 'disabled',
 };

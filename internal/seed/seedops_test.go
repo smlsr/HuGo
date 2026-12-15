@@ -108,6 +108,7 @@ const (
 	seedOpsCR035Records                = 4
 	seedOpsTeamPermissionsRecords      = 9
 	seedOpsJevRoutingRecords           = 15
+	seedOpsCR049Records                = 3
 	// Verbatim parent-FK repeats / no-op column defaults across standalone-runnable
 	// manifests (270: 1, 280: 3, 281: 1, 283: 4, 291: 1 globex kind='personal') are
 	// idempotent no-ops on Run #1; partial column updates (185: 1 bot, 282: 4 users,
@@ -115,7 +116,7 @@ const (
 	// existing rows rather than adding net-new rows on --reset.
 	seedOpsVerbatimRepeatRecords = 10
 	seedOpsPartialUpdateRecords  = 12
-	seedOpsFullTotal             = seedCoreExpectedTotalRecords + seedOpsXAIRecords + seedBotsExpectedRecords + seedOpsExpectedRecords + seedOpsKnowledgeRecords + seedOpsStorageRecords + seedOpsVersionPolicyRecords + seedOpsResearchRecords + seedOpsModelProfileRecords + seedOpsPlatformAdminRecords + seedOpsPlatformSecretRecs + seedOpsPlatformOtelRecords + seedOpsTokenPolicyRecords + seedOpsGoogleOIDCRecords + seedOpsUserProfileRecords + seedOpsNotificationRecords + seedOpsPasswordCredentialRecords + seedOpsShowcaseRecords + seedOpsPromptOverrideRecords + seedOpsBoardsRecords + seedOpsDmsPeerRecords + seedOpsKVCalendarRecords + seedOpsAttachmentsTransfersRecords + seedOpsInferenceTiersRecords + seedOpsCR035Records + seedOpsTeamPermissionsRecords + seedOpsJevRoutingRecords
+	seedOpsFullTotal             = seedCoreExpectedTotalRecords + seedOpsXAIRecords + seedBotsExpectedRecords + seedOpsExpectedRecords + seedOpsKnowledgeRecords + seedOpsStorageRecords + seedOpsVersionPolicyRecords + seedOpsResearchRecords + seedOpsModelProfileRecords + seedOpsPlatformAdminRecords + seedOpsPlatformSecretRecs + seedOpsPlatformOtelRecords + seedOpsTokenPolicyRecords + seedOpsGoogleOIDCRecords + seedOpsUserProfileRecords + seedOpsNotificationRecords + seedOpsPasswordCredentialRecords + seedOpsShowcaseRecords + seedOpsPromptOverrideRecords + seedOpsBoardsRecords + seedOpsDmsPeerRecords + seedOpsKVCalendarRecords + seedOpsAttachmentsTransfersRecords + seedOpsInferenceTiersRecords + seedOpsCR035Records + seedOpsTeamPermissionsRecords + seedOpsJevRoutingRecords + seedOpsCR049Records
 	seedOpsFullChanged           = seedOpsFullTotal - seedOpsVerbatimRepeatRecords
 	seedOpsFullDistinctRows      = seedOpsFullChanged - seedOpsPartialUpdateRecords
 )
@@ -1080,6 +1081,9 @@ func openSeedOpsSQLite(t *testing.T) (*corestore.Store, *seedOpsSQLiteStore, *fa
 	}
 	if err := jStore.EnsureSchema(ctx); err != nil {
 		t.Fatalf("jevstore.EnsureSchema: %v", err)
+	}
+	if err := corestore.EnsureOnboardingTables(ctx, store.DB()); err != nil {
+		t.Fatalf("corestore.EnsureOnboardingTables: %v", err)
 	}
 
 	return store, newSeedOpsSQLiteStore(store.SQLDB()), clk, logger

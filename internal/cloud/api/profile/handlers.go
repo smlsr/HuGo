@@ -207,6 +207,18 @@ func (h *Handler) UpdateMyProfile(w http.ResponseWriter, r *http.Request, _ gen.
 			return
 		}
 
+		current, curErr := h.store.GetProfile(reqCtx, principal.AccountID, userID)
+		if curErr != nil {
+			h.logOutcome(reqCtx, principal.AccountID, "updateMyProfile", "error")
+			httpx.FromError(w, r, curErr)
+			return
+		}
+		if minFieldErr := validateRequiredProfileMinimums(current, patch); minFieldErr != nil {
+			h.logOutcome(reqCtx, principal.AccountID, "updateMyProfile", "validation_failed")
+			httpx.ErrorContext(w, reqCtx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, minFieldErr)
+			return
+		}
+
 		updated, err := h.store.UpdateProfile(reqCtx, principal.AccountID, userID, patch)
 		if err != nil {
 			h.logOutcome(reqCtx, principal.AccountID, "updateMyProfile", "error")
@@ -507,6 +519,30 @@ func parseAndValidateProfilePatch(body io.Reader) (profilestore.ProfilePatch, *h
 				return zero, fe, nil
 			}
 			patch.DisplayName = pf
+		case "first_name":
+			pf, fe := parseRequiredMinimumString(val, "/first_name", 80, "first_name")
+			if fe != nil {
+				return zero, fe, nil
+			}
+			patch.FirstName = pf
+		case "last_name":
+			pf, fe := parseRequiredMinimumString(val, "/last_name", 80, "last_name")
+			if fe != nil {
+				return zero, fe, nil
+			}
+			patch.LastName = pf
+		case "age":
+			pf, fe := parseRequiredProfileAge(val)
+			if fe != nil {
+				return zero, fe, nil
+			}
+			patch.Age = pf
+		case "phone_number":
+			pf, fe := parseRequiredPhoneNumber(val)
+			if fe != nil {
+				return zero, fe, nil
+			}
+			patch.PhoneNumber = pf
 		case "avatar_url":
 			pf, fe := parseOptionalBoundedString(val, "/avatar_url", maxAvatarURLLen)
 			if fe != nil {
@@ -708,10 +744,16 @@ func toUserProfile(rec profilestore.ProfileRecord) gen.UserProfile {
 			QuietHoursEnd:   rec.NotificationPreferences.QuietHoursEnd,
 		}
 	}
+	hasPassword := rec.HasPassword
 	return gen.UserProfile{
 		UserId:                  rec.UserID,
 		Email:                   email,
 		DisplayName:             rec.DisplayName,
+		FirstName:               rec.FirstName,
+		LastName:                rec.LastName,
+		Age:                     rec.Age,
+		PhoneNumber:             rec.PhoneNumber,
+		HasPassword:             &hasPassword,
 		AvatarUrl:               rec.AvatarURL,
 		Locale:                  rec.Locale,
 		Timezone:                rec.Timezone,
@@ -720,6 +762,148 @@ func toUserProfile(rec profilestore.ProfileRecord) gen.UserProfile {
 		NotificationPreferences: prefs,
 		UpdatedAt:               rec.UpdatedAt.UTC(),
 	}
+}
+
+func parseRequiredMinimumString(raw json.RawMessage, pointer string, maxLen int, label string) (profilestore.PatchField[string], *httpx.FieldError) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return profilestore.PatchField[string]{}, &httpx.FieldError{
+			Field:   pointer,
+			Message: fmt.Sprintf("%s is required (minimum profile detail)", label),
+		}
+	}
+	var s string
+	if err := json.Unmarshal(trimmed, &s); err != nil {
+		return profilestore.PatchField[string]{}, &httpx.FieldError{
+			Field:   pointer,
+			Message: "must be a string",
+		}
+	}
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return profilestore.PatchField[string]{}, &httpx.FieldError{
+			Field:   pointer,
+			Message: fmt.Sprintf("%s is required (minimum profile detail)", label),
+		}
+	}
+	if !utf8.ValidString(s) || utf8.RuneCountInString(s) > maxLen {
+		return profilestore.PatchField[string]{}, &httpx.FieldError{
+			Field:   pointer,
+			Message: fmt.Sprintf("must be valid UTF-8 of at most %d characters", maxLen),
+		}
+	}
+	return profilestore.PatchField[string]{Set: true, Value: &s}, nil
+}
+
+func parseRequiredProfileAge(raw json.RawMessage) (profilestore.PatchField[int], *httpx.FieldError) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return profilestore.PatchField[int]{}, &httpx.FieldError{
+			Field:   "/age",
+			Message: fmt.Sprintf("age is required and must be between %d and %d", corestore.MinProfileAge, corestore.MaxProfileAge),
+		}
+	}
+	var age int
+	if err := json.Unmarshal(trimmed, &age); err != nil {
+		return profilestore.PatchField[int]{}, &httpx.FieldError{
+			Field:   "/age",
+			Message: fmt.Sprintf("age must be an integer between %d and %d", corestore.MinProfileAge, corestore.MaxProfileAge),
+		}
+	}
+	if err := corestore.ValidateProfileAge(age); err != nil {
+		return profilestore.PatchField[int]{}, &httpx.FieldError{
+			Field:   "/age",
+			Message: err.Error(),
+		}
+	}
+	return profilestore.PatchField[int]{Set: true, Value: &age}, nil
+}
+
+func parseRequiredPhoneNumber(raw json.RawMessage) (profilestore.PatchField[string], *httpx.FieldError) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return profilestore.PatchField[string]{}, &httpx.FieldError{
+			Field:   "/phone_number",
+			Message: "phone_number is required (minimum profile detail)",
+		}
+	}
+	var s string
+	if err := json.Unmarshal(trimmed, &s); err != nil {
+		return profilestore.PatchField[string]{}, &httpx.FieldError{
+			Field:   "/phone_number",
+			Message: "phone_number must be a string",
+		}
+	}
+	norm, err := corestore.NormalizePhoneNumber(s)
+	if err != nil {
+		return profilestore.PatchField[string]{}, &httpx.FieldError{
+			Field:   "/phone_number",
+			Message: err.Error(),
+		}
+	}
+	return profilestore.PatchField[string]{Set: true, Value: &norm}, nil
+}
+
+func validateRequiredProfileMinimums(current profilestore.ProfileRecord, patch profilestore.ProfilePatch) *httpx.FieldError {
+	touchesMinimums := patch.FirstName.Set || patch.LastName.Set || patch.Age.Set || patch.PhoneNumber.Set
+	if !touchesMinimums {
+		// Permit partial PATCH payloads (e.g., Flutter timezone/locale/
+		// notification_preferences updates) for legacy or Google-JIT profiles
+		// without blocking on unpopulated personal details; omitted fields in
+		// PATCH never clear existing values.
+		return nil
+	}
+
+	firstName := current.FirstName
+	if patch.FirstName.Set {
+		firstName = patch.FirstName.Value
+	}
+	if firstName == nil || strings.TrimSpace(*firstName) == "" {
+		return &httpx.FieldError{
+			Field:   "/first_name",
+			Message: "first_name is required (minimum profile detail)",
+		}
+	}
+
+	lastName := current.LastName
+	if patch.LastName.Set {
+		lastName = patch.LastName.Value
+	}
+	if lastName == nil || strings.TrimSpace(*lastName) == "" {
+		return &httpx.FieldError{
+			Field:   "/last_name",
+			Message: "last_name is required (minimum profile detail)",
+		}
+	}
+
+	age := current.Age
+	if patch.Age.Set {
+		age = patch.Age.Value
+	}
+	if age == nil || corestore.ValidateProfileAge(*age) != nil {
+		return &httpx.FieldError{
+			Field:   "/age",
+			Message: fmt.Sprintf("age is required and must be between %d and %d", corestore.MinProfileAge, corestore.MaxProfileAge),
+		}
+	}
+
+	phone := current.PhoneNumber
+	if patch.PhoneNumber.Set {
+		phone = patch.PhoneNumber.Value
+	}
+	if phone == nil {
+		return &httpx.FieldError{
+			Field:   "/phone_number",
+			Message: "phone_number is required (minimum profile detail)",
+		}
+	}
+	if _, err := corestore.NormalizePhoneNumber(*phone); err != nil {
+		return &httpx.FieldError{
+			Field:   "/phone_number",
+			Message: err.Error(),
+		}
+	}
+	return nil
 }
 
 func toLinkedAuthMethod(rec profilestore.AuthMethodRecord) gen.LinkedAuthMethod {

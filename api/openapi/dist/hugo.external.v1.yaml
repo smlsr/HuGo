@@ -42361,6 +42361,10 @@ components:
       description: Authenticated caller identity and active tenant account context
         returned by `GET /api/v1/me`.
       properties:
+        account_blocked:
+          description: True when the active account is on the `blocked` (`Blocked
+            / Deactivated`) plan and compute/inference/mutations are disabled (`CR-049`).
+          type: boolean
         account_id:
           description: Canonical active tenant account ULID.
           type: string
@@ -42387,6 +42391,10 @@ components:
           description: Authenticated caller e-mail address.
           format: email
           type: string
+        has_password:
+          description: True when the authenticated user has a local Argon2id password
+            credential configured; never exposes hashes (`CR-049`).
+          type: boolean
         id:
           description: Canonical user ULID (or subject identifier when unresolved).
           type: string
@@ -42418,6 +42426,13 @@ components:
           type: string
         org_slug:
           description: Active Team/Org slug when `membership_type` is `member`.
+          type: string
+        plan_id:
+          description: Active tenant account subscription plan identifier (e.g. `free`,
+            `pro`, `team`, `blocked`; `CR-049`).
+          type: string
+        plan_name:
+          description: Active tenant account subscription plan display name (`CR-049`).
           type: string
         session_id:
           description: Active session identifier (`sid`), when present.
@@ -48470,6 +48485,11 @@ components:
         a new password-authenticated user and personal workspace when gated by an
         active GCP Secret Manager `hugo-signup-secret` value.
       properties:
+        age:
+          description: Optional user age (`13..150`) collected at sign-up (`CR-049`).
+          maximum: 150
+          minimum: 13
+          type: integer
         displayName:
           description: Optional human-readable display name for the new user; defaults
             to the username or email local-part when omitted.
@@ -48482,12 +48502,25 @@ components:
           maxLength: 320
           minLength: 3
           type: string
+        firstName:
+          description: Optional first name collected at sign-up (`CR-049`).
+          maxLength: 80
+          type: string
+        lastName:
+          description: Optional last name collected at sign-up (`CR-049`).
+          maxLength: 80
+          type: string
         password:
           description: Account password (12 to 128 characters; hashed with Argon2id
             and never logged).
           format: password
           maxLength: 128
           minLength: 12
+          type: string
+        phoneNumber:
+          description: Optional phone number (E.164 or standard phone format) collected
+            at sign-up (`CR-049`).
+          maxLength: 32
           type: string
         signupSecret:
           description: Shared sign-up secret verified in constant time against GCP
@@ -50782,6 +50815,11 @@ components:
       description: Authenticated user profile projection (`S44`); `email` is the canonical
         verified login identifier and is read-only.
       properties:
+        age:
+          description: Required minimum profile age (`13..150`, `CR-049`).
+          maximum: 150
+          minimum: 13
+          type: integer
         avatar_url:
           format: uri
           type: string
@@ -50795,12 +50833,30 @@ components:
           format: email
           readOnly: true
           type: string
+        first_name:
+          description: Required minimum profile first name (`CR-049`).
+          maxLength: 80
+          type: string
+        has_password:
+          description: True when the user has a password credential configured; false
+            for SSO-only accounts (`CR-049`).
+          readOnly: true
+          type: boolean
         job_title:
+          type: string
+        last_name:
+          description: Required minimum profile last name (`CR-049`).
+          maxLength: 80
           type: string
         locale:
           type: string
         notification_preferences:
           $ref: '#/components/schemas/NotificationPreferences'
+        phone_number:
+          description: Required minimum profile phone number in E.164 or standard
+            format (`CR-049`).
+          maxLength: 32
+          type: string
         timezone:
           type: string
         updated_at:
@@ -50815,8 +50871,14 @@ components:
       type: object
     UserProfileUpdateRequest:
       description: Partial update payload for `PATCH /api/v1/me/profile` (`email`
-        cannot be modified).
+        cannot be modified). Resulting profile state must satisfy minimum required
+        details (`first_name`, `last_name`, `age`, `phone_number`; `CR-049`).
       properties:
+        age:
+          description: Required minimum profile age (`13..150`, `CR-049`).
+          maximum: 150
+          minimum: 13
+          type: integer
         avatar_url:
           maxLength: 2048
           type: string
@@ -50826,14 +50888,27 @@ components:
         display_name:
           maxLength: 120
           type: string
+        first_name:
+          description: Required minimum profile first name (`1..80` characters, `CR-049`).
+          maxLength: 80
+          type: string
         job_title:
           maxLength: 120
+          type: string
+        last_name:
+          description: Required minimum profile last name (`1..80` characters, `CR-049`).
+          maxLength: 80
           type: string
         locale:
           maxLength: 32
           type: string
         notification_preferences:
           $ref: '#/components/schemas/NotificationPreferences'
+        phone_number:
+          description: Required minimum profile phone number (7–15 digits, E.164 or
+            standard format, `CR-049`).
+          maxLength: 32
+          type: string
         timezone:
           maxLength: 64
           type: string

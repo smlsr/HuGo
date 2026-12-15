@@ -3516,6 +3516,19 @@
       description: Case-insensitive substring filter on email or display name.
       schema:
         type: string
+    - name: status
+      in: query
+      required: false
+      description: Optional lifecycle status filter (`all`, `active`, `invited`, `blocked`, `suspended`, `disabled`; `CR-049`).
+      schema:
+        type: string
+        enum:
+        - all
+        - active
+        - invited
+        - blocked
+        - suspended
+        - disabled
     responses:
       '200':
         description: Platform user directory.
@@ -4097,6 +4110,423 @@
         $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
       '422':
         $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/api/v1/platform/settings/onboarding:
+  get:
+    operationId: getPlatformOnboardingSettings
+    tags:
+    - platform
+    summary: Get default plans for new user sign-up and OIDC JIT provisioning (Platform Admin)
+    description: |
+      Returns the platform-wide onboarding settings specifying which subscription
+      plan uninvited new users receive on self-service sign-up (`default_signup_plan_id`)
+      and Google/OIDC JIT provisioning (`default_jit_plan_id`) (`CR-049`). Pending
+      user invites override these defaults. Enforced strictly by Casbin `platform_plan:read`.
+    x-audience: internal
+    x-status: implemented
+    x-ticket: CR-049
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: platform_plan
+      act: read
+    responses:
+      '200':
+        description: Current platform onboarding default plan settings.
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/PlatformOnboardingSettings'
+            example:
+              default_signup_plan_id: free
+              default_signup_plan_name: Free
+              default_jit_plan_id: free
+              default_jit_plan_name: Free
+              updated_by: seed
+              updated_at: '2026-12-15T00:00:00Z'
+              version: 1
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+  put:
+    operationId: putPlatformOnboardingSettings
+    tags:
+    - platform
+    summary: Update default plans for new user sign-up and OIDC JIT provisioning (Platform Admin)
+    description: |
+      Updates the default subscription plans assigned to uninvited new users on
+      self-service sign-up and Google/OIDC JIT provisioning (`CR-049`). Accepts any
+      active plan slug including `blocked` (`Blocked / Deactivated`) and appends
+      an immutable `platform_admin_audit` record. Enforced strictly by Casbin `platform_plan:write`.
+    x-audience: internal
+    x-status: implemented
+    x-ticket: CR-049
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: platform_plan
+      act: write
+    parameters:
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/PlatformOnboardingSettingsUpdateRequest'
+          example:
+            default_signup_plan_id: blocked
+            default_jit_plan_id: free
+            reason: Hold uninvited sign-ups until approved
+    responses:
+      '200':
+        description: Updated platform onboarding default plan settings.
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/PlatformOnboardingSettings'
+            example:
+              default_signup_plan_id: blocked
+              default_signup_plan_name: Blocked / Deactivated
+              default_jit_plan_id: free
+              default_jit_plan_name: Free
+              updated_by: user:01J00000000000000000PLAT01
+              updated_at: '2026-12-15T12:00:00Z'
+              version: 2
+              audit_id: 01J00000000000000000PAUD99
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/api/v1/platform/invites:
+  get:
+    operationId: listPlatformUserInvites
+    tags:
+    - platform
+    summary: List email-tracked invited users and their assigned plans (Platform Admin)
+    description: |
+      Lists invited user records tracked by normalized e-mail address alongside
+      each invite's assigned plan and lifecycle status (`pending`, `claimed`, `revoked`; `CR-049`).
+      Enforced strictly by Casbin `platform_org:read`.
+    x-audience: internal
+    x-status: implemented
+    x-ticket: CR-049
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: platform_org
+      act: read
+    parameters:
+    - name: status
+      in: query
+      required: false
+      description: Filter invites by status (`all`, `pending`, `claimed`, `revoked`).
+      schema:
+        type: string
+        enum:
+        - all
+        - pending
+        - claimed
+        - revoked
+    - name: q
+      in: query
+      required: false
+      description: Case-insensitive substring filter on email or display name.
+      schema:
+        type: string
+    responses:
+      '200':
+        description: Platform user invite list.
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/PlatformUserInviteList'
+            example:
+              items:
+              - id: 01J0000000000000000INV0001
+                user_id: 01J00000000000000000INV001
+                email: invited.pro@acme.test
+                display_name: Invited Pro User
+                plan_id: pro
+                plan_name: Pro
+                status: pending
+                invited_by: user:01J00000000000000000PLAT01
+                invited_at: '2026-12-15T00:00:00Z'
+                updated_at: '2026-12-15T00:00:00Z'
+              total: 1
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+  post:
+    operationId: createPlatformUserInvite
+    tags:
+    - platform
+    summary: Invite a user by email with an assigned subscription plan (Platform Admin)
+    description: |
+      Creates an email-tracked `INVITED` user account locked in `invited` status
+      with an explicit subscription plan (`plan_id`) applied automatically when
+      the invitee signs up or signs in via Google/OIDC JIT (`CR-049`), overriding
+      global onboarding defaults. Enforced strictly by Casbin `platform_org:write`.
+    x-audience: internal
+    x-status: implemented
+    x-ticket: CR-049
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: platform_org
+      act: write
+    parameters:
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/PlatformUserInviteCreateRequest'
+          example:
+            email: vip.invite@acme.test
+            display_name: VIP Invitee
+            plan_id: pro
+            note: Invited for beta access
+    responses:
+      '201':
+        description: Created platform user invite.
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/PlatformUserInvite'
+            example:
+              id: 01J0000000000000000INV0002
+              user_id: 01J00000000000000000INV002
+              email: vip.invite@acme.test
+              display_name: VIP Invitee
+              plan_id: pro
+              plan_name: Pro
+              status: pending
+              note: Invited for beta access
+              invited_by: user:01J00000000000000000PLAT01
+              invited_at: '2026-12-15T12:00:00Z'
+              updated_at: '2026-12-15T12:00:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/api/v1/platform/invites/{inviteId}:
+  patch:
+    operationId: updatePlatformUserInvite
+    tags:
+    - platform
+    summary: Update or resend a pending platform user invite (Platform Admin)
+    description: |
+      Updates the assigned plan, display name, or note on a pending invited user
+      record, or resends the invite (`resend: true`, `CR-049`). Rejects claimed
+      or revoked invites with `409 Conflict`. Enforced strictly by Casbin `platform_org:write`.
+    x-audience: internal
+    x-status: implemented
+    x-ticket: CR-049
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: platform_org
+      act: write
+    parameters:
+    - name: inviteId
+      in: path
+      required: true
+      description: Target user invite ULID.
+      schema:
+        type: string
+      example: 01J0000000000000000INV0001
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/PlatformUserInviteUpdateRequest'
+          example:
+            plan_id: team
+            resend: true
+    responses:
+      '200':
+        description: Updated platform user invite.
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/PlatformUserInvite'
+            example:
+              id: 01J0000000000000000INV0001
+              user_id: 01J00000000000000000INV001
+              email: invited.pro@acme.test
+              display_name: Invited Pro User
+              plan_id: team
+              plan_name: Team
+              status: pending
+              invited_by: user:01J00000000000000000PLAT01
+              invited_at: '2026-12-15T12:30:00Z'
+              updated_at: '2026-12-15T12:30:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+  delete:
+    operationId: revokePlatformUserInvite
+    tags:
+    - platform
+    summary: Revoke a pending platform user invite (Platform Admin)
+    description: |
+      Revokes a pending user invite (`status: revoked`) and disables the locked
+      `INVITED` user record (`users.status = 'disabled'`) so the email can no
+      longer claim the invite (`CR-049`). Enforced strictly by Casbin `platform_org:write`.
+    x-audience: internal
+    x-status: implemented
+    x-ticket: CR-049
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: platform_org
+      act: write
+    parameters:
+    - name: inviteId
+      in: path
+      required: true
+      description: Target user invite ULID.
+      schema:
+        type: string
+      example: 01J0000000000000000INV0001
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    responses:
+      '200':
+        description: Revoked platform user invite.
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/PlatformUserInvite'
+            example:
+              id: 01J0000000000000000INV0001
+              user_id: 01J00000000000000000INV001
+              email: invited.pro@acme.test
+              display_name: Invited Pro User
+              plan_id: pro
+              plan_name: Pro
+              status: revoked
+              invited_by: user:01J00000000000000000PLAT01
+              invited_at: '2026-12-15T00:00:00Z'
+              updated_at: '2026-12-15T12:45:00Z'
+              revoked_at: '2026-12-15T12:45:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
       '429':
         $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
       '500':

@@ -9766,6 +9766,10 @@
       "Me": {
         "description": "Authenticated caller identity and active tenant account context returned by `GET /api/v1/me`.",
         "properties": {
+          "account_blocked": {
+            "description": "True when the active account is on the `blocked` (`Blocked / Deactivated`) plan and compute/inference/mutations are disabled (`CR-049`).",
+            "type": "boolean"
+          },
           "account_id": {
             "description": "Canonical active tenant account ULID.",
             "type": "string"
@@ -9798,6 +9802,10 @@
             "description": "Authenticated caller e-mail address.",
             "format": "email",
             "type": "string"
+          },
+          "has_password": {
+            "description": "True when the authenticated user has a local Argon2id password credential configured; never exposes hashes (`CR-049`).",
+            "type": "boolean"
           },
           "id": {
             "description": "Canonical user ULID (or subject identifier when unresolved).",
@@ -9836,6 +9844,14 @@
           },
           "org_slug": {
             "description": "Active Team/Org slug when `membership_type` is `member`.",
+            "type": "string"
+          },
+          "plan_id": {
+            "description": "Active tenant account subscription plan identifier (e.g. `free`, `pro`, `team`, `blocked`; `CR-049`).",
+            "type": "string"
+          },
+          "plan_name": {
+            "description": "Active tenant account subscription plan display name (`CR-049`).",
             "type": "string"
           },
           "session_id": {
@@ -12595,6 +12611,78 @@
         },
         "type": "object"
       },
+      "PlatformOnboardingSettings": {
+        "description": "Platform-wide default plans assigned to uninvited new users upon self-service sign-up or OIDC/Google JIT provisioning (`CR-049`).",
+        "properties": {
+          "audit_id": {
+            "description": "Immutable `platform_admin_audit` row ID recorded for the latest update.",
+            "type": "string"
+          },
+          "default_jit_plan_id": {
+            "description": "Plan slug assigned to new uninvited Google/OIDC JIT sign-ins (any active plan, including `blocked`).",
+            "type": "string"
+          },
+          "default_jit_plan_name": {
+            "description": "Human-readable display name of `default_jit_plan_id`.",
+            "type": "string"
+          },
+          "default_signup_plan_id": {
+            "description": "Plan slug assigned to new uninvited email/password sign-ups (any active plan, including `blocked`).",
+            "type": "string"
+          },
+          "default_signup_plan_name": {
+            "description": "Human-readable display name of `default_signup_plan_id`.",
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "updated_by": {
+            "type": "string"
+          },
+          "version": {
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "default_signup_plan_id",
+          "default_jit_plan_id",
+          "updated_by",
+          "updated_at",
+          "version"
+        ],
+        "type": "object"
+      },
+      "PlatformOnboardingSettingsUpdateRequest": {
+        "description": "Request payload for `PUT /api/v1/platform/settings/onboarding` (`CR-049`).",
+        "properties": {
+          "default_jit_plan_id": {
+            "description": "Active plan slug (including `blocked`) for new uninvited Google/OIDC JIT logins.",
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "default_signup_plan_id": {
+            "description": "Active plan slug (including `blocked`) for new uninvited self-service sign-ups.",
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "reason": {
+            "description": "Optional audit reason for changing onboarding defaults.",
+            "maxLength": 500,
+            "type": "string"
+          }
+        },
+        "required": [
+          "default_signup_plan_id",
+          "default_jit_plan_id"
+        ],
+        "type": "object"
+      },
       "PlatformOrg": {
         "description": "Platform-level summary of an Account (Team/Org or Personal workspace) with resource counts (`CR-030`).",
         "properties": {
@@ -13026,6 +13114,10 @@
           },
           "status": {
             "$ref": "#/components/schemas/PlatformPlanStatus"
+          },
+          "system_protected": {
+            "description": "True for immutable system plans (such as `blocked`) that cannot be archived or deleted (`CR-049`).",
+            "type": "boolean"
           },
           "tier": {
             "maxLength": 64,
@@ -13489,8 +13581,12 @@
         "type": "object"
       },
       "PlatformUser": {
-        "description": "Platform-level directory row distinguishing standalone `individual` users from Org `member` users (`CR-030`).",
+        "description": "Platform-level directory row distinguishing standalone `individual` users from Org `member` users (`CR-030`, `CR-049`).",
         "properties": {
+          "account_blocked": {
+            "description": "True when the user is blocked via user status (`status == 'blocked'`), a personal workspace on the `blocked` plan, or any shared organization workspace on the `blocked` plan (`CR-049`).",
+            "type": "boolean"
+          },
           "auth_type": {
             "type": "string"
           },
@@ -13508,6 +13604,23 @@
           "id": {
             "type": "string"
           },
+          "invite_id": {
+            "description": "Pending or historical invite ULID when this user was created via platform invite (`CR-049`).",
+            "type": "string"
+          },
+          "invited_at": {
+            "description": "Timestamp when the invite was created or last resent (`CR-049`).",
+            "format": "date-time",
+            "type": "string"
+          },
+          "invited_plan_id": {
+            "description": "Plan slug assigned to this invited user for sign-up / JIT claim (`CR-049`).",
+            "type": "string"
+          },
+          "invited_plan_name": {
+            "description": "Display name of the plan assigned to this invited user (`CR-049`).",
+            "type": "string"
+          },
           "membership_type": {
             "enum": [
               "individual",
@@ -13520,6 +13633,10 @@
               "$ref": "#/components/schemas/UserMembershipSummary"
             },
             "type": "array"
+          },
+          "personal_plan_blocked": {
+            "description": "True only when the user has a personal workspace whose assigned plan is the system-protected `blocked` plan (`CR-049`).",
+            "type": "boolean"
           },
           "primary_account_id": {
             "type": "string"
@@ -13535,6 +13652,14 @@
             "type": "string"
           },
           "primary_account_slug": {
+            "type": "string"
+          },
+          "primary_plan_id": {
+            "description": "Plan slug of the user's primary account (`CR-049`).",
+            "type": "string"
+          },
+          "primary_plan_name": {
+            "description": "Display name of the user's primary account plan (`CR-049`).",
             "type": "string"
           },
           "primary_role": {
@@ -13579,6 +13704,10 @@
             ],
             "type": "string"
           },
+          "plan_id": {
+            "description": "Optional subscription plan slug for new standalone `individual` workspaces (defaults to `platform_onboarding_settings.default_signup_plan_id`, `CR-049`).",
+            "type": "string"
+          },
           "role": {
             "enum": [
               "owner",
@@ -13594,6 +13723,147 @@
           "email",
           "display_name"
         ],
+        "type": "object"
+      },
+      "PlatformUserInvite": {
+        "description": "Email-tracked invited user record assigning an explicit plan when the invitee signs up or signs in via OIDC JIT (`CR-049`).",
+        "properties": {
+          "audit_id": {
+            "type": "string"
+          },
+          "claimed_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "email": {
+            "format": "email",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "invited_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "invited_by": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "plan_id": {
+            "type": "string"
+          },
+          "plan_name": {
+            "type": "string"
+          },
+          "revoked_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "claimed",
+              "revoked"
+            ],
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "user_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "user_id",
+          "email",
+          "plan_id",
+          "status",
+          "invited_by",
+          "invited_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "PlatformUserInviteCreateRequest": {
+        "description": "Request payload to invite a user by e-mail with a specific subscription plan (`CR-049`).",
+        "properties": {
+          "display_name": {
+            "maxLength": 128,
+            "type": "string"
+          },
+          "email": {
+            "format": "email",
+            "maxLength": 320,
+            "minLength": 3,
+            "type": "string"
+          },
+          "note": {
+            "maxLength": 500,
+            "type": "string"
+          },
+          "plan_id": {
+            "description": "Active plan slug (including `blocked`) assigned when this invitee completes sign-up or OIDC JIT.",
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "email",
+          "plan_id"
+        ],
+        "type": "object"
+      },
+      "PlatformUserInviteList": {
+        "description": "Directory of platform user invites (`CR-049`).",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/PlatformUserInvite"
+            },
+            "type": "array"
+          },
+          "total": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total"
+        ],
+        "type": "object"
+      },
+      "PlatformUserInviteUpdateRequest": {
+        "description": "Request payload to update a pending invite's plan, display name, or note, or to resend (`CR-049`).",
+        "properties": {
+          "display_name": {
+            "maxLength": 128,
+            "type": "string"
+          },
+          "note": {
+            "maxLength": 500,
+            "type": "string"
+          },
+          "plan_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "resend": {
+            "description": "When `true`, refreshes `invited_at` and appends an immutable resend audit row.",
+            "type": "boolean"
+          }
+        },
         "type": "object"
       },
       "PlatformUserList": {
@@ -13648,16 +13918,22 @@
         "type": "object"
       },
       "PlatformUserUpdateRequest": {
-        "description": "Request body to update a platform user's profile or lifecycle status (`CR-034`).",
+        "description": "Request body to update a platform user's profile, lifecycle status, or assigned plan (`CR-034`, `CR-049`).",
         "properties": {
           "display_name": {
             "maxLength": 128,
             "minLength": 1,
             "type": "string"
           },
+          "plan_id": {
+            "description": "Target subscription plan slug (including `blocked` to place an account in Blocked / Deactivated status, or any active plan to restore access; updates pending invite plan when user is `invited`, `CR-049`).",
+            "type": "string"
+          },
           "status": {
             "enum": [
               "active",
+              "invited",
+              "blocked",
               "suspended",
               "disabled"
             ],
@@ -19963,6 +20239,12 @@
       "SignupRequest": {
         "description": "Request payload for `POST /api/v1/auth/signup` (CR-026). Registers a new password-authenticated user and personal workspace when gated by an active GCP Secret Manager `hugo-signup-secret` value.",
         "properties": {
+          "age": {
+            "description": "Optional user age (`13..150`) collected at sign-up (`CR-049`).",
+            "maximum": 150,
+            "minimum": 13,
+            "type": "integer"
+          },
           "displayName": {
             "description": "Optional human-readable display name for the new user; defaults to the username or email local-part when omitted.",
             "maxLength": 128,
@@ -19975,11 +20257,26 @@
             "minLength": 3,
             "type": "string"
           },
+          "firstName": {
+            "description": "Optional first name collected at sign-up (`CR-049`).",
+            "maxLength": 80,
+            "type": "string"
+          },
+          "lastName": {
+            "description": "Optional last name collected at sign-up (`CR-049`).",
+            "maxLength": 80,
+            "type": "string"
+          },
           "password": {
             "description": "Account password (12 to 128 characters; hashed with Argon2id and never logged).",
             "format": "password",
             "maxLength": 128,
             "minLength": 12,
+            "type": "string"
+          },
+          "phoneNumber": {
+            "description": "Optional phone number (E.164 or standard phone format) collected at sign-up (`CR-049`).",
+            "maxLength": 32,
             "type": "string"
           },
           "signupSecret": {
@@ -23146,6 +23443,12 @@
       "UserProfile": {
         "description": "Authenticated user profile projection (`S44`); `email` is the canonical verified login identifier and is read-only.",
         "properties": {
+          "age": {
+            "description": "Required minimum profile age (`13..150`, `CR-049`).",
+            "maximum": 150,
+            "minimum": 13,
+            "type": "integer"
+          },
           "avatar_url": {
             "format": "uri",
             "type": "string"
@@ -23162,7 +23465,22 @@
             "readOnly": true,
             "type": "string"
           },
+          "first_name": {
+            "description": "Required minimum profile first name (`CR-049`).",
+            "maxLength": 80,
+            "type": "string"
+          },
+          "has_password": {
+            "description": "True when the user has a password credential configured; false for SSO-only accounts (`CR-049`).",
+            "readOnly": true,
+            "type": "boolean"
+          },
           "job_title": {
+            "type": "string"
+          },
+          "last_name": {
+            "description": "Required minimum profile last name (`CR-049`).",
+            "maxLength": 80,
             "type": "string"
           },
           "locale": {
@@ -23170,6 +23488,11 @@
           },
           "notification_preferences": {
             "$ref": "#/components/schemas/NotificationPreferences"
+          },
+          "phone_number": {
+            "description": "Required minimum profile phone number in E.164 or standard format (`CR-049`).",
+            "maxLength": 32,
+            "type": "string"
           },
           "timezone": {
             "type": "string"
@@ -23190,8 +23513,14 @@
         "type": "object"
       },
       "UserProfileUpdateRequest": {
-        "description": "Partial update payload for `PATCH /api/v1/me/profile` (`email` cannot be modified).",
+        "description": "Partial update payload for `PATCH /api/v1/me/profile` (`email` cannot be modified). Resulting profile state must satisfy minimum required details (`first_name`, `last_name`, `age`, `phone_number`; `CR-049`).",
         "properties": {
+          "age": {
+            "description": "Required minimum profile age (`13..150`, `CR-049`).",
+            "maximum": 150,
+            "minimum": 13,
+            "type": "integer"
+          },
           "avatar_url": {
             "maxLength": 2048,
             "type": "string"
@@ -23204,8 +23533,18 @@
             "maxLength": 120,
             "type": "string"
           },
+          "first_name": {
+            "description": "Required minimum profile first name (`1..80` characters, `CR-049`).",
+            "maxLength": 80,
+            "type": "string"
+          },
           "job_title": {
             "maxLength": 120,
+            "type": "string"
+          },
+          "last_name": {
+            "description": "Required minimum profile last name (`1..80` characters, `CR-049`).",
+            "maxLength": 80,
             "type": "string"
           },
           "locale": {
@@ -23214,6 +23553,11 @@
           },
           "notification_preferences": {
             "$ref": "#/components/schemas/NotificationPreferences"
+          },
+          "phone_number": {
+            "description": "Required minimum profile phone number (7–15 digits, E.164 or standard format, `CR-049`).",
+            "maxLength": 32,
+            "type": "string"
           },
           "timezone": {
             "maxLength": 64,
@@ -62486,6 +62830,427 @@
         "x-ticket": "CAP-PLAT-BIFROST-VERTEX"
       }
     },
+    "/api/v1/platform/invites": {
+      "get": {
+        "description": "Lists invited user records tracked by normalized e-mail address alongside\neach invite's assigned plan and lifecycle status (`pending`, `claimed`, `revoked`; `CR-049`).\nEnforced strictly by Casbin `platform_org:read`.\n",
+        "operationId": "listPlatformUserInvites",
+        "parameters": [
+          {
+            "description": "Filter invites by status (`all`, `pending`, `claimed`, `revoked`).",
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "enum": [
+                "all",
+                "pending",
+                "claimed",
+                "revoked"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Case-insensitive substring filter on email or display name.",
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "items": [
+                    {
+                      "display_name": "Invited Pro User",
+                      "email": "invited.pro@acme.test",
+                      "id": "01J0000000000000000INV0001",
+                      "invited_at": "2026-12-15T00:00:00Z",
+                      "invited_by": "user:01J00000000000000000PLAT01",
+                      "plan_id": "pro",
+                      "plan_name": "Pro",
+                      "status": "pending",
+                      "updated_at": "2026-12-15T00:00:00Z",
+                      "user_id": "01J00000000000000000INV001"
+                    }
+                  ],
+                  "total": 1
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/PlatformUserInviteList"
+                }
+              }
+            },
+            "description": "Platform user invite list.",
+            "headers": {
+              "X-Hugo-Version": {
+                "$ref": "#/components/headers/Version"
+              },
+              "X-RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateRemaining"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "apiKey": []
+          }
+        ],
+        "summary": "List email-tracked invited users and their assigned plans (Platform Admin)",
+        "tags": [
+          "platform"
+        ],
+        "x-audience": "internal",
+        "x-authz": {
+          "act": "read",
+          "obj": "platform_org"
+        },
+        "x-status": "implemented",
+        "x-ticket": "CR-049"
+      },
+      "post": {
+        "description": "Creates an email-tracked `INVITED` user account locked in `invited` status\nwith an explicit subscription plan (`plan_id`) applied automatically when\nthe invitee signs up or signs in via Google/OIDC JIT (`CR-049`), overriding\nglobal onboarding defaults. Enforced strictly by Casbin `platform_org:write`.\n",
+        "operationId": "createPlatformUserInvite",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "example": {
+                "display_name": "VIP Invitee",
+                "email": "vip.invite@acme.test",
+                "note": "Invited for beta access",
+                "plan_id": "pro"
+              },
+              "schema": {
+                "$ref": "#/components/schemas/PlatformUserInviteCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "display_name": "VIP Invitee",
+                  "email": "vip.invite@acme.test",
+                  "id": "01J0000000000000000INV0002",
+                  "invited_at": "2026-12-15T12:00:00Z",
+                  "invited_by": "user:01J00000000000000000PLAT01",
+                  "note": "Invited for beta access",
+                  "plan_id": "pro",
+                  "plan_name": "Pro",
+                  "status": "pending",
+                  "updated_at": "2026-12-15T12:00:00Z",
+                  "user_id": "01J00000000000000000INV002"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/PlatformUserInvite"
+                }
+              }
+            },
+            "description": "Created platform user invite.",
+            "headers": {
+              "X-Hugo-Version": {
+                "$ref": "#/components/headers/Version"
+              },
+              "X-RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateRemaining"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Validation"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "apiKey": []
+          }
+        ],
+        "summary": "Invite a user by email with an assigned subscription plan (Platform Admin)",
+        "tags": [
+          "platform"
+        ],
+        "x-audience": "internal",
+        "x-authz": {
+          "act": "write",
+          "obj": "platform_org"
+        },
+        "x-status": "implemented",
+        "x-ticket": "CR-049"
+      }
+    },
+    "/api/v1/platform/invites/{inviteId}": {
+      "delete": {
+        "description": "Revokes a pending user invite (`status: revoked`) and disables the locked\n`INVITED` user record (`users.status = 'disabled'`) so the email can no\nlonger claim the invite (`CR-049`). Enforced strictly by Casbin `platform_org:write`.\n",
+        "operationId": "revokePlatformUserInvite",
+        "parameters": [
+          {
+            "description": "Target user invite ULID.",
+            "example": "01J0000000000000000INV0001",
+            "in": "path",
+            "name": "inviteId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "display_name": "Invited Pro User",
+                  "email": "invited.pro@acme.test",
+                  "id": "01J0000000000000000INV0001",
+                  "invited_at": "2026-12-15T00:00:00Z",
+                  "invited_by": "user:01J00000000000000000PLAT01",
+                  "plan_id": "pro",
+                  "plan_name": "Pro",
+                  "revoked_at": "2026-12-15T12:45:00Z",
+                  "status": "revoked",
+                  "updated_at": "2026-12-15T12:45:00Z",
+                  "user_id": "01J00000000000000000INV001"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/PlatformUserInvite"
+                }
+              }
+            },
+            "description": "Revoked platform user invite.",
+            "headers": {
+              "X-Hugo-Version": {
+                "$ref": "#/components/headers/Version"
+              },
+              "X-RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateRemaining"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "apiKey": []
+          }
+        ],
+        "summary": "Revoke a pending platform user invite (Platform Admin)",
+        "tags": [
+          "platform"
+        ],
+        "x-audience": "internal",
+        "x-authz": {
+          "act": "write",
+          "obj": "platform_org"
+        },
+        "x-status": "implemented",
+        "x-ticket": "CR-049"
+      },
+      "patch": {
+        "description": "Updates the assigned plan, display name, or note on a pending invited user\nrecord, or resends the invite (`resend: true`, `CR-049`). Rejects claimed\nor revoked invites with `409 Conflict`. Enforced strictly by Casbin `platform_org:write`.\n",
+        "operationId": "updatePlatformUserInvite",
+        "parameters": [
+          {
+            "description": "Target user invite ULID.",
+            "example": "01J0000000000000000INV0001",
+            "in": "path",
+            "name": "inviteId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "example": {
+                "plan_id": "team",
+                "resend": true
+              },
+              "schema": {
+                "$ref": "#/components/schemas/PlatformUserInviteUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "display_name": "Invited Pro User",
+                  "email": "invited.pro@acme.test",
+                  "id": "01J0000000000000000INV0001",
+                  "invited_at": "2026-12-15T12:30:00Z",
+                  "invited_by": "user:01J00000000000000000PLAT01",
+                  "plan_id": "team",
+                  "plan_name": "Team",
+                  "status": "pending",
+                  "updated_at": "2026-12-15T12:30:00Z",
+                  "user_id": "01J00000000000000000INV001"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/PlatformUserInvite"
+                }
+              }
+            },
+            "description": "Updated platform user invite.",
+            "headers": {
+              "X-Hugo-Version": {
+                "$ref": "#/components/headers/Version"
+              },
+              "X-RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateRemaining"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Validation"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "apiKey": []
+          }
+        ],
+        "summary": "Update or resend a pending platform user invite (Platform Admin)",
+        "tags": [
+          "platform"
+        ],
+        "x-audience": "internal",
+        "x-authz": {
+          "act": "write",
+          "obj": "platform_org"
+        },
+        "x-status": "implemented",
+        "x-ticket": "CR-049"
+      }
+    },
     "/api/v1/platform/jev": {
       "get": {
         "description": "Returns the Platform Admin JEV Prompt Decisioning configuration, live JEV\ndip billing metrics (total dips, BYOK dips billed, Cloud dips billed, total\ndip revenue), eligible classifier models, and all Platform Default routing\nprofiles (`Auto`, `Cost Savings`, `Balanced`, `Deep Reasoning`, `Fast Triage`,\nand custom Platform profiles).\n\n- Enforced by Casbin (`x-authz: {obj: platform_jev, act: read}`).\n",
@@ -66041,6 +66806,178 @@
         "x-ticket": "CAP-PLAT-ADMIN-STORE-API"
       }
     },
+    "/api/v1/platform/settings/onboarding": {
+      "get": {
+        "description": "Returns the platform-wide onboarding settings specifying which subscription\nplan uninvited new users receive on self-service sign-up (`default_signup_plan_id`)\nand Google/OIDC JIT provisioning (`default_jit_plan_id`) (`CR-049`). Pending\nuser invites override these defaults. Enforced strictly by Casbin `platform_plan:read`.\n",
+        "operationId": "getPlatformOnboardingSettings",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "default_jit_plan_id": "free",
+                  "default_jit_plan_name": "Free",
+                  "default_signup_plan_id": "free",
+                  "default_signup_plan_name": "Free",
+                  "updated_at": "2026-12-15T00:00:00Z",
+                  "updated_by": "seed",
+                  "version": 1
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/PlatformOnboardingSettings"
+                }
+              }
+            },
+            "description": "Current platform onboarding default plan settings.",
+            "headers": {
+              "X-Hugo-Version": {
+                "$ref": "#/components/headers/Version"
+              },
+              "X-RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateRemaining"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "apiKey": []
+          }
+        ],
+        "summary": "Get default plans for new user sign-up and OIDC JIT provisioning (Platform Admin)",
+        "tags": [
+          "platform"
+        ],
+        "x-audience": "internal",
+        "x-authz": {
+          "act": "read",
+          "obj": "platform_plan"
+        },
+        "x-status": "implemented",
+        "x-ticket": "CR-049"
+      },
+      "put": {
+        "description": "Updates the default subscription plans assigned to uninvited new users on\nself-service sign-up and Google/OIDC JIT provisioning (`CR-049`). Accepts any\nactive plan slug including `blocked` (`Blocked / Deactivated`) and appends\nan immutable `platform_admin_audit` record. Enforced strictly by Casbin `platform_plan:write`.\n",
+        "operationId": "putPlatformOnboardingSettings",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "example": {
+                "default_jit_plan_id": "free",
+                "default_signup_plan_id": "blocked",
+                "reason": "Hold uninvited sign-ups until approved"
+              },
+              "schema": {
+                "$ref": "#/components/schemas/PlatformOnboardingSettingsUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "audit_id": "01J00000000000000000PAUD99",
+                  "default_jit_plan_id": "free",
+                  "default_jit_plan_name": "Free",
+                  "default_signup_plan_id": "blocked",
+                  "default_signup_plan_name": "Blocked / Deactivated",
+                  "updated_at": "2026-12-15T12:00:00Z",
+                  "updated_by": "user:01J00000000000000000PLAT01",
+                  "version": 2
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/PlatformOnboardingSettings"
+                }
+              }
+            },
+            "description": "Updated platform onboarding default plan settings.",
+            "headers": {
+              "X-Hugo-Version": {
+                "$ref": "#/components/headers/Version"
+              },
+              "X-RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateRemaining"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Validation"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "apiKey": []
+          }
+        ],
+        "summary": "Update default plans for new user sign-up and OIDC JIT provisioning (Platform Admin)",
+        "tags": [
+          "platform"
+        ],
+        "x-audience": "internal",
+        "x-authz": {
+          "act": "write",
+          "obj": "platform_plan"
+        },
+        "x-status": "implemented",
+        "x-ticket": "CR-049"
+      }
+    },
     "/api/v1/platform/token-policies": {
       "get": {
         "description": "Returns platform-wide default lifetimes and hard min/max bounds for all 5\ntoken classes. Enforced by `x-authz: {obj: platform, act: read}`.\n",
@@ -66304,6 +67241,23 @@
             "name": "q",
             "required": false,
             "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional lifecycle status filter (`all`, `active`, `invited`, `blocked`, `suspended`, `disabled`; `CR-049`).",
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "enum": [
+                "all",
+                "active",
+                "invited",
+                "blocked",
+                "suspended",
+                "disabled"
+              ],
               "type": "string"
             }
           }

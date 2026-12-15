@@ -364,6 +364,8 @@ import 'package:hugo_api/src/model/platform_inference_metering_summary.dart';
 import 'package:hugo_api/src/model/platform_jev_overview.dart';
 import 'package:hugo_api/src/model/platform_jev_settings.dart';
 import 'package:hugo_api/src/model/platform_maintenance_state.dart';
+import 'package:hugo_api/src/model/platform_onboarding_settings.dart';
+import 'package:hugo_api/src/model/platform_onboarding_settings_update_request.dart';
 import 'package:hugo_api/src/model/platform_org.dart';
 import 'package:hugo_api/src/model/platform_org_create_request.dart';
 import 'package:hugo_api/src/model/platform_org_list.dart';
@@ -386,6 +388,10 @@ import 'package:hugo_api/src/model/platform_token_policy_list.dart';
 import 'package:hugo_api/src/model/platform_token_policy_put_request.dart';
 import 'package:hugo_api/src/model/platform_user.dart';
 import 'package:hugo_api/src/model/platform_user_create_request.dart';
+import 'package:hugo_api/src/model/platform_user_invite.dart';
+import 'package:hugo_api/src/model/platform_user_invite_create_request.dart';
+import 'package:hugo_api/src/model/platform_user_invite_list.dart';
+import 'package:hugo_api/src/model/platform_user_invite_update_request.dart';
 import 'package:hugo_api/src/model/platform_user_list.dart';
 import 'package:hugo_api/src/model/platform_user_membership_assign_request.dart';
 import 'package:hugo_api/src/model/platform_user_update_request.dart';
@@ -1949,6 +1955,10 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return PlatformJevSettings.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PlatformMaintenanceState':
           return PlatformMaintenanceState.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PlatformOnboardingSettings':
+          return PlatformOnboardingSettings.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PlatformOnboardingSettingsUpdateRequest':
+          return PlatformOnboardingSettingsUpdateRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PlatformOrg':
           return PlatformOrg.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PlatformOrgCreateRequest':
@@ -2014,6 +2024,14 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return PlatformUser.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PlatformUserCreateRequest':
           return PlatformUserCreateRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PlatformUserInvite':
+          return PlatformUserInvite.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PlatformUserInviteCreateRequest':
+          return PlatformUserInviteCreateRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PlatformUserInviteList':
+          return PlatformUserInviteList.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PlatformUserInviteUpdateRequest':
+          return PlatformUserInviteUpdateRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PlatformUserList':
           return PlatformUserList.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PlatformUserMembershipAssignRequest':

@@ -107,6 +107,16 @@ func (h *MeHandler) enrichMeTenancy(ctx context.Context, principal Principal, pa
 				slug := strings.TrimSpace(acct.Slug)
 				payload.AccountSlug = &slug
 			}
+			planID := strings.ToLower(strings.TrimSpace(acct.PlanID))
+			if planID != "" {
+				payload.PlanId = &planID
+				planName := h.lookupPlanDisplayName(ctx, planID)
+				if planName != "" {
+					payload.PlanName = &planName
+				}
+				blocked := corestore.IsBlockedPlanID(planID)
+				payload.AccountBlocked = &blocked
+			}
 			if activeKind == corestore.AccountKindOrg {
 				oid := acct.ID
 				oname := acct.Name
@@ -117,6 +127,19 @@ func (h *MeHandler) enrichMeTenancy(ctx context.Context, principal Principal, pa
 			}
 		}
 	}
+	if userID != "" && (payload.AccountBlocked == nil || !*payload.AccountBlocked) {
+		if personalBlocked, blkErr := h.store.HasBlockedPersonalAccount(ctx, userID); blkErr == nil && personalBlocked {
+			blocked := true
+			blockedID := corestore.BlockedPlanID
+			blockedName := h.lookupPlanDisplayName(ctx, blockedID)
+			if blockedName == "" {
+				blockedName = corestore.BlockedPlanName
+			}
+			payload.AccountBlocked = &blocked
+			payload.PlanId = &blockedID
+			payload.PlanName = &blockedName
+		}
+	}
 
 	ak := gen.MeAccountKind(activeKind)
 	mt := gen.MeMembershipType(corestore.MembershipTypeForAccountKind(activeKind))
@@ -125,6 +148,17 @@ func (h *MeHandler) enrichMeTenancy(ctx context.Context, principal Principal, pa
 
 	if userID == "" || h.store.DB() == nil {
 		return
+	}
+
+	if corestore.HasTable(h.store.DB(), "user_password_credentials") {
+		var credCount int64
+		if err := h.store.DB().WithContext(ctx).
+			Table("user_password_credentials").
+			Where("user_id = ?", userID).
+			Count(&credCount).Error; err == nil {
+			hasPw := credCount > 0
+			payload.HasPassword = &hasPw
+		}
 	}
 
 	type membershipRow struct {
@@ -502,6 +536,27 @@ func WireApp(a *app.App) {
 	}
 	a.Server = srv
 	a.APIMiddlewares = append(a.APIMiddlewares, mw.Handler)
+}
+
+func (h *MeHandler) lookupPlanDisplayName(ctx context.Context, planID string) string {
+	pid := strings.ToLower(strings.TrimSpace(planID))
+	if pid == "" {
+		return ""
+	}
+	if h != nil && h.store != nil && h.store.DB() != nil && corestore.HasTable(h.store.DB(), "plans") {
+		var row struct {
+			Name string `gorm:"column:name"`
+		}
+		if err := h.store.DB().WithContext(ctx).Table("plans").Select("name").Where("id = ?", pid).Take(&row).Error; err == nil {
+			if name := strings.TrimSpace(row.Name); name != "" {
+				return name
+			}
+		}
+	}
+	if corestore.IsBlockedPlanID(pid) {
+		return corestore.BlockedPlanName
+	}
+	return pid
 }
 
 func resolveAppSessionSigningKey(ctx context.Context, a *app.App) string {

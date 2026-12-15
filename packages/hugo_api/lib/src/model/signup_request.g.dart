@@ -17,6 +17,14 @@ abstract class _$SignupRequestCWProxy {
 
   SignupRequest displayName(String? displayName);
 
+  SignupRequest firstName(String? firstName);
+
+  SignupRequest lastName(String? lastName);
+
+  SignupRequest age(int? age);
+
+  SignupRequest phoneNumber(String? phoneNumber);
+
   /// This function **does support** nullification of nullable fields. All `null` values passed to `non-nullable` fields will be ignored. You can also use `SignupRequest(...).copyWith.fieldName(...)` to override fields one at a time with nullification support.
   ///
   /// Usage
@@ -29,6 +37,10 @@ abstract class _$SignupRequestCWProxy {
     String? signupSecret,
     String? username,
     String? displayName,
+    String? firstName,
+    String? lastName,
+    int? age,
+    String? phoneNumber,
   });
 }
 
@@ -56,6 +68,19 @@ class _$SignupRequestCWProxyImpl implements _$SignupRequestCWProxy {
       this(displayName: displayName);
 
   @override
+  SignupRequest firstName(String? firstName) => this(firstName: firstName);
+
+  @override
+  SignupRequest lastName(String? lastName) => this(lastName: lastName);
+
+  @override
+  SignupRequest age(int? age) => this(age: age);
+
+  @override
+  SignupRequest phoneNumber(String? phoneNumber) =>
+      this(phoneNumber: phoneNumber);
+
+  @override
   /// This function **does support** nullification of nullable fields. All `null` values passed to `non-nullable` fields will be ignored. You can also use `SignupRequest(...).copyWith.fieldName(...)` to override fields one at a time with nullification support.
   ///
   /// Usage
@@ -68,6 +93,10 @@ class _$SignupRequestCWProxyImpl implements _$SignupRequestCWProxy {
     Object? signupSecret = const $CopyWithPlaceholder(),
     Object? username = const $CopyWithPlaceholder(),
     Object? displayName = const $CopyWithPlaceholder(),
+    Object? firstName = const $CopyWithPlaceholder(),
+    Object? lastName = const $CopyWithPlaceholder(),
+    Object? age = const $CopyWithPlaceholder(),
+    Object? phoneNumber = const $CopyWithPlaceholder(),
   }) {
     return SignupRequest(
       email: email == const $CopyWithPlaceholder()
@@ -90,6 +119,22 @@ class _$SignupRequestCWProxyImpl implements _$SignupRequestCWProxy {
           ? _value.displayName
           // ignore: cast_nullable_to_non_nullable
           : displayName as String?,
+      firstName: firstName == const $CopyWithPlaceholder()
+          ? _value.firstName
+          // ignore: cast_nullable_to_non_nullable
+          : firstName as String?,
+      lastName: lastName == const $CopyWithPlaceholder()
+          ? _value.lastName
+          // ignore: cast_nullable_to_non_nullable
+          : lastName as String?,
+      age: age == const $CopyWithPlaceholder()
+          ? _value.age
+          // ignore: cast_nullable_to_non_nullable
+          : age as int?,
+      phoneNumber: phoneNumber == const $CopyWithPlaceholder()
+          ? _value.phoneNumber
+          // ignore: cast_nullable_to_non_nullable
+          : phoneNumber as String?,
     );
   }
 }
@@ -113,6 +158,10 @@ SignupRequest _$SignupRequestFromJson(Map<String, dynamic> json) =>
         signupSecret: $checkedConvert('signupSecret', (v) => v as String?),
         username: $checkedConvert('username', (v) => v as String?),
         displayName: $checkedConvert('displayName', (v) => v as String?),
+        firstName: $checkedConvert('firstName', (v) => v as String?),
+        lastName: $checkedConvert('lastName', (v) => v as String?),
+        age: $checkedConvert('age', (v) => (v as num?)?.toInt()),
+        phoneNumber: $checkedConvert('phoneNumber', (v) => v as String?),
       );
       return val;
     });
@@ -124,4 +173,8 @@ Map<String, dynamic> _$SignupRequestToJson(SignupRequest instance) =>
       'signupSecret': ?instance.signupSecret,
       'username': ?instance.username,
       'displayName': ?instance.displayName,
+      'firstName': ?instance.firstName,
+      'lastName': ?instance.lastName,
+      'age': ?instance.age,
+      'phoneNumber': ?instance.phoneNumber,
     };

@@ -29,6 +29,8 @@ class PlatformUserCreateRequest {
      this.accountId,
 
      this.role,
+
+     this.planId,
   });
 
   @JsonKey(
@@ -92,6 +94,19 @@ class PlatformUserCreateRequest {
 
 
 
+      /// Optional subscription plan slug for new standalone `individual` workspaces (defaults to `platform_onboarding_settings.default_signup_plan_id`, `CR-049`).
+  @JsonKey(
+    
+    name: r'plan_id',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? planId;
+
+
+
 
 
     @override
@@ -100,7 +115,8 @@ class PlatformUserCreateRequest {
       other.displayName == displayName &&
       other.membershipType == membershipType &&
       other.accountId == accountId &&
-      other.role == role;
+      other.role == role &&
+      other.planId == planId;
 
     @override
     int get hashCode =>
@@ -108,7 +124,8 @@ class PlatformUserCreateRequest {
         displayName.hashCode +
         membershipType.hashCode +
         accountId.hashCode +
-        role.hashCode;
+        role.hashCode +
+        planId.hashCode;
 
   factory PlatformUserCreateRequest.fromJson(Map<String, dynamic> json) => _$PlatformUserCreateRequestFromJson(json);
 

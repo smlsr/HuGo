@@ -303,6 +303,8 @@ func (h *Handler) writeStoreError(w http.ResponseWriter, r *http.Request, err er
 		httpx.ErrorContext(w, r.Context(), http.StatusConflict, httpx.CodeConflict, err)
 	case errors.Is(err, ports.ErrInvalidInput), errors.Is(err, tiersstore.ErrInvalidInput):
 		httpx.ErrorContext(w, r.Context(), http.StatusUnprocessableEntity, httpx.CodeValidationFailed, err)
+	case errors.Is(err, tiersstore.ErrAccountBlocked):
+		httpx.ErrorContext(w, r.Context(), http.StatusForbidden, httpx.CodeAccountBlocked, err)
 	case errors.Is(err, tiersstore.ErrOrgRequired):
 		httpx.ErrorContext(w, r.Context(), http.StatusForbidden, CodeTeamInferenceOrgRequired, err)
 	case errors.Is(err, tiersstore.ErrTeamTokenDisabled),

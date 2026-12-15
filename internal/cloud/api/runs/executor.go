@@ -974,6 +974,20 @@ func (e *CloudExecutor) executeRun(
 	stopCancelWatch := e.startRemoteCancelWatcher(ctx, live, run.AccountID, run.ID)
 	defer stopCancelWatch()
 
+	// CR-049: refuse cloud run execution fail-closed when the account is on the
+	// system-protected `blocked` plan or when the account plan lookup fails.
+	blocked, blkErr := e.isAccountBlocked(ctx, run.AccountID)
+	if blkErr != nil {
+		workerOutcome = "error"
+		e.finishEarlyError(ctx, live, sink, run, fmt.Errorf("verify account plan: %w", blkErr))
+		return
+	}
+	if blocked {
+		workerOutcome = "account_blocked"
+		e.failRun(ctx, sink, run, "account_blocked", errors.New("account is blocked or deactivated"))
+		return
+	}
+
 	history, err := e.loadConversationHistory(ctx, run.AccountID, conv.ID)
 	if err != nil {
 		workerOutcome = "error"
@@ -1224,6 +1238,29 @@ func (e *CloudExecutor) finishEarlyError(ctx context.Context, live *cloudLiveRun
 		err = errors.New("cloud run timed out")
 	}
 	e.failRun(ctx, sink, run, errCode, err)
+}
+
+func (e *CloudExecutor) isAccountBlocked(ctx context.Context, accountID string) (bool, error) {
+	if e == nil || e.db == nil || strings.TrimSpace(accountID) == "" {
+		return false, nil
+	}
+	var planID string
+	if err := e.withTenantTx(ctx, accountID, func(tx *gorm.DB) error {
+		var row struct {
+			PlanID string `gorm:"column:plan_id"`
+		}
+		if err := tx.Table("accounts").Select("plan_id").Where("id = ?", accountID).Take(&row).Error; err != nil {
+			return err
+		}
+		planID = row.PlanID
+		return nil
+	}); err != nil {
+		if corestore.IsMissingTableError(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("lookup account plan: %w", err)
+	}
+	return corestore.IsBlockedPlanID(planID), nil
 }
 
 func (e *CloudExecutor) failRun(ctx context.Context, sink *cloudRunEventSink, run bots.Run, errCode string, err error) {

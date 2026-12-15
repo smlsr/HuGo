@@ -27,6 +27,16 @@ class UserProfile {
 
      this.displayName,
 
+     this.firstName,
+
+     this.lastName,
+
+     this.age,
+
+     this.phoneNumber,
+
+     this.hasPassword,
+
      this.avatarUrl,
 
      this.locale,
@@ -76,6 +86,73 @@ class UserProfile {
 
 
   final String? displayName;
+
+
+
+      /// Required minimum profile first name (`CR-049`).
+  @JsonKey(
+    
+    name: r'first_name',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? firstName;
+
+
+
+      /// Required minimum profile last name (`CR-049`).
+  @JsonKey(
+    
+    name: r'last_name',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? lastName;
+
+
+
+      /// Required minimum profile age (`13..150`, `CR-049`).
+          // minimum: 13
+          // maximum: 150
+  @JsonKey(
+    
+    name: r'age',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final int? age;
+
+
+
+      /// Required minimum profile phone number in E.164 or standard format (`CR-049`).
+  @JsonKey(
+    
+    name: r'phone_number',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? phoneNumber;
+
+
+
+      /// True when the user has a password credential configured; false for SSO-only accounts (`CR-049`).
+  @JsonKey(
+    
+    name: r'has_password',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final bool? hasPassword;
 
 
 
@@ -170,6 +247,11 @@ class UserProfile {
       other.userId == userId &&
       other.email == email &&
       other.displayName == displayName &&
+      other.firstName == firstName &&
+      other.lastName == lastName &&
+      other.age == age &&
+      other.phoneNumber == phoneNumber &&
+      other.hasPassword == hasPassword &&
       other.avatarUrl == avatarUrl &&
       other.locale == locale &&
       other.timezone == timezone &&
@@ -183,6 +265,11 @@ class UserProfile {
         userId.hashCode +
         email.hashCode +
         displayName.hashCode +
+        firstName.hashCode +
+        lastName.hashCode +
+        age.hashCode +
+        phoneNumber.hashCode +
+        hasPassword.hashCode +
         avatarUrl.hashCode +
         locale.hashCode +
         timezone.hashCode +

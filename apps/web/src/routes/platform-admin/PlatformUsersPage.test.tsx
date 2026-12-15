@@ -445,4 +445,656 @@ describe('CR-034 PlatformUsersPage (S57 /admin/platform/users)', () => {
       }
     }
   });
+
+  it('CR-049 AC1/AC3/AC4: invites a user with explicit plan, filters INVITED, updates/resends/revokes invite, and blocks/restores an active user', async () => {
+    const user = userEvent.setup();
+    const INVITED_USER_ID = '01J0000000000000000INV0001';
+    const INVITE_ID = '01J0000000000000000INVREC1';
+    const users = [
+      {
+        id: SOLO_USER_ID,
+        email: 'solo@example.com',
+        display_name: 'Solo User',
+        status: 'active',
+        membership_type: 'individual',
+        primary_account_id: SOLO_ACCT_ID,
+        primary_account_slug: 'solo-user',
+        primary_account_name: 'Solo User Personal',
+        primary_account_kind: 'personal',
+        primary_role: 'owner',
+        primary_plan_id: 'free',
+        primary_plan_name: 'Free',
+        account_blocked: false,
+        personal_plan_blocked: false,
+        memberships: [],
+      },
+    ];
+    const invitePosts: Array<Record<string, unknown>> = [];
+    const invitePatches: Array<Record<string, unknown>> = [];
+    const userPatches: Array<Record<string, unknown>> = [];
+    let revokedInviteId: string | null = null;
+
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const req = input instanceof Request ? input : new Request(input, init);
+      const url = new URL(req.url, 'http://localhost');
+      const method = req.method.toUpperCase();
+
+      if (url.pathname === '/api/v1/platform/orgs') {
+        return new Response(JSON.stringify({ items: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.pathname === '/api/v1/platform/plans') {
+        return new Response(
+          JSON.stringify({
+            items: [
+              { id: 'free', slug: 'free', display_name: 'Free', status: 'active' },
+              { id: 'pro', slug: 'pro', display_name: 'Pro', status: 'active' },
+              {
+                id: 'blocked',
+                slug: 'blocked',
+                display_name: 'Blocked / Deactivated',
+                status: 'active',
+                system_protected: true,
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.pathname === '/api/v1/platform/users' && method === 'GET') {
+        return new Response(JSON.stringify({ items: users }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.pathname === '/api/v1/platform/invites' && method === 'POST') {
+        const body = (await req.json()) as Record<string, unknown>;
+        invitePosts.push(body);
+        users.push({
+          id: INVITED_USER_ID,
+          email: String(body.email),
+          display_name: String(body.display_name ?? body.email),
+          status: 'invited',
+          membership_type: 'individual',
+          primary_account_id: '',
+          primary_account_slug: '',
+          primary_account_name: '',
+          primary_account_kind: 'personal',
+          primary_role: '',
+          primary_plan_id: String(body.plan_id ?? 'pro'),
+          primary_plan_name: body.plan_id === 'pro' ? 'Pro' : 'Free',
+          account_blocked: false,
+          personal_plan_blocked: false,
+          memberships: [],
+          ...( {
+            invite_id: INVITE_ID,
+            invited_plan_id: String(body.plan_id ?? 'pro'),
+            invited_plan_name: body.plan_id === 'pro' ? 'Pro' : 'Free',
+          } as Record<string, unknown> ),
+        } as (typeof users)[number]);
+        return new Response(
+          JSON.stringify({
+            id: INVITE_ID,
+            email: body.email,
+            user_id: INVITED_USER_ID,
+            plan_id: body.plan_id,
+            plan_name: 'Pro',
+            status: 'pending',
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.pathname === `/api/v1/platform/invites/${INVITE_ID}` && method === 'PATCH') {
+        const body = (await req.json()) as Record<string, unknown>;
+        invitePatches.push(body);
+        const target = users.find((u) => u.id === INVITED_USER_ID) as Record<string, unknown> | undefined;
+        if (target && body.plan_id) {
+          target.invited_plan_id = body.plan_id;
+          target.invited_plan_name = body.plan_id === 'free' ? 'Free' : 'Pro';
+        }
+        return new Response(
+          JSON.stringify({
+            id: INVITE_ID,
+            email: 'vip@acme.test',
+            user_id: INVITED_USER_ID,
+            plan_id: body.plan_id ?? 'pro',
+            plan_name: body.plan_id === 'free' ? 'Free' : 'Pro',
+            status: 'pending',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.pathname === `/api/v1/platform/invites/${INVITE_ID}` && method === 'DELETE') {
+        revokedInviteId = INVITE_ID;
+        const target = users.find((u) => u.id === INVITED_USER_ID);
+        if (target) target.status = 'disabled';
+        return new Response(
+          JSON.stringify({
+            id: INVITE_ID,
+            email: 'vip@acme.test',
+            user_id: INVITED_USER_ID,
+            plan_id: 'free',
+            status: 'revoked',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.pathname === `/api/v1/platform/users/${SOLO_USER_ID}` && method === 'PATCH') {
+        const body = (await req.json()) as Record<string, unknown>;
+        userPatches.push(body);
+        const target = users.find((u) => u.id === SOLO_USER_ID);
+        if (target) {
+          target.status = String(body.status ?? target.status);
+          target.primary_plan_id = String(body.plan_id ?? target.primary_plan_id);
+          target.primary_plan_name =
+            target.primary_plan_id === 'blocked' ? 'Blocked / Deactivated' : 'Free';
+          target.personal_plan_blocked = target.primary_plan_id === 'blocked';
+          target.account_blocked =
+            target.status === 'blocked' || target.personal_plan_blocked;
+        }
+        return new Response(JSON.stringify(target), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ detail: 'not found' }), { status: 404 });
+    }) as unknown as typeof fetch;
+
+    renderPlatformUsers({ fetchImpl });
+
+    await waitFor(() => {
+      expect(screen.getByTestId(`platform-user-row-${SOLO_USER_ID}`)).toBeInTheDocument();
+    });
+
+    // AC1 & AC3: Invite vip@acme.test onto Pro plan.
+    await user.click(screen.getByTestId('platform-users-invite-toggle'));
+    await user.type(screen.getByTestId('platform-invite-email'), 'vip@acme.test');
+    await user.type(screen.getByTestId('platform-invite-display-name'), 'VIP Invitee');
+    await user.selectOptions(screen.getByTestId('platform-invite-plan'), 'pro');
+    await user.type(screen.getByTestId('platform-invite-note'), 'Design partner');
+    await user.click(screen.getByTestId('platform-invite-submit'));
+
+    await waitFor(() => {
+      expect(invitePosts.length).toBe(1);
+      expect(screen.getByTestId(`platform-user-status-${INVITED_USER_ID}`)).toHaveTextContent(
+        'INVITED',
+      );
+    });
+    expect(invitePosts[0]).toMatchObject({
+      email: 'vip@acme.test',
+      display_name: 'VIP Invitee',
+      plan_id: 'pro',
+      note: 'Design partner',
+    });
+
+    // Filter to Invited only.
+    await user.click(screen.getByTestId('platform-users-filter-invited'));
+    expect(screen.getByTestId(`platform-user-row-${INVITED_USER_ID}`)).toBeInTheDocument();
+    expect(screen.queryByTestId(`platform-user-row-${SOLO_USER_ID}`)).not.toBeInTheDocument();
+
+    // Update invited plan, resend, and revoke invite.
+    await user.selectOptions(screen.getByTestId(`platform-invite-plan-select-${INVITE_ID}`), 'free');
+    await user.click(screen.getByTestId(`platform-invite-resend-${INVITE_ID}`));
+    await waitFor(() => {
+      expect(invitePatches.length).toBe(2);
+    });
+    await user.click(screen.getByTestId(`platform-invite-revoke-${INVITE_ID}`));
+    await waitFor(() => {
+      expect(revokedInviteId).toBe(INVITE_ID);
+    });
+
+    // Switch back to All, block Solo User onto blocked plan (keeping status active), then restore back to Free.
+    await user.click(screen.getByTestId('platform-users-filter-all'));
+    await waitFor(() => {
+      expect(screen.getByTestId(`platform-user-block-${SOLO_USER_ID}`)).toBeInTheDocument();
+    });
+    await user.click(screen.getByTestId(`platform-user-block-${SOLO_USER_ID}`));
+    await waitFor(() => {
+      expect(screen.getByTestId(`platform-user-status-${SOLO_USER_ID}`)).toHaveTextContent(
+        'active',
+      );
+      expect(screen.getByTestId(`platform-user-plan-${SOLO_USER_ID}`)).toHaveTextContent(
+        'Blocked / Deactivated',
+      );
+      expect(screen.getByTestId(`platform-user-restore-${SOLO_USER_ID}`)).toBeInTheDocument();
+    });
+    await user.click(screen.getByTestId(`platform-user-restore-${SOLO_USER_ID}`));
+    await waitFor(() => {
+      expect(screen.getByTestId(`platform-user-status-${SOLO_USER_ID}`)).toHaveTextContent(
+        'active',
+      );
+      expect(screen.getByTestId(`platform-user-plan-${SOLO_USER_ID}`)).toHaveTextContent('Free');
+    });
+    expect(userPatches).toEqual([
+      { plan_id: 'blocked' },
+      { status: 'active', plan_id: 'free' },
+    ]);
+  });
+
+  it('CR-049 Bugbot Regressions: org member edits omit plan_id (no 409 / personal plan clobber) and Block/Restore keeps active status', async () => {
+    const user = userEvent.setup();
+    const DUAL_USER_ID = '01J0000000000000000DUAL001';
+    const SUSPENDED_USER_ID = '01J0000000000000000SUSP001';
+    const STATUS_BLOCKED_ORG_USER_ID = '01J0000000000000000SBO0001';
+    const ORG_PLAN_BLOCKED_USER_ID = '01J0000000000000000OPB0001';
+    const SECONDARY_ORG_BLOCKED_USER_ID = '01J0000000000000000SOB0001';
+    const PERSONAL_BLOCKED_ORG_USER_ID = '01J0000000000000000PBO0001';
+
+    type MockUser = {
+      id: string;
+      email: string;
+      display_name: string;
+      status: string;
+      membership_type: 'individual' | 'member';
+      primary_account_id: string;
+      primary_account_slug: string;
+      primary_account_name: string;
+      primary_account_kind: 'personal' | 'org';
+      primary_role: string;
+      primary_plan_id: string;
+      primary_plan_name: string;
+      account_blocked: boolean;
+      personal_plan_blocked: boolean;
+      memberships: Array<{
+        account_id: string;
+        account_name: string;
+        account_slug: string;
+        account_kind: 'personal' | 'org';
+        role: string;
+      }>;
+    };
+
+    const users: MockUser[] = [
+      {
+        id: OWNER_USER_ID,
+        email: 'owner@acme.test',
+        display_name: 'Acme Owner',
+        status: 'active',
+        membership_type: 'member',
+        primary_account_id: ACME_ID,
+        primary_account_slug: 'acme',
+        primary_account_name: 'Acme Robotics',
+        primary_account_kind: 'org',
+        primary_role: 'owner',
+        primary_plan_id: 'team',
+        primary_plan_name: 'Team',
+        account_blocked: false,
+        personal_plan_blocked: false,
+        memberships: [
+          {
+            account_id: ACME_ID,
+            account_name: 'Acme Robotics',
+            account_slug: 'acme',
+            account_kind: 'org',
+            role: 'owner',
+          },
+        ],
+      },
+      {
+        id: DUAL_USER_ID,
+        email: 'dual@acme.test',
+        display_name: 'Dual Member',
+        status: 'active',
+        membership_type: 'member',
+        primary_account_id: ACME_ID,
+        primary_account_slug: 'acme',
+        primary_account_name: 'Acme Robotics',
+        primary_account_kind: 'org',
+        primary_role: 'member',
+        primary_plan_id: 'team',
+        primary_plan_name: 'Team',
+        account_blocked: false,
+        personal_plan_blocked: false,
+        memberships: [
+          {
+            account_id: ACME_ID,
+            account_name: 'Acme Robotics',
+            account_slug: 'acme',
+            account_kind: 'org',
+            role: 'member',
+          },
+          {
+            account_id: SOLO_ACCT_ID,
+            account_name: 'Dual Personal',
+            account_slug: 'dual-personal',
+            account_kind: 'personal',
+            role: 'owner',
+          },
+        ],
+      },
+      {
+        id: SUSPENDED_USER_ID,
+        email: 'suspended@example.com',
+        display_name: 'Suspended User',
+        status: 'suspended',
+        membership_type: 'individual',
+        primary_account_id: '01J0000000000000000SUSPACC',
+        primary_account_slug: 'suspended-personal',
+        primary_account_name: 'Suspended Personal',
+        primary_account_kind: 'personal',
+        primary_role: 'owner',
+        primary_plan_id: 'blocked',
+        primary_plan_name: 'Blocked / Deactivated',
+        account_blocked: true,
+        personal_plan_blocked: true,
+        memberships: [],
+      },
+      {
+        id: STATUS_BLOCKED_ORG_USER_ID,
+        email: 'statusblocked@acme.test',
+        display_name: 'Status Blocked Org Member',
+        status: 'blocked',
+        membership_type: 'member',
+        primary_account_id: ACME_ID,
+        primary_account_slug: 'acme',
+        primary_account_name: 'Acme Robotics',
+        primary_account_kind: 'org',
+        primary_role: 'member',
+        primary_plan_id: 'enterprise',
+        primary_plan_name: 'Enterprise',
+        account_blocked: true,
+        personal_plan_blocked: false,
+        memberships: [
+          {
+            account_id: ACME_ID,
+            account_name: 'Acme Robotics',
+            account_slug: 'acme',
+            account_kind: 'org',
+            role: 'member',
+          },
+        ],
+      },
+      {
+        id: ORG_PLAN_BLOCKED_USER_ID,
+        email: 'orgplanblocked@acme.test',
+        display_name: 'Org Plan Blocked Member',
+        status: 'active',
+        membership_type: 'member',
+        primary_account_id: '01J0000000000000000BLKO001',
+        primary_account_slug: 'blocked-org',
+        primary_account_name: 'Blocked Org',
+        primary_account_kind: 'org',
+        primary_role: 'member',
+        primary_plan_id: 'blocked',
+        primary_plan_name: 'Blocked / Deactivated',
+        account_blocked: true,
+        personal_plan_blocked: false,
+        memberships: [
+          {
+            account_id: '01J0000000000000000BLKO001',
+            account_name: 'Blocked Org',
+            account_slug: 'blocked-org',
+            account_kind: 'org',
+            role: 'member',
+          },
+        ],
+      },
+      {
+        id: SECONDARY_ORG_BLOCKED_USER_ID,
+        email: 'secondaryorgblocked@acme.test',
+        display_name: 'Secondary Org Blocked Member',
+        status: 'active',
+        membership_type: 'member',
+        primary_account_id: ACME_ID,
+        primary_account_slug: 'acme',
+        primary_account_name: 'Acme Robotics',
+        primary_account_kind: 'org',
+        primary_role: 'member',
+        primary_plan_id: 'enterprise',
+        primary_plan_name: 'Enterprise',
+        account_blocked: false,
+        personal_plan_blocked: false,
+        memberships: [
+          {
+            account_id: ACME_ID,
+            account_name: 'Acme Robotics',
+            account_slug: 'acme',
+            account_kind: 'org',
+            role: 'member',
+          },
+          {
+            account_id: '01J0000000000000000BLKO001',
+            account_name: 'Blocked Org',
+            account_slug: 'blocked-org',
+            account_kind: 'org',
+            role: 'member',
+          },
+        ],
+      },
+      {
+        id: PERSONAL_BLOCKED_ORG_USER_ID,
+        email: 'personalblockedorg@acme.test',
+        display_name: 'Personal Blocked Org Member',
+        status: 'active',
+        membership_type: 'member',
+        primary_account_id: ACME_ID,
+        primary_account_slug: 'acme',
+        primary_account_name: 'Acme Robotics',
+        primary_account_kind: 'org',
+        primary_role: 'member',
+        primary_plan_id: 'enterprise',
+        primary_plan_name: 'Enterprise',
+        account_blocked: true,
+        personal_plan_blocked: true,
+        memberships: [
+          {
+            account_id: ACME_ID,
+            account_name: 'Acme Robotics',
+            account_slug: 'acme',
+            account_kind: 'org',
+            role: 'member',
+          },
+          {
+            account_id: '01J0000000000000000PBOACC1',
+            account_name: 'Personal Blocked Workspace',
+            account_slug: 'personal-blocked-org',
+            account_kind: 'personal',
+            role: 'owner',
+          },
+        ],
+      },
+    ];
+
+    const patchesByUser: Record<string, Array<Record<string, unknown>>> = {};
+
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const req = input instanceof Request ? input : new Request(input, init);
+      const url = new URL(req.url, 'http://localhost');
+      const method = req.method.toUpperCase();
+
+      if (url.pathname === '/api/v1/platform/orgs') {
+        return new Response(
+          JSON.stringify({
+            items: [
+              {
+                id: ACME_ID,
+                name: 'Acme Robotics',
+                slug: 'acme',
+                plan_id: 'team',
+                kind: 'org',
+                membership_type: 'member',
+                member_count: 2,
+                bot_count: 1,
+                rule_count: 0,
+                created_at: '2026-01-01T00:00:00Z',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.pathname === '/api/v1/platform/plans') {
+        return new Response(
+          JSON.stringify({
+            items: [
+              { id: 'free', slug: 'free', display_name: 'Free', status: 'active' },
+              { id: 'pro', slug: 'pro', display_name: 'Pro', status: 'active' },
+              { id: 'team', slug: 'team', display_name: 'Team', status: 'active' },
+              {
+                id: 'blocked',
+                slug: 'blocked',
+                display_name: 'Blocked / Deactivated',
+                status: 'active',
+                system_protected: true,
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.pathname === '/api/v1/platform/users' && method === 'GET') {
+        return new Response(JSON.stringify({ items: users }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.pathname.startsWith('/api/v1/platform/users/') && method === 'PATCH') {
+        const uid = url.pathname.replace('/api/v1/platform/users/', '');
+        const body = (await req.json()) as Record<string, unknown>;
+        patchesByUser[uid] = [...(patchesByUser[uid] ?? []), body];
+        const target = users.find((u) => u.id === uid);
+        if (!target) {
+          return new Response(JSON.stringify({ detail: 'not found' }), { status: 404 });
+        }
+        if (typeof body.display_name === 'string') target.display_name = body.display_name;
+        if (typeof body.status === 'string') target.status = body.status;
+        if (typeof body.plan_id === 'string') {
+          if (target.primary_account_kind === 'personal') {
+            target.primary_plan_id = body.plan_id;
+            target.primary_plan_name =
+              body.plan_id === 'blocked' ? 'Blocked / Deactivated' : 'Free';
+          }
+          target.personal_plan_blocked = body.plan_id === 'blocked';
+        }
+        target.account_blocked =
+          target.status === 'blocked' ||
+          target.personal_plan_blocked ||
+          target.primary_plan_id === 'blocked';
+        return new Response(JSON.stringify(target), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ detail: 'not found' }), { status: 404 });
+    }) as unknown as typeof fetch;
+
+    renderPlatformUsers({ fetchImpl });
+
+    await waitFor(() => {
+      expect(screen.getByTestId(`platform-user-row-${OWNER_USER_ID}`)).toBeInTheDocument();
+    });
+
+    // 1. Edit display_name on org-only user -> plan selector stays blank, PATCH omits plan_id.
+    await user.click(screen.getByTestId(`platform-user-edit-${OWNER_USER_ID}`));
+    expect(screen.getByTestId('platform-user-edit-plan')).toHaveValue('');
+    const editName = screen.getByTestId('platform-user-edit-name');
+    await user.clear(editName);
+    await user.type(editName, 'Acme Owner Updated');
+    await user.click(screen.getByTestId('platform-user-edit-save'));
+    await waitFor(() => {
+      expect(patchesByUser[OWNER_USER_ID]?.length).toBe(1);
+    });
+    expect(patchesByUser[OWNER_USER_ID]?.[0]).toEqual({ display_name: 'Acme Owner Updated' });
+
+    // 2. Edit display_name on dual-membership user -> PATCH omits plan_id (no personal plan clobber).
+    await user.click(screen.getByTestId(`platform-user-edit-${DUAL_USER_ID}`));
+    expect(screen.getByTestId('platform-user-edit-plan')).toHaveValue('');
+    const dualNameInput = screen.getByTestId('platform-user-edit-name');
+    await user.clear(dualNameInput);
+    await user.type(dualNameInput, 'Dual Member Updated');
+    await user.click(screen.getByTestId('platform-user-edit-save'));
+    await waitFor(() => {
+      expect(patchesByUser[DUAL_USER_ID]?.length).toBe(1);
+    });
+    expect(patchesByUser[DUAL_USER_ID]?.[0]).toEqual({ display_name: 'Dual Member Updated' });
+
+    // 3. Click Block on org-only user -> sends ONLY `{ plan_id: 'blocked' }`, keeps status active,
+    // displays Blocked / Deactivated badge and Restore button; Restore sends `{ status: 'active', plan_id: 'free' }`.
+    await user.click(screen.getByTestId(`platform-user-block-${OWNER_USER_ID}`));
+    await waitFor(() => {
+      expect(screen.getByTestId(`platform-user-status-${OWNER_USER_ID}`)).toHaveTextContent(
+        'active',
+      );
+      expect(screen.getByTestId(`platform-user-plan-${OWNER_USER_ID}`)).toHaveTextContent(
+        'Blocked / Deactivated',
+      );
+      expect(screen.getByTestId(`platform-user-restore-${OWNER_USER_ID}`)).toBeInTheDocument();
+    });
+    expect(patchesByUser[OWNER_USER_ID]?.[1]).toEqual({ plan_id: 'blocked' });
+
+    await user.click(screen.getByTestId(`platform-user-restore-${OWNER_USER_ID}`));
+    await waitFor(() => {
+      expect(screen.getByTestId(`platform-user-block-${OWNER_USER_ID}`)).toBeInTheDocument();
+      expect(screen.getByTestId(`platform-user-plan-${OWNER_USER_ID}`)).toHaveTextContent('Team');
+    });
+    expect(patchesByUser[OWNER_USER_ID]?.[2]).toEqual({ status: 'active', plan_id: 'free' });
+
+    // 4. Restoring a previously suspended blocked user restores both status='active' and plan_id='free'.
+    await user.click(screen.getByTestId(`platform-user-restore-${SUSPENDED_USER_ID}`));
+    await waitFor(() => {
+      expect(patchesByUser[SUSPENDED_USER_ID]?.length).toBe(1);
+    });
+    expect(patchesByUser[SUSPENDED_USER_ID]?.[0]).toEqual({
+      status: 'active',
+      plan_id: 'free',
+    });
+
+    // 5. Restoring a status-blocked org member (realistic backend payload: status='blocked'
+    // ALWAYS pairs with account_blocked=true, personal_plan_blocked=false) sends ONLY
+    // `{ status: 'active' }` and omits plan_id so no personal workspace is provisioned or clobbered.
+    await user.click(screen.getByTestId(`platform-user-restore-${STATUS_BLOCKED_ORG_USER_ID}`));
+    await waitFor(() => {
+      expect(patchesByUser[STATUS_BLOCKED_ORG_USER_ID]?.length).toBe(1);
+    });
+    expect(patchesByUser[STATUS_BLOCKED_ORG_USER_ID]?.[0]).toEqual({ status: 'active' });
+
+    // 6. Active org member whose PRIMARY org is on plan='blocked' (account_blocked=true,
+    // personal_plan_blocked=false) clearly shows 'Org Blocked / Deactivated', hides per-user
+    // Restore, and STILL exposes per-user Block so an admin can block them personally.
+    expect(screen.getByTestId(`platform-user-plan-${ORG_PLAN_BLOCKED_USER_ID}`)).toHaveTextContent(
+      'Org Blocked / Deactivated',
+    );
+    expect(
+      screen.queryByTestId(`platform-user-restore-${ORG_PLAN_BLOCKED_USER_ID}`),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId(`platform-user-block-${ORG_PLAN_BLOCKED_USER_ID}`)).toBeInTheDocument();
+    await user.click(screen.getByTestId(`platform-user-block-${ORG_PLAN_BLOCKED_USER_ID}`));
+    await waitFor(() => {
+      expect(patchesByUser[ORG_PLAN_BLOCKED_USER_ID]?.length).toBe(1);
+      expect(
+        screen.getByTestId(`platform-user-restore-${ORG_PLAN_BLOCKED_USER_ID}`),
+      ).toBeInTheDocument();
+    });
+    expect(patchesByUser[ORG_PLAN_BLOCKED_USER_ID]?.[0]).toEqual({ plan_id: 'blocked' });
+    expect(screen.getByTestId(`platform-user-plan-${ORG_PLAN_BLOCKED_USER_ID}`)).toHaveTextContent(
+      /^Blocked \/ Deactivated$/,
+    );
+
+    // 7. Active multi-org member whose non-primary secondary org is on plan='blocked'
+    // (account_blocked=false, personal_plan_blocked=false) keeps primary plan display
+    // ('Enterprise'), hides Restore, and exposes Block.
+    expect(
+      screen.getByTestId(`platform-user-plan-${SECONDARY_ORG_BLOCKED_USER_ID}`),
+    ).toHaveTextContent('Enterprise');
+    expect(
+      screen.queryByTestId(`platform-user-restore-${SECONDARY_ORG_BLOCKED_USER_ID}`),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByTestId(`platform-user-block-${SECONDARY_ORG_BLOCKED_USER_ID}`),
+    ).toBeInTheDocument();
+
+    // 8. An active org member whose personal workspace IS on plan='blocked'
+    // (account_blocked=true, personal_plan_blocked=true) shows Restore and sends
+    // `{ status: 'active', plan_id: 'free' }`.
+    await user.click(screen.getByTestId(`platform-user-restore-${PERSONAL_BLOCKED_ORG_USER_ID}`));
+    await waitFor(() => {
+      expect(patchesByUser[PERSONAL_BLOCKED_ORG_USER_ID]?.length).toBe(1);
+    });
+    expect(patchesByUser[PERSONAL_BLOCKED_ORG_USER_ID]?.[0]).toEqual({
+      status: 'active',
+      plan_id: 'free',
+    });
+  });
 });

@@ -578,6 +578,7 @@ func (h *Handler) ListInferenceModels(w http.ResponseWriter, r *http.Request, pa
 				}
 				if errors.Is(evalErr, inferencetiers.ErrTeamTokenDisabled) ||
 					errors.Is(evalErr, inferencetiers.ErrTeamByokDisabled) ||
+					errors.Is(evalErr, inferencetiers.ErrAccountBlocked) ||
 					errors.Is(evalErr, inferencetiers.ErrPlanCloudInferenceDisabled) ||
 					errors.Is(evalErr, inferencetiers.ErrOrgCloudInferenceDisabled) ||
 					errors.Is(evalErr, inferencetiers.ErrModelNotEnabledInBifrost) ||
@@ -910,6 +911,9 @@ func (h *Handler) proxyEndpoint(w http.ResponseWriter, r *http.Request, spec end
 		}
 		if evalErr := orgEval.EvaluateOrgInferenceAccess(acctCtx, acctID, resolved.LogicalModel, aliases); evalErr != nil {
 			switch {
+			case errors.Is(evalErr, inferencetiers.ErrAccountBlocked):
+				h.logEvent(acctCtx, slog.LevelInfo, acctID, attr.botID, attr.runID, attr.selectionID, resolved.LogicalModel, resolved.Provider, "account_blocked", 0)
+				httpx.ErrorContext(w, acctCtx, http.StatusForbidden, httpx.CodeAccountBlocked, inferencetiers.ErrAccountBlocked)
 			case errors.Is(evalErr, inferencetiers.ErrPlanCloudInferenceDisabled):
 				h.logEvent(acctCtx, slog.LevelWarn, acctID, attr.botID, attr.runID, attr.selectionID, resolved.LogicalModel, resolved.Provider, "plan_cloud_inference_disabled", 0)
 				httpx.ErrorContext(w, acctCtx, http.StatusForbidden, "plan_cloud_inference_disabled", inferencetiers.ErrPlanCloudInferenceDisabled)
