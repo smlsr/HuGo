@@ -68,6 +68,7 @@ const (
 	CodeAlwaysOnLimit      = "always_on_limit"
 	CodeRoutineLimit       = "routine_limit"
 	CodeComputerHoursLimit = "computer_hours_limit"
+	CodeAccountBlocked     = "account_blocked"
 
 	// LimitError scopes distinguishing account-pool vs per-member vs per-bot ceilings.
 	ScopeAccount = "account"
@@ -914,6 +915,14 @@ func (s *Service) CheckCreateCompanion(ctx context.Context, accountID string, re
 	if err != nil {
 		return err
 	}
+	if corestore.IsBlockedPlanID(resolved.PlanID) {
+		s.log(ctx, resolved.AccountID, "", "", CodeAccountBlocked)
+		return &LimitError{
+			Code:   CodeAccountBlocked,
+			Scope:  ScopeAccount,
+			Detail: "account is blocked or deactivated",
+		}
+	}
 	limits := resolved.Effective
 
 	if baseProvider := NormalizeProvider(req.Provider); baseProvider != "" {
@@ -1046,6 +1055,14 @@ func (s *Service) CheckCreateBot(ctx context.Context, accountID string, opts ...
 	if err != nil {
 		return err
 	}
+	if corestore.IsBlockedPlanID(resolved.PlanID) {
+		s.log(ctx, resolved.AccountID, "", "", CodeAccountBlocked)
+		return &LimitError{
+			Code:   CodeAccountBlocked,
+			Scope:  ScopeAccount,
+			Detail: "account is blocked or deactivated",
+		}
+	}
 	limits := resolved.Effective
 
 	acctCtx := ports.WithAccount(ctx, resolved.AccountID)
@@ -1143,6 +1160,14 @@ func (s *Service) CheckAlwaysOn(ctx context.Context, accountID string, opts ...C
 	if err != nil {
 		return err
 	}
+	if corestore.IsBlockedPlanID(resolved.PlanID) {
+		s.log(ctx, resolved.AccountID, "", "", CodeAccountBlocked)
+		return &LimitError{
+			Code:   CodeAccountBlocked,
+			Scope:  ScopeAccount,
+			Detail: "account is blocked or deactivated",
+		}
+	}
 	if isLocalDockerSpec(req.Provider, req.Role) {
 		s.log(ctx, resolved.AccountID, "", "", "check_always_on_local_docker_ok")
 		return nil
@@ -1207,6 +1232,14 @@ func (s *Service) CheckRoutine(ctx context.Context, accountID, botID string) err
 	if err != nil {
 		return err
 	}
+	if corestore.IsBlockedPlanID(resolved.PlanID) {
+		s.log(ctx, resolved.AccountID, trimmedBot, "", CodeAccountBlocked)
+		return &LimitError{
+			Code:   CodeAccountBlocked,
+			Scope:  ScopeAccount,
+			Detail: "account is blocked or deactivated",
+		}
+	}
 	limits := resolved.Effective
 
 	acctCtx := ports.WithAccount(ctx, resolved.AccountID)
@@ -1237,13 +1270,21 @@ func (s *Service) CheckRoutine(ctx context.Context, accountID, botID string) err
 // Own-provider companions and local Docker computers consume zero included
 // hours and always pass without deducting from the included allowance.
 func (s *Service) CheckComputerHours(ctx context.Context, accountID string, req CheckComputerHoursRequest) error {
-	if !ConsumesIncludedHours(req.Provider, req.Role, req.ProviderRef, req.OwnProvider) {
-		s.log(ctx, accountID, "", "", "check_hours_unmetered_ok")
-		return nil
-	}
 	resolved, err := s.ResolveDetailed(ctx, accountID)
 	if err != nil {
 		return err
+	}
+	if corestore.IsBlockedPlanID(resolved.PlanID) {
+		s.log(ctx, resolved.AccountID, "", "", CodeAccountBlocked)
+		return &LimitError{
+			Code:   CodeAccountBlocked,
+			Scope:  ScopeAccount,
+			Detail: "account is blocked or deactivated",
+		}
+	}
+	if !ConsumesIncludedHours(req.Provider, req.Role, req.ProviderRef, req.OwnProvider) {
+		s.log(ctx, accountID, "", "", "check_hours_unmetered_ok")
+		return nil
 	}
 	usage, err := s.Usage(ctx, resolved.AccountID)
 	if err != nil {

@@ -31,6 +31,10 @@ cases:
     validate_schema: true
     body:
       display_name: Acme Owner
+      first_name: Acme
+      last_name: Owner
+      age: 35
+      phone_number: "+14155550101"
       locale: en-US
       timezone: America/New_York
       bio: Platform owner at Acme Robotics

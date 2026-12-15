@@ -36,6 +36,7 @@ const (
 	CodeInvalidRequest          = "invalid_request"
 	CodeInvalidCredentials      = "invalid_credentials"
 	CodeForbidden               = "forbidden"
+	CodeAccountBlocked          = "account_blocked"
 	CodeNotFound                = "not_found"
 	CodeConflict                = "conflict"
 	CodeValidationFailed        = "validation_failed"

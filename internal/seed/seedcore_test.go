@@ -50,8 +50,8 @@ const (
 	seedCoreGlobexID   = "01J0000000000000000000GLOB"
 	seedCorePlatformID = "01J0000000000000000000PLAT"
 
-	// 3 plans + 3 accounts + 11 users + 11 memberships + 12 grants + 10 sso_group_mappings + 2 oidc_providers.
-	seedCoreExpectedTotalRecords = 52
+	// 4 plans + 3 accounts + 11 users + 11 memberships + 12 grants + 10 sso_group_mappings + 2 oidc_providers.
+	seedCoreExpectedTotalRecords = 53
 )
 
 var seedCoreManifestFiles = []string{
@@ -661,7 +661,7 @@ func TestSEEDCORE_AC1_SignInAndPermissionsMatrix(t *testing.T) {
 			rep.TotalRecords, rep.RowsChanged, seedCoreExpectedTotalRecords, seedCoreExpectedTotalRecords)
 	}
 
-	assertTableCount(t, store.SQLDB(), "plans", 3)
+	assertTableCount(t, store.SQLDB(), "plans", 4)
 	assertTableCount(t, store.SQLDB(), "accounts", 3)
 	assertTableCount(t, store.SQLDB(), "users", 11)
 	assertTableCount(t, store.SQLDB(), "memberships", 11)

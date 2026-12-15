@@ -3138,6 +3138,30 @@ func (s *platformServer) AssignPlatformUserMembership(w http.ResponseWriter, r *
 	s.handler.AssignPlatformUserMembership(w, r, userId, params)
 }
 
+func (s *platformServer) GetPlatformOnboardingSettings(w http.ResponseWriter, r *http.Request) {
+	s.handler.GetPlatformOnboardingSettings(w, r)
+}
+
+func (s *platformServer) PutPlatformOnboardingSettings(w http.ResponseWriter, r *http.Request, params gen.PutPlatformOnboardingSettingsParams) {
+	s.handler.PutPlatformOnboardingSettings(w, r, params)
+}
+
+func (s *platformServer) ListPlatformUserInvites(w http.ResponseWriter, r *http.Request, params gen.ListPlatformUserInvitesParams) {
+	s.handler.ListPlatformUserInvites(w, r, params)
+}
+
+func (s *platformServer) CreatePlatformUserInvite(w http.ResponseWriter, r *http.Request, params gen.CreatePlatformUserInviteParams) {
+	s.handler.CreatePlatformUserInvite(w, r, params)
+}
+
+func (s *platformServer) UpdatePlatformUserInvite(w http.ResponseWriter, r *http.Request, inviteId string, params gen.UpdatePlatformUserInviteParams) {
+	s.handler.UpdatePlatformUserInvite(w, r, inviteId, params)
+}
+
+func (s *platformServer) RevokePlatformUserInvite(w http.ResponseWriter, r *http.Request, inviteId string, params gen.RevokePlatformUserInviteParams) {
+	s.handler.RevokePlatformUserInvite(w, r, inviteId, params)
+}
+
 func (s *platformServer) ListPlatformAuditEvents(w http.ResponseWriter, r *http.Request, params gen.ListPlatformAuditEventsParams) {
 	s.handler.ListPlatformAuditEvents(w, r, params)
 }

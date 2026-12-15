@@ -37,6 +37,8 @@ import 'package:hugo_api/src/model/platform_config_validation_result.dart';
 import 'package:hugo_api/src/model/platform_jev_overview.dart';
 import 'package:hugo_api/src/model/platform_jev_settings.dart';
 import 'package:hugo_api/src/model/platform_maintenance_state.dart';
+import 'package:hugo_api/src/model/platform_onboarding_settings.dart';
+import 'package:hugo_api/src/model/platform_onboarding_settings_update_request.dart';
 import 'package:hugo_api/src/model/platform_org.dart';
 import 'package:hugo_api/src/model/platform_org_create_request.dart';
 import 'package:hugo_api/src/model/platform_org_list.dart';
@@ -52,6 +54,10 @@ import 'package:hugo_api/src/model/platform_token_policy_list.dart';
 import 'package:hugo_api/src/model/platform_token_policy_put_request.dart';
 import 'package:hugo_api/src/model/platform_user.dart';
 import 'package:hugo_api/src/model/platform_user_create_request.dart';
+import 'package:hugo_api/src/model/platform_user_invite.dart';
+import 'package:hugo_api/src/model/platform_user_invite_create_request.dart';
+import 'package:hugo_api/src/model/platform_user_invite_list.dart';
+import 'package:hugo_api/src/model/platform_user_invite_update_request.dart';
 import 'package:hugo_api/src/model/platform_user_list.dart';
 import 'package:hugo_api/src/model/platform_user_membership_assign_request.dart';
 import 'package:hugo_api/src/model/platform_user_update_request.dart';
@@ -814,6 +820,110 @@ _responseData = rawData == null ? null : deserialize<PlatformUser, PlatformUser>
     );
   }
 
+  /// Invite a user by email with an assigned subscription plan (Platform Admin)
+  /// Creates an email-tracked &#x60;INVITED&#x60; user account locked in &#x60;invited&#x60; status with an explicit subscription plan (&#x60;plan_id&#x60;) applied automatically when the invitee signs up or signs in via Google/OIDC JIT (&#x60;CR-049&#x60;), overriding global onboarding defaults. Enforced strictly by Casbin &#x60;platform_org:write&#x60;. 
+  ///
+  /// Parameters:
+  /// * [platformUserInviteCreateRequest] 
+  /// * [idempotencyKey] 
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [PlatformUserInvite] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<PlatformUserInvite>> createPlatformUserInvite({ 
+    required PlatformUserInviteCreateRequest platformUserInviteCreateRequest,
+    String? idempotencyKey,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/platform/invites';
+    final _options = Options(
+      method: r'POST',
+      headers: <String, dynamic>{
+        if (idempotencyKey != null) r'Idempotency-Key': idempotencyKey,
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      contentType: 'application/json',
+      validateStatus: validateStatus,
+    );
+
+    dynamic _bodyData;
+
+    try {
+      _bodyData = jsonEncode(platformUserInviteCreateRequest);
+
+    } catch(error, stackTrace) {
+      throw DioException(
+         requestOptions: _options.compose(
+          _dio.options,
+          _path,
+        ),
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    final _response = await _dio.request<Object>(
+      _path,
+      data: _bodyData,
+      options: _options,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    PlatformUserInvite? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<PlatformUserInvite, PlatformUserInvite>(rawData, 'PlatformUserInvite', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<PlatformUserInvite>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
   /// Delete a non-system Platform JEV routing profile
   /// Deletes a custom Platform JEV routing profile. Deleting the built-in system &#x60;auto&#x60; profile is rejected with &#x60;409 Conflict&#x60;.  - Enforced by Casbin (&#x60;x-authz: {obj: platform_jev, act: write}&#x60;). 
   ///
@@ -1537,6 +1647,86 @@ _responseData = rawData == null ? null : deserialize<PlatformMaintenanceState, P
     }
 
     return Response<PlatformMaintenanceState>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
+  /// Get default plans for new user sign-up and OIDC JIT provisioning (Platform Admin)
+  /// Returns the platform-wide onboarding settings specifying which subscription plan uninvited new users receive on self-service sign-up (&#x60;default_signup_plan_id&#x60;) and Google/OIDC JIT provisioning (&#x60;default_jit_plan_id&#x60;) (&#x60;CR-049&#x60;). Pending user invites override these defaults. Enforced strictly by Casbin &#x60;platform_plan:read&#x60;. 
+  ///
+  /// Parameters:
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [PlatformOnboardingSettings] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<PlatformOnboardingSettings>> getPlatformOnboardingSettings({ 
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/platform/settings/onboarding';
+    final _options = Options(
+      method: r'GET',
+      headers: <String, dynamic>{
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      validateStatus: validateStatus,
+    );
+
+    final _response = await _dio.request<Object>(
+      _path,
+      options: _options,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    PlatformOnboardingSettings? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<PlatformOnboardingSettings, PlatformOnboardingSettings>(rawData, 'PlatformOnboardingSettings', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<PlatformOnboardingSettings>(
       data: _responseData,
       headers: _response.headers,
       isRedirect: _response.isRedirect,
@@ -3031,6 +3221,96 @@ _responseData = rawData == null ? null : deserialize<PlatformTokenPolicyList, Pl
     );
   }
 
+  /// List email-tracked invited users and their assigned plans (Platform Admin)
+  /// Lists invited user records tracked by normalized e-mail address alongside each invite&#39;s assigned plan and lifecycle status (&#x60;pending&#x60;, &#x60;claimed&#x60;, &#x60;revoked&#x60;; &#x60;CR-049&#x60;). Enforced strictly by Casbin &#x60;platform_org:read&#x60;. 
+  ///
+  /// Parameters:
+  /// * [status] - Filter invites by status (`all`, `pending`, `claimed`, `revoked`).
+  /// * [q] - Case-insensitive substring filter on email or display name.
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [PlatformUserInviteList] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<PlatformUserInviteList>> listPlatformUserInvites({ 
+    String? status,
+    String? q,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/platform/invites';
+    final _options = Options(
+      method: r'GET',
+      headers: <String, dynamic>{
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      validateStatus: validateStatus,
+    );
+
+    final _queryParameters = <String, dynamic>{
+      if (status != null) r'status': status,
+      if (q != null) r'q': q,
+    };
+
+    final _response = await _dio.request<Object>(
+      _path,
+      options: _options,
+      queryParameters: _queryParameters,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    PlatformUserInviteList? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<PlatformUserInviteList, PlatformUserInviteList>(rawData, 'PlatformUserInviteList', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<PlatformUserInviteList>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
   /// List all users with individual vs Org member classification (Platform Admin)
   /// Lists every user across the platform with explicit &#x60;membership_type&#x60; (&#x60;individual&#x60; vs &#x60;member&#x60;), primary account/org metadata, and full memberships list (&#x60;CR-030&#x60;). Enforced strictly by Casbin &#x60;platform_org:read&#x60;. 
   ///
@@ -3039,6 +3319,7 @@ _responseData = rawData == null ? null : deserialize<PlatformTokenPolicyList, Pl
   /// * [tenancyType] - Alias for `membership_type` (`individual`, `member`, or `all`, `CR-034`).
   /// * [orgId] - Optional Team/Org account ULID or slug to filter users belonging to that specific Organization (`CR-034`).
   /// * [q] - Case-insensitive substring filter on email or display name.
+  /// * [status] - Optional lifecycle status filter (`all`, `active`, `invited`, `blocked`, `suspended`, `disabled`; `CR-049`).
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
   /// * [headers] - Can be used to add additional headers to the request
   /// * [extras] - Can be used to add flags to the request
@@ -3053,6 +3334,7 @@ _responseData = rawData == null ? null : deserialize<PlatformTokenPolicyList, Pl
     String? tenancyType,
     String? orgId,
     String? q,
+    String? status,
     CancelToken? cancelToken,
     Map<String, dynamic>? headers,
     Map<String, dynamic>? extra,
@@ -3088,6 +3370,7 @@ _responseData = rawData == null ? null : deserialize<PlatformTokenPolicyList, Pl
       if (tenancyType != null) r'tenancy_type': tenancyType,
       if (orgId != null) r'org_id': orgId,
       if (q != null) r'q': q,
+      if (status != null) r'status': status,
     };
 
     final _response = await _dio.request<Object>(
@@ -4060,6 +4343,110 @@ _responseData = rawData == null ? null : deserialize<PlatformMaintenanceState, P
     }
 
     return Response<PlatformMaintenanceState>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
+  /// Update default plans for new user sign-up and OIDC JIT provisioning (Platform Admin)
+  /// Updates the default subscription plans assigned to uninvited new users on self-service sign-up and Google/OIDC JIT provisioning (&#x60;CR-049&#x60;). Accepts any active plan slug including &#x60;blocked&#x60; (&#x60;Blocked / Deactivated&#x60;) and appends an immutable &#x60;platform_admin_audit&#x60; record. Enforced strictly by Casbin &#x60;platform_plan:write&#x60;. 
+  ///
+  /// Parameters:
+  /// * [platformOnboardingSettingsUpdateRequest] 
+  /// * [idempotencyKey] 
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [PlatformOnboardingSettings] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<PlatformOnboardingSettings>> putPlatformOnboardingSettings({ 
+    required PlatformOnboardingSettingsUpdateRequest platformOnboardingSettingsUpdateRequest,
+    String? idempotencyKey,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/platform/settings/onboarding';
+    final _options = Options(
+      method: r'PUT',
+      headers: <String, dynamic>{
+        if (idempotencyKey != null) r'Idempotency-Key': idempotencyKey,
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      contentType: 'application/json',
+      validateStatus: validateStatus,
+    );
+
+    dynamic _bodyData;
+
+    try {
+      _bodyData = jsonEncode(platformOnboardingSettingsUpdateRequest);
+
+    } catch(error, stackTrace) {
+      throw DioException(
+         requestOptions: _options.compose(
+          _dio.options,
+          _path,
+        ),
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    final _response = await _dio.request<Object>(
+      _path,
+      data: _bodyData,
+      options: _options,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    PlatformOnboardingSettings? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<PlatformOnboardingSettings, PlatformOnboardingSettings>(rawData, 'PlatformOnboardingSettings', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<PlatformOnboardingSettings>(
       data: _responseData,
       headers: _response.headers,
       isRedirect: _response.isRedirect,
@@ -5216,6 +5603,91 @@ _responseData = rawData == null ? null : deserialize<PlatformSecretMetadata, Pla
     );
   }
 
+  /// Revoke a pending platform user invite (Platform Admin)
+  /// Revokes a pending user invite (&#x60;status: revoked&#x60;) and disables the locked &#x60;INVITED&#x60; user record (&#x60;users.status &#x3D; &#39;disabled&#39;&#x60;) so the email can no longer claim the invite (&#x60;CR-049&#x60;). Enforced strictly by Casbin &#x60;platform_org:write&#x60;. 
+  ///
+  /// Parameters:
+  /// * [inviteId] - Target user invite ULID.
+  /// * [idempotencyKey] 
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [PlatformUserInvite] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<PlatformUserInvite>> revokePlatformUserInvite({ 
+    required String inviteId,
+    String? idempotencyKey,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/platform/invites/{inviteId}'.replaceAll('{' r'inviteId' '}', Uri.encodeComponent(inviteId.toString()),);
+    final _options = Options(
+      method: r'DELETE',
+      headers: <String, dynamic>{
+        if (idempotencyKey != null) r'Idempotency-Key': idempotencyKey,
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      validateStatus: validateStatus,
+    );
+
+    final _response = await _dio.request<Object>(
+      _path,
+      options: _options,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    PlatformUserInvite? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<PlatformUserInvite, PlatformUserInvite>(rawData, 'PlatformUserInvite', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<PlatformUserInvite>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
   /// Rotate a Platform secret
   /// Rotates a &#x60;platform_managed&#x60; secret with a fresh per-version KMS-wrapped DEK, appending a new &#x60;platform_secret_versions&#x60; row and writing an immutable audit row BEFORE mutation. Returns metadata/fingerprint/version/ timestamps only and never echoes plaintext secret material.  - Enforced strictly by Casbin (&#x60;x-authz: {obj: platform_secret, act: write}&#x60;). - Unknown or non-platform secret IDs return &#x60;404&#x60;; revoked secrets return &#x60;409&#x60;. 
   ///
@@ -5923,6 +6395,112 @@ _responseData = rawData == null ? null : deserialize<PlatformUser, PlatformUser>
     }
 
     return Response<PlatformUser>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
+  /// Update or resend a pending platform user invite (Platform Admin)
+  /// Updates the assigned plan, display name, or note on a pending invited user record, or resends the invite (&#x60;resend: true&#x60;, &#x60;CR-049&#x60;). Rejects claimed or revoked invites with &#x60;409 Conflict&#x60;. Enforced strictly by Casbin &#x60;platform_org:write&#x60;. 
+  ///
+  /// Parameters:
+  /// * [inviteId] - Target user invite ULID.
+  /// * [platformUserInviteUpdateRequest] 
+  /// * [idempotencyKey] 
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [PlatformUserInvite] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<PlatformUserInvite>> updatePlatformUserInvite({ 
+    required String inviteId,
+    required PlatformUserInviteUpdateRequest platformUserInviteUpdateRequest,
+    String? idempotencyKey,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/platform/invites/{inviteId}'.replaceAll('{' r'inviteId' '}', Uri.encodeComponent(inviteId.toString()),);
+    final _options = Options(
+      method: r'PATCH',
+      headers: <String, dynamic>{
+        if (idempotencyKey != null) r'Idempotency-Key': idempotencyKey,
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      contentType: 'application/json',
+      validateStatus: validateStatus,
+    );
+
+    dynamic _bodyData;
+
+    try {
+      _bodyData = jsonEncode(platformUserInviteUpdateRequest);
+
+    } catch(error, stackTrace) {
+      throw DioException(
+         requestOptions: _options.compose(
+          _dio.options,
+          _path,
+        ),
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    final _response = await _dio.request<Object>(
+      _path,
+      data: _bodyData,
+      options: _options,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    PlatformUserInvite? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<PlatformUserInvite, PlatformUserInvite>(rawData, 'PlatformUserInvite', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<PlatformUserInvite>(
       data: _responseData,
       headers: _response.headers,
       isRedirect: _response.isRedirect,

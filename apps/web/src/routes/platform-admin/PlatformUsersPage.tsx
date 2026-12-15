@@ -23,9 +23,13 @@ import {
 } from '../byok/RevealableIdLabel';
 
 type PlatformOrg = components['schemas']['PlatformOrg'];
+type PlatformPlan = components['schemas']['PlatformPlan'];
 type PlatformUser = components['schemas']['PlatformUser'];
 type PlatformUserCreateRequest = components['schemas']['PlatformUserCreateRequest'];
 type PlatformUserUpdateRequest = components['schemas']['PlatformUserUpdateRequest'];
+type PlatformUserInviteCreateRequest = components['schemas']['PlatformUserInviteCreateRequest'];
+type PlatformUserInviteUpdateRequest = components['schemas']['PlatformUserInviteUpdateRequest'];
+type PlatformUserInvite = components['schemas']['PlatformUserInvite'];
 type PlatformUserMembershipAssignRequest =
   components['schemas']['PlatformUserMembershipAssignRequest'];
 type TenantRole = NonNullable<PlatformUserMembershipAssignRequest['role']>;
@@ -33,6 +37,14 @@ type UserStatus = NonNullable<PlatformUserUpdateRequest['status']>;
 
 const ORGS_QUERY_KEY = ['platform', 'orgs'] as const;
 const USERS_QUERY_KEY = ['platform', 'users'] as const;
+const PLANS_QUERY_KEY = ['platform', 'plans', 'users-picker'] as const;
+
+const FALLBACK_PLANS: readonly { id: string; slug: string; display_name: string }[] = [
+  { id: 'free', slug: 'free', display_name: 'Free' },
+  { id: 'pro', slug: 'pro', display_name: 'Pro' },
+  { id: 'team', slug: 'team', display_name: 'Team' },
+  { id: 'blocked', slug: 'blocked', display_name: 'Blocked / Deactivated' },
+];
 
 const TENANT_ROLES: readonly TenantRole[] = [
   'owner',
@@ -42,7 +54,13 @@ const TENANT_ROLES: readonly TenantRole[] = [
   'approver',
 ] as const;
 
-const USER_STATUSES: readonly UserStatus[] = ['active', 'suspended', 'disabled'] as const;
+const USER_STATUSES: readonly UserStatus[] = [
+  'active',
+  'invited',
+  'blocked',
+  'suspended',
+  'disabled',
+] as const;
 
 const OVAL_SELECT_STYLE = {
   padding: '0 14px',
@@ -99,12 +117,27 @@ function statusTone(status: string | undefined): StatusTone {
   switch ((status ?? 'active').toLowerCase()) {
     case 'active':
       return 'ok';
+    case 'invited':
+      return 'warn';
+    case 'blocked':
+      return 'error';
     case 'suspended':
       return 'warn';
     case 'disabled':
       return 'error';
     default:
       return 'idle';
+  }
+}
+
+function statusDisplayLabel(status: string | undefined): string {
+  switch ((status ?? 'active').toLowerCase()) {
+    case 'invited':
+      return 'INVITED';
+    case 'blocked':
+      return 'Blocked / Deactivated';
+    default:
+      return status || 'active';
   }
 }
 
@@ -131,9 +164,16 @@ export function PlatformUsersPage({
   const canWrite = permissionsLoaded && perms.hasPermission('platform_org', 'write');
   const canAdmin = permissionsLoaded && perms.hasPermission('platform_org', 'admin');
 
-  const [userFilter, setUserFilter] = useState<'all' | 'individual' | 'member'>('all');
+  const [userFilter, setUserFilter] = useState<'all' | 'individual' | 'member' | 'invited'>('all');
   const [orgFilterId, setOrgFilterId] = useState('');
   const [userSearch, setUserSearch] = useState('');
+
+  // Invite User form state (CR-049)
+  const [showInviteForm, setShowInviteForm] = useState(false);
+  const [inviteEmail, setInviteEmail] = useState('');
+  const [inviteDisplayName, setInviteDisplayName] = useState('');
+  const [invitePlanId, setInvitePlanId] = useState('pro');
+  const [inviteNote, setInviteNote] = useState('');
 
   // Create User form state
   const [showCreateForm, setShowCreateForm] = useState(false);
@@ -144,11 +184,13 @@ export function PlatformUsersPage({
   );
   const [createOrgId, setCreateOrgId] = useState('');
   const [createRole, setCreateRole] = useState<TenantRole>('member');
+  const [createPlanId, setCreatePlanId] = useState('');
 
   // Edit User form state
   const [editingUserId, setEditingUserId] = useState<string | null>(null);
   const [editDisplayName, setEditDisplayName] = useState('');
   const [editStatus, setEditStatus] = useState<UserStatus>('active');
+  const [editPlanId, setEditPlanId] = useState('');
 
   // Org membership assignment state
   const [assignOrgByUser, setAssignOrgByUser] = useState<Record<string, string>>({});
@@ -188,6 +230,138 @@ export function PlatformUsersPage({
         );
       }
       return data.items ?? [];
+    },
+  });
+
+  const plansQuery = useQuery({
+    queryKey: PLANS_QUERY_KEY,
+    enabled: forcedState === undefined && canRead && online,
+    retry: false,
+    queryFn: async (): Promise<PlatformPlan[]> => {
+      try {
+        const { data, response } = await api.GET('/api/v1/platform/plans', {
+          params: { query: { status: 'active', limit: 200 } },
+        });
+        if (!response.ok || !data || !Array.isArray(data.items)) {
+          return [];
+        }
+        return data.items;
+      } catch {
+        return [];
+      }
+    },
+  });
+
+  const planOptions = useMemo(() => {
+    const live = (plansQuery.data ?? []).filter((p) => p.status === 'active');
+    if (live.length > 0) {
+      return live.map((p) => ({ id: p.id, slug: p.slug, display_name: p.display_name }));
+    }
+    return [...FALLBACK_PLANS];
+  }, [plansQuery.data]);
+
+  const createInviteMutation = useMutation({
+    mutationFn: async (body: PlatformUserInviteCreateRequest): Promise<PlatformUserInvite> => {
+      const { data, error, response } = await api.POST('/api/v1/platform/invites', {
+        params: { header: { 'Idempotency-Key': createIdempotencyKey('plat-user-invite') } },
+        body,
+      });
+      if (error || !response.ok || !data) {
+        throw new PlatformUsersApiError(
+          response.status,
+          extractError(error, 'Unable to create user invite.'),
+        );
+      }
+      return data;
+    },
+    onSuccess: async (created) => {
+      setShowInviteForm(false);
+      setInviteEmail('');
+      setInviteDisplayName('');
+      setInviteNote('');
+      setBanner({
+        tone: 'ok',
+        statusLabel: 'Invited',
+        text: `Invited ${created.email} in INVITED status with plan "${created.plan_name ?? created.plan_id}".`,
+      });
+      await queryClient.invalidateQueries({ queryKey: USERS_QUERY_KEY });
+    },
+    onError: (err) => {
+      setBanner({
+        tone: 'error',
+        statusLabel:
+          err instanceof PlatformUsersApiError && err.status === 409
+            ? 'Conflict (409)'
+            : 'Invite failed',
+        text: err instanceof Error ? err.message : 'Unable to invite user.',
+      });
+    },
+  });
+
+  const updateInviteMutation = useMutation({
+    mutationFn: async ({
+      inviteId,
+      body,
+    }: {
+      inviteId: string;
+      body: PlatformUserInviteUpdateRequest;
+    }): Promise<PlatformUserInvite> => {
+      const { data, error, response } = await api.PATCH('/api/v1/platform/invites/{inviteId}', {
+        params: { path: { inviteId } },
+        body,
+      });
+      if (error || !response.ok || !data) {
+        throw new PlatformUsersApiError(
+          response.status,
+          extractError(error, 'Unable to update user invite.'),
+        );
+      }
+      return data;
+    },
+    onSuccess: async (updated) => {
+      setBanner({
+        tone: 'ok',
+        statusLabel: 'Invite updated',
+        text: `Updated invite for ${updated.email} (plan: ${updated.plan_name ?? updated.plan_id}).`,
+      });
+      await queryClient.invalidateQueries({ queryKey: USERS_QUERY_KEY });
+    },
+    onError: (err) => {
+      setBanner({
+        tone: 'error',
+        statusLabel: 'Invite update failed',
+        text: err instanceof Error ? err.message : 'Unable to update user invite.',
+      });
+    },
+  });
+
+  const revokeInviteMutation = useMutation({
+    mutationFn: async (inviteId: string): Promise<PlatformUserInvite> => {
+      const { data, error, response } = await api.DELETE('/api/v1/platform/invites/{inviteId}', {
+        params: { path: { inviteId } },
+      });
+      if (error || !response.ok || !data) {
+        throw new PlatformUsersApiError(
+          response.status,
+          extractError(error, 'Unable to revoke user invite.'),
+        );
+      }
+      return data;
+    },
+    onSuccess: async (revoked) => {
+      setBanner({
+        tone: 'ok',
+        statusLabel: 'Invite revoked',
+        text: `Revoked invite for ${revoked.email}. Account disabled.`,
+      });
+      await queryClient.invalidateQueries({ queryKey: USERS_QUERY_KEY });
+    },
+    onError: (err) => {
+      setBanner({
+        tone: 'error',
+        statusLabel: 'Revoke failed',
+        text: err instanceof Error ? err.message : 'Unable to revoke user invite.',
+      });
     },
   });
 
@@ -339,7 +513,11 @@ export function PlatformUsersPage({
   const filteredUsers = useMemo(() => {
     const q = userSearch.trim().toLowerCase();
     return allUsers.filter((u) => {
-      if (userFilter !== 'all' && u.membership_type !== userFilter) {
+      if (userFilter === 'invited') {
+        if ((u.status ?? '').toLowerCase() !== 'invited') {
+          return false;
+        }
+      } else if (userFilter !== 'all' && u.membership_type !== userFilter) {
         return false;
       }
       if (orgFilterId !== '') {
@@ -356,7 +534,9 @@ export function PlatformUsersPage({
         u.display_name.toLowerCase().includes(q) ||
         u.email.toLowerCase().includes(q) ||
         (u.primary_account_name ?? '').toLowerCase().includes(q) ||
-        (u.primary_account_slug ?? '').toLowerCase().includes(q)
+        (u.primary_account_slug ?? '').toLowerCase().includes(q) ||
+        (u.primary_plan_name ?? '').toLowerCase().includes(q) ||
+        (u.invited_plan_name ?? '').toLowerCase().includes(q)
       );
     });
   }, [allUsers, userFilter, orgFilterId, userSearch]);
@@ -385,12 +565,35 @@ export function PlatformUsersPage({
 
   const individualCount = allUsers.filter((u) => u.membership_type === 'individual').length;
   const memberCount = allUsers.filter((u) => u.membership_type === 'member').length;
+  const invitedCount = allUsers.filter((u) => (u.status ?? '').toLowerCase() === 'invited').length;
 
   function startEditUser(u: PlatformUser) {
     setEditingUserId(u.id);
     setEditDisplayName(u.display_name || '');
     const normalized = (u.status || 'active').toLowerCase() as UserStatus;
     setEditStatus(USER_STATUSES.includes(normalized) ? normalized : 'active');
+    setEditPlanId(u.primary_plan_id ?? u.invited_plan_id ?? '');
+  }
+
+  function handleInviteUserSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setBanner(null);
+    const trimmedEmail = inviteEmail.trim().toLowerCase();
+    if (!trimmedEmail || !trimmedEmail.includes('@')) {
+      setBanner({
+        tone: 'error',
+        statusLabel: 'Validation',
+        text: 'A valid invitee email address is required.',
+      });
+      return;
+    }
+    const chosenPlan = invitePlanId || planOptions[0]?.id || 'free';
+    createInviteMutation.mutate({
+      email: trimmedEmail,
+      ...(inviteDisplayName.trim() ? { display_name: inviteDisplayName.trim() } : {}),
+      plan_id: chosenPlan,
+      ...(inviteNote.trim() ? { note: inviteNote.trim() } : {}),
+    });
   }
 
   function handleCreateUserSubmit(event: FormEvent<HTMLFormElement>) {
@@ -421,7 +624,9 @@ export function PlatformUsersPage({
       membership_type: createMembershipType,
       ...(createMembershipType === 'member'
         ? { account_id: targetOrgId, role: createRole }
-        : {}),
+        : createPlanId
+          ? { plan_id: createPlanId }
+          : {}),
     });
   }
 
@@ -434,6 +639,7 @@ export function PlatformUsersPage({
       body: {
         display_name: editDisplayName.trim(),
         status: editStatus,
+        ...(editPlanId ? { plan_id: editPlanId } : {}),
       },
     });
   }
@@ -496,7 +702,7 @@ export function PlatformUsersPage({
             tone={online ? 'ok' : 'warn'}
             label={
               online
-                ? `${allUsers.length} users · ${individualCount} individual · ${memberCount} org members`
+                ? `${allUsers.length} users · ${individualCount} individual · ${memberCount} org members${invitedCount > 0 ? ` · ${invitedCount} invited` : ''}`
                 : 'Offline'
             }
             data-testid="platform-users-status-pill"
@@ -504,6 +710,16 @@ export function PlatformUsersPage({
             style={PILL_PADDING_STYLE}
           />
           <PermissionGate require={{ obj: 'platform_org', act: 'write' }}>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              data-testid="platform-users-invite-toggle"
+              disabled={!online}
+              onClick={() => setShowInviteForm((prev) => !prev)}
+            >
+              {showInviteForm ? 'Close invite' : 'Invite User'}
+            </Button>
             <Button
               type="button"
               variant="primary"
@@ -541,6 +757,88 @@ export function PlatformUsersPage({
           />
           <span>{banner.text}</span>
         </div>
+      )}
+
+      {showInviteForm && canWrite && (
+        <Card data-testid="platform-invite-card">
+          <CardHeader>
+            <CardTitle>Invite User by Email</CardTitle>
+            <CardDescription>
+              Pre-register a user by e-mail in locked <strong>INVITED</strong> status with an
+              explicit subscription plan. When they sign up or sign in via Google/OIDC JIT with the
+              matching e-mail, their account activates onto the assigned plan (overriding global
+              onboarding defaults).
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <form
+              onSubmit={handleInviteUserSubmit}
+              className="grid grid-cols-1 gap-3 md:grid-cols-6 md:items-end"
+            >
+              <label className="space-y-1 text-xs font-medium md:col-span-2">
+                <span>Email *</span>
+                <Input
+                  type="email"
+                  required
+                  placeholder="invitee@acme.test"
+                  data-testid="platform-invite-email"
+                  style={OVAL_INPUT_STYLE}
+                  value={inviteEmail}
+                  onChange={(e) => setInviteEmail(e.target.value)}
+                />
+              </label>
+              <label className="space-y-1 text-xs font-medium">
+                <span>Display name</span>
+                <Input
+                  type="text"
+                  placeholder="Alex Invited"
+                  data-testid="platform-invite-display-name"
+                  style={OVAL_INPUT_STYLE}
+                  value={inviteDisplayName}
+                  onChange={(e) => setInviteDisplayName(e.target.value)}
+                />
+              </label>
+              <label className="space-y-1 text-xs font-medium">
+                <span>Assigned Plan *</span>
+                <select
+                  aria-label="Invited user assigned plan"
+                  data-testid="platform-invite-plan"
+                  value={invitePlanId}
+                  onChange={(e) => setInvitePlanId(e.target.value)}
+                  className="hugo-focus-ring w-full border text-sm"
+                  style={OVAL_SELECT_STYLE}
+                >
+                  {planOptions.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.display_name} ({p.slug})
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="space-y-1 text-xs font-medium">
+                <span>Note (optional)</span>
+                <Input
+                  type="text"
+                  placeholder="Early access Pro seat"
+                  data-testid="platform-invite-note"
+                  style={OVAL_INPUT_STYLE}
+                  value={inviteNote}
+                  onChange={(e) => setInviteNote(e.target.value)}
+                />
+              </label>
+              <div>
+                <Button
+                  type="submit"
+                  variant="primary"
+                  data-testid="platform-invite-submit"
+                  disabled={!online || createInviteMutation.isPending}
+                >
+                  {createInviteMutation.isPending ? 'Inviting…' : 'Send Invite'}
+                </Button>
+              </div>
+            </form>
+          </CardContent>
+        </Card>
       )}
 
       {showCreateForm && canWrite && (
@@ -596,6 +894,26 @@ export function PlatformUsersPage({
                   <option value="member">Org Member</option>
                 </select>
               </label>
+              {createMembershipType === 'individual' && (
+                <label className="space-y-1 text-xs font-medium">
+                  <span>Plan (optional)</span>
+                  <select
+                    aria-label="New user plan"
+                    data-testid="platform-user-create-plan"
+                    value={createPlanId}
+                    onChange={(e) => setCreatePlanId(e.target.value)}
+                    className="hugo-focus-ring w-full border text-sm"
+                    style={OVAL_SELECT_STYLE}
+                  >
+                    <option value="">Use default signup plan</option>
+                    {planOptions.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.display_name} ({p.slug})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
               {createMembershipType === 'member' && (
                 <>
                   <label className="space-y-1 text-xs font-medium">
@@ -715,6 +1033,18 @@ export function PlatformUsersPage({
                 >
                   Org Users ({memberCount})
                 </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={userFilter === 'invited' ? 'primary' : 'outline'}
+                  data-testid="platform-users-filter-invited"
+                  onClick={() => {
+                    setUserFilter('invited');
+                    setOrgFilterId('');
+                  }}
+                >
+                  Invited ({invitedCount})
+                </Button>
                 <select
                   aria-label="Filter users by organization"
                   data-testid="platform-users-org-filter"
@@ -744,7 +1074,7 @@ export function PlatformUsersPage({
               <form
                 onSubmit={handleEditUserSubmit}
                 data-testid="platform-user-edit-form"
-                className="grid grid-cols-1 gap-3 rounded border p-3 md:grid-cols-4 md:items-end"
+                className="grid grid-cols-1 gap-3 rounded border p-3 md:grid-cols-5 md:items-end"
                 style={{ borderColor: 'var(--hugo-fill-border)' }}
               >
                 <label className="space-y-1 text-xs font-medium md:col-span-2">
@@ -769,8 +1099,28 @@ export function PlatformUsersPage({
                     style={OVAL_SELECT_STYLE}
                   >
                     <option value="active">Active</option>
+                    <option value="invited">Invited</option>
+                    <option value="blocked">Blocked / Deactivated</option>
                     <option value="suspended">Suspended</option>
                     <option value="disabled">Disabled</option>
+                  </select>
+                </label>
+                <label className="space-y-1 text-xs font-medium">
+                  <span>Personal Plan</span>
+                  <select
+                    aria-label="User personal plan"
+                    data-testid="platform-user-edit-plan"
+                    value={editPlanId}
+                    onChange={(e) => setEditPlanId(e.target.value)}
+                    className="hugo-focus-ring w-full border text-sm"
+                    style={OVAL_SELECT_STYLE}
+                  >
+                    <option value="">Keep current plan</option>
+                    {planOptions.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.display_name} ({p.slug})
+                      </option>
+                    ))}
                   </select>
                 </label>
                 <div className="flex items-center gap-2">
@@ -811,6 +1161,7 @@ export function PlatformUsersPage({
                     <th className="py-2 pr-4">User</th>
                     <th className="py-2 pr-4">Account Type</th>
                     <th className="py-2 pr-4">Status</th>
+                    <th className="py-2 pr-4">Plan</th>
                     <th className="py-2 pr-4">Organization &amp; Role</th>
                     {(canWrite || canAdmin) && <th className="py-2 text-right">Actions</th>}
                   </tr>
@@ -818,6 +1169,14 @@ export function PlatformUsersPage({
                 <tbody>
                   {filteredUsers.map((u) => {
                     const isIndividual = u.membership_type === 'individual';
+                    const isInvited = (u.status ?? '').toLowerCase() === 'invited';
+                    const isBlocked =
+                      Boolean(u.account_blocked) ||
+                      (u.status ?? '').toLowerCase() === 'blocked' ||
+                      (u.primary_plan_id ?? '').toLowerCase() === 'blocked';
+                    const displayPlanName = isInvited
+                      ? u.invited_plan_name ?? u.invited_plan_id ?? u.primary_plan_name ?? 'Default'
+                      : u.primary_plan_name ?? u.primary_plan_id ?? '—';
                     const defaultOrgId =
                       u.primary_account_kind === 'org' && u.primary_account_id
                         ? u.primary_account_id
@@ -866,11 +1225,21 @@ export function PlatformUsersPage({
                         <td className="py-3 pr-4">
                           <StatusPill
                             tone={statusTone(u.status)}
-                            label={u.status || 'active'}
+                            label={statusDisplayLabel(u.status)}
                             data-testid={`platform-user-status-${u.id}`}
                             className="whitespace-nowrap shrink-0"
                             style={PILL_PADDING_STYLE}
                           />
+                        </td>
+                        <td className="py-3 pr-4" data-testid={`platform-user-plan-${u.id}`}>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <StatusPill
+                              tone={isBlocked ? 'error' : isInvited ? 'info' : 'idle'}
+                              label={displayPlanName}
+                              className="whitespace-nowrap shrink-0"
+                              style={PILL_PADDING_STYLE}
+                            />
+                          </div>
                         </td>
                         <td className="py-3 pr-4">
                           {isIndividual ? (
@@ -904,6 +1273,89 @@ export function PlatformUsersPage({
                         {(canWrite || canAdmin) && (
                           <td className="py-3 text-right">
                             <div className="inline-flex flex-wrap items-center justify-end gap-2">
+                              {canWrite && isInvited && u.invite_id && (
+                                <>
+                                  <select
+                                    aria-label={`Invited plan for ${u.email}`}
+                                    data-testid={`platform-invite-plan-select-${u.invite_id}`}
+                                    value={u.invited_plan_id ?? 'free'}
+                                    disabled={!online || updateInviteMutation.isPending}
+                                    onChange={(e) =>
+                                      updateInviteMutation.mutate({
+                                        inviteId: u.invite_id!,
+                                        body: { plan_id: e.target.value },
+                                      })
+                                    }
+                                    className="hugo-focus-ring border text-xs"
+                                    style={OVAL_SELECT_STYLE}
+                                  >
+                                    {planOptions.map((p) => (
+                                      <option key={p.id} value={p.id}>
+                                        {p.display_name}
+                                      </option>
+                                    ))}
+                                  </select>
+                                  <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="sm"
+                                    data-testid={`platform-invite-resend-${u.invite_id}`}
+                                    disabled={!online || updateInviteMutation.isPending}
+                                    onClick={() =>
+                                      updateInviteMutation.mutate({
+                                        inviteId: u.invite_id!,
+                                        body: { resend: true },
+                                      })
+                                    }
+                                  >
+                                    Resend
+                                  </Button>
+                                  <Button
+                                    type="button"
+                                    variant="danger"
+                                    size="sm"
+                                    data-testid={`platform-invite-revoke-${u.invite_id}`}
+                                    disabled={!online || revokeInviteMutation.isPending}
+                                    onClick={() => revokeInviteMutation.mutate(u.invite_id!)}
+                                  >
+                                    Revoke
+                                  </Button>
+                                </>
+                              )}
+                              {canWrite && !isInvited && !isBlocked && (
+                                <Button
+                                  type="button"
+                                  variant="danger"
+                                  size="sm"
+                                  data-testid={`platform-user-block-${u.id}`}
+                                  disabled={!online || updateUserMutation.isPending}
+                                  onClick={() =>
+                                    updateUserMutation.mutate({
+                                      userId: u.id,
+                                      body: { status: 'blocked', plan_id: 'blocked' },
+                                    })
+                                  }
+                                >
+                                  Block
+                                </Button>
+                              )}
+                              {canWrite && isBlocked && (
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="sm"
+                                  data-testid={`platform-user-restore-${u.id}`}
+                                  disabled={!online || updateUserMutation.isPending}
+                                  onClick={() =>
+                                    updateUserMutation.mutate({
+                                      userId: u.id,
+                                      body: { status: 'active', plan_id: 'free' },
+                                    })
+                                  }
+                                >
+                                  Restore
+                                </Button>
+                              )}
                               {canWrite && (
                                 <Button
                                   type="button"

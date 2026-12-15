@@ -22,6 +22,7 @@ import (
 	platformbifrost "github.com/hugo-ai/hugo/internal/platform/bifrost"
 	"github.com/hugo-ai/hugo/internal/store/approvals"
 	"github.com/hugo-ai/hugo/internal/store/computers"
+	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	"github.com/hugo-ai/hugo/pkg/ports"
 )
 
@@ -1011,6 +1012,29 @@ func mergeUpdatePlatformPlanRequest(current gen.PlatformPlan, req gen.UpdatePlat
 		next.AggregateTeamLimits = at
 	}
 
+	if corestore.IsBlockedPlanID(next.Id) || (current.SystemProtected != nil && *current.SystemProtected) {
+		if next.Status == gen.PlatformPlanStatusArchived {
+			return gen.PlatformPlan{}, "", fmt.Errorf("%w: system-protected plan %q cannot be archived", ports.ErrConflict, next.Id)
+		}
+		if corestore.IsBlockedPlanID(next.Id) {
+			if next.Quotas.HugoInferenceEnabled || next.Quotas.MaxBots > 0 || next.Quotas.MaxCompanions > 0 ||
+				next.Quotas.MaxAlwaysOn > 0 || next.Quotas.ComputerHoursPerMo > 0 ||
+				next.Quotas.MonthlyTokenLimit > 0 || next.Quotas.MonthlySpendLimitUsd > 0 ||
+				next.Quotas.InferenceCreditUsd > 0 {
+				return gen.PlatformPlan{}, "", &httpx.FieldError{
+					Field:   "/quotas",
+					Message: "system-protected blocked plan must keep compute, bot, companion, and inference quotas disabled",
+				}
+			}
+			if next.IsPublic || next.IsDefault {
+				return gen.PlatformPlan{}, "", &httpx.FieldError{
+					Field:   "/is_public",
+					Message: "system-protected blocked plan cannot be marked public or legacy default",
+				}
+			}
+		}
+	}
+
 	ts := now.UTC()
 	if next.CreatedAt == nil {
 		next.CreatedAt = &ts
@@ -1207,6 +1231,11 @@ func platformPlanToComputerPlan(p gen.PlatformPlan, existing map[string]any) (co
 	ent["status"] = string(p.Status)
 	ent["is_default"] = p.IsDefault
 	ent["is_public"] = p.IsPublic
+	if p.SystemProtected != nil && *p.SystemProtected {
+		ent["system_protected"] = true
+	} else if corestore.IsBlockedPlanID(p.Id) {
+		ent["system_protected"] = true
+	}
 
 	if p.PerMemberLimits != nil {
 		ent["per_member_limits"] = *p.PerMemberLimits
@@ -1425,6 +1454,7 @@ func computerPlanToPlatformPlan(row computers.Plan, accountCount int, auditID st
 		MonthlySpendCentsLimit: atParsed.MonthlySpendCentsLimit,
 	}
 
+	sysProtected := corestore.IsBlockedPlanID(row.ID) || entBool(ent, "system_protected", false)
 	out := gen.PlatformPlan{
 		Id:                  row.ID,
 		Slug:                row.ID,
@@ -1439,6 +1469,7 @@ func computerPlanToPlatformPlan(row computers.Plan, accountCount int, auditID st
 		Status:              status,
 		IsDefault:           isDefault,
 		IsPublic:            isPublic,
+		SystemProtected:     &sysProtected,
 		AccountCount:        accountCount,
 		Quotas:              quotasVal,
 		PerMemberLimits:     &pmOut,

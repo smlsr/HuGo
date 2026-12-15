@@ -13,6 +13,16 @@ abstract class _$UserProfileCWProxy {
 
   UserProfile displayName(String? displayName);
 
+  UserProfile firstName(String? firstName);
+
+  UserProfile lastName(String? lastName);
+
+  UserProfile age(int? age);
+
+  UserProfile phoneNumber(String? phoneNumber);
+
+  UserProfile hasPassword(bool? hasPassword);
+
   UserProfile avatarUrl(String? avatarUrl);
 
   UserProfile locale(String? locale);
@@ -39,6 +49,11 @@ abstract class _$UserProfileCWProxy {
     String userId,
     String email,
     String? displayName,
+    String? firstName,
+    String? lastName,
+    int? age,
+    String? phoneNumber,
+    bool? hasPassword,
     String? avatarUrl,
     String? locale,
     String? timezone,
@@ -64,6 +79,22 @@ class _$UserProfileCWProxyImpl implements _$UserProfileCWProxy {
   @override
   UserProfile displayName(String? displayName) =>
       this(displayName: displayName);
+
+  @override
+  UserProfile firstName(String? firstName) => this(firstName: firstName);
+
+  @override
+  UserProfile lastName(String? lastName) => this(lastName: lastName);
+
+  @override
+  UserProfile age(int? age) => this(age: age);
+
+  @override
+  UserProfile phoneNumber(String? phoneNumber) =>
+      this(phoneNumber: phoneNumber);
+
+  @override
+  UserProfile hasPassword(bool? hasPassword) => this(hasPassword: hasPassword);
 
   @override
   UserProfile avatarUrl(String? avatarUrl) => this(avatarUrl: avatarUrl);
@@ -99,6 +130,11 @@ class _$UserProfileCWProxyImpl implements _$UserProfileCWProxy {
     Object? userId = const $CopyWithPlaceholder(),
     Object? email = const $CopyWithPlaceholder(),
     Object? displayName = const $CopyWithPlaceholder(),
+    Object? firstName = const $CopyWithPlaceholder(),
+    Object? lastName = const $CopyWithPlaceholder(),
+    Object? age = const $CopyWithPlaceholder(),
+    Object? phoneNumber = const $CopyWithPlaceholder(),
+    Object? hasPassword = const $CopyWithPlaceholder(),
     Object? avatarUrl = const $CopyWithPlaceholder(),
     Object? locale = const $CopyWithPlaceholder(),
     Object? timezone = const $CopyWithPlaceholder(),
@@ -120,6 +156,26 @@ class _$UserProfileCWProxyImpl implements _$UserProfileCWProxy {
           ? _value.displayName
           // ignore: cast_nullable_to_non_nullable
           : displayName as String?,
+      firstName: firstName == const $CopyWithPlaceholder()
+          ? _value.firstName
+          // ignore: cast_nullable_to_non_nullable
+          : firstName as String?,
+      lastName: lastName == const $CopyWithPlaceholder()
+          ? _value.lastName
+          // ignore: cast_nullable_to_non_nullable
+          : lastName as String?,
+      age: age == const $CopyWithPlaceholder()
+          ? _value.age
+          // ignore: cast_nullable_to_non_nullable
+          : age as int?,
+      phoneNumber: phoneNumber == const $CopyWithPlaceholder()
+          ? _value.phoneNumber
+          // ignore: cast_nullable_to_non_nullable
+          : phoneNumber as String?,
+      hasPassword: hasPassword == const $CopyWithPlaceholder()
+          ? _value.hasPassword
+          // ignore: cast_nullable_to_non_nullable
+          : hasPassword as bool?,
       avatarUrl: avatarUrl == const $CopyWithPlaceholder()
           ? _value.avatarUrl
           // ignore: cast_nullable_to_non_nullable
@@ -172,6 +228,11 @@ UserProfile _$UserProfileFromJson(Map<String, dynamic> json) => $checkedCreate(
       userId: $checkedConvert('user_id', (v) => v as String),
       email: $checkedConvert('email', (v) => v as String),
       displayName: $checkedConvert('display_name', (v) => v as String?),
+      firstName: $checkedConvert('first_name', (v) => v as String?),
+      lastName: $checkedConvert('last_name', (v) => v as String?),
+      age: $checkedConvert('age', (v) => (v as num?)?.toInt()),
+      phoneNumber: $checkedConvert('phone_number', (v) => v as String?),
+      hasPassword: $checkedConvert('has_password', (v) => v as bool?),
       avatarUrl: $checkedConvert('avatar_url', (v) => v as String?),
       locale: $checkedConvert('locale', (v) => v as String?),
       timezone: $checkedConvert('timezone', (v) => v as String?),
@@ -193,6 +254,10 @@ UserProfile _$UserProfileFromJson(Map<String, dynamic> json) => $checkedCreate(
   fieldKeyMap: const {
     'userId': 'user_id',
     'displayName': 'display_name',
+    'firstName': 'first_name',
+    'lastName': 'last_name',
+    'phoneNumber': 'phone_number',
+    'hasPassword': 'has_password',
     'avatarUrl': 'avatar_url',
     'jobTitle': 'job_title',
     'notificationPreferences': 'notification_preferences',
@@ -205,6 +270,11 @@ Map<String, dynamic> _$UserProfileToJson(UserProfile instance) =>
       'user_id': instance.userId,
       'email': instance.email,
       'display_name': ?instance.displayName,
+      'first_name': ?instance.firstName,
+      'last_name': ?instance.lastName,
+      'age': ?instance.age,
+      'phone_number': ?instance.phoneNumber,
+      'has_password': ?instance.hasPassword,
       'avatar_url': ?instance.avatarUrl,
       'locale': ?instance.locale,
       'timezone': ?instance.timezone,

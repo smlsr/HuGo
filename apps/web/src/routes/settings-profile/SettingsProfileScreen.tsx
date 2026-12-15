@@ -36,6 +36,10 @@ export const REAUTH_REQUESTS_QUERY_KEY = ['me', 'reauth-requests'] as const;
 
 interface ProfileFormValues {
   displayName: string;
+  firstName: string;
+  lastName: string;
+  age: string;
+  phoneNumber: string;
   avatarUrl: string;
   locale: string;
   timezone: string;
@@ -51,6 +55,10 @@ interface ProfileFormValues {
 function formValuesFromProfile(profile: UserProfile): ProfileFormValues {
   return {
     displayName: profile.display_name ?? '',
+    firstName: profile.first_name ?? '',
+    lastName: profile.last_name ?? '',
+    age: typeof profile.age === 'number' ? String(profile.age) : '',
+    phoneNumber: profile.phone_number ?? '',
     avatarUrl: profile.avatar_url ?? '',
     locale: profile.locale ?? '',
     timezone: profile.timezone ?? '',
@@ -140,9 +148,14 @@ export function SettingsProfileScreen({ forcedState }: SettingsProfileScreenProp
 
   const canReadSelf = hasPermission('self', 'read');
   const canWriteSelf = hasPermission('self', 'write');
+  const canWritePassword = hasPermission('profile', 'write');
 
   const [form, setForm] = useState<ProfileFormValues>({
     displayName: '',
+    firstName: '',
+    lastName: '',
+    age: '',
+    phoneNumber: '',
     avatarUrl: '',
     locale: '',
     timezone: '',
@@ -154,6 +167,14 @@ export function SettingsProfileScreen({ forcedState }: SettingsProfileScreenProp
     quietHoursStart: '',
     quietHoursEnd: '',
   });
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [passwordFeedback, setPasswordFeedback] = useState<{
+    tone: 'ok' | 'error';
+    label: string;
+    message: string;
+  } | null>(null);
   const [feedback, setFeedback] = useState<{
     tone: 'ok' | 'error';
     label: string;
@@ -348,14 +369,89 @@ export function SettingsProfileScreen({ forcedState }: SettingsProfileScreenProp
     },
   });
 
+  const passwordMutation = useMutation({
+    mutationFn: async (body: components['schemas']['ChangeMyPasswordRequest']) => {
+      const { data, error, response } = await api.PUT('/api/v1/me/password', {
+        body,
+      });
+      if (error || !response.ok || !data) {
+        throw new Error(
+          extractProblemDetail(error, `Unable to update password (${response.status}).`),
+        );
+      }
+      return data;
+    },
+    onSuccess: () => {
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmPassword('');
+      queryClient.setQueryData<UserProfile | null>(PROFILE_QUERY_KEY, (prev) =>
+        prev ? { ...prev, has_password: true } : prev,
+      );
+      void queryClient.invalidateQueries({ queryKey: PROFILE_QUERY_KEY });
+      setPasswordFeedback({
+        tone: 'ok',
+        label: 'Password saved',
+        message: 'Your account password is set. You can now sign in with email and password.',
+      });
+    },
+    onError: (err) => {
+      setPasswordFeedback({
+        tone: 'error',
+        label: 'Password failed',
+        message: extractProblemDetail(err, 'Unable to update account password.'),
+      });
+    },
+  });
+
   function handleSaveSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!canWriteSelf || !online) {
       return;
     }
     setFeedback(null);
+    const trimmedFirst = form.firstName.trim();
+    const trimmedLast = form.lastName.trim();
+    const trimmedPhone = form.phoneNumber.trim();
+    const parsedAge = Number.parseInt(form.age.trim(), 10);
+    if (!trimmedFirst) {
+      setFeedback({
+        tone: 'error',
+        label: 'Validation failed',
+        message: 'First name is required.',
+      });
+      return;
+    }
+    if (!trimmedLast) {
+      setFeedback({
+        tone: 'error',
+        label: 'Validation failed',
+        message: 'Last name is required.',
+      });
+      return;
+    }
+    if (!Number.isInteger(parsedAge) || parsedAge < 13 || parsedAge > 150) {
+      setFeedback({
+        tone: 'error',
+        label: 'Validation failed',
+        message: 'Age is required and must be between 13 and 150.',
+      });
+      return;
+    }
+    if (!trimmedPhone) {
+      setFeedback({
+        tone: 'error',
+        label: 'Validation failed',
+        message: 'Phone number is required.',
+      });
+      return;
+    }
     const payload: UserProfileUpdateRequest = {
       display_name: form.displayName.trim(),
+      first_name: trimmedFirst,
+      last_name: trimmedLast,
+      age: parsedAge,
+      phone_number: trimmedPhone,
       avatar_url: form.avatarUrl.trim(),
       locale: form.locale.trim(),
       timezone: form.timezone.trim(),
@@ -370,6 +466,43 @@ export function SettingsProfileScreen({ forcedState }: SettingsProfileScreenProp
       },
     };
     saveMutation.mutate(payload);
+  }
+
+  function handlePasswordSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!canWritePassword || !online) {
+      return;
+    }
+    setPasswordFeedback(null);
+    if (newPassword.length < 12) {
+      setPasswordFeedback({
+        tone: 'error',
+        label: 'Validation failed',
+        message: 'New password must be at least 12 characters.',
+      });
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setPasswordFeedback({
+        tone: 'error',
+        label: 'Validation failed',
+        message: 'Password confirmation does not match.',
+      });
+      return;
+    }
+    const hasExistingPassword = Boolean(profileQuery.data?.has_password);
+    if (hasExistingPassword && !currentPassword) {
+      setPasswordFeedback({
+        tone: 'error',
+        label: 'Validation failed',
+        message: 'Current password is required to change an existing password.',
+      });
+      return;
+    }
+    passwordMutation.mutate({
+      ...(hasExistingPassword ? { current_password: currentPassword } : {}),
+      new_password: newPassword,
+    });
   }
 
   function handleRetryAll() {
@@ -550,6 +683,69 @@ export function SettingsProfileScreen({ forcedState }: SettingsProfileScreenProp
                       />
                     </div>
                     <div className="space-y-1">
+                      <label htmlFor="profile-first-name" className="block text-xs font-medium">
+                        First name *
+                      </label>
+                      <Input
+                        id="profile-first-name"
+                        data-testid="profile-first-name"
+                        required
+                        value={form.firstName}
+                        disabled={!canWriteSelf || !online}
+                        onChange={(e) =>
+                          setForm((prev) => ({ ...prev, firstName: e.target.value }))
+                        }
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label htmlFor="profile-last-name" className="block text-xs font-medium">
+                        Last name *
+                      </label>
+                      <Input
+                        id="profile-last-name"
+                        data-testid="profile-last-name"
+                        required
+                        value={form.lastName}
+                        disabled={!canWriteSelf || !online}
+                        onChange={(e) =>
+                          setForm((prev) => ({ ...prev, lastName: e.target.value }))
+                        }
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label htmlFor="profile-age" className="block text-xs font-medium">
+                        Age *
+                      </label>
+                      <Input
+                        id="profile-age"
+                        data-testid="profile-age"
+                        type="number"
+                        min={13}
+                        max={150}
+                        required
+                        value={form.age}
+                        disabled={!canWriteSelf || !online}
+                        onChange={(e) => setForm((prev) => ({ ...prev, age: e.target.value }))}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label htmlFor="profile-phone-number" className="block text-xs font-medium">
+                        Phone number *
+                      </label>
+                      <Input
+                        id="profile-phone-number"
+                        data-testid="profile-phone-number"
+                        type="tel"
+                        required
+                        placeholder="+1 415-555-0101"
+                        value={form.phoneNumber}
+                        disabled={!canWriteSelf || !online}
+                        onChange={(e) =>
+                          setForm((prev) => ({ ...prev, phoneNumber: e.target.value }))
+                        }
+                      />
+                    </div>
+                    <div className="space-y-1">
                       <label htmlFor="profile-avatar-url" className="block text-xs font-medium">
                         Avatar URL
                       </label>
@@ -673,6 +869,121 @@ export function SettingsProfileScreen({ forcedState }: SettingsProfileScreenProp
                     </div>
                   )}
                 </form>
+              </CardContent>
+            </Card>
+
+            <Card data-testid="profile-password-card">
+              <CardHeader>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <CardTitle>Password &amp; Email Sign-In</CardTitle>
+                    <CardDescription>
+                      {profile.has_password
+                        ? 'Update your email/password login credentials at any time.'
+                        : 'Set a password on your account anytime so you can sign in with email and password in addition to SSO.'}
+                    </CardDescription>
+                  </div>
+                  <StatusPill
+                    data-testid="profile-password-status"
+                    tone={profile.has_password ? 'ok' : 'warn'}
+                    label={profile.has_password ? 'Password set' : 'No password set'}
+                  />
+                </div>
+              </CardHeader>
+              <CardContent>
+                {passwordFeedback !== null && (
+                  <div
+                    data-testid="profile-password-feedback"
+                    role={passwordFeedback.tone === 'error' ? 'alert' : 'status'}
+                    className="mb-4 flex items-center gap-3 border px-4 py-3"
+                    style={{
+                      borderColor: 'var(--hugo-fill-border)',
+                      backgroundColor: 'var(--hugo-surface-panel)',
+                      borderRadius: 'var(--hugo-radius-md)',
+                    }}
+                  >
+                    <StatusPill tone={passwordFeedback.tone} label={passwordFeedback.label} />
+                    <span className="text-sm">{passwordFeedback.message}</span>
+                  </div>
+                )}
+                {canWritePassword ? (
+                  <form className="space-y-4" onSubmit={handlePasswordSubmit}>
+                    <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+                      {profile.has_password && (
+                        <div className="space-y-1">
+                          <label
+                            htmlFor="profile-password-current"
+                            className="block text-xs font-medium"
+                          >
+                            Current password *
+                          </label>
+                          <Input
+                            id="profile-password-current"
+                            data-testid="profile-password-current"
+                            type="password"
+                            autoComplete="current-password"
+                            required
+                            value={currentPassword}
+                            disabled={!online || passwordMutation.isPending}
+                            onChange={(e) => setCurrentPassword(e.target.value)}
+                          />
+                        </div>
+                      )}
+                      <div className="space-y-1">
+                        <label htmlFor="profile-password-new" className="block text-xs font-medium">
+                          New password * (min 12 chars)
+                        </label>
+                        <Input
+                          id="profile-password-new"
+                          data-testid="profile-password-new"
+                          type="password"
+                          autoComplete="new-password"
+                          minLength={12}
+                          required
+                          value={newPassword}
+                          disabled={!online || passwordMutation.isPending}
+                          onChange={(e) => setNewPassword(e.target.value)}
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label
+                          htmlFor="profile-password-confirm"
+                          className="block text-xs font-medium"
+                        >
+                          Confirm new password *
+                        </label>
+                        <Input
+                          id="profile-password-confirm"
+                          data-testid="profile-password-confirm"
+                          type="password"
+                          autoComplete="new-password"
+                          minLength={12}
+                          required
+                          value={confirmPassword}
+                          disabled={!online || passwordMutation.isPending}
+                          onChange={(e) => setConfirmPassword(e.target.value)}
+                        />
+                      </div>
+                    </div>
+                    <div className="flex justify-end">
+                      <Button
+                        type="submit"
+                        data-testid="profile-password-submit"
+                        disabled={!online || passwordMutation.isPending}
+                      >
+                        {passwordMutation.isPending
+                          ? 'Saving password…'
+                          : profile.has_password
+                            ? 'Change password'
+                            : 'Set password'}
+                      </Button>
+                    </div>
+                  </form>
+                ) : (
+                  <p className="m-0 text-sm" style={{ color: 'var(--hugo-ink-secondary)' }}>
+                    You do not have permission to modify password credentials.
+                  </p>
+                )}
               </CardContent>
             </Card>
 

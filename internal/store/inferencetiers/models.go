@@ -47,6 +47,8 @@ var (
 	ErrOrgCloudInferenceDisabled = errors.New("HuGo Cloud Inference is disabled by Organization policy")
 	// ErrPlanCloudInferenceDisabled is returned when the account's subscription plan disables HuGo Cloud Inference (CR-034).
 	ErrPlanCloudInferenceDisabled = errors.New("HuGo Cloud Inference is disabled on the account subscription plan")
+	// ErrAccountBlocked is returned when the account is placed on the system-protected `blocked` plan (CR-049).
+	ErrAccountBlocked = errors.New("account is blocked or deactivated")
 	// ErrModelNotEnabledInBifrost is returned when a cloud model is disabled on the Cloud Bifrost Router (CR-034).
 	ErrModelNotEnabledInBifrost = errors.New("model is not enabled on the Cloud Bifrost Router")
 	// ErrModelNotEnabledInPlan is returned when a cloud model is not permitted by the account's subscription plan (CR-034).

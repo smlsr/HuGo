@@ -38,6 +38,10 @@ export interface AuthUser {
   readonly orgName?: string;
   readonly orgSlug?: string;
   readonly orgRole?: string;
+  readonly planId?: string;
+  readonly planName?: string;
+  readonly accountBlocked?: boolean;
+  readonly hasPassword?: boolean;
   readonly memberships?: readonly UserMembershipSummary[];
 }
 
@@ -133,6 +137,22 @@ export function parseAuthUser(me: components['schemas']['Me'] | undefined): Auth
   const orgName = readStringField(record, ['org_name', 'orgName']);
   const orgSlug = readStringField(record, ['org_slug', 'orgSlug']);
   const orgRole = readStringField(record, ['org_role', 'orgRole']);
+  const planId = readStringField(record, ['plan_id', 'planId']);
+  const planName = readStringField(record, ['plan_name', 'planName']);
+  const accountBlocked =
+    typeof record.account_blocked === 'boolean'
+      ? record.account_blocked
+      : typeof record.accountBlocked === 'boolean'
+        ? record.accountBlocked
+        : planId?.toLowerCase() === 'blocked'
+          ? true
+          : undefined;
+  const hasPassword =
+    typeof record.has_password === 'boolean'
+      ? record.has_password
+      : typeof record.hasPassword === 'boolean'
+        ? record.hasPassword
+        : undefined;
   const memberships = Array.isArray(record.memberships)
     ? (record.memberships as UserMembershipSummary[])
     : undefined;
@@ -154,6 +174,10 @@ export function parseAuthUser(me: components['schemas']['Me'] | undefined): Auth
     ...(orgName ? { orgName } : {}),
     ...(orgSlug ? { orgSlug } : {}),
     ...(orgRole ? { orgRole } : {}),
+    ...(planId ? { planId } : {}),
+    ...(planName ? { planName } : {}),
+    ...(accountBlocked !== undefined ? { accountBlocked } : {}),
+    ...(hasPassword !== undefined ? { hasPassword } : {}),
     ...(memberships ? { memberships } : {}),
   };
 }

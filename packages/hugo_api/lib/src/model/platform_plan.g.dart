@@ -33,6 +33,8 @@ abstract class _$PlatformPlanCWProxy {
 
   PlatformPlan isPublic(bool isPublic);
 
+  PlatformPlan systemProtected(bool? systemProtected);
+
   PlatformPlan accountCount(int accountCount);
 
   PlatformPlan quotas(PlatformPlanQuotas quotas);
@@ -67,6 +69,7 @@ abstract class _$PlatformPlanCWProxy {
     PlatformPlanStatus status,
     bool isDefault,
     bool isPublic,
+    bool? systemProtected,
     int accountCount,
     PlatformPlanQuotas quotas,
     PerMemberLimits? perMemberLimits,
@@ -127,6 +130,10 @@ class _$PlatformPlanCWProxyImpl implements _$PlatformPlanCWProxy {
   PlatformPlan isPublic(bool isPublic) => this(isPublic: isPublic);
 
   @override
+  PlatformPlan systemProtected(bool? systemProtected) =>
+      this(systemProtected: systemProtected);
+
+  @override
   PlatformPlan accountCount(int accountCount) =>
       this(accountCount: accountCount);
 
@@ -171,6 +178,7 @@ class _$PlatformPlanCWProxyImpl implements _$PlatformPlanCWProxy {
     Object? status = const $CopyWithPlaceholder(),
     Object? isDefault = const $CopyWithPlaceholder(),
     Object? isPublic = const $CopyWithPlaceholder(),
+    Object? systemProtected = const $CopyWithPlaceholder(),
     Object? accountCount = const $CopyWithPlaceholder(),
     Object? quotas = const $CopyWithPlaceholder(),
     Object? perMemberLimits = const $CopyWithPlaceholder(),
@@ -232,6 +240,10 @@ class _$PlatformPlanCWProxyImpl implements _$PlatformPlanCWProxy {
           ? _value.isPublic
           // ignore: cast_nullable_to_non_nullable
           : isPublic as bool,
+      systemProtected: systemProtected == const $CopyWithPlaceholder()
+          ? _value.systemProtected
+          // ignore: cast_nullable_to_non_nullable
+          : systemProtected as bool?,
       accountCount: accountCount == const $CopyWithPlaceholder()
           ? _value.accountCount
           // ignore: cast_nullable_to_non_nullable
@@ -274,102 +286,102 @@ extension $PlatformPlanCopyWith on PlatformPlan {
 // JsonSerializableGenerator
 // **************************************************************************
 
-PlatformPlan _$PlatformPlanFromJson(Map<String, dynamic> json) =>
-    $checkedCreate(
-      'PlatformPlan',
+PlatformPlan _$PlatformPlanFromJson(
+  Map<String, dynamic> json,
+) => $checkedCreate(
+  'PlatformPlan',
+  json,
+  ($checkedConvert) {
+    $checkKeys(
       json,
-      ($checkedConvert) {
-        $checkKeys(
-          json,
-          requiredKeys: const [
-            'id',
-            'slug',
-            'display_name',
-            'kind',
-            'tier',
-            'price_cents',
-            'currency',
-            'billing_interval',
-            'status',
-            'is_default',
-            'is_public',
-            'account_count',
-            'quotas',
-          ],
-        );
-        final val = PlatformPlan(
-          id: $checkedConvert('id', (v) => v as String),
-          slug: $checkedConvert('slug', (v) => v as String),
-          displayName: $checkedConvert('display_name', (v) => v as String),
-          description: $checkedConvert('description', (v) => v as String?),
-          kind: $checkedConvert(
-            'kind',
-            (v) => $enumDecode(_$PlatformPlanKindEnumMap, v),
-          ),
-          tier: $checkedConvert('tier', (v) => v as String),
-          priceCents: $checkedConvert('price_cents', (v) => (v as num).toInt()),
-          priceMonthlyCents: $checkedConvert(
-            'price_monthly_cents',
-            (v) => (v as num?)?.toInt(),
-          ),
-          currency: $checkedConvert('currency', (v) => v as String),
-          billingInterval: $checkedConvert(
-            'billing_interval',
-            (v) => $enumDecode(_$PlatformPlanBillingIntervalEnumMap, v),
-          ),
-          status: $checkedConvert(
-            'status',
-            (v) => $enumDecode(_$PlatformPlanStatusEnumMap, v),
-          ),
-          isDefault: $checkedConvert('is_default', (v) => v as bool),
-          isPublic: $checkedConvert('is_public', (v) => v as bool),
-          accountCount: $checkedConvert(
-            'account_count',
-            (v) => (v as num).toInt(),
-          ),
-          quotas: $checkedConvert(
-            'quotas',
-            (v) => PlatformPlanQuotas.fromJson(v as Map<String, dynamic>),
-          ),
-          perMemberLimits: $checkedConvert(
-            'per_member_limits',
-            (v) => v == null
-                ? null
-                : PerMemberLimits.fromJson(v as Map<String, dynamic>),
-          ),
-          aggregateTeamLimits: $checkedConvert(
-            'aggregate_team_limits',
-            (v) => v == null
-                ? null
-                : AggregateTeamLimits.fromJson(v as Map<String, dynamic>),
-          ),
-          createdAt: $checkedConvert(
-            'created_at',
-            (v) => v == null ? null : DateTime.parse(v as String),
-          ),
-          updatedAt: $checkedConvert(
-            'updated_at',
-            (v) => v == null ? null : DateTime.parse(v as String),
-          ),
-          auditId: $checkedConvert('audit_id', (v) => v as String?),
-        );
-        return val;
-      },
-      fieldKeyMap: const {
-        'displayName': 'display_name',
-        'priceCents': 'price_cents',
-        'priceMonthlyCents': 'price_monthly_cents',
-        'billingInterval': 'billing_interval',
-        'isDefault': 'is_default',
-        'isPublic': 'is_public',
-        'accountCount': 'account_count',
-        'perMemberLimits': 'per_member_limits',
-        'aggregateTeamLimits': 'aggregate_team_limits',
-        'createdAt': 'created_at',
-        'updatedAt': 'updated_at',
-        'auditId': 'audit_id',
-      },
+      requiredKeys: const [
+        'id',
+        'slug',
+        'display_name',
+        'kind',
+        'tier',
+        'price_cents',
+        'currency',
+        'billing_interval',
+        'status',
+        'is_default',
+        'is_public',
+        'account_count',
+        'quotas',
+      ],
     );
+    final val = PlatformPlan(
+      id: $checkedConvert('id', (v) => v as String),
+      slug: $checkedConvert('slug', (v) => v as String),
+      displayName: $checkedConvert('display_name', (v) => v as String),
+      description: $checkedConvert('description', (v) => v as String?),
+      kind: $checkedConvert(
+        'kind',
+        (v) => $enumDecode(_$PlatformPlanKindEnumMap, v),
+      ),
+      tier: $checkedConvert('tier', (v) => v as String),
+      priceCents: $checkedConvert('price_cents', (v) => (v as num).toInt()),
+      priceMonthlyCents: $checkedConvert(
+        'price_monthly_cents',
+        (v) => (v as num?)?.toInt(),
+      ),
+      currency: $checkedConvert('currency', (v) => v as String),
+      billingInterval: $checkedConvert(
+        'billing_interval',
+        (v) => $enumDecode(_$PlatformPlanBillingIntervalEnumMap, v),
+      ),
+      status: $checkedConvert(
+        'status',
+        (v) => $enumDecode(_$PlatformPlanStatusEnumMap, v),
+      ),
+      isDefault: $checkedConvert('is_default', (v) => v as bool),
+      isPublic: $checkedConvert('is_public', (v) => v as bool),
+      systemProtected: $checkedConvert('system_protected', (v) => v as bool?),
+      accountCount: $checkedConvert('account_count', (v) => (v as num).toInt()),
+      quotas: $checkedConvert(
+        'quotas',
+        (v) => PlatformPlanQuotas.fromJson(v as Map<String, dynamic>),
+      ),
+      perMemberLimits: $checkedConvert(
+        'per_member_limits',
+        (v) => v == null
+            ? null
+            : PerMemberLimits.fromJson(v as Map<String, dynamic>),
+      ),
+      aggregateTeamLimits: $checkedConvert(
+        'aggregate_team_limits',
+        (v) => v == null
+            ? null
+            : AggregateTeamLimits.fromJson(v as Map<String, dynamic>),
+      ),
+      createdAt: $checkedConvert(
+        'created_at',
+        (v) => v == null ? null : DateTime.parse(v as String),
+      ),
+      updatedAt: $checkedConvert(
+        'updated_at',
+        (v) => v == null ? null : DateTime.parse(v as String),
+      ),
+      auditId: $checkedConvert('audit_id', (v) => v as String?),
+    );
+    return val;
+  },
+  fieldKeyMap: const {
+    'displayName': 'display_name',
+    'priceCents': 'price_cents',
+    'priceMonthlyCents': 'price_monthly_cents',
+    'billingInterval': 'billing_interval',
+    'isDefault': 'is_default',
+    'isPublic': 'is_public',
+    'systemProtected': 'system_protected',
+    'accountCount': 'account_count',
+    'perMemberLimits': 'per_member_limits',
+    'aggregateTeamLimits': 'aggregate_team_limits',
+    'createdAt': 'created_at',
+    'updatedAt': 'updated_at',
+    'auditId': 'audit_id',
+  },
+);
 
 Map<String, dynamic> _$PlatformPlanToJson(PlatformPlan instance) =>
     <String, dynamic>{
@@ -387,6 +399,7 @@ Map<String, dynamic> _$PlatformPlanToJson(PlatformPlan instance) =>
       'status': _$PlatformPlanStatusEnumMap[instance.status]!,
       'is_default': instance.isDefault,
       'is_public': instance.isPublic,
+      'system_protected': ?instance.systemProtected,
       'account_count': instance.accountCount,
       'quotas': instance.quotas.toJson(),
       'per_member_limits': ?instance.perMemberLimits?.toJson(),

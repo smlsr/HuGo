@@ -445,4 +445,223 @@ describe('CR-034 PlatformUsersPage (S57 /admin/platform/users)', () => {
       }
     }
   });
+
+  it('CR-049 AC1/AC3/AC4: invites a user with explicit plan, filters INVITED, updates/resends/revokes invite, and blocks/restores an active user', async () => {
+    const user = userEvent.setup();
+    const INVITED_USER_ID = '01J0000000000000000INV0001';
+    const INVITE_ID = '01J0000000000000000INVREC1';
+    const users = [
+      {
+        id: SOLO_USER_ID,
+        email: 'solo@example.com',
+        display_name: 'Solo User',
+        status: 'active',
+        membership_type: 'individual',
+        primary_account_id: SOLO_ACCT_ID,
+        primary_account_slug: 'solo-user',
+        primary_account_name: 'Solo User Personal',
+        primary_account_kind: 'personal',
+        primary_role: 'owner',
+        primary_plan_id: 'free',
+        primary_plan_name: 'Free',
+        account_blocked: false,
+        memberships: [],
+      },
+    ];
+    const invitePosts: Array<Record<string, unknown>> = [];
+    const invitePatches: Array<Record<string, unknown>> = [];
+    const userPatches: Array<Record<string, unknown>> = [];
+    let revokedInviteId: string | null = null;
+
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const req = input instanceof Request ? input : new Request(input, init);
+      const url = new URL(req.url, 'http://localhost');
+      const method = req.method.toUpperCase();
+
+      if (url.pathname === '/api/v1/platform/orgs') {
+        return new Response(JSON.stringify({ items: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.pathname === '/api/v1/platform/plans') {
+        return new Response(
+          JSON.stringify({
+            items: [
+              { id: 'free', slug: 'free', display_name: 'Free', status: 'active' },
+              { id: 'pro', slug: 'pro', display_name: 'Pro', status: 'active' },
+              {
+                id: 'blocked',
+                slug: 'blocked',
+                display_name: 'Blocked / Deactivated',
+                status: 'active',
+                system_protected: true,
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.pathname === '/api/v1/platform/users' && method === 'GET') {
+        return new Response(JSON.stringify({ items: users }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.pathname === '/api/v1/platform/invites' && method === 'POST') {
+        const body = (await req.json()) as Record<string, unknown>;
+        invitePosts.push(body);
+        users.push({
+          id: INVITED_USER_ID,
+          email: String(body.email),
+          display_name: String(body.display_name ?? body.email),
+          status: 'invited',
+          membership_type: 'individual',
+          primary_account_id: '',
+          primary_account_slug: '',
+          primary_account_name: '',
+          primary_account_kind: 'personal',
+          primary_role: '',
+          primary_plan_id: String(body.plan_id ?? 'pro'),
+          primary_plan_name: body.plan_id === 'pro' ? 'Pro' : 'Free',
+          account_blocked: false,
+          memberships: [],
+          ...( {
+            invite_id: INVITE_ID,
+            invited_plan_id: String(body.plan_id ?? 'pro'),
+            invited_plan_name: body.plan_id === 'pro' ? 'Pro' : 'Free',
+          } as Record<string, unknown> ),
+        } as (typeof users)[number]);
+        return new Response(
+          JSON.stringify({
+            id: INVITE_ID,
+            email: body.email,
+            user_id: INVITED_USER_ID,
+            plan_id: body.plan_id,
+            plan_name: 'Pro',
+            status: 'pending',
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.pathname === `/api/v1/platform/invites/${INVITE_ID}` && method === 'PATCH') {
+        const body = (await req.json()) as Record<string, unknown>;
+        invitePatches.push(body);
+        const target = users.find((u) => u.id === INVITED_USER_ID) as Record<string, unknown> | undefined;
+        if (target && body.plan_id) {
+          target.invited_plan_id = body.plan_id;
+          target.invited_plan_name = body.plan_id === 'free' ? 'Free' : 'Pro';
+        }
+        return new Response(
+          JSON.stringify({
+            id: INVITE_ID,
+            email: 'vip@acme.test',
+            user_id: INVITED_USER_ID,
+            plan_id: body.plan_id ?? 'pro',
+            plan_name: body.plan_id === 'free' ? 'Free' : 'Pro',
+            status: 'pending',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.pathname === `/api/v1/platform/invites/${INVITE_ID}` && method === 'DELETE') {
+        revokedInviteId = INVITE_ID;
+        const target = users.find((u) => u.id === INVITED_USER_ID);
+        if (target) target.status = 'disabled';
+        return new Response(
+          JSON.stringify({
+            id: INVITE_ID,
+            email: 'vip@acme.test',
+            user_id: INVITED_USER_ID,
+            plan_id: 'free',
+            status: 'revoked',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.pathname === `/api/v1/platform/users/${SOLO_USER_ID}` && method === 'PATCH') {
+        const body = (await req.json()) as Record<string, unknown>;
+        userPatches.push(body);
+        const target = users.find((u) => u.id === SOLO_USER_ID);
+        if (target) {
+          target.status = String(body.status ?? target.status);
+          target.primary_plan_id = String(body.plan_id ?? target.primary_plan_id);
+          target.primary_plan_name =
+            target.primary_plan_id === 'blocked' ? 'Blocked / Deactivated' : 'Free';
+          target.account_blocked = target.primary_plan_id === 'blocked';
+        }
+        return new Response(JSON.stringify(target), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ detail: 'not found' }), { status: 404 });
+    }) as unknown as typeof fetch;
+
+    renderPlatformUsers({ fetchImpl });
+
+    await waitFor(() => {
+      expect(screen.getByTestId(`platform-user-row-${SOLO_USER_ID}`)).toBeInTheDocument();
+    });
+
+    // AC1 & AC3: Invite vip@acme.test onto Pro plan.
+    await user.click(screen.getByTestId('platform-users-invite-toggle'));
+    await user.type(screen.getByTestId('platform-invite-email'), 'vip@acme.test');
+    await user.type(screen.getByTestId('platform-invite-display-name'), 'VIP Invitee');
+    await user.selectOptions(screen.getByTestId('platform-invite-plan'), 'pro');
+    await user.type(screen.getByTestId('platform-invite-note'), 'Design partner');
+    await user.click(screen.getByTestId('platform-invite-submit'));
+
+    await waitFor(() => {
+      expect(invitePosts.length).toBe(1);
+      expect(screen.getByTestId(`platform-user-status-${INVITED_USER_ID}`)).toHaveTextContent(
+        'INVITED',
+      );
+    });
+    expect(invitePosts[0]).toMatchObject({
+      email: 'vip@acme.test',
+      display_name: 'VIP Invitee',
+      plan_id: 'pro',
+      note: 'Design partner',
+    });
+
+    // Filter to Invited only.
+    await user.click(screen.getByTestId('platform-users-filter-invited'));
+    expect(screen.getByTestId(`platform-user-row-${INVITED_USER_ID}`)).toBeInTheDocument();
+    expect(screen.queryByTestId(`platform-user-row-${SOLO_USER_ID}`)).not.toBeInTheDocument();
+
+    // Update invited plan, resend, and revoke invite.
+    await user.selectOptions(screen.getByTestId(`platform-invite-plan-select-${INVITE_ID}`), 'free');
+    await user.click(screen.getByTestId(`platform-invite-resend-${INVITE_ID}`));
+    await waitFor(() => {
+      expect(invitePatches.length).toBe(2);
+    });
+    await user.click(screen.getByTestId(`platform-invite-revoke-${INVITE_ID}`));
+    await waitFor(() => {
+      expect(revokedInviteId).toBe(INVITE_ID);
+    });
+
+    // Switch back to All, block Solo User onto blocked plan, then restore back to Free.
+    await user.click(screen.getByTestId('platform-users-filter-all'));
+    await waitFor(() => {
+      expect(screen.getByTestId(`platform-user-block-${SOLO_USER_ID}`)).toBeInTheDocument();
+    });
+    await user.click(screen.getByTestId(`platform-user-block-${SOLO_USER_ID}`));
+    await waitFor(() => {
+      expect(screen.getByTestId(`platform-user-status-${SOLO_USER_ID}`)).toHaveTextContent(
+        'Blocked / Deactivated',
+      );
+      expect(screen.getByTestId(`platform-user-restore-${SOLO_USER_ID}`)).toBeInTheDocument();
+    });
+    await user.click(screen.getByTestId(`platform-user-restore-${SOLO_USER_ID}`));
+    await waitFor(() => {
+      expect(screen.getByTestId(`platform-user-status-${SOLO_USER_ID}`)).toHaveTextContent(
+        'active',
+      );
+    });
+    expect(userPatches).toEqual([
+      { status: 'blocked', plan_id: 'blocked' },
+      { status: 'active', plan_id: 'free' },
+    ]);
+  });
 });

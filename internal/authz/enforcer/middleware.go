@@ -414,6 +414,13 @@ type AccountLookup interface {
 	ResolveAccountID(ctx context.Context, idOrSlug string) (accountID string, slug string, ok bool)
 }
 
+// AccountPlanLookup optionally resolves an account's active subscription plan ID
+// so the authorization middleware can fail closed on the system-protected
+// `blocked` plan (`CR-049`) without breaking minimal test doubles.
+type AccountPlanLookup interface {
+	ResolveAccountPlanID(ctx context.Context, accountID string) (planID string, ok bool)
+}
+
 // NewCoreAccountLookup adapts a `*corestore.AccountRepo` to AccountLookup.
 func NewCoreAccountLookup(accounts *corestore.AccountRepo) AccountLookup {
 	return coreAccountLookup{accounts: accounts}
@@ -438,6 +445,20 @@ func (l coreAccountLookup) ResolveAccountID(ctx context.Context, idOrSlug string
 		return acct.ID, acct.Slug, true
 	}
 	return "", "", false
+}
+
+func (l coreAccountLookup) ResolveAccountPlanID(ctx context.Context, accountID string) (string, bool) {
+	if l.accounts == nil {
+		return "", false
+	}
+	key := strings.TrimSpace(accountID)
+	if key == "" {
+		return "", false
+	}
+	if acct, err := l.accounts.Get(ctx, key); err == nil {
+		return strings.ToLower(strings.TrimSpace(acct.PlanID)), true
+	}
+	return "", false
 }
 
 // MiddlewareConfig configures the OpenAPI `x-authz` HTTP authorization
@@ -620,6 +641,24 @@ func (m *Middleware) Handler(next http.Handler) http.Handler {
 			return
 		}
 
+		// CR-049: enforce the system-protected `blocked` plan fail-closed on
+		// workspace execution, inference, and mutating endpoints while still
+		// permitting Platform Admin management, `/api/v1/me`, `/api/v1/me/profile`,
+		// `/api/v1/me/password`, and non-execution read views so the UI renders
+		// cleanly without WARN/ERROR log spam.
+		if strings.TrimSpace(principal.AccountID) != "" {
+			if planLookup, ok := m.accountLookup.(AccountPlanLookup); ok {
+				if planID, found := planLookup.ResolveAccountPlanID(r.Context(), principal.AccountID); found && corestore.IsBlockedPlanID(planID) {
+					if !isAllowedOnBlockedAccount(op, r.Method) {
+						m.recordRefusalAudit(r.Context(), principal, op, "account_blocked", http.StatusForbidden)
+						m.logRefusal(r.Context(), principal.AccountID, "account_blocked", op.Obj, op.Act)
+						httpx.ErrorContext(w, r.Context(), http.StatusForbidden, httpx.CodeAccountBlocked, errors.New("account is blocked or deactivated"))
+						return
+					}
+				}
+			}
+		}
+
 		ctx := WithPrincipal(r.Context(), principal)
 		if strings.TrimSpace(principal.AccountID) != "" {
 			ctx = ports.WithAccount(ctx, principal.AccountID)
@@ -683,6 +722,20 @@ func RejectCrossTenant(
 
 func isUserScopedObject(obj string) bool {
 	return obj == "self" || obj == "profile"
+}
+
+func isAllowedOnBlockedAccount(op OperationAuth, method string) bool {
+	if op.Obj == "platform" || strings.HasPrefix(op.Obj, "platform_") {
+		return true
+	}
+	if isUserScopedObject(op.Obj) {
+		return true
+	}
+	// Block inference, runtime, and interactive terminal access even on GET.
+	if op.Obj == "inference" || op.Obj == "computer_terminal" || op.Obj == "runtime" {
+		return false
+	}
+	return (method == http.MethodGet || method == http.MethodHead) && strings.EqualFold(op.Act, "read")
 }
 
 func allowsCrossTenantPlatformAccess(obj string) bool {

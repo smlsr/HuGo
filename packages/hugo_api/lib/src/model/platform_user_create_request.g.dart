@@ -19,6 +19,8 @@ abstract class _$PlatformUserCreateRequestCWProxy {
 
   PlatformUserCreateRequest role(PlatformUserCreateRequestRoleEnum? role);
 
+  PlatformUserCreateRequest planId(String? planId);
+
   /// This function **does support** nullification of nullable fields. All `null` values passed to `non-nullable` fields will be ignored. You can also use `PlatformUserCreateRequest(...).copyWith.fieldName(...)` to override fields one at a time with nullification support.
   ///
   /// Usage
@@ -31,6 +33,7 @@ abstract class _$PlatformUserCreateRequestCWProxy {
     PlatformUserCreateRequestMembershipTypeEnum? membershipType,
     String? accountId,
     PlatformUserCreateRequestRoleEnum? role,
+    String? planId,
   });
 }
 
@@ -62,6 +65,9 @@ class _$PlatformUserCreateRequestCWProxyImpl
       this(role: role);
 
   @override
+  PlatformUserCreateRequest planId(String? planId) => this(planId: planId);
+
+  @override
   /// This function **does support** nullification of nullable fields. All `null` values passed to `non-nullable` fields will be ignored. You can also use `PlatformUserCreateRequest(...).copyWith.fieldName(...)` to override fields one at a time with nullification support.
   ///
   /// Usage
@@ -74,6 +80,7 @@ class _$PlatformUserCreateRequestCWProxyImpl
     Object? membershipType = const $CopyWithPlaceholder(),
     Object? accountId = const $CopyWithPlaceholder(),
     Object? role = const $CopyWithPlaceholder(),
+    Object? planId = const $CopyWithPlaceholder(),
   }) {
     return PlatformUserCreateRequest(
       email: email == const $CopyWithPlaceholder()
@@ -96,6 +103,10 @@ class _$PlatformUserCreateRequestCWProxyImpl
           ? _value.role
           // ignore: cast_nullable_to_non_nullable
           : role as PlatformUserCreateRequestRoleEnum?,
+      planId: planId == const $CopyWithPlaceholder()
+          ? _value.planId
+          // ignore: cast_nullable_to_non_nullable
+          : planId as String?,
     );
   }
 }
@@ -134,6 +145,7 @@ PlatformUserCreateRequest _$PlatformUserCreateRequestFromJson(
         (v) =>
             $enumDecodeNullable(_$PlatformUserCreateRequestRoleEnumEnumMap, v),
       ),
+      planId: $checkedConvert('plan_id', (v) => v as String?),
     );
     return val;
   },
@@ -141,6 +153,7 @@ PlatformUserCreateRequest _$PlatformUserCreateRequestFromJson(
     'displayName': 'display_name',
     'membershipType': 'membership_type',
     'accountId': 'account_id',
+    'planId': 'plan_id',
   },
 );
 
@@ -154,6 +167,7 @@ Map<String, dynamic> _$PlatformUserCreateRequestToJson(
           .membershipType],
   'account_id': ?instance.accountId,
   'role': ?_$PlatformUserCreateRequestRoleEnumEnumMap[instance.role],
+  'plan_id': ?instance.planId,
 };
 
 const _$PlatformUserCreateRequestMembershipTypeEnumEnumMap = {

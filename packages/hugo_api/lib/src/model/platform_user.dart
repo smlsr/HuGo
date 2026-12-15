@@ -43,6 +43,20 @@ class PlatformUser {
 
      this.primaryRole,
 
+     this.primaryPlanId,
+
+     this.primaryPlanName,
+
+     this.accountBlocked,
+
+     this.inviteId,
+
+     this.invitedPlanId,
+
+     this.invitedPlanName,
+
+     this.invitedAt,
+
     required  this.memberships,
 
     required  this.createdAt,
@@ -180,6 +194,97 @@ class PlatformUser {
 
 
 
+      /// Plan slug of the user's primary account (`CR-049`).
+  @JsonKey(
+    
+    name: r'primary_plan_id',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? primaryPlanId;
+
+
+
+      /// Display name of the user's primary account plan (`CR-049`).
+  @JsonKey(
+    
+    name: r'primary_plan_name',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? primaryPlanName;
+
+
+
+      /// True when the user's primary account is on the `blocked` plan or the user status is `blocked` (`CR-049`).
+  @JsonKey(
+    
+    name: r'account_blocked',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final bool? accountBlocked;
+
+
+
+      /// Pending or historical invite ULID when this user was created via platform invite (`CR-049`).
+  @JsonKey(
+    
+    name: r'invite_id',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? inviteId;
+
+
+
+      /// Plan slug assigned to this invited user for sign-up / JIT claim (`CR-049`).
+  @JsonKey(
+    
+    name: r'invited_plan_id',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? invitedPlanId;
+
+
+
+      /// Display name of the plan assigned to this invited user (`CR-049`).
+  @JsonKey(
+    
+    name: r'invited_plan_name',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? invitedPlanName;
+
+
+
+      /// Timestamp when the invite was created or last resent (`CR-049`).
+  @JsonKey(
+    
+    name: r'invited_at',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final DateTime? invitedAt;
+
+
+
   @JsonKey(
     
     name: r'memberships',
@@ -219,6 +324,13 @@ class PlatformUser {
       other.primaryAccountSlug == primaryAccountSlug &&
       other.primaryAccountKind == primaryAccountKind &&
       other.primaryRole == primaryRole &&
+      other.primaryPlanId == primaryPlanId &&
+      other.primaryPlanName == primaryPlanName &&
+      other.accountBlocked == accountBlocked &&
+      other.inviteId == inviteId &&
+      other.invitedPlanId == invitedPlanId &&
+      other.invitedPlanName == invitedPlanName &&
+      other.invitedAt == invitedAt &&
       other.memberships == memberships &&
       other.createdAt == createdAt;
 
@@ -235,6 +347,13 @@ class PlatformUser {
         primaryAccountSlug.hashCode +
         primaryAccountKind.hashCode +
         primaryRole.hashCode +
+        primaryPlanId.hashCode +
+        primaryPlanName.hashCode +
+        accountBlocked.hashCode +
+        inviteId.hashCode +
+        invitedPlanId.hashCode +
+        invitedPlanName.hashCode +
+        invitedAt.hashCode +
         memberships.hashCode +
         createdAt.hashCode;
 

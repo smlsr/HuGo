@@ -64,6 +64,7 @@ var expectedCloudMigrations = []struct {
 	{32, "0032_fleet_budgets_limits_sso_prompts.sql"},
 	{33, "0033_team_permissions_governance.sql"},
 	{34, "0034_jev_routing_profiles_dip_billing.sql"},
+	{35, "0035_cr049_invites_onboarding_profile.sql"},
 }
 
 var expectedBotMigrations = []struct {

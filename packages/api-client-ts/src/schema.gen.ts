@@ -5908,6 +5908,93 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/platform/invites": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List email-tracked invited users and their assigned plans (Platform Admin)
+         * @description Lists invited user records tracked by normalized e-mail address alongside
+         *     each invite's assigned plan and lifecycle status (`pending`, `claimed`, `revoked`; `CR-049`).
+         *     Enforced strictly by Casbin `platform_org:read`.
+         */
+        get: operations["listPlatformUserInvites"];
+        put?: never;
+        /**
+         * Invite a user by email with an assigned subscription plan (Platform Admin)
+         * @description Creates an email-tracked `INVITED` user account locked in `invited` status
+         *     with an explicit subscription plan (`plan_id`) applied automatically when
+         *     the invitee signs up or signs in via Google/OIDC JIT (`CR-049`), overriding
+         *     global onboarding defaults. Enforced strictly by Casbin `platform_org:write`.
+         */
+        post: operations["createPlatformUserInvite"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/platform/invites/{inviteId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Revoke a pending platform user invite (Platform Admin)
+         * @description Revokes a pending user invite (`status: revoked`) and disables the locked
+         *     `INVITED` user record (`users.status = 'disabled'`) so the email can no
+         *     longer claim the invite (`CR-049`). Enforced strictly by Casbin `platform_org:write`.
+         */
+        delete: operations["revokePlatformUserInvite"];
+        options?: never;
+        head?: never;
+        /**
+         * Update or resend a pending platform user invite (Platform Admin)
+         * @description Updates the assigned plan, display name, or note on a pending invited user
+         *     record, or resends the invite (`resend: true`, `CR-049`). Rejects claimed
+         *     or revoked invites with `409 Conflict`. Enforced strictly by Casbin `platform_org:write`.
+         */
+        patch: operations["updatePlatformUserInvite"];
+        trace?: never;
+    };
+    "/api/v1/platform/settings/onboarding": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get default plans for new user sign-up and OIDC JIT provisioning (Platform Admin)
+         * @description Returns the platform-wide onboarding settings specifying which subscription
+         *     plan uninvited new users receive on self-service sign-up (`default_signup_plan_id`)
+         *     and Google/OIDC JIT provisioning (`default_jit_plan_id`) (`CR-049`). Pending
+         *     user invites override these defaults. Enforced strictly by Casbin `platform_plan:read`.
+         */
+        get: operations["getPlatformOnboardingSettings"];
+        /**
+         * Update default plans for new user sign-up and OIDC JIT provisioning (Platform Admin)
+         * @description Updates the default subscription plans assigned to uninvited new users on
+         *     self-service sign-up and Google/OIDC JIT provisioning (`CR-049`). Accepts any
+         *     active plan slug including `blocked` (`Blocked / Deactivated`) and appends
+         *     an immutable `platform_admin_audit` record. Enforced strictly by Casbin `platform_plan:write`.
+         */
+        put: operations["putPlatformOnboardingSettings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/platform/audit/events": {
         parameters: {
             query?: never;
@@ -9486,6 +9573,14 @@ export interface components {
             username?: string;
             /** @description Optional human-readable display name for the new user; defaults to the username or email local-part when omitted. */
             displayName?: string;
+            /** @description Optional first name collected at sign-up (`CR-049`). */
+            firstName?: string;
+            /** @description Optional last name collected at sign-up (`CR-049`). */
+            lastName?: string;
+            /** @description Optional user age (`13..150`) collected at sign-up (`CR-049`). */
+            age?: number;
+            /** @description Optional phone number (E.164 or standard phone format) collected at sign-up (`CR-049`). */
+            phoneNumber?: string;
         };
         /** @description Request payload for `PUT /api/v1/me/password` (CR-022). Sets or rotates the authenticated user's first-party password credential. */
         ChangeMyPasswordRequest: {
@@ -9844,6 +9939,14 @@ export interface components {
             org_role?: string;
             /** @description All accounts (personal and shared Teams/Orgs) the authenticated user belongs to. */
             memberships?: components["schemas"]["UserMembershipSummary"][];
+            /** @description Active tenant account subscription plan identifier (e.g. `free`, `pro`, `team`, `blocked`; `CR-049`). */
+            plan_id?: string;
+            /** @description Active tenant account subscription plan display name (`CR-049`). */
+            plan_name?: string;
+            /** @description True when the active account is on the `blocked` (`Blocked / Deactivated`) plan and compute/inference/mutations are disabled (`CR-049`). */
+            account_blocked?: boolean;
+            /** @description True when the authenticated user has a local Argon2id password credential configured; never exposes hashes (`CR-049`). */
+            has_password?: boolean;
         };
         /** @description One Casbin `(obj, act)` capability pair permitted for the authenticated caller. */
         PermissionPair: {
@@ -12798,6 +12901,8 @@ export interface components {
             status: components["schemas"]["PlatformPlanStatus"];
             is_default: boolean;
             is_public: boolean;
+            /** @description True for immutable system plans (such as `blocked`) that cannot be archived or deleted (`CR-049`). */
+            system_protected?: boolean;
             /** @description Live count of accounts currently assigned to this plan. */
             account_count: number;
             quotas: components["schemas"]["PlatformPlanQuotas"];
@@ -14181,6 +14286,16 @@ export interface components {
              */
             readonly email: string;
             display_name?: string;
+            /** @description Required minimum profile first name (`CR-049`). */
+            first_name?: string;
+            /** @description Required minimum profile last name (`CR-049`). */
+            last_name?: string;
+            /** @description Required minimum profile age (`13..150`, `CR-049`). */
+            age?: number;
+            /** @description Required minimum profile phone number in E.164 or standard format (`CR-049`). */
+            phone_number?: string;
+            /** @description True when the user has a password credential configured; false for SSO-only accounts (`CR-049`). */
+            readonly has_password?: boolean;
             /** Format: uri */
             avatar_url?: string;
             locale?: string;
@@ -14191,9 +14306,17 @@ export interface components {
             /** Format: date-time */
             updated_at: string;
         };
-        /** @description Partial update payload for `PATCH /api/v1/me/profile` (`email` cannot be modified). */
+        /** @description Partial update payload for `PATCH /api/v1/me/profile` (`email` cannot be modified). Resulting profile state must satisfy minimum required details (`first_name`, `last_name`, `age`, `phone_number`; `CR-049`). */
         UserProfileUpdateRequest: {
             display_name?: string;
+            /** @description Required minimum profile first name (`1..80` characters, `CR-049`). */
+            first_name?: string;
+            /** @description Required minimum profile last name (`1..80` characters, `CR-049`). */
+            last_name?: string;
+            /** @description Required minimum profile age (`13..150`, `CR-049`). */
+            age?: number;
+            /** @description Required minimum profile phone number (7–15 digits, E.164 or standard format, `CR-049`). */
+            phone_number?: string;
             avatar_url?: string;
             locale?: string;
             timezone?: string;
@@ -16482,14 +16605,18 @@ export interface components {
             account_id?: string;
             /** @enum {string} */
             role?: "owner" | "admin" | "member" | "viewer" | "approver";
+            /** @description Optional subscription plan slug for new standalone `individual` workspaces (defaults to `platform_onboarding_settings.default_signup_plan_id`, `CR-049`). */
+            plan_id?: string;
         };
-        /** @description Request body to update a platform user's profile or lifecycle status (`CR-034`). */
+        /** @description Request body to update a platform user's profile, lifecycle status, or assigned plan (`CR-034`, `CR-049`). */
         PlatformUserUpdateRequest: {
             display_name?: string;
             /** @enum {string} */
-            status?: "active" | "suspended" | "disabled";
+            status?: "active" | "invited" | "blocked" | "suspended" | "disabled";
+            /** @description Target subscription plan slug (including `blocked` to place an account in Blocked / Deactivated status, or any active plan to restore access; updates pending invite plan when user is `invited`, `CR-049`). */
+            plan_id?: string;
         };
-        /** @description Platform-level directory row distinguishing standalone `individual` users from Org `member` users (`CR-030`). */
+        /** @description Platform-level directory row distinguishing standalone `individual` users from Org `member` users (`CR-030`, `CR-049`). */
         PlatformUser: {
             id: string;
             /** Format: email */
@@ -16505,9 +16632,98 @@ export interface components {
             /** @enum {string} */
             primary_account_kind?: "personal" | "org";
             primary_role?: string;
+            /** @description Plan slug of the user's primary account (`CR-049`). */
+            primary_plan_id?: string;
+            /** @description Display name of the user's primary account plan (`CR-049`). */
+            primary_plan_name?: string;
+            /** @description True when the user's primary account is on the `blocked` plan or the user status is `blocked` (`CR-049`). */
+            account_blocked?: boolean;
+            /** @description Pending or historical invite ULID when this user was created via platform invite (`CR-049`). */
+            invite_id?: string;
+            /** @description Plan slug assigned to this invited user for sign-up / JIT claim (`CR-049`). */
+            invited_plan_id?: string;
+            /** @description Display name of the plan assigned to this invited user (`CR-049`). */
+            invited_plan_name?: string;
+            /**
+             * Format: date-time
+             * @description Timestamp when the invite was created or last resent (`CR-049`).
+             */
+            invited_at?: string;
             memberships: components["schemas"]["UserMembershipSummary"][];
             /** Format: date-time */
             created_at: string;
+        };
+        /** @description Platform-wide default plans assigned to uninvited new users upon self-service sign-up or OIDC/Google JIT provisioning (`CR-049`). */
+        PlatformOnboardingSettings: {
+            /** @description Plan slug assigned to new uninvited email/password sign-ups (any active plan, including `blocked`). */
+            default_signup_plan_id: string;
+            /** @description Human-readable display name of `default_signup_plan_id`. */
+            default_signup_plan_name?: string;
+            /** @description Plan slug assigned to new uninvited Google/OIDC JIT sign-ins (any active plan, including `blocked`). */
+            default_jit_plan_id: string;
+            /** @description Human-readable display name of `default_jit_plan_id`. */
+            default_jit_plan_name?: string;
+            updated_by: string;
+            /** Format: date-time */
+            updated_at: string;
+            /** Format: int64 */
+            version: number;
+            /** @description Immutable `platform_admin_audit` row ID recorded for the latest update. */
+            audit_id?: string;
+        };
+        /** @description Request payload for `PUT /api/v1/platform/settings/onboarding` (`CR-049`). */
+        PlatformOnboardingSettingsUpdateRequest: {
+            /** @description Active plan slug (including `blocked`) for new uninvited self-service sign-ups. */
+            default_signup_plan_id: string;
+            /** @description Active plan slug (including `blocked`) for new uninvited Google/OIDC JIT logins. */
+            default_jit_plan_id: string;
+            /** @description Optional audit reason for changing onboarding defaults. */
+            reason?: string;
+        };
+        /** @description Email-tracked invited user record assigning an explicit plan when the invitee signs up or signs in via OIDC JIT (`CR-049`). */
+        PlatformUserInvite: {
+            id: string;
+            user_id: string;
+            /** Format: email */
+            email: string;
+            display_name?: string;
+            plan_id: string;
+            plan_name?: string;
+            /** @enum {string} */
+            status: "pending" | "claimed" | "revoked";
+            note?: string;
+            invited_by: string;
+            /** Format: date-time */
+            invited_at: string;
+            /** Format: date-time */
+            updated_at: string;
+            /** Format: date-time */
+            claimed_at?: string;
+            /** Format: date-time */
+            revoked_at?: string;
+            audit_id?: string;
+        };
+        /** @description Directory of platform user invites (`CR-049`). */
+        PlatformUserInviteList: {
+            items: components["schemas"]["PlatformUserInvite"][];
+            total: number;
+        };
+        /** @description Request payload to invite a user by e-mail with a specific subscription plan (`CR-049`). */
+        PlatformUserInviteCreateRequest: {
+            /** Format: email */
+            email: string;
+            /** @description Active plan slug (including `blocked`) assigned when this invitee completes sign-up or OIDC JIT. */
+            plan_id: string;
+            display_name?: string;
+            note?: string;
+        };
+        /** @description Request payload to update a pending invite's plan, display name, or note, or to resend (`CR-049`). */
+        PlatformUserInviteUpdateRequest: {
+            plan_id?: string;
+            display_name?: string;
+            note?: string;
+            /** @description When `true`, refreshes `invited_at` and appends an immutable resend audit row. */
+            resend?: boolean;
         };
         /** @description Platform user directory response (`CR-030`). */
         PlatformUserList: {
@@ -33565,6 +33781,8 @@ export interface operations {
                 org_id?: string;
                 /** @description Case-insensitive substring filter on email or display name. */
                 q?: string;
+                /** @description Optional lifecycle status filter (`all`, `active`, `invited`, `blocked`, `suspended`, `disabled`; `CR-049`). */
+                status?: "all" | "active" | "invited" | "blocked" | "suspended" | "disabled";
             };
             header?: never;
             path?: never;
@@ -33838,6 +34056,330 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listPlatformUserInvites: {
+        parameters: {
+            query?: {
+                /** @description Filter invites by status (`all`, `pending`, `claimed`, `revoked`). */
+                status?: "all" | "pending" | "claimed" | "revoked";
+                /** @description Case-insensitive substring filter on email or display name. */
+                q?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Platform user invite list. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "items": [
+                     *         {
+                     *           "id": "01J0000000000000000INV0001",
+                     *           "user_id": "01J00000000000000000INV001",
+                     *           "email": "invited.pro@acme.test",
+                     *           "display_name": "Invited Pro User",
+                     *           "plan_id": "pro",
+                     *           "plan_name": "Pro",
+                     *           "status": "pending",
+                     *           "invited_by": "user:01J00000000000000000PLAT01",
+                     *           "invited_at": "2026-12-15T00:00:00Z",
+                     *           "updated_at": "2026-12-15T00:00:00Z"
+                     *         }
+                     *       ],
+                     *       "total": 1
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformUserInviteList"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    createPlatformUserInvite: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "email": "vip.invite@acme.test",
+                 *       "display_name": "VIP Invitee",
+                 *       "plan_id": "pro",
+                 *       "note": "Invited for beta access"
+                 *     }
+                 */
+                "application/json": components["schemas"]["PlatformUserInviteCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Created platform user invite. */
+            201: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J0000000000000000INV0002",
+                     *       "user_id": "01J00000000000000000INV002",
+                     *       "email": "vip.invite@acme.test",
+                     *       "display_name": "VIP Invitee",
+                     *       "plan_id": "pro",
+                     *       "plan_name": "Pro",
+                     *       "status": "pending",
+                     *       "note": "Invited for beta access",
+                     *       "invited_by": "user:01J00000000000000000PLAT01",
+                     *       "invited_at": "2026-12-15T12:00:00Z",
+                     *       "updated_at": "2026-12-15T12:00:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformUserInvite"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    revokePlatformUserInvite: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description Target user invite ULID.
+                 * @example 01J0000000000000000INV0001
+                 */
+                inviteId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Revoked platform user invite. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J0000000000000000INV0001",
+                     *       "user_id": "01J00000000000000000INV001",
+                     *       "email": "invited.pro@acme.test",
+                     *       "display_name": "Invited Pro User",
+                     *       "plan_id": "pro",
+                     *       "plan_name": "Pro",
+                     *       "status": "revoked",
+                     *       "invited_by": "user:01J00000000000000000PLAT01",
+                     *       "invited_at": "2026-12-15T00:00:00Z",
+                     *       "updated_at": "2026-12-15T12:45:00Z",
+                     *       "revoked_at": "2026-12-15T12:45:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformUserInvite"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    updatePlatformUserInvite: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description Target user invite ULID.
+                 * @example 01J0000000000000000INV0001
+                 */
+                inviteId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "plan_id": "team",
+                 *       "resend": true
+                 *     }
+                 */
+                "application/json": components["schemas"]["PlatformUserInviteUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated platform user invite. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J0000000000000000INV0001",
+                     *       "user_id": "01J00000000000000000INV001",
+                     *       "email": "invited.pro@acme.test",
+                     *       "display_name": "Invited Pro User",
+                     *       "plan_id": "team",
+                     *       "plan_name": "Team",
+                     *       "status": "pending",
+                     *       "invited_by": "user:01J00000000000000000PLAT01",
+                     *       "invited_at": "2026-12-15T12:30:00Z",
+                     *       "updated_at": "2026-12-15T12:30:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformUserInvite"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getPlatformOnboardingSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current platform onboarding default plan settings. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "default_signup_plan_id": "free",
+                     *       "default_signup_plan_name": "Free",
+                     *       "default_jit_plan_id": "free",
+                     *       "default_jit_plan_name": "Free",
+                     *       "updated_by": "seed",
+                     *       "updated_at": "2026-12-15T00:00:00Z",
+                     *       "version": 1
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformOnboardingSettings"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    putPlatformOnboardingSettings: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "default_signup_plan_id": "blocked",
+                 *       "default_jit_plan_id": "free",
+                 *       "reason": "Hold uninvited sign-ups until approved"
+                 *     }
+                 */
+                "application/json": components["schemas"]["PlatformOnboardingSettingsUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated platform onboarding default plan settings. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "default_signup_plan_id": "blocked",
+                     *       "default_signup_plan_name": "Blocked / Deactivated",
+                     *       "default_jit_plan_id": "free",
+                     *       "default_jit_plan_name": "Free",
+                     *       "updated_by": "user:01J00000000000000000PLAT01",
+                     *       "updated_at": "2026-12-15T12:00:00Z",
+                     *       "version": 2,
+                     *       "audit_id": "01J00000000000000000PAUD99"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformOnboardingSettings"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
             422: components["responses"]["Validation"];
             429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];

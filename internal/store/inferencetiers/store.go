@@ -13,6 +13,7 @@ import (
 	"gorm.io/gorm"
 
 	storebilling "github.com/hugo-ai/hugo/internal/store/billing"
+	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	"github.com/hugo-ai/hugo/internal/vault"
 	"github.com/hugo-ai/hugo/pkg/ports"
 	"github.com/hugo-ai/hugo/pkg/ports/modelselect"
@@ -852,16 +853,24 @@ func (s *Store) ResolveCloudInferenceGovernance(ctx context.Context, accountID s
 	}
 	gov.CloudInferenceEnabled = gov.PlanHugoInferenceEnabled && gov.OrgCloudInferenceEnabled
 	gov.PersonalTokensAllowed = acct.Kind != AccountKindOrg || gov.AllowPersonalByok
+	if corestore.IsBlockedPlanID(acct.PlanID) {
+		gov.PlanHugoInferenceEnabled = false
+		gov.CloudInferenceEnabled = false
+		gov.PersonalTokensAllowed = false
+	}
 	return gov, nil
 }
 
 // EvaluatePersonalByokAllowed enforces Org-level Personal BYOK token governance (CR-034).
-// Returns ErrPersonalByokDisabledByOrg when the account is an Organization whose
-// policy has allow_personal_byok == false.
+// Returns ErrAccountBlocked when the account is on the system-protected `blocked` plan (CR-049),
+// or ErrPersonalByokDisabledByOrg when an Organization sets allow_personal_byok == false.
 func (s *Store) EvaluatePersonalByokAllowed(ctx context.Context, accountID string) error {
 	gov, err := s.ResolveCloudInferenceGovernance(ctx, accountID)
 	if err != nil {
 		return err
+	}
+	if corestore.IsBlockedPlanID(gov.Account.PlanID) {
+		return ErrAccountBlocked
 	}
 	if !gov.PersonalTokensAllowed {
 		return ErrPersonalByokDisabledByOrg
@@ -937,6 +946,9 @@ func (s *Store) EvaluateOrgInferenceAccess(ctx context.Context, accountID, model
 	gov, err := s.ResolveCloudInferenceGovernance(ctx, accountID)
 	if err != nil {
 		return err
+	}
+	if corestore.IsBlockedPlanID(gov.Account.PlanID) {
+		return ErrAccountBlocked
 	}
 	isTeamByok := IsTeamByokModelRef(modelRef)
 	if gov.Account.ID == "" {

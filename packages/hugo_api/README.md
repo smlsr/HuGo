@@ -366,6 +366,7 @@ Class | Method | HTTP request | Description
 [*PlatformApi*](doc/PlatformApi.md) | [**createPlatformPlan**](doc/PlatformApi.md#createplatformplan) | **POST** /api/v1/platform/plans | Create a Platform subscription plan
 [*PlatformApi*](doc/PlatformApi.md) | [**createPlatformSecret**](doc/PlatformApi.md#createplatformsecret) | **POST** /api/v1/platform/secrets | Create or replace a Platform secret ref
 [*PlatformApi*](doc/PlatformApi.md) | [**createPlatformUser**](doc/PlatformApi.md#createplatformuser) | **POST** /api/v1/platform/users | Create a new Platform User as Individual or Org Member (Platform Admin)
+[*PlatformApi*](doc/PlatformApi.md) | [**createPlatformUserInvite**](doc/PlatformApi.md#createplatformuserinvite) | **POST** /api/v1/platform/invites | Invite a user by email with an assigned subscription plan (Platform Admin)
 [*PlatformApi*](doc/PlatformApi.md) | [**deletePlatformJevProfile**](doc/PlatformApi.md#deleteplatformjevprofile) | **DELETE** /api/v1/platform/jev/profiles/{profileId} | Delete a non-system Platform JEV routing profile
 [*PlatformApi*](doc/PlatformApi.md) | [**exportPlatformAuditEvents**](doc/PlatformApi.md#exportplatformauditevents) | **GET** /api/v1/platform/audit/export | Export Platform / System and Cross-Org Audit Events (Platform Admin)
 [*PlatformApi*](doc/PlatformApi.md) | [**getClientVersionPolicy**](doc/PlatformApi.md#getclientversionpolicy) | **GET** /api/v1/client/version-policy | Get client version policy
@@ -375,6 +376,7 @@ Class | Method | HTTP request | Description
 [*PlatformApi*](doc/PlatformApi.md) | [**getPlatformBifrostStatus**](doc/PlatformApi.md#getplatformbifroststatus) | **GET** /api/v1/platform/bifrost/status | Get Platform Bifrost router status
 [*PlatformApi*](doc/PlatformApi.md) | [**getPlatformJevConfig**](doc/PlatformApi.md#getplatformjevconfig) | **GET** /api/v1/platform/jev | Get Platform JEV decisioning engine settings, dip metrics, and Platform Default profiles
 [*PlatformApi*](doc/PlatformApi.md) | [**getPlatformMaintenance**](doc/PlatformApi.md#getplatformmaintenance) | **GET** /api/v1/platform/maintenance | Get Platform maintenance state
+[*PlatformApi*](doc/PlatformApi.md) | [**getPlatformOnboardingSettings**](doc/PlatformApi.md#getplatformonboardingsettings) | **GET** /api/v1/platform/settings/onboarding | Get default plans for new user sign-up and OIDC JIT provisioning (Platform Admin)
 [*PlatformApi*](doc/PlatformApi.md) | [**getPlatformOtelConfig**](doc/PlatformApi.md#getplatformotelconfig) | **GET** /api/v1/platform/otel/config | Get Platform OTel Collector config
 [*PlatformApi*](doc/PlatformApi.md) | [**getPlatformOtelStatus**](doc/PlatformApi.md#getplatformotelstatus) | **GET** /api/v1/platform/otel/status | Get Platform OTel Collector status
 [*PlatformApi*](doc/PlatformApi.md) | [**getPlatformPipelinePromptVersion**](doc/PlatformApi.md#getplatformpipelinepromptversion) | **GET** /api/v1/platform/pipeline-prompts/versions/{version} | Inspect a specific immutable platform pipeline &amp; prompts version
@@ -392,6 +394,7 @@ Class | Method | HTTP request | Description
 [*PlatformApi*](doc/PlatformApi.md) | [**listPlatformPromptOverrides**](doc/PlatformApi.md#listplatformpromptoverrides) | **GET** /api/v1/platform/prompt-overrides | List platform prompt overrides
 [*PlatformApi*](doc/PlatformApi.md) | [**listPlatformSecrets**](doc/PlatformApi.md#listplatformsecrets) | **GET** /api/v1/platform/secrets | List Platform secret metadata
 [*PlatformApi*](doc/PlatformApi.md) | [**listPlatformTokenPolicies**](doc/PlatformApi.md#listplatformtokenpolicies) | **GET** /api/v1/platform/token-policies | List platform token TTL defaults and hard bounds
+[*PlatformApi*](doc/PlatformApi.md) | [**listPlatformUserInvites**](doc/PlatformApi.md#listplatformuserinvites) | **GET** /api/v1/platform/invites | List email-tracked invited users and their assigned plans (Platform Admin)
 [*PlatformApi*](doc/PlatformApi.md) | [**listPlatformUsers**](doc/PlatformApi.md#listplatformusers) | **GET** /api/v1/platform/users | List all users with individual vs Org member classification (Platform Admin)
 [*PlatformApi*](doc/PlatformApi.md) | [**publishPlatformPipelinePrompts**](doc/PlatformApi.md#publishplatformpipelineprompts) | **POST** /api/v1/platform/pipeline-prompts/publish | Publish new immutable platform pipeline &amp; prompts release
 [*PlatformApi*](doc/PlatformApi.md) | [**putClientVersionPolicy**](doc/PlatformApi.md#putclientversionpolicy) | **PUT** /api/v1/admin/client-version-policies/{platform} | Put client version policy
@@ -402,6 +405,7 @@ Class | Method | HTTP request | Description
 [*PlatformApi*](doc/PlatformApi.md) | [**putPlatformBifrostProviderSecret**](doc/PlatformApi.md#putplatformbifrostprovidersecret) | **PUT** /api/v1/platform/bifrost/providers/{providerId}/secret | Put Platform Bifrost provider secret ref
 [*PlatformApi*](doc/PlatformApi.md) | [**putPlatformJevSettings**](doc/PlatformApi.md#putplatformjevsettings) | **PUT** /api/v1/platform/jev/settings | Update Platform JEV decisioning settings and mandatory dip fee pricing
 [*PlatformApi*](doc/PlatformApi.md) | [**putPlatformMaintenance**](doc/PlatformApi.md#putplatformmaintenance) | **PUT** /api/v1/platform/maintenance | Update Platform maintenance state
+[*PlatformApi*](doc/PlatformApi.md) | [**putPlatformOnboardingSettings**](doc/PlatformApi.md#putplatformonboardingsettings) | **PUT** /api/v1/platform/settings/onboarding | Update default plans for new user sign-up and OIDC JIT provisioning (Platform Admin)
 [*PlatformApi*](doc/PlatformApi.md) | [**putPlatformOtelConfig**](doc/PlatformApi.md#putplatformotelconfig) | **PUT** /api/v1/platform/otel/config | Put Platform OTel Collector config
 [*PlatformApi*](doc/PlatformApi.md) | [**putPlatformPromptOverride**](doc/PlatformApi.md#putplatformpromptoverride) | **PUT** /api/v1/platform/prompt-overrides/{slotId} | Replace the platform default of a slot
 [*PlatformApi*](doc/PlatformApi.md) | [**putPlatformTokenPolicy**](doc/PlatformApi.md#putplatformtokenpolicy) | **PUT** /api/v1/platform/token-policies/{tokenClass} | Update platform token TTL defaults and hard bounds
@@ -414,6 +418,7 @@ Class | Method | HTTP request | Description
 [*PlatformApi*](doc/PlatformApi.md) | [**restorePlatformPipelinePromptVersion**](doc/PlatformApi.md#restoreplatformpipelinepromptversion) | **POST** /api/v1/platform/pipeline-prompts/versions/{version}/restore | Restore an earlier pipeline &amp; prompts release as a new immutable version
 [*PlatformApi*](doc/PlatformApi.md) | [**revokePlatformBifrostProviderSecret**](doc/PlatformApi.md#revokeplatformbifrostprovidersecret) | **POST** /api/v1/platform/bifrost/providers/{providerId}/revoke | Revoke Platform Bifrost provider secret ref
 [*PlatformApi*](doc/PlatformApi.md) | [**revokePlatformSecret**](doc/PlatformApi.md#revokeplatformsecret) | **POST** /api/v1/platform/secrets/{secretId}/revoke | Revoke a Platform secret
+[*PlatformApi*](doc/PlatformApi.md) | [**revokePlatformUserInvite**](doc/PlatformApi.md#revokeplatformuserinvite) | **DELETE** /api/v1/platform/invites/{inviteId} | Revoke a pending platform user invite (Platform Admin)
 [*PlatformApi*](doc/PlatformApi.md) | [**rotatePlatformSecret**](doc/PlatformApi.md#rotateplatformsecret) | **POST** /api/v1/platform/secrets/{secretId}/rotate | Rotate a Platform secret
 [*PlatformApi*](doc/PlatformApi.md) | [**testPlatformBifrostProvider**](doc/PlatformApi.md#testplatformbifrostprovider) | **POST** /api/v1/platform/bifrost/providers/{providerId}/test | Test Platform Bifrost provider connectivity
 [*PlatformApi*](doc/PlatformApi.md) | [**updatePlatformAdmin**](doc/PlatformApi.md#updateplatformadmin) | **PATCH** /api/v1/platform/admins/{adminId} | Update Platform Admin metadata
@@ -421,6 +426,7 @@ Class | Method | HTTP request | Description
 [*PlatformApi*](doc/PlatformApi.md) | [**updatePlatformOrg**](doc/PlatformApi.md#updateplatformorg) | **PATCH** /api/v1/platform/orgs/{accountId} | Update a Team/Org (Platform Admin)
 [*PlatformApi*](doc/PlatformApi.md) | [**updatePlatformPlan**](doc/PlatformApi.md#updateplatformplan) | **PATCH** /api/v1/platform/plans/{planId} | Update a Platform subscription plan
 [*PlatformApi*](doc/PlatformApi.md) | [**updatePlatformUser**](doc/PlatformApi.md#updateplatformuser) | **PATCH** /api/v1/platform/users/{userId} | Update a Platform User display name or status (Platform Admin)
+[*PlatformApi*](doc/PlatformApi.md) | [**updatePlatformUserInvite**](doc/PlatformApi.md#updateplatformuserinvite) | **PATCH** /api/v1/platform/invites/{inviteId} | Update or resend a pending platform user invite (Platform Admin)
 [*PlatformApi*](doc/PlatformApi.md) | [**validatePlatformBifrostConfig**](doc/PlatformApi.md#validateplatformbifrostconfig) | **POST** /api/v1/platform/bifrost/validate | Validate Platform Bifrost config
 [*PlatformApi*](doc/PlatformApi.md) | [**validatePlatformOtelConfig**](doc/PlatformApi.md#validateplatformotelconfig) | **POST** /api/v1/platform/otel/validate | Validate Platform OTel Collector config
 [*PluginsApi*](doc/PluginsApi.md) | [**getInstalledPlugin**](doc/PluginsApi.md#getinstalledplugin) | **GET** /api/v1/plugins/{name} | Get installed plugin
@@ -900,6 +906,8 @@ Class | Method | HTTP request | Description
  - [PlatformJevOverview](doc/PlatformJevOverview.md)
  - [PlatformJevSettings](doc/PlatformJevSettings.md)
  - [PlatformMaintenanceState](doc/PlatformMaintenanceState.md)
+ - [PlatformOnboardingSettings](doc/PlatformOnboardingSettings.md)
+ - [PlatformOnboardingSettingsUpdateRequest](doc/PlatformOnboardingSettingsUpdateRequest.md)
  - [PlatformOrg](doc/PlatformOrg.md)
  - [PlatformOrgCreateRequest](doc/PlatformOrgCreateRequest.md)
  - [PlatformOrgList](doc/PlatformOrgList.md)
@@ -922,6 +930,10 @@ Class | Method | HTTP request | Description
  - [PlatformTokenPolicyPutRequest](doc/PlatformTokenPolicyPutRequest.md)
  - [PlatformUser](doc/PlatformUser.md)
  - [PlatformUserCreateRequest](doc/PlatformUserCreateRequest.md)
+ - [PlatformUserInvite](doc/PlatformUserInvite.md)
+ - [PlatformUserInviteCreateRequest](doc/PlatformUserInviteCreateRequest.md)
+ - [PlatformUserInviteList](doc/PlatformUserInviteList.md)
+ - [PlatformUserInviteUpdateRequest](doc/PlatformUserInviteUpdateRequest.md)
  - [PlatformUserList](doc/PlatformUserList.md)
  - [PlatformUserMembershipAssignRequest](doc/PlatformUserMembershipAssignRequest.md)
  - [PlatformUserUpdateRequest](doc/PlatformUserUpdateRequest.md)

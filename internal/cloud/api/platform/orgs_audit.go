@@ -406,8 +406,12 @@ func (h *Handler) ListPlatformUsers(w http.ResponseWriter, r *http.Request, para
 	if params.Q != nil {
 		search = strings.ToLower(strings.TrimSpace(*params.Q))
 	}
+	statusFilter := "all"
+	if params.Status != nil && strings.TrimSpace(string(*params.Status)) != "" {
+		statusFilter = strings.ToLower(strings.TrimSpace(string(*params.Status)))
+	}
 
-	users, err := h.loadPlatformUsers(ctx, mtFilter, orgFilter, search)
+	users, err := h.loadPlatformUsers(ctx, mtFilter, orgFilter, search, statusFilter)
 	if err != nil {
 		httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("failed to list platform users"))
 		return
@@ -519,6 +523,24 @@ func (h *Handler) CreatePlatformUser(w http.ResponseWriter, r *http.Request, _ g
 			}
 		}
 
+		personalPlanID := ""
+		if mt == corestore.MembershipTypeIndividual {
+			if req.PlanId != nil && strings.TrimSpace(*req.PlanId) != "" {
+				pid, _, fe, pErr := h.validateActivePlanID(ctx, *req.PlanId, "/plan_id")
+				if pErr != nil {
+					httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("failed to validate plan_id"))
+					return
+				}
+				if fe != nil {
+					httpx.ErrorContext(w, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, fe)
+					return
+				}
+				personalPlanID = pid
+			} else {
+				personalPlanID = corestore.ResolveDefaultSignupPlanIDTx(h.coreStore.DB().WithContext(ctx))
+			}
+		}
+
 		now := h.clock.Now().UTC().Truncate(time.Microsecond)
 		userID := corestore.NewULID()
 		dnCopy := displayName
@@ -543,7 +565,7 @@ func (h *Handler) CreatePlatformUser(w http.ResponseWriter, r *http.Request, _ g
 				ID:        personalID,
 				Name:      displayName + " Personal",
 				Slug:      sanitizePersonalSlug(email, personalID),
-				PlanID:    "free",
+				PlanID:    personalPlanID,
 				CreatedAt: now,
 			}); err != nil {
 				return err
@@ -633,17 +655,82 @@ func (h *Handler) UpdatePlatformUser(w http.ResponseWriter, r *http.Request, use
 		}
 		if req.Status != nil && strings.TrimSpace(string(*req.Status)) != "" {
 			st := strings.ToLower(strings.TrimSpace(string(*req.Status)))
-			if st != "active" && st != "suspended" && st != "disabled" {
+			if st != "active" && st != "invited" && st != "blocked" && st != "suspended" && st != "disabled" {
 				httpx.ErrorContext(w, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, &httpx.FieldError{
-					Field: "/status", Message: "status must be active, suspended, or disabled",
+					Field: "/status", Message: "status must be active, invited, blocked, suspended, or disabled",
 				})
 				return
 			}
 			user.Status = st
 		}
 
+		var requestedPlanID string
+		if req.PlanId != nil && strings.TrimSpace(*req.PlanId) != "" {
+			pid, _, fe, pErr := h.validateActivePlanID(ctx, *req.PlanId, "/plan_id")
+			if pErr != nil {
+				httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("failed to validate plan_id"))
+				return
+			}
+			if fe != nil {
+				httpx.ErrorContext(w, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, fe)
+				return
+			}
+			requestedPlanID = pid
+			// When restoring a user previously in "blocked" status onto a non-blocked plan
+			// (without an explicit status override), return user.Status to "active".
+			if req.Status == nil && !corestore.IsBlockedPlanID(requestedPlanID) && strings.EqualFold(user.Status, corestore.UserStatusBlocked) {
+				user.Status = corestore.UserStatusActive
+			}
+		}
+
+		var targetPlanAccountID string
+		var updatedInvitePlan bool
+		if requestedPlanID != "" {
+			if strings.EqualFold(user.Status, corestore.UserStatusInvited) {
+				updatedInvitePlan = true
+			} else {
+				currentView, loadErr := h.loadSinglePlatformUser(ctx, user.ID)
+				if loadErr != nil {
+					httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("failed to load user workspaces"))
+					return
+				}
+				for _, m := range currentView.Memberships {
+					if m.AccountKind == gen.UserMembershipSummaryAccountKindPersonal {
+						targetPlanAccountID = m.AccountId
+						break
+					}
+				}
+				if targetPlanAccountID == "" {
+					httpx.ErrorContext(w, ctx, http.StatusConflict, httpx.CodeConflict,
+						errors.New("user belongs only to shared organization workspace(s); update the organization plan on Manage Organizations or update user status"))
+					return
+				}
+			}
+		}
+
 		if err := h.coreStore.InTx(ctx, func(txCtx context.Context) error {
-			return h.coreStore.Users().Put(txCtx, user)
+			if err := h.coreStore.Users().Put(txCtx, user); err != nil {
+				return err
+			}
+			txDB := h.coreStore.TxDB(txCtx)
+			if updatedInvitePlan && corestore.HasTable(txDB, "user_invites") {
+				if err := txDB.Table("user_invites").
+					Where("user_id = ? AND status = ?", user.ID, corestore.InviteStatusPending).
+					Updates(map[string]any{
+						"plan_id":    requestedPlanID,
+						"updated_at": h.clock.Now().UTC().Truncate(time.Microsecond),
+					}).Error; err != nil {
+					return err
+				}
+			}
+			if targetPlanAccountID != "" {
+				if err := txDB.Table("accounts").
+					Where("id = ?", targetPlanAccountID).
+					Update("plan_id", requestedPlanID).Error; err != nil {
+					return err
+				}
+			}
+			return nil
 		}); err != nil {
 			if errors.Is(err, ports.ErrConflict) {
 				httpx.ErrorContext(w, ctx, http.StatusConflict, httpx.CodeConflict, err)
@@ -653,9 +740,15 @@ func (h *Handler) UpdatePlatformUser(w http.ResponseWriter, r *http.Request, use
 			return
 		}
 
+		auditMeta := platformadmin.JSONMap{"user_id": user.ID, "status": user.Status}
+		if requestedPlanID != "" {
+			auditMeta["plan_id"] = requestedPlanID
+			if targetPlanAccountID != "" {
+				auditMeta["account_id"] = targetPlanAccountID
+			}
+		}
 		h.recordPlatformOrgAudit(ctx, principal, "platform.user.updated", "user", user.ID, "allow",
-			fmt.Sprintf("Updated platform user %s", user.ID),
-			platformadmin.JSONMap{"user_id": user.ID, "status": user.Status})
+			fmt.Sprintf("Updated platform user %s", user.ID), auditMeta)
 
 		updated, err := h.loadSinglePlatformUser(ctx, user.ID)
 		if err != nil {
@@ -1265,7 +1358,7 @@ func (h *Handler) loadSinglePlatformOrg(ctx context.Context, accountID string) (
 	return gen.PlatformOrg{}, ports.ErrNotFound
 }
 
-func (h *Handler) loadPlatformUsers(ctx context.Context, mtFilter, orgFilter, search string) ([]gen.PlatformUser, error) {
+func (h *Handler) loadPlatformUsers(ctx context.Context, mtFilter, orgFilter, search, statusFilter string) ([]gen.PlatformUser, error) {
 	db := h.coreStore.DB().WithContext(ctx)
 	var users []corestore.User
 	if err := db.Table("users").Order("email ASC").Find(&users).Error; err != nil {
@@ -1278,6 +1371,17 @@ func (h *Handler) loadPlatformUsers(ctx context.Context, mtFilter, orgFilter, se
 		acctMap[strings.TrimSpace(a.ID)] = a
 	}
 	kinds, _ := h.coreStore.ListAccountKinds(ctx, nil)
+	planNames := h.lookupPlanNameMap(ctx)
+
+	inviteByUser := make(map[string]corestore.UserInvite)
+	if corestore.HasTable(db, "user_invites") {
+		var invites []corestore.UserInvite
+		if err := db.Table("user_invites").Find(&invites).Error; err == nil {
+			for _, inv := range invites {
+				inviteByUser[strings.TrimSpace(inv.UserID)] = inv
+			}
+		}
+	}
 
 	memsByUser := make(map[string][]corestore.Membership)
 	roleByUserAcct := make(map[string]string)
@@ -1397,6 +1501,10 @@ func (h *Handler) loadPlatformUsers(ctx context.Context, mtFilter, orgFilter, se
 		if mtFilter != "all" && membershipType != mtFilter {
 			continue
 		}
+		userStatus := strings.ToLower(strings.TrimSpace(u.Status))
+		if statusFilter != "" && statusFilter != "all" && userStatus != statusFilter {
+			continue
+		}
 		if orgFilter != "" {
 			matchedOrg := false
 			for _, s := range summaries {
@@ -1420,6 +1528,7 @@ func (h *Handler) loadPlatformUsers(ctx context.Context, mtFilter, orgFilter, se
 			Memberships:    summaries,
 			CreatedAt:      u.CreatedAt.UTC(),
 		}
+		accountBlocked := userStatus == corestore.UserStatusBlocked
 		if primary != nil {
 			aid := primary.AccountId
 			aname := primary.AccountName
@@ -1431,14 +1540,42 @@ func (h *Handler) loadPlatformUsers(ctx context.Context, mtFilter, orgFilter, se
 			row.PrimaryAccountSlug = &aslug
 			row.PrimaryAccountKind = &akind
 			row.PrimaryRole = &arole
+			if acct, ok := acctMap[aid]; ok {
+				pid := strings.ToLower(strings.TrimSpace(acct.PlanID))
+				if pid != "" {
+					row.PrimaryPlanId = &pid
+					if pname, ok := planNames[pid]; ok && pname != "" {
+						pn := pname
+						row.PrimaryPlanName = &pn
+					}
+					if corestore.IsBlockedPlanID(pid) {
+						accountBlocked = true
+					}
+				}
+			}
 		}
+		if inv, hasInv := inviteByUser[uid]; hasInv {
+			invID := strings.TrimSpace(inv.ID)
+			invPlan := strings.ToLower(strings.TrimSpace(inv.PlanID))
+			invAt := inv.InvitedAt.UTC()
+			row.InviteId = &invID
+			if invPlan != "" {
+				row.InvitedPlanId = &invPlan
+				if pname, ok := planNames[invPlan]; ok && pname != "" {
+					pn := pname
+					row.InvitedPlanName = &pn
+				}
+			}
+			row.InvitedAt = &invAt
+		}
+		row.AccountBlocked = &accountBlocked
 		out = append(out, row)
 	}
 	return out, nil
 }
 
 func (h *Handler) loadSinglePlatformUser(ctx context.Context, userID string) (gen.PlatformUser, error) {
-	users, err := h.loadPlatformUsers(ctx, "all", "", "")
+	users, err := h.loadPlatformUsers(ctx, "all", "", "", "all")
 	if err != nil {
 		return gen.PlatformUser{}, err
 	}

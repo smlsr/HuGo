@@ -23,6 +23,8 @@ class PlatformUserUpdateRequest {
      this.displayName,
 
      this.status,
+
+     this.planId,
   });
 
   @JsonKey(
@@ -49,17 +51,32 @@ class PlatformUserUpdateRequest {
 
 
 
+      /// Target subscription plan slug (including `blocked` to place an account in Blocked / Deactivated status, or any active plan to restore access; updates pending invite plan when user is `invited`, `CR-049`).
+  @JsonKey(
+    
+    name: r'plan_id',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? planId;
+
+
+
 
 
     @override
     bool operator ==(Object other) => identical(this, other) || other is PlatformUserUpdateRequest &&
       other.displayName == displayName &&
-      other.status == status;
+      other.status == status &&
+      other.planId == planId;
 
     @override
     int get hashCode =>
         displayName.hashCode +
-        status.hashCode;
+        status.hashCode +
+        planId.hashCode;
 
   factory PlatformUserUpdateRequest.fromJson(Map<String, dynamic> json) => _$PlatformUserUpdateRequestFromJson(json);
 
@@ -75,6 +92,10 @@ class PlatformUserUpdateRequest {
 enum PlatformUserUpdateRequestStatusEnum {
 @JsonValue(r'active')
 active(r'active'),
+@JsonValue(r'invited')
+invited(r'invited'),
+@JsonValue(r'blocked')
+blocked(r'blocked'),
 @JsonValue(r'suspended')
 suspended(r'suspended'),
 @JsonValue(r'disabled')

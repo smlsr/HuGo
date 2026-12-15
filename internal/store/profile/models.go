@@ -36,6 +36,11 @@ type ProfileRecord struct {
 	UserID                  string
 	Email                   string
 	DisplayName             *string
+	FirstName               *string
+	LastName                *string
+	Age                     *int
+	PhoneNumber             *string
+	HasPassword             bool
 	AvatarURL               *string
 	Locale                  *string
 	Timezone                *string
@@ -51,6 +56,10 @@ type ProfileRecord struct {
 // Email is intentionally absent because canonical login email is read-only.
 type ProfilePatch struct {
 	DisplayName             PatchField[string]
+	FirstName               PatchField[string]
+	LastName                PatchField[string]
+	Age                     PatchField[int]
+	PhoneNumber             PatchField[string]
 	AvatarURL               PatchField[string]
 	Locale                  PatchField[string]
 	Timezone                PatchField[string]
