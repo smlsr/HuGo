@@ -301,6 +301,12 @@ func (s *seedOpsSQLiteStore) Upsert(ctx context.Context, section seed.Section, r
 	}
 	_ = rows.Close()
 
+	// Immutable append-only release history: never overwrite an existing release
+	// version (such as an operator-published custom release) during re-seeding.
+	if section.Entity == "platform_pipeline_prompt_releases" {
+		return false, nil
+	}
+
 	changed := false
 	for i, c := range cols {
 		if !seedOpsSQLiteValuesEqual(rawVals[i], record[c], colTypes[c]) {

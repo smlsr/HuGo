@@ -672,7 +672,11 @@ async function sendTaskAndWaitForReply(
             concluded_by: String(p.concluded_by ?? ''),
           };
         }
-        if (lastRunStatus === 'failed' || lastRunStatus === 'cancelled') {
+        if (
+          lastRunStatus === 'failed' ||
+          lastRunStatus === 'cancelled' ||
+          lastRunStatus === 'interrupted'
+        ) {
           const failedEv = await fetchRunFailedEventDetails(request, token, runId);
           const errCode =
             failedEv.errorCode || rData.error_code || rData.usage?.error_code || '';
@@ -1028,7 +1032,9 @@ test.describe.serial('0- LIVE E2E: Individual Companion + HuGo Inference AUTO Mo
     expect(t1.replyText).toContain('us-central1');
     expect(t1.replyText).toMatch(/99\.95/);
     expect(t1.replyText, 'Task 1 must decide Plan Alpha as the winning plan').toMatch(/plan\s+alpha/i);
-    expect(t1.replyText, 'Task 1 must compute baseline latency sum = 500 ms').toContain('500');
+    expect(t1.replyText, 'Task 1 must compute baseline latency sum = 500 ms').toMatch(
+      /(?<![\d,])500(?:\.0+)?\b/,
+    );
     expect(t1.replyText, 'Task 1 must compute observed success rate = 99.75%').toContain('99.75');
     expect(t1.replyText, 'Task 1 must compute Plan Alpha monthly cost = $2,160').toMatch(/2,?160/);
     expect(t1.replyText, 'Task 1 must compute monthly headroom = $340').toMatch(/\b340\b/);
@@ -1227,12 +1233,16 @@ test.describe.serial('0- LIVE E2E: Individual Companion + HuGo Inference AUTO Mo
         [evidence.bot_id, evidence.account_id, evidence.companion_device_id],
       );
     }
-    for (const needle of [BOT_NAME, 'hugo-companion-service', 'us-central1', '99.95', '500', '99.75', '340', '740']) {
+    for (const needle of [BOT_NAME, 'hugo-companion-service', 'us-central1', '99.95', '99.75', '340', '740']) {
       expect(
         combinedAssistantHistory,
         `Persisted assistant history missing expected verified fact "${needle}"`,
       ).toContain(needle);
     }
+    expect(
+      combinedAssistantHistory,
+      'Persisted assistant history missing baseline latency sum = 500 ms',
+    ).toMatch(/(?<![\d,])500(?:\.0+)?\b/);
     expect(combinedAssistantHistory).toMatch(/plan\s+alpha/i);
     expect(combinedAssistantHistory).toMatch(/2,?160/);
     expect(combinedAssistantHistory).toMatch(/7,?200/);
@@ -1275,11 +1285,18 @@ test.describe.serial('0- LIVE E2E: Individual Companion + HuGo Inference AUTO Mo
     const knownRunIds = new Set(
       evidence.task_run_ids.filter((id) => Boolean(id) && id !== 'unknown'),
     );
-    const runScopedItems =
-      knownRunIds.size > 0
-        ? usageItems.filter((item) => knownRunIds.has(String(item.run_id ?? '')))
-        : [];
-    const inspectedItems = runScopedItems.length > 0 ? runScopedItems : usageItems;
+    const inspectedItems = usageItems.filter((item) => {
+      const rid = String(item.run_id ?? '');
+      const cid = String(item.conversation_id ?? '');
+      if (knownRunIds.size > 0 && rid && knownRunIds.has(rid)) {
+        return true;
+      }
+      return Boolean(evidence.conversation_id) && cid === evidence.conversation_id;
+    });
+    expect(
+      inspectedItems.length,
+      `Expected billing usage rows scoped to current conversation ${evidence.conversation_id} / run IDs [${Array.from(knownRunIds).join(', ')}]`,
+    ).toBeGreaterThan(0);
 
     let totalTokens = 0;
     let billedMicros = 0;

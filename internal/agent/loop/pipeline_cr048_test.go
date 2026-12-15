@@ -1235,3 +1235,160 @@ func TestCR048_Bugbot_ThinkingDeltasSuppressedIntermediateAndStrippedFinal(t *te
 	}
 	assertZeroWarnErrorLogs(t, parseJSONLogLines(t, &logBuf))
 }
+
+type singleStepThinkingOrderDriver struct {
+	*enginefake.Driver
+	allAssessment bool
+}
+
+func (d *singleStepThinkingOrderDriver) Stream(_ context.Context, req ports.TurnRequest, out chan<- ports.Delta) (*ports.Message, error) {
+	if d.allAssessment {
+		if out != nil {
+			out <- ports.Delta{Kind: ports.DeltaThinking, Index: 0, Text: `<hugo_assessment>{"percent_complete":100}</hugo_assessment>`}
+			out <- ports.Delta{Kind: ports.DeltaText, Index: 1, Text: `<hugo_assessment>{"percent_complete":100}</hugo_assessment>`}
+			close(out)
+		}
+		return &ports.Message{
+			Role: ports.RoleAssistant,
+			Blocks: []ports.ContentBlock{
+				{Kind: ports.BlockKindThinking, Text: `<hugo_assessment>{"percent_complete":100}</hugo_assessment>`},
+				{Kind: ports.BlockKindText, Text: `<hugo_assessment>{"percent_complete":100}</hugo_assessment>`},
+			},
+			Usage:      ports.TokenUsage{InputTokens: 8, OutputTokens: 8},
+			StopReason: ports.StopReasonEndTurn,
+			Model:      req.Model,
+		}, nil
+	}
+
+	// Trailing '<' in thinking holds inside the stream filter until kind changes to DeltaText;
+	// ordered flushing must emit that trailing thinking fragment BEFORE DeltaText.
+	thinking := `Reasoning <hugo_assessment>{"percent_complete":100}</hugo_assessment> tail<`
+	text := "Hello directly!"
+	if out != nil {
+		out <- ports.Delta{Kind: ports.DeltaThinking, Index: 0, Text: thinking}
+		out <- ports.Delta{Kind: ports.DeltaText, Index: 1, Text: text}
+		close(out)
+	}
+	return &ports.Message{
+		Role: ports.RoleAssistant,
+		Blocks: []ports.ContentBlock{
+			{Kind: ports.BlockKindThinking, Text: thinking},
+			{Kind: ports.BlockKindText, Text: text},
+		},
+		Usage:      ports.TokenUsage{InputTokens: 10, OutputTokens: 10},
+		StopReason: ports.StopReasonEndTurn,
+		Model:      req.Model,
+	}, nil
+}
+
+func TestCR048_Bugbot_SingleStepThinkingStripAndOrderedStreamFlush(t *testing.T) {
+	ctx := ports.WithAccount(context.Background(), acctAcme)
+	clk := fakes.NewFakeClock(time.Date(2026, 12, 15, 9, 45, 0, 0, time.UTC))
+
+	t.Run("single_step_thinking_assessment_stripped_and_flushed_in_order", func(t *testing.T) {
+		var logBuf bytes.Buffer
+		providers, _ := newTestTelemetryProviders(t, &logBuf)
+		evLog := openTestEventLog(t, clk, providers)
+
+		drv := &singleStepThinkingOrderDriver{Driver: enginefake.New()}
+		runner, err := loop.NewRunner(loop.RunnerConfig{
+			Events:    evLog,
+			Registry:  newRegistryWithFakeDriver(t, drv),
+			Clock:     clk,
+			Telemetry: providers,
+		})
+		if err != nil {
+			t.Fatalf("NewRunner: %v", err)
+		}
+
+		res, err := runner.Execute(ctx, &loop.Run{
+			ID:             "run_cr048_single_thinking_order",
+			AccountID:      acctAcme,
+			BotID:          botAtlas,
+			ConversationID: convOne,
+			Models:         fakeModels(),
+			History: []ports.Message{
+				{Role: ports.RoleUser, Blocks: []ports.ContentBlock{{Kind: ports.BlockKindText, Text: "Hello!"}}},
+			},
+		})
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if res.Status != loop.StatusDone || res.Pipeline.MultiStep {
+			t.Fatalf("expected single-step done run, got status=%q pipeline=%+v", res.Status, res.Pipeline)
+		}
+		for _, blk := range res.FinalMessage.Blocks {
+			if strings.Contains(strings.ToLower(blk.Text), "hugo_assessment") {
+				t.Fatalf("single-step FinalMessage %s block leaked assessment tag: %q", blk.Kind, blk.Text)
+			}
+		}
+
+		var deltaOrder []string
+		var thinkingOut strings.Builder
+		for _, rec := range listAllEvents(t, ctx, evLog, botAtlas, convOne) {
+			if rec.Type != "run.delta" {
+				continue
+			}
+			raw, _ := json.Marshal(rec.Data)
+			var delta gen.RunDeltaEvent
+			if err := json.Unmarshal(raw, &delta); err != nil {
+				t.Fatalf("unmarshal run.delta: %v", err)
+			}
+			if strings.Contains(strings.ToLower(delta.Text), "hugo_assessment") {
+				t.Fatalf("assessment tag leaked into %s delta: %q", delta.Kind, delta.Text)
+			}
+			deltaOrder = append(deltaOrder, delta.Kind)
+			if delta.Kind == string(ports.DeltaThinking) {
+				thinkingOut.WriteString(delta.Text)
+			}
+		}
+		if got := thinkingOut.String(); !strings.HasSuffix(got, "tail<") {
+			t.Fatalf("expected flushed thinking delta to preserve trailing '<', got %q", got)
+		}
+		// Every DeltaThinking event must precede every DeltaText event (no out-of-order flush).
+		seenText := false
+		for _, k := range deltaOrder {
+			if k == string(ports.DeltaText) {
+				seenText = true
+			} else if k == string(ports.DeltaThinking) && seenText {
+				t.Fatalf("DeltaThinking flushed out of order after DeltaText: %v", deltaOrder)
+			}
+		}
+		assertZeroWarnErrorLogs(t, parseJSONLogLines(t, &logBuf))
+	})
+
+	t.Run("all_assessment_multiblock_never_yields_empty_blocks", func(t *testing.T) {
+		var logBuf bytes.Buffer
+		providers, _ := newTestTelemetryProviders(t, &logBuf)
+		evLog := openTestEventLog(t, clk, providers)
+
+		drv := &singleStepThinkingOrderDriver{Driver: enginefake.New(), allAssessment: true}
+		runner, err := loop.NewRunner(loop.RunnerConfig{
+			Events:    evLog,
+			Registry:  newRegistryWithFakeDriver(t, drv),
+			Clock:     clk,
+			Telemetry: providers,
+		})
+		if err != nil {
+			t.Fatalf("NewRunner: %v", err)
+		}
+
+		res, err := runner.Execute(ctx, &loop.Run{
+			ID:             "run_cr048_all_assessment_blocks",
+			AccountID:      acctAcme,
+			BotID:          botAtlas,
+			ConversationID: convOne,
+			Models:         fakeModels(),
+			History: []ports.Message{
+				{Role: ports.RoleUser, Blocks: []ports.ContentBlock{{Kind: ports.BlockKindText, Text: "Hello!"}}},
+			},
+		})
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if res.FinalMessage == nil || len(res.FinalMessage.Blocks) == 0 {
+			t.Fatalf("stripAssessmentFromMessage must preserve at least one block, got %+v", res.FinalMessage)
+		}
+		assertZeroWarnErrorLogs(t, parseJSONLogLines(t, &logBuf))
+	})
+}

@@ -916,7 +916,7 @@ func (r *Runner) Execute(ctx context.Context, run *Run) (*RunResult, error) {
 		evalMs := float64(r.clock.Now().UTC().Sub(evalStart).Microseconds()) / 1000.0
 
 		cleanMsg := msg
-		if multiStep || strings.Contains(strings.ToLower(rawText), assessmentOpenTag) {
+		if multiStep || messageContainsAssessmentTag(msg) {
 			cleanMsg = stripAssessmentFromMessage(msg)
 		}
 
@@ -1262,12 +1262,10 @@ func (r *Runner) streamTurnWithOptions(
 
 	go func() {
 		var firstErr error
-		var textFilter assessmentStreamFilter
-		var thinkingFilter assessmentStreamFilter
-		var lastTextBlockIdx int32
-		var lastThinkingBlockIdx int32
-		hasTextBlock := false
-		hasThinkingBlock := false
+		var activeFilter assessmentStreamFilter
+		var activeKind ports.DeltaKind
+		var activeIdx int32
+		hasActive := false
 
 		emitFilteredDelta := func(kind ports.DeltaKind, blockIdx int32, text string) {
 			if firstErr != nil || text == "" {
@@ -1294,6 +1292,19 @@ func (r *Runner) streamTurnWithOptions(
 			}
 		}
 
+		flushActiveFilter := func() {
+			if !hasActive {
+				return
+			}
+			rem := activeFilter.Flush()
+			kind, idx := activeKind, activeIdx
+			activeFilter = assessmentStreamFilter{}
+			hasActive = false
+			if rem != "" && firstErr == nil {
+				emitFilteredDelta(kind, idx, rem)
+			}
+		}
+
 		for d := range deltas {
 			if firstErr != nil {
 				// Keep draining until Driver.Stream closes deltas so Stream never deadlocks.
@@ -1303,22 +1314,26 @@ func (r *Runner) streamTurnWithOptions(
 				continue
 			}
 			idx := clampInt32(d.Index)
-			if filterAssessment && d.Kind == ports.DeltaText {
-				hasTextBlock = true
-				lastTextBlockIdx = idx
-				safeChunk := textFilter.Push(d.Text)
+			if filterAssessment && (d.Kind == ports.DeltaText || d.Kind == ports.DeltaThinking) {
+				if hasActive && (activeKind != d.Kind || activeIdx != idx) {
+					flushActiveFilter()
+					if firstErr != nil {
+						continue
+					}
+				}
+				activeKind = d.Kind
+				activeIdx = idx
+				hasActive = true
+				safeChunk := activeFilter.Push(d.Text)
 				if safeChunk == "" {
 					continue
 				}
 				d.Text = safeChunk
-			} else if filterAssessment && d.Kind == ports.DeltaThinking {
-				hasThinkingBlock = true
-				lastThinkingBlockIdx = idx
-				safeChunk := thinkingFilter.Push(d.Text)
-				if safeChunk == "" {
+			} else if hasActive {
+				flushActiveFilter()
+				if firstErr != nil {
 					continue
 				}
-				d.Text = safeChunk
 			}
 			deltaEv := gen.RunDeltaEvent{
 				RunID:          run.ID,
@@ -1347,16 +1362,7 @@ func (r *Runner) streamTurnWithOptions(
 			}
 		}
 		if emitTextDeltas && filterAssessment && firstErr == nil {
-			if hasThinkingBlock {
-				if rem := thinkingFilter.Flush(); rem != "" {
-					emitFilteredDelta(ports.DeltaThinking, lastThinkingBlockIdx, rem)
-				}
-			}
-			if hasTextBlock {
-				if rem := textFilter.Flush(); rem != "" {
-					emitFilteredDelta(ports.DeltaText, lastTextBlockIdx, rem)
-				}
-			}
+			flushActiveFilter()
 		}
 		forwardDone <- firstErr
 	}()

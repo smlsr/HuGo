@@ -751,9 +751,26 @@ func extractAssistantText(msg *ports.Message) string {
 	return strings.Join(parts, "\n")
 }
 
+// messageContainsAssessmentTag reports whether any text or thinking block in
+// msg contains an <hugo_assessment> opening tag (case-insensitive ASCII).
+func messageContainsAssessmentTag(msg *ports.Message) bool {
+	if msg == nil {
+		return false
+	}
+	for _, blk := range msg.Blocks {
+		if blk.Kind != ports.BlockKindText && blk.Kind != ports.BlockKindThinking {
+			continue
+		}
+		if asciiIndexFold(blk.Text, assessmentOpenTag) >= 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // stripAssessmentFromMessage clones msg with all <hugo_assessment> blocks
 // removed from both text and thinking blocks while preserving other block
-// types and usage metadata.
+// types, usage metadata, and at least one block when msg had blocks.
 func stripAssessmentFromMessage(msg *ports.Message) *ports.Message {
 	if msg == nil {
 		return nil
@@ -769,6 +786,9 @@ func stripAssessmentFromMessage(msg *ports.Message) *ports.Message {
 			blk.Text = cleaned
 		}
 		cp.Blocks = append(cp.Blocks, blk)
+	}
+	if len(cp.Blocks) == 0 && len(msg.Blocks) > 0 {
+		cp.Blocks = append(cp.Blocks, ports.ContentBlock{Kind: ports.BlockKindText, Text: ""})
 	}
 	return &cp
 }
