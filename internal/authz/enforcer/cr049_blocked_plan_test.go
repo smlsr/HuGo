@@ -490,6 +490,10 @@ func TestCR049_BlockedAccountStrictAllowlistAndFailClosedErrors(t *testing.T) {
 	r.Put("/api/v1/me/password", okHandler)
 	r.Post("/api/v1/auth/logout", okHandler)
 	r.Get("/api/v1/bots", okHandler)
+	r.Get("/api/v1/audit/events", okHandler)
+	r.Get("/api/v1/calendar/events", okHandler)
+	r.Get("/api/v1/events", okHandler)
+	r.Get("/api/v1/runs/{runId}/events", okHandler)
 	r.Get("/api/v1/computers/{computerId}/screen", okHandler)
 	r.Put("/api/v1/me/team-mcp-servers/{serverId}/auth", okHandler)
 	r.Delete("/api/v1/me/team-mcp-servers/{serverId}/auth", okHandler)
@@ -515,6 +519,9 @@ func TestCR049_BlockedAccountStrictAllowlistAndFailClosedErrors(t *testing.T) {
 		headers map[string]string
 	}{
 		{name: "openComputerScreen", method: http.MethodGet, path: "/api/v1/computers/01J00000000000000000000001/screen"},
+		{name: "openEventStream", method: http.MethodGet, path: "/api/v1/events"},
+		{name: "streamRunEvents", method: http.MethodGet, path: "/api/v1/runs/01J00000000000000000000001/events"},
+		{name: "sse_accept_on_get", method: http.MethodGet, path: "/api/v1/bots", headers: map[string]string{"Accept": "text/event-stream"}},
 		{name: "ws_upgrade_on_get", method: http.MethodGet, path: "/api/v1/bots", headers: map[string]string{"Upgrade": "websocket", "Connection": "Upgrade"}},
 		{name: "connectMyTeamMcpAuth", method: http.MethodPut, path: "/api/v1/me/team-mcp-servers/01J00000000000000000000001/auth"},
 		{name: "disconnectMyTeamMcpAuth", method: http.MethodDelete, path: "/api/v1/me/team-mcp-servers/01J00000000000000000000001/auth"},
@@ -542,6 +549,8 @@ func TestCR049_BlockedAccountStrictAllowlistAndFailClosedErrors(t *testing.T) {
 		{name: "changeMyPassword", method: http.MethodPut, path: "/api/v1/me/password"},
 		{name: "logout", method: http.MethodPost, path: "/api/v1/auth/logout"},
 		{name: "listBots_safe_read", method: http.MethodGet, path: "/api/v1/bots"},
+		{name: "listAuditEvents_safe_read", method: http.MethodGet, path: "/api/v1/audit/events"},
+		{name: "listCalendarEvents_safe_read", method: http.MethodGet, path: "/api/v1/calendar/events"},
 	}
 	for _, tc := range allowedCases {
 		rec := call(ownerTok, tc.method, tc.path, nil)

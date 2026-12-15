@@ -623,6 +623,21 @@ func TestCR049_ShardB_InvitesAndBlockedPlanGuards(t *testing.T) {
 		t.Fatalf("re-invite suspended user status=%d want 409 body=%s", recReinvSusp.Code, recReinvSusp.Body.String())
 	}
 
+	// Disabled enterprise SSO user (non-empty idp_subject) also returns 409 on re-invite.
+	if err := env.store.DB().Table("users").Where("id = ?", inv.UserId).Updates(map[string]any{
+		"status":      corestore.UserStatusDisabled,
+		"idp":         "okta",
+		"idp_subject": "okta-sub-12345",
+	}).Error; err != nil {
+		t.Fatalf("set disabled SSO user: %v", err)
+	}
+	_, recReinvSSO := env.do(http.MethodPost, "/api/v1/platform/invites", "operator@hugo.test",
+		map[string]string{"Idempotency-Key": "cr049-sb-reinv-sso"},
+		map[string]any{"email": "reinvite.active@acme.test", "plan_id": "free"})
+	if recReinvSSO.Code != http.StatusConflict {
+		t.Fatalf("re-invite disabled SSO user status=%d want 409 body=%s", recReinvSSO.Code, recReinvSSO.Body.String())
+	}
+
 	// 2. CreatePlatformPlan with slug="blocked" rejected with 422 `/slug`.
 	_, recCreateBlocked := env.do(http.MethodPost, "/api/v1/platform/plans", "operator@hugo.test",
 		map[string]string{"Idempotency-Key": "cr049-sb-create-blocked"},
@@ -660,6 +675,37 @@ func TestCR049_ShardB_InvitesAndBlockedPlanGuards(t *testing.T) {
 		if rec.Code != tc.wantStatus {
 			t.Fatalf("%s: PUT /admin/plans/blocked status=%d want %d body=%s", tc.name, rec.Code, tc.wantStatus, rec.Body.String())
 		}
+	}
+
+	// Valid PUT /admin/plans/blocked with empty entitlements object MUST stamp top-level
+	// fail-closed flags so computerPlanToPlatformPlan never falls back to permissive defaults.
+	_, recPutEmpty := env.do(http.MethodPut, "/api/v1/admin/plans/blocked", "operator@hugo.test",
+		map[string]string{"Idempotency-Key": "cr049-sb-put-empty-safe"},
+		map[string]any{"name": "Blocked / Deactivated", "entitlements": map[string]any{}})
+	if recPutEmpty.Code != http.StatusOK {
+		t.Fatalf("valid PUT /admin/plans/blocked status=%d want 200 body=%s", recPutEmpty.Code, recPutEmpty.Body.String())
+	}
+	_, recPlansAfterPut := env.do(http.MethodGet, "/api/v1/platform/plans", "operator@hugo.test", nil, nil)
+	if recPlansAfterPut.Code != http.StatusOK {
+		t.Fatalf("GET /platform/plans status=%d body=%s", recPlansAfterPut.Code, recPlansAfterPut.Body.String())
+	}
+	var plansList gen.PlatformPlanListResponse
+	if err := json.Unmarshal(recPlansAfterPut.Body.Bytes(), &plansList); err != nil {
+		t.Fatalf("decode plansList: %v", err)
+	}
+	foundBlockedPlan := false
+	for _, p := range plansList.Items {
+		if p.Id == corestore.BlockedPlanID {
+			foundBlockedPlan = true
+			if p.IsPublic || p.IsDefault || p.Status != gen.PlatformPlanStatusActive ||
+				p.SystemProtected == nil || !*p.SystemProtected ||
+				p.Quotas.HugoInferenceEnabled || p.Quotas.MaxRoutinesPerBot != 0 || p.Quotas.MaxBots != 0 {
+				t.Fatalf("PUT /admin/plans/blocked leaked permissive defaults: %+v", p)
+			}
+		}
+	}
+	if !foundBlockedPlan {
+		t.Fatalf("blocked plan missing after PUT /admin/plans/blocked")
 	}
 
 	// 4. PATCH /api/v1/platform/plans/blocked rejects MaxRoutinesPerBot, StorageGb, AllowedSizes, AllowedProviders.

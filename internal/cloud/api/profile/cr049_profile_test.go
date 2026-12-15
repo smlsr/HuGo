@@ -36,13 +36,26 @@ func TestCR049_AC6_MinimumProfileDetailsRequiredAndHasPassword(t *testing.T) {
 	}
 
 	// Partial PATCH touching only unrelated fields (e.g. Flutter timezone/locale/prefs)
-	// on an unpopulated legacy/Google-JIT profile succeeds without requiring the 4 fields.
+	// on an unpopulated OR partially-populated (e.g. Google JIT with first_name/last_name
+	// only) profile succeeds without requiring the 4 minimum fields.
 	rrPartialLegacy := doRequest(t, h.router, http.MethodPatch, "/api/v1/me/profile", `{
 		"timezone": "America/New_York",
 		"locale": "en-US"
 	}`, &memberPrincipal, nil)
 	if rrPartialLegacy.Code != http.StatusOK {
 		t.Fatalf("partial non-minimum patch on unpopulated profile status=%d want 200 body=%s", rrPartialLegacy.Code, rrPartialLegacy.Body.String())
+	}
+	if err := h.store.DB().Exec(`UPDATE users SET first_name = 'Ada', last_name = 'Lovelace', age = NULL, phone_number = NULL WHERE id = ?`,
+		"01J00000000000000000000003").Error; err != nil {
+		t.Fatalf("seed partial JIT name fields: %v", err)
+	}
+	rrPartialJIT := doRequest(t, h.router, http.MethodPatch, "/api/v1/me/profile", `{"timezone":"UTC"}`, &memberPrincipal, nil)
+	if rrPartialJIT.Code != http.StatusOK {
+		t.Fatalf("partial timezone patch on partial JIT profile status=%d want 200 body=%s", rrPartialJIT.Code, rrPartialJIT.Body.String())
+	}
+	if err := h.store.DB().Exec(`UPDATE users SET first_name = NULL, last_name = NULL, age = NULL, phone_number = NULL WHERE id = ?`,
+		"01J00000000000000000000003").Error; err != nil {
+		t.Fatalf("reset minimum fields: %v", err)
 	}
 
 	// Reject each missing/invalid minimum detail with 422 and exact JSON pointer.

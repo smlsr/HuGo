@@ -783,15 +783,35 @@ func isWebSocketUpgrade(r *http.Request) bool {
 	return false
 }
 
+func isEventStreamAccept(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	for _, v := range r.Header.Values("Accept") {
+		if strings.Contains(strings.ToLower(v), "text/event-stream") {
+			return true
+		}
+	}
+	return false
+}
+
 func isBlockedInteractiveOrStreamPath(path string) bool {
-	p := strings.ToLower(strings.TrimSpace(path))
+	p := normalizeRoutePattern(strings.ToLower(strings.TrimSpace(path)))
 	if p == "" {
 		return false
 	}
 	if strings.Contains(p, "/screen") || strings.Contains(p, "/terminal") || strings.Contains(p, "/stream") {
 		return true
 	}
-	return strings.HasSuffix(p, "/events") || strings.Contains(p, "/events/")
+	// Block exact SSE event-stream endpoints only; do NOT block normal REST reads
+	// such as /api/v1/audit/events or /api/v1/calendar/events.
+	if p == "/api/v1/events" || p == "/api/v1/runs/{runid}/events" {
+		return true
+	}
+	if strings.HasPrefix(p, "/api/v1/runs/") && strings.HasSuffix(p, "/events") {
+		return true
+	}
+	return false
 }
 
 // isAllowedOnBlockedAccount enforces a strict fail-closed allowlist for
@@ -803,8 +823,8 @@ func isBlockedInteractiveOrStreamPath(path string) bool {
 //     password change, `/api/v1/me` & `/api/v1/me/permissions`, logout, and
 //     personal token/session revocation.
 //   - Safe read-only GET/HEAD metadata/state reads that are NOT WebSocket
-//     upgrades and NOT interactive screen/terminal/inference/runtime/stream
-//     endpoints.
+//     upgrades, NOT SSE (`text/event-stream`) streams, and NOT interactive
+//     screen/terminal/inference/runtime/stream endpoints.
 //
 // Everything else (including `self:write` workspace mutations such as
 // `connectMyTeamMcpAuth`, `disconnectMyTeamMcpAuth`, `approveReauthRequest`,
@@ -814,7 +834,7 @@ func isAllowedOnBlockedAccount(op OperationAuth, r *http.Request) bool {
 	if op.Obj == "platform" || strings.HasPrefix(op.Obj, "platform_") {
 		return true
 	}
-	if isWebSocketUpgrade(r) {
+	if isWebSocketUpgrade(r) || isEventStreamAccept(r) {
 		return false
 	}
 
@@ -842,6 +862,7 @@ func isAllowedOnBlockedAccount(op OperationAuth, r *http.Request) bool {
 		return true
 	case "openComputerScreen",
 		"openComputerTerminal",
+		"openEventStream",
 		"streamRunEvents":
 		return false
 	}

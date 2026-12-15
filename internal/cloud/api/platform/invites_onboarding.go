@@ -487,10 +487,16 @@ func (h *Handler) CreatePlatformUserInvite(w http.ResponseWriter, r *http.Reques
 					return errInviteConflict
 				}
 				var existingUser struct {
-					ID     string `gorm:"column:id"`
-					Status string `gorm:"column:status"`
+					ID         string `gorm:"column:id"`
+					Status     string `gorm:"column:status"`
+					AuthType   string `gorm:"column:auth_type"`
+					IDP        string `gorm:"column:idp"`
+					IDPSubject string `gorm:"column:idp_subject"`
 				}
-				if err := tx.Table("users").Select("id, status").Where("id = ?", existingInvite.UserID).Take(&existingUser).Error; err != nil {
+				if err := tx.Table("users").
+					Select("id, status, COALESCE(auth_type, '') AS auth_type, COALESCE(idp, '') AS idp, COALESCE(idp_subject, '') AS idp_subject").
+					Where("id = ?", existingInvite.UserID).
+					Take(&existingUser).Error; err != nil {
 					if errors.Is(err, gorm.ErrRecordNotFound) {
 						conflictMsg = "existing invite references a missing user record"
 						return errInviteConflict
@@ -500,13 +506,62 @@ func (h *Handler) CreatePlatformUserInvite(w http.ResponseWriter, r *http.Reques
 				existingStatus := strings.ToLower(strings.TrimSpace(existingUser.Status))
 				if existingStatus != corestore.UserStatusInvited {
 					// A never-claimed revoked invite stub transitions invited -> disabled on revoke.
-					// Reject any active/suspended user OR any disabled user who has already been
-					// onboarded (claimed invite, workspace membership, password credential, or IdP link).
+					// Fail closed against any active/suspended user, any enterprise SSO/SCIM user
+					// (non-empty idp/idp_subject or non-stub auth_type), or any user with sessions,
+					// memberships (checked RLS-safely across accounts on Postgres), password
+					// credentials, or external identities.
 					canReactivateRevokedStub := existingStatus == corestore.UserStatusDisabled &&
 						strings.EqualFold(existingInvite.Status, corestore.InviteStatusRevoked) &&
-						existingInvite.ClaimedAt == nil
-					if canReactivateRevokedStub {
-						if corestore.HasTable(tx, "memberships") {
+						existingInvite.ClaimedAt == nil &&
+						strings.EqualFold(strings.TrimSpace(existingUser.AuthType), "sso") &&
+						strings.TrimSpace(existingUser.IDP) == "" &&
+						strings.TrimSpace(existingUser.IDPSubject) == ""
+					if canReactivateRevokedStub && corestore.HasTable(tx, "sessions") {
+						var sCnt int64
+						if err := tx.Table("sessions").Where("user_id = ?", existingInvite.UserID).Count(&sCnt).Error; err != nil {
+							return err
+						}
+						if sCnt > 0 {
+							canReactivateRevokedStub = false
+						}
+					}
+					if canReactivateRevokedStub && corestore.HasTable(tx, "memberships") {
+						if h.coreStore != nil && h.coreStore.Dialect() == corestore.DialectPostgres {
+							hasMembership, err := func() (bool, error) {
+								var prevAcct string
+								_ = tx.Raw("SELECT COALESCE(current_setting('app.account_id', true), '')").Scan(&prevAcct).Error
+								defer func() {
+									_ = tx.Exec("SELECT set_config('app.account_id', ?, true)", prevAcct).Error
+								}()
+								var acctIDs []string
+								if err := tx.Table("accounts").Pluck("id", &acctIDs).Error; err != nil {
+									return false, err
+								}
+								for _, rawID := range acctIDs {
+									aid := strings.TrimSpace(rawID)
+									if aid == "" {
+										continue
+									}
+									if err := h.setPostgresAccountRLS(tx, aid); err != nil {
+										return false, err
+									}
+									var mCnt int64
+									if err := tx.Table("memberships").Where("account_id = ? AND user_id = ?", aid, existingInvite.UserID).Count(&mCnt).Error; err != nil {
+										return false, err
+									}
+									if mCnt > 0 {
+										return true, nil
+									}
+								}
+								return false, nil
+							}()
+							if err != nil {
+								return err
+							}
+							if hasMembership {
+								canReactivateRevokedStub = false
+							}
+						} else {
 							var mCnt int64
 							if err := tx.Table("memberships").Where("user_id = ?", existingInvite.UserID).Count(&mCnt).Error; err != nil {
 								return err
@@ -515,23 +570,23 @@ func (h *Handler) CreatePlatformUserInvite(w http.ResponseWriter, r *http.Reques
 								canReactivateRevokedStub = false
 							}
 						}
-						if canReactivateRevokedStub && corestore.HasTable(tx, "user_password_credentials") {
-							var pCnt int64
-							if err := tx.Table("user_password_credentials").Where("user_id = ?", existingInvite.UserID).Count(&pCnt).Error; err != nil {
-								return err
-							}
-							if pCnt > 0 {
-								canReactivateRevokedStub = false
-							}
+					}
+					if canReactivateRevokedStub && corestore.HasTable(tx, "user_password_credentials") {
+						var pCnt int64
+						if err := tx.Table("user_password_credentials").Where("user_id = ?", existingInvite.UserID).Count(&pCnt).Error; err != nil {
+							return err
 						}
-						if canReactivateRevokedStub && corestore.HasTable(tx, "identities") {
-							var iCnt int64
-							if err := tx.Table("identities").Where("user_id = ?", existingInvite.UserID).Count(&iCnt).Error; err != nil {
-								return err
-							}
-							if iCnt > 0 {
-								canReactivateRevokedStub = false
-							}
+						if pCnt > 0 {
+							canReactivateRevokedStub = false
+						}
+					}
+					if canReactivateRevokedStub && corestore.HasTable(tx, "identities") {
+						var iCnt int64
+						if err := tx.Table("identities").Where("user_id = ?", existingInvite.UserID).Count(&iCnt).Error; err != nil {
+							return err
+						}
+						if iCnt > 0 {
+							canReactivateRevokedStub = false
 						}
 					}
 					if !canReactivateRevokedStub {

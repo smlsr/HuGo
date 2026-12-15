@@ -1893,16 +1893,28 @@ func validatePutPlanRequest(id string, req gen.PutPlanRequest) (computers.Plan, 
 		if err := validateBlockedPutPlanEntitlements(id, entitlements); err != nil {
 			return computers.Plan{}, err
 		}
-		meta, _ := entitlements["_meta"].(map[string]any)
-		if meta == nil {
-			meta = map[string]any{}
-		}
-		meta["system_protected"] = true
-		meta["status"] = string(gen.PlatformPlanStatusActive)
-		meta["is_public"] = false
-		meta["is_default"] = false
-		entitlements["_meta"] = meta
+		// Stamp top-level keys read by computerPlanToPlatformPlan,
+		// lookupPlanCloudInference, and entitlements.parsePlanEntitlements so
+		// omitted fields never fall back to permissive defaults.
+		entitlements["status"] = string(gen.PlatformPlanStatusActive)
+		entitlements["is_public"] = false
+		entitlements["is_default"] = false
+		entitlements["is_system"] = true
 		entitlements["system_protected"] = true
+		entitlements["hugo_inference_enabled"] = false
+		entitlements["max_bots"] = 0
+		entitlements["max_companions"] = 0
+		entitlements["max_always_on"] = 0
+		entitlements["computer_hours_per_mo"] = 0
+		entitlements["max_routines_per_bot"] = 0
+		entitlements["storage_gb"] = 0
+		entitlements["monthly_token_limit"] = 0
+		entitlements["monthly_spend_limit_usd"] = 0
+		entitlements["inference_credit_usd"] = 0
+		entitlements["allowed_sizes"] = []string{}
+		entitlements["allowed_providers"] = []string{}
+		entitlements["cloud_inference_models"] = []string{}
+		delete(entitlements, "_meta")
 	}
 	rawEntitlements, err := json.Marshal(entitlements)
 	if err != nil {
@@ -1954,6 +1966,9 @@ func validateBlockedPutPlanEntitlements(id string, entitlements map[string]any) 
 		return err
 	}
 	if err := checkMetaBoolFalse(entitlements, "system_protected", "/entitlements/system_protected"); err != nil {
+		return err
+	}
+	if err := checkMetaBoolFalse(entitlements, "is_system", "/entitlements/is_system"); err != nil {
 		return err
 	}
 	if err := checkMetaBoolTrueDisallowed(entitlements, "is_public", "/entitlements/is_public"); err != nil {

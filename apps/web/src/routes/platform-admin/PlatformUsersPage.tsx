@@ -1199,10 +1199,15 @@ export function PlatformUsersPage({
                       (Boolean(u.account_blocked) ||
                         userStatus === 'blocked' ||
                         (u.primary_plan_id ?? '').toLowerCase() === 'blocked');
-                    const planIsBlocked =
+                    const primaryPlanIsBlocked =
+                      (u.primary_plan_id ?? '').toLowerCase() === 'blocked';
+                    const isOrgPlanBlocked =
+                      u.primary_account_kind === 'org' && primaryPlanIsBlocked;
+                    const personalPlanIsBlocked =
                       u.primary_account_kind === 'personal'
-                        ? (u.primary_plan_id ?? '').toLowerCase() === 'blocked'
-                        : Boolean(u.account_blocked);
+                        ? primaryPlanIsBlocked
+                        : Boolean(u.account_blocked) && !isOrgPlanBlocked;
+                    const canRestoreUser = isRestorableNonActive || personalPlanIsBlocked;
                     const displayPlanName = isInvited
                       ? u.invited_plan_name ?? u.invited_plan_id ?? u.primary_plan_name ?? 'Default'
                       : isBlocked
@@ -1370,7 +1375,7 @@ export function PlatformUsersPage({
                                   Block
                                 </Button>
                               )}
-                              {canWrite && !isInvited && isBlocked && (
+                              {canWrite && !isInvited && isBlocked && canRestoreUser && (
                                 <Button
                                   type="button"
                                   variant="outline"
@@ -1382,9 +1387,7 @@ export function PlatformUsersPage({
                                       userId: u.id,
                                       body: {
                                         ...(isRestorableNonActive ? { status: 'active' } : {}),
-                                        ...(planIsBlocked || !isRestorableNonActive
-                                          ? { plan_id: 'free' }
-                                          : {}),
+                                        ...(personalPlanIsBlocked ? { plan_id: 'free' } : {}),
                                       },
                                     })
                                   }
