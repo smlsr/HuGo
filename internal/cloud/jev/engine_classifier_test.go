@@ -278,8 +278,31 @@ func TestCR046_SeededPriceListRetainsCandidateAliases(t *testing.T) {
 	if err != nil {
 		t.Fatalf("meter.New: %v", err)
 	}
-	// Seed live Gemini 3 rows in price_list (same shape as 250-billing.yaml) before presets run.
+	// Seed both retired Gemini 2.5 rows (kept enabled in 250-billing.yaml for historical ledger
+	// compatibility) AND live Gemini 3 rows in price_list before presets run.
 	for _, entry := range []ports.PriceEntry{
+		{
+			Model:               "gemini-2.5-flash",
+			SKUKind:             ports.UsageKindLLM,
+			Provider:            "google",
+			UpstreamModel:       "google/gemini-2.5-flash",
+			UnitKind:            ports.UsageUnitToken,
+			InputPerMTokMicros:  150_000,
+			OutputPerMTokMicros: 600_000,
+			EffectiveFrom:       clk.Now().Add(-time.Hour),
+			Enabled:             true,
+		},
+		{
+			Model:               "gemini-2.5-pro",
+			SKUKind:             ports.UsageKindLLM,
+			Provider:            "google",
+			UpstreamModel:       "google/gemini-2.5-pro",
+			UnitKind:            ports.UsageUnitToken,
+			InputPerMTokMicros:  1_250_000,
+			OutputPerMTokMicros: 10_000_000,
+			EffectiveFrom:       clk.Now().Add(-time.Hour),
+			Enabled:             true,
+		},
 		{
 			Model:               "gemini-3-flash-preview",
 			SKUKind:             ports.UsageKindLLM,
@@ -355,5 +378,20 @@ func TestCR046_SeededPriceListRetainsCandidateAliases(t *testing.T) {
 		if res.ResolvedModel != tc.wantRef {
 			t.Fatalf("Decide(%s) ResolvedModel = %q, want %q", tc.legacyRef, res.ResolvedModel, tc.wantRef)
 		}
+	}
+
+	// Auto mode must never pick retired gemini-2.5-* even when its price_list row is enabled and cheaper.
+	autoRes, err := eng.Decide(ctx, jev.DecideInput{
+		AccountID:     acctID,
+		UserID:        userID,
+		SelectionMode: jev.SelectionModeAuto,
+		Prompt:        "hi",
+		DryRun:        true,
+	})
+	if err != nil {
+		t.Fatalf("Decide(auto): %v", err)
+	}
+	if strings.Contains(autoRes.ResolvedModel, "gemini-2.5") || strings.Contains(autoRes.ResolvedModel, "gemini-2.0") {
+		t.Fatalf("Decide(auto) selected retired model %q", autoRes.ResolvedModel)
 	}
 }

@@ -811,6 +811,16 @@ var defaultCloudCatalogPresets = []cloudCatalogPreset{
 	{provider: "openai", modelID: "o3", displayName: "OpenAI o3", costTier: jevstore.MaxCostTierFlagship, tools: true, vision: true, contextWindow: 200000},
 }
 
+func isRetiredCloudVertexModel(provider, modelID string) bool {
+	if !strings.EqualFold(strings.TrimSpace(provider), "google") {
+		return false
+	}
+	lower := strings.ToLower(strings.TrimSpace(modelID))
+	return strings.HasPrefix(lower, "gemini-2.5-") ||
+		strings.HasPrefix(lower, "gemini-2.0-") ||
+		strings.HasPrefix(lower, "gemini-1.")
+}
+
 func cloudPresetAliases(modelID string) []string {
 	for _, p := range defaultCloudCatalogPresets {
 		if strings.EqualFold(p.modelID, modelID) {
@@ -979,6 +989,9 @@ func (e *Engine) resolveEligibleModels(ctx context.Context, accountID, userID st
 				for _, p := range list {
 					priceByModel[p.Model] = p
 					if !p.Enabled || p.SKUKind != ports.UsageKindLLM {
+						continue
+					}
+					if isRetiredCloudVertexModel(p.Provider, p.Model) {
 						continue
 					}
 					aliases := cloudPresetAliases(p.Model)

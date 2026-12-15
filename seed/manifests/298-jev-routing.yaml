@@ -231,7 +231,7 @@ sections:
         max_cost_tier: standard
         candidate_models:
           - team_byok:openai/gpt-4.1-mini
-          - cloud:google/gemini-2.5-flash
+          - cloud:google/gemini-3-flash-preview
         routing_rules:
           prefer_byok: true
           prefer_tools_model: true
@@ -259,7 +259,7 @@ sections:
         max_cost_tier: flagship
         candidate_models:
           - cloud:anthropic/claude-sonnet-4-6
-          - cloud:google/gemini-2.5-pro
+          - cloud:google/gemini-3.1-pro-preview
           - team_byok:openai/gpt-4.1-mini
         routing_rules:
           prefer_byok: false
@@ -290,7 +290,7 @@ sections:
         max_cost_tier: flagship
         candidate_models:
           - personal_byok:anthropic/claude-sonnet-4-6
-          - cloud:google/gemini-2.5-flash
+          - cloud:google/gemini-3-flash-preview
         routing_rules:
           prefer_byok: true
           prefer_tools_model: true
