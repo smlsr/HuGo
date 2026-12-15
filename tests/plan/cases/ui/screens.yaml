@@ -306,11 +306,11 @@ screens:
   ready: root test id visible and no error state
 - id: S62
   route: /admin/platform/model-routing
-  title: Auto & Routing Profiles (JEV)
+  title: Auto & Routing Profiles (Gemini Flash)
   clients: W
   ready: root test id visible and no error state
 - id: S63
   route: /portal/model-routing
-  title: Team Routing Profiles (JEV)
+  title: Team Routing Profiles (Gemini Flash)
   clients: W
   ready: root test id visible and no error state

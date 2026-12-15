@@ -21,7 +21,7 @@ class PromptPreviewRequest {
   /// Returns a new [PromptPreviewRequest] instance.
   PromptPreviewRequest({
 
-    required  this.botId,
+     this.botId,
 
     required  this.scenario,
 
@@ -42,15 +42,16 @@ class PromptPreviewRequest {
      this.draftOverrideIds,
   });
 
+      /// Optional workspace bot ULID, or \"generic\" (or omitted/empty) to preview prompts with generic default assistant context without requiring a bot.
   @JsonKey(
     
     name: r'bot_id',
-    required: true,
+    required: false,
     includeIfNull: false,
   )
 
 
-  final String botId;
+  final String? botId;
 
 
 

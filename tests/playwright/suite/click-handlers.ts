@@ -2007,10 +2007,19 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
     await clickVisible(page, 'prompt-override-save');
     await expect(page.getByTestId('prompt-status-banner')).toBeVisible();
   },
+  'S46:prompt-preview-bot-select': async ({ page }) => {
+    const botSelect = page.getByTestId('prompt-preview-bot-select');
+    await expect(botSelect).toBeVisible();
+    await expect(botSelect).toHaveValue('generic');
+    await botSelect.selectOption(SEED_IDS.botId);
+    await expect(botSelect).toHaveValue(SEED_IDS.botId);
+    await botSelect.selectOption('generic');
+    await expect(botSelect).toHaveValue('generic');
+  },
   'S46:prompt-preview-run': async ({ page }) => {
     const botSelect = page.getByTestId('prompt-preview-bot-select');
     await expect(botSelect).toBeVisible();
-    await botSelect.selectOption(SEED_IDS.botId);
+    await expect(botSelect).toHaveValue('generic');
     await clickVisible(page, 'prompt-preview-run');
     await expect(page.getByTestId('prompt-preview-output')).toBeVisible();
   },

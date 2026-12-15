@@ -7,7 +7,7 @@ part of 'prompt_preview_request.dart';
 // **************************************************************************
 
 abstract class _$PromptPreviewRequestCWProxy {
-  PromptPreviewRequest botId(String botId);
+  PromptPreviewRequest botId(String? botId);
 
   PromptPreviewRequest scenario(PromptScenario scenario);
 
@@ -34,7 +34,7 @@ abstract class _$PromptPreviewRequestCWProxy {
   /// PromptPreviewRequest(...).copyWith(id: 12, name: "My name")
   /// ````
   PromptPreviewRequest call({
-    String botId,
+    String? botId,
     PromptScenario scenario,
     String? channelId,
     String? boardId,
@@ -55,7 +55,7 @@ class _$PromptPreviewRequestCWProxyImpl
   final PromptPreviewRequest _value;
 
   @override
-  PromptPreviewRequest botId(String botId) => this(botId: botId);
+  PromptPreviewRequest botId(String? botId) => this(botId: botId);
 
   @override
   PromptPreviewRequest scenario(PromptScenario scenario) =>
@@ -112,7 +112,7 @@ class _$PromptPreviewRequestCWProxyImpl
       botId: botId == const $CopyWithPlaceholder()
           ? _value.botId
           // ignore: cast_nullable_to_non_nullable
-          : botId as String,
+          : botId as String?,
       scenario: scenario == const $CopyWithPlaceholder()
           ? _value.scenario
           // ignore: cast_nullable_to_non_nullable
@@ -170,9 +170,9 @@ PromptPreviewRequest _$PromptPreviewRequestFromJson(
   'PromptPreviewRequest',
   json,
   ($checkedConvert) {
-    $checkKeys(json, requiredKeys: const ['bot_id', 'scenario']);
+    $checkKeys(json, requiredKeys: const ['scenario']);
     final val = PromptPreviewRequest(
-      botId: $checkedConvert('bot_id', (v) => v as String),
+      botId: $checkedConvert('bot_id', (v) => v as String?),
       scenario: $checkedConvert(
         'scenario',
         (v) => $enumDecode(_$PromptScenarioEnumMap, v),
@@ -211,7 +211,7 @@ PromptPreviewRequest _$PromptPreviewRequestFromJson(
 Map<String, dynamic> _$PromptPreviewRequestToJson(
   PromptPreviewRequest instance,
 ) => <String, dynamic>{
-  'bot_id': instance.botId,
+  'bot_id': ?instance.botId,
   'scenario': _$PromptScenarioEnumMap[instance.scenario]!,
   'channel_id': ?instance.channelId,
   'board_id': ?instance.boardId,

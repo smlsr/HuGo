@@ -1506,8 +1506,13 @@ clickables:
   persona: owner@acme.test
 - screen: S46
   route: /settings/prompts
+  testid: prompt-preview-bot-select
+  expect: selects `"Generic (Default)"` (first option, selected by default on load even with 0 workspace bots) or a specific workspace bot for prompt assembly preview
+  persona: owner@acme.test
+- screen: S46
+  route: /settings/prompts
   testid: prompt-preview-run
-  expect: renders the selected scenario via `previewPromptAssembly` and lists blocks by placement with bytes, tokens and pack sha
+  expect: renders the selected scenario via `previewPromptAssembly` (using `"Generic (Default)"` or the chosen workspace bot) and lists blocks by placement with bytes, tokens and pack sha
   persona: owner@acme.test
 - screen: S46
   route: /settings/prompts
@@ -2232,22 +2237,22 @@ clickables:
 - screen: S62
   route: /admin/platform/model-routing
   testid: platform-jev-enabled-toggle
-  expect: toggles Platform JEV decisioning enabled status in the engine settings draft (disabled without `platform_jev:write`)
+  expect: toggles Platform Gemini Flash decisioning enabled status in the engine settings draft (disabled without `platform_jev:write`)
   persona: operator@hugo.test
 - screen: S62
   route: /admin/platform/model-routing
   testid: platform-jev-classifier-select
-  expect: selects the Platform JEV decisioning classifier model (e.g. `gemini-2.5-flash`, `gemini-3-flash`)
+  expect: selects the Platform Gemini Flash decisioning classifier model (default `gemini-3-flash-preview`, `CR-046`)
   persona: operator@hugo.test
 - screen: S62
   route: /admin/platform/model-routing
   testid: platform-jev-dip-fee-input
-  expect: edits the mandatory JEV dip fee in micro-dollars per dip (showing equivalent USD per 1,000 dips synced to `price_list`)
+  expect: edits the mandatory routing dip fee in micro-dollars per dip (showing equivalent USD per 1,000 dips synced to `price_list`)
   persona: operator@hugo.test
 - screen: S62
   route: /admin/platform/model-routing
   testid: platform-jev-settings-save
-  expect: saves Platform JEV settings via `putPlatformJevSettings`, syncs `price_list` `jev-decision-dip`, and displays a confirmation banner (hidden without `platform_jev:write`)
+  expect: saves Platform routing engine settings via `putPlatformJevSettings`, syncs `price_list` `jev-decision-dip`, and displays a confirmation banner (hidden without `platform_jev:write`)
   persona: operator@hugo.test
 - screen: S62
   route: /admin/platform/model-routing
@@ -2282,7 +2287,7 @@ clickables:
 - screen: S63
   route: /portal/model-routing
   testid: team-jev-allow-personal-toggle
-  expect: toggles `allow_personal_routing_profiles` controlling whether Org members can create and maintain personal custom JEV routing profiles (disabled without `team_jev:admin`)
+  expect: toggles `allow_personal_routing_profiles` controlling whether Org members can create and maintain personal custom routing profiles (disabled without `team_jev:admin`)
   persona: owner@acme.test
 - screen: S63
   route: /portal/model-routing
@@ -2292,7 +2297,7 @@ clickables:
 - screen: S63
   route: /portal/model-routing
   testid: team-jev-policy-save
-  expect: saves Team JEV policy and Platform profile availability via `putTeamJevPolicy` (hidden without `team_jev:admin`)
+  expect: saves Team routing policy and Platform profile availability via `putTeamJevPolicy` (hidden without `team_jev:admin`)
   persona: owner@acme.test
 - screen: S63
   route: /portal/model-routing
@@ -2387,32 +2392,32 @@ clickables:
 - screen: S05
   route: /bots/:botId/panel
   testid: bot-selection-direct-model-pick
-  expect: picks a concrete direct model (`cloud:*`, `team_byok:*`, or `personal_byok:*`) labeled `Direct · No JEV dip` so JEV decisioning is bypassed with zero dip charge
+  expect: picks a concrete direct model (`cloud:*`, `team_byok:*`, or `personal_byok:*`) bypassing Gemini Flash Auto Routing decisioning with zero routing dip charge
   persona: owner@acme.test
 - screen: S55
   route: /settings/models
   testid: my-jev-profile-create
-  expect: opens the Create Personal JEV Routing Profile form when `can_manage_personal_profiles` is true (disabled with Team policy notice when disabled by Team/Org Admin)
+  expect: opens the Create Personal Routing Profile form when `can_manage_personal_profiles` is true (disabled with Team policy notice when disabled by Team/Org Admin)
   persona: owner@acme.test
 - screen: S55
   route: /settings/models
   testid: my-jev-profile-edit-<id>
-  expect: opens the Edit Personal JEV Routing Profile form for a caller-owned personal profile
+  expect: opens the Edit Personal Routing Profile form for a caller-owned personal profile
   persona: owner@acme.test
 - screen: S55
   route: /settings/models
   testid: my-jev-profile-delete-<id>
-  expect: deletes a caller-owned personal JEV routing profile via `deleteMyJevProfile`
+  expect: deletes a caller-owned personal routing profile via `deleteMyJevProfile`
   persona: owner@acme.test
 - screen: S55
   route: /settings/models
   testid: my-jev-profile-submit
-  expect: saves a personal JEV routing profile via `createMyJevProfile` or `updateMyJevProfile`
+  expect: saves a personal routing profile via `createMyJevProfile` or `updateMyJevProfile`
   persona: owner@acme.test
 - screen: S55
   route: /settings/models
   testid: my-jev-profile-cancel
-  expect: closes the personal JEV routing profile form without saving
+  expect: closes the personal routing profile form without saving
   persona: owner@acme.test
 - screen: S10
   route: /approvals

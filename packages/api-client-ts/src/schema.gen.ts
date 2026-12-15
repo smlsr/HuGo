@@ -7005,7 +7005,7 @@ export interface paths {
         put?: never;
         /**
          * Preview the assembled prompt pack
-         * @description Renders every enabled slot for a bot and scenario (`chat`, `channel`, `board`, `direct_message`, `routine`, `check_back`, `webhook`, `assignment`), optionally including draft overrides, with layer provenance, token estimates, truncation and redaction counts and the would-be `pack_sha`. Secrets render as `[secret:<name>]`; no model is called and nothing is persisted.
+         * @description Renders every enabled slot for a scenario (`chat`, `channel`, `board`, `direct_message`, `routine`, `check_back`, `webhook`, `assignment`) using either a specific workspace bot (`bot_id` ULID) or generic default assistant context when `bot_id` is omitted, empty, or `"generic"`, optionally including draft overrides, with layer provenance, token estimates, truncation and redaction counts and the would-be `pack_sha`. Secrets render as `[secret:<name>]`; no model is called and nothing is persisted.
          */
         post: operations["previewPromptAssembly"];
         delete?: never;
@@ -15291,7 +15291,8 @@ export interface components {
         PromptScenario: "chat" | "channel" | "board" | "direct_message" | "routine" | "check_back" | "webhook" | "assignment";
         /** @description Preview inputs. */
         PromptPreviewRequest: {
-            bot_id: string;
+            /** @description Optional workspace bot ULID, or "generic" (or omitted/empty) to preview prompts with generic default assistant context without requiring a bot. */
+            bot_id?: string;
             scenario: components["schemas"]["PromptScenario"];
             channel_id?: string;
             board_id?: string;
