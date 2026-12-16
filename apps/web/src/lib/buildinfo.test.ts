@@ -385,6 +385,14 @@ describe('INF-WEB-WORKSPACE buildinfo and health view', () => {
     expect(entrypoint).toContain('location = /healthz');
     expect(entrypoint).toMatch(/try_files \\?\$uri \\?\$uri\/ \/index\.html;/);
 
+    // AC3 (CR-052): /healthz disables nginx access_log noise without disabling root SPA logging.
+    const healthzMatch = entrypoint.match(/location = \/healthz \{([\s\S]*?)\n {4}\}/);
+    expect(healthzMatch).not.toBeNull();
+    expect(healthzMatch?.[1]).toContain('access_log off;');
+    const rootMatch = entrypoint.match(/location \/ \{([\s\S]*?)\n {4}\}/);
+    expect(rootMatch).not.toBeNull();
+    expect(rootMatch?.[1]).not.toContain('access_log off;');
+
     const composeFragment = readFileSync(
       join(REPO_ROOT, 'deploy/compose/services.d/web.yaml'),
       'utf8',

@@ -21,6 +21,7 @@
   {{- $img := $spec.image | default $.Values.images.hugoCloud -}}
   {{- include "hugo.assertDigest" (dict "name" $role.name "image" $img) -}}
   {{- include "hugo.assertResources" (dict "name" $role.name "resources" $spec.resources) -}}
+  {{- include "hugo.assertGoMemLimit" (dict "name" $role.name "limit" $spec.goMemLimit) -}}
 {{- end -}}
 {{- include "hugo.assertDigest" (dict "name" "hugo-web" "image" (.Values.workloads.web.image | default .Values.images.web)) -}}
 {{- include "hugo.assertResources" (dict "name" "hugo-web" "resources" .Values.workloads.web.resources) -}}
@@ -29,12 +30,15 @@
 {{- $shimImg := $bf.shimImage | default .Values.images.healthshim -}}
 {{- include "hugo.assertDigest" (dict "name" "hugo-bifrost" "image" $bfImg) -}}
 {{- include "hugo.assertResources" (dict "name" "hugo-bifrost" "resources" $bf.resources) -}}
+{{- include "hugo.assertGoMemLimit" (dict "name" "hugo-bifrost" "limit" $bf.goMemLimit) -}}
 {{- include "hugo.assertDigest" (dict "name" "hugo-bifrost/hugo-healthshim" "image" $shimImg) -}}
 {{- include "hugo.assertResources" (dict "name" "hugo-bifrost/hugo-healthshim" "resources" $bf.shimResources) -}}
+{{- include "hugo.assertGoMemLimit" (dict "name" "hugo-bifrost/hugo-healthshim" "limit" $bf.shimGoMemLimit) -}}
 {{- include "hugo.assertResources" (dict "name" "hugo-bifrost/fetch-bifrost-secrets" "resources" $bf.initResources) -}}
 {{- if .Values.migrate.enabled -}}
   {{- include "hugo.assertDigest" (dict "name" "hugo-cloud-migrate" "image" (.Values.migrate.image | default .Values.images.hugoCloud)) -}}
   {{- include "hugo.assertResources" (dict "name" "hugo-cloud-migrate" "resources" .Values.migrate.resources) -}}
+  {{- include "hugo.assertGoMemLimit" (dict "name" "hugo-cloud-migrate" "limit" .Values.migrate.goMemLimit) -}}
 {{- end -}}
 
 {{- /* Bifrost state-store & Secret Manager invariants */ -}}
@@ -139,6 +143,8 @@ spec:
                 name: {{ $k8sSecretName | quote }}
             {{- end }}
           env:
+            - name: GOMEMLIMIT
+              value: {{ $spec.goMemLimit | quote }}
             - name: HUGO_SERVICE_NAME
               value: {{ $role.name | quote }}
             - name: HUGO_ROLE
@@ -459,6 +465,8 @@ spec:
               containerPort: {{ $bfPort }}
               protocol: TCP
           env:
+            - name: GOMEMLIMIT
+              value: {{ $bf.shimGoMemLimit | quote }}
             - name: LISTEN_ADDR
               value: {{ printf ":%v" $bfPort | quote }}
             - name: SERVICE_NAME
@@ -520,6 +528,8 @@ spec:
                 name: {{ $k8sSecretName | quote }}
             {{- end }}
           env:
+            - name: GOMEMLIMIT
+              value: {{ $bf.goMemLimit | quote }}
             - name: APP_HOST
               value: "127.0.0.1"
             - name: APP_PORT
@@ -661,6 +671,8 @@ spec:
           {{- end }}
           env:
             {{- include "hugo.configEnvList" . | trim | nindent 12 }}
+            - name: GOMEMLIMIT
+              value: {{ $mig.goMemLimit | quote }}
             - name: HUGO_SERVICE_NAME
               value: "hugo-cloud-migrate"
             - name: HUGO_ROLE

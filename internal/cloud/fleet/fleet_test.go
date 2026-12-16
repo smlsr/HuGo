@@ -1736,3 +1736,107 @@ func TestAC1_SchemaVersionReportedWhenDatabaseAheadOfBinary(t *testing.T) {
 		t.Fatalf("older Status err = %v, want ErrSchemaNewer", err)
 	}
 }
+
+type immediateCountingFlusher struct {
+	calls atomic.Int64
+	done  chan struct{}
+}
+
+func (f *immediateCountingFlusher) ForceFlush(context.Context) error {
+	f.calls.Add(1)
+	select {
+	case f.done <- struct{}{}:
+	default:
+	}
+	return nil
+}
+
+func TestAC2_CR052_FleetProberMetricFlushThrottlePreventsDuplicateBatches(t *testing.T) {
+	ctx := context.Background()
+	clk := fakes.NewFakeClock(time.Date(2026, 12, 15, 22, 0, 0, 0, time.UTC))
+	reg, err := fleet.NewCustomRegistry([]fleet.Target{
+		{Service: fleet.ServiceCloudAPI, Program: "Platform", Module: "API", Kind: fleet.KindGateway, Self: true},
+	})
+	if err != nil {
+		t.Fatalf("NewCustomRegistry: %v", err)
+	}
+
+	reader := sdkmetric.NewManualReader()
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	t.Cleanup(func() { _ = mp.Shutdown(context.Background()) })
+	inst, err := telemetry.NewInstruments(mp.Meter(telemetry.InstrumentationName))
+	if err != nil {
+		t.Fatalf("NewInstruments: %v", err)
+	}
+
+	flusher := &immediateCountingFlusher{done: make(chan struct{}, 8)}
+	prober := fleet.NewProber(
+		reg,
+		fleet.WithClock(clk),
+		fleet.WithBuildIdentity(testBuildIdentity()),
+		fleet.WithCacheTTL(0),
+		fleet.WithVersionMatchGauge(inst.FleetVersionMatch),
+		fleet.WithMetricFlusher(flusher),
+	)
+	t.Cleanup(func() { _ = prober.Close(context.Background()) })
+
+	// First probe flushes immediately.
+	if _, err := prober.ProbeAll(ctx); err != nil {
+		t.Fatalf("ProbeAll(t=0): %v", err)
+	}
+	select {
+	case <-flusher.done:
+	case <-time.After(time.Second):
+		t.Fatalf("timed out waiting for initial ForceFlush")
+	}
+	if got := flusher.calls.Load(); got != 1 {
+		t.Fatalf("ForceFlush calls at t=0 = %d, want 1", got)
+	}
+
+	// Probes within the 15s throttle window must NOT trigger ForceFlush.
+	for _, step := range []time.Duration{2 * time.Second, 3 * time.Second, 9 * time.Second} {
+		clk.Advance(step)
+		if _, err := prober.ProbeAll(ctx); err != nil {
+			t.Fatalf("ProbeAll(+%s): %v", step, err)
+		}
+	}
+	if err := prober.Close(context.Background()); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if got := flusher.calls.Load(); got != 1 {
+		t.Fatalf("ForceFlush calls inside 15s window = %d, want 1", got)
+	}
+
+	// A fresh prober advancing >= 15s between probes triggers a second ForceFlush.
+	flusher2 := &immediateCountingFlusher{done: make(chan struct{}, 8)}
+	prober2 := fleet.NewProber(
+		reg,
+		fleet.WithClock(clk),
+		fleet.WithBuildIdentity(testBuildIdentity()),
+		fleet.WithCacheTTL(0),
+		fleet.WithVersionMatchGauge(inst.FleetVersionMatch),
+		fleet.WithMetricFlusher(flusher2),
+	)
+	t.Cleanup(func() { _ = prober2.Close(context.Background()) })
+
+	if _, err := prober2.ProbeAll(ctx); err != nil {
+		t.Fatalf("prober2 ProbeAll(0): %v", err)
+	}
+	select {
+	case <-flusher2.done:
+	case <-time.After(time.Second):
+		t.Fatalf("timed out waiting for prober2 first ForceFlush")
+	}
+	clk.Advance(15 * time.Second)
+	if _, err := prober2.ProbeAll(ctx); err != nil {
+		t.Fatalf("prober2 ProbeAll(+15s): %v", err)
+	}
+	select {
+	case <-flusher2.done:
+	case <-time.After(time.Second):
+		t.Fatalf("timed out waiting for prober2 second ForceFlush at +15s")
+	}
+	if got := flusher2.calls.Load(); got != 2 {
+		t.Fatalf("prober2 ForceFlush calls at +15s = %d, want 2", got)
+	}
+}
