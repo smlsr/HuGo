@@ -15,7 +15,7 @@ sections:
       - id: 01JPLATCFGREV0000000000003
         component: otel
         revision: 1
-        digest: sha256:e7dca58593e39ba4046258740447be8cb9633261d8dd8956e6fae63d4aa6714e
+        digest: sha256:e592921c507156db76cab424e34baae53b49f3be5350d96d94b5776fa8555c76
         storage_ref: deploy/helm/hugo/otel/collector.cloud.yaml
         summary: Initial Platform OTel Collector baseline targeting GCP project hugo-517401
         status: active
@@ -44,8 +44,9 @@ sections:
                 limit_percentage: 75
                 spike_limit_percentage: 15
               batch:
-                send_batch_size: 1024
-                timeout: 5s
+                send_batch_size: 200
+                send_batch_max_size: 200
+                timeout: 1s
 
             exporters:
               googlecloud:

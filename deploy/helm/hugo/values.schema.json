@@ -36,6 +36,11 @@
       "description": "Positive Kubernetes memory quantity (e.g. 64Mi, 256Mi, 1Gi).",
       "pattern": "^[1-9][0-9]*(\\.[0-9]+)?(Ki|Mi|Gi|Ti|Pi|Ei|k|M|G|T|P|E)?$"
     },
+    "goMemLimit": {
+      "type": "string",
+      "description": "Positive Go runtime GOMEMLIMIT with an explicit IEC byte suffix (B, KiB, MiB, GiB, TiB). Kubernetes suffixes without trailing B (such as 850Mi) are invalid in Go.",
+      "pattern": "^[1-9][0-9]*(B|KiB|MiB|GiB|TiB)$"
+    },
     "resourceQuota": {
       "type": "object",
       "required": [
@@ -136,6 +141,9 @@
         "terminationGracePeriodSeconds": {
           "type": "integer",
           "minimum": 0
+        },
+        "goMemLimit": {
+          "$ref": "#/definitions/goMemLimit"
         },
         "resources": {
           "$ref": "#/definitions/resourcesSpec"
@@ -312,6 +320,12 @@
         },
         "configStore": {
           "$ref": "#/definitions/bifrostConfigStoreSpec"
+        },
+        "goMemLimit": {
+          "$ref": "#/definitions/goMemLimit"
+        },
+        "shimGoMemLimit": {
+          "$ref": "#/definitions/goMemLimit"
         },
         "resources": {
           "$ref": "#/definitions/resourcesSpec"
@@ -504,6 +518,7 @@
         "activeDeadlineSeconds": { "type": "integer", "minimum": 1 },
         "hookWeight": { "type": "string" },
         "hookDeletePolicy": { "type": "string", "minLength": 1 },
+        "goMemLimit": { "$ref": "#/definitions/goMemLimit" },
         "resources": { "$ref": "#/definitions/resourcesSpec" },
         "extraEnv": {
           "type": "array",
@@ -571,6 +586,7 @@
             }
           }
         },
+        "goMemLimit": { "$ref": "#/definitions/goMemLimit" },
         "resources": { "$ref": "#/definitions/resourcesSpec" }
       }
     },

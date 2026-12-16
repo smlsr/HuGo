@@ -60,6 +60,17 @@ const (
 	// DefaultComputeHeartbeat is the default compute metering heartbeat window.
 	DefaultComputeHeartbeat = 60 * time.Second
 
+	// DefaultMaxComputeBackfill caps the lookback horizon when metering a
+	// running computer whose ledger cursor or last_active_at is stale (e.g.
+	// seeded timestamps or long worker outages), preventing unbounded
+	// single-transaction heap growth (CR-052, D-112).
+	DefaultMaxComputeBackfill = 1 * time.Hour
+
+	// DefaultMaxComputeStepsPerSweep caps the number of heartbeat windows
+	// emitted per running computer in one metering transaction so in-memory
+	// post-commit buffers remain strictly O(1) bounded (CR-052, D-112).
+	DefaultMaxComputeStepsPerSweep = 60
+
 	// DefaultMaxBatchEvents bounds the number of events accepted in one batch.
 	DefaultMaxBatchEvents = 500
 
@@ -192,6 +203,16 @@ type Config struct {
 	// (defaults to BILLING_COMPUTE_HEARTBEAT_SEC or 60s).
 	ComputeHeartbeat time.Duration
 
+	// MaxComputeBackfill caps the lookback horizon from a stale compute
+	// session cursor or last_active_at before metering starts (defaults to
+	// DefaultMaxComputeBackfill = 1h).
+	MaxComputeBackfill time.Duration
+
+	// MaxComputeStepsPerSweep caps heartbeat steps emitted per running
+	// computer in one metering transaction (defaults to
+	// DefaultMaxComputeStepsPerSweep = 60).
+	MaxComputeStepsPerSweep int
+
 	// MaxBatchEvents caps events per batch (defaults to DefaultMaxBatchEvents).
 	MaxBatchEvents int
 
@@ -207,23 +228,25 @@ type Config struct {
 // writes device_events + projected read models + CR-012 usage/compute metering
 // atomically, and publishes accepted events to ports.Bus after commit.
 type Ingestor struct {
-	db                *gorm.DB
-	dbLookup          func() *gorm.DB
-	bus               ports.Bus
-	busLookup         func() ports.Bus
-	usageMeter        ports.UsageMeter
-	usageMeterLookup  func() ports.UsageMeter
-	clock             ports.Clock
-	logger            *slog.Logger
-	tracer            trace.Tracer
-	instruments       *telemetry.Instruments
-	serviceName       string
-	syncEventsCounter telemetry.Int64Counter
-	defaultMarkupBPS  int
-	computeHeartbeat  time.Duration
-	maxBatchEvents    int
-	maxFrameBytes     int64
-	streamReadTimeout time.Duration
+	db                      *gorm.DB
+	dbLookup                func() *gorm.DB
+	bus                     ports.Bus
+	busLookup               func() ports.Bus
+	usageMeter              ports.UsageMeter
+	usageMeterLookup        func() ports.UsageMeter
+	clock                   ports.Clock
+	logger                  *slog.Logger
+	tracer                  trace.Tracer
+	instruments             *telemetry.Instruments
+	serviceName             string
+	syncEventsCounter       telemetry.Int64Counter
+	defaultMarkupBPS        int
+	computeHeartbeat        time.Duration
+	maxComputeBackfill      time.Duration
+	maxComputeStepsPerSweep int
+	maxBatchEvents          int
+	maxFrameBytes           int64
+	streamReadTimeout       time.Duration
 
 	sqliteMu sync.Mutex
 
@@ -261,6 +284,14 @@ func New(cfg Config) (*Ingestor, error) {
 	if defaultMarkupBPS < 0 || defaultMarkupBPS > 10_000 {
 		return nil, fmt.Errorf("%w: defaultMarkupBPS %d out of range [0, 10000]", ports.ErrInvalidInput, defaultMarkupBPS)
 	}
+	maxBackfill := cfg.MaxComputeBackfill
+	if maxBackfill <= 0 {
+		maxBackfill = DefaultMaxComputeBackfill
+	}
+	maxComputeSteps := cfg.MaxComputeStepsPerSweep
+	if maxComputeSteps <= 0 {
+		maxComputeSteps = DefaultMaxComputeStepsPerSweep
+	}
 	maxEvents := cfg.MaxBatchEvents
 	if maxEvents <= 0 {
 		maxEvents = DefaultMaxBatchEvents
@@ -289,24 +320,26 @@ func New(cfg Config) (*Ingestor, error) {
 	}
 
 	return &Ingestor{
-		db:                cfg.DB,
-		dbLookup:          cfg.DBLookup,
-		bus:               cfg.Bus,
-		busLookup:         cfg.BusLookup,
-		usageMeter:        cfg.UsageMeter,
-		usageMeterLookup:  cfg.UsageMeterLookup,
-		clock:             clk,
-		logger:            logger,
-		tracer:            tracer,
-		instruments:       cfg.Instruments,
-		serviceName:       serviceName,
-		syncEventsCounter: syncCounter,
-		defaultMarkupBPS:  defaultMarkupBPS,
-		computeHeartbeat:  heartbeat,
-		maxBatchEvents:    maxEvents,
-		maxFrameBytes:     maxFrame,
-		streamReadTimeout: readTimeout,
-		watermarks:        make(map[string]int64),
+		db:                      cfg.DB,
+		dbLookup:                cfg.DBLookup,
+		bus:                     cfg.Bus,
+		busLookup:               cfg.BusLookup,
+		usageMeter:              cfg.UsageMeter,
+		usageMeterLookup:        cfg.UsageMeterLookup,
+		clock:                   clk,
+		logger:                  logger,
+		tracer:                  tracer,
+		instruments:             cfg.Instruments,
+		serviceName:             serviceName,
+		syncEventsCounter:       syncCounter,
+		defaultMarkupBPS:        defaultMarkupBPS,
+		computeHeartbeat:        heartbeat,
+		maxComputeBackfill:      maxBackfill,
+		maxComputeStepsPerSweep: maxComputeSteps,
+		maxBatchEvents:          maxEvents,
+		maxFrameBytes:           maxFrame,
+		streamReadTimeout:       readTimeout,
+		watermarks:              make(map[string]int64),
 	}, nil
 }
 

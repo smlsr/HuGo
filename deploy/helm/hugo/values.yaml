@@ -79,6 +79,7 @@ workloads:
     livenessPath: /healthz
     readinessPath: /readyz
     terminationGracePeriodSeconds: 30
+    goMemLimit: "850MiB"
     resources:
       requests:
         cpu: 250m
@@ -99,6 +100,7 @@ workloads:
     livenessPath: /healthz
     readinessPath: /healthz
     terminationGracePeriodSeconds: 60
+    goMemLimit: "850MiB"
     resources:
       requests:
         cpu: 250m
@@ -119,6 +121,7 @@ workloads:
     livenessPath: /healthz
     readinessPath: /healthz
     terminationGracePeriodSeconds: 30
+    goMemLimit: "425MiB"
     resources:
       requests:
         cpu: 100m
@@ -139,6 +142,7 @@ workloads:
     livenessPath: /healthz
     readinessPath: /healthz
     terminationGracePeriodSeconds: 60
+    goMemLimit: "850MiB"
     resources:
       requests:
         cpu: 250m
@@ -185,6 +189,8 @@ workloads:
       user: ""
       dbName: ""
       sslMode: require
+    goMemLimit: "850MiB"
+    shimGoMemLimit: "100MiB"
     resources:
       requests:
         cpu: 250m
@@ -218,6 +224,7 @@ migrate:
   activeDeadlineSeconds: 600
   hookWeight: "-5"
   hookDeletePolicy: "before-hook-creation,hook-succeeded"
+  goMemLimit: "850MiB"
   resources:
     requests:
       cpu: 250m
@@ -246,6 +253,7 @@ otel:
     otlpGrpc: 4317
     otlpHttp: 4318
     health: 8080
+  goMemLimit: "800MiB"
   resources:
     requests:
       cpu: 250m
